@@ -1153,6 +1153,7 @@ dependencies = [
  "meatbox-core",
  "meatbox-harness",
  "meatbox-server",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

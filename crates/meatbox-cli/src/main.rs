@@ -13,7 +13,17 @@ use meatbox_server::{
     describe_startup, endpoint, parse_bind_addr, Service, ServiceError, Webhooks,
 };
 use serde_json::{json, Value};
-use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    io::{self, IsTerminal, Read},
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+use tokio::sync::Notify;
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -109,22 +119,33 @@ struct Serve {
 
 impl Serve {
     async fn start(self, state: PathBuf) -> Result<()> {
-        let url = self
-            .public_url
-            .unwrap_or_else(|| format!("http://{}", self.bind));
+        if self.exit_on_stdin_eof && !self.check && io::stdin().is_terminal() {
+            return Err(invalid(
+                "--exit-on-stdin-eof requires piped stdin, not a terminal",
+            ));
+        }
+        let listener = if self.check {
+            None
+        } else {
+            Some(tokio::net::TcpListener::bind(self.bind).await?)
+        };
+        let addr = match &listener {
+            Some(listener) => listener.local_addr()?,
+            None => self.bind,
+        };
+        let url = self.public_url.unwrap_or_else(|| format!("http://{addr}"));
         let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid --public-url"))?;
-        let startup = describe_startup(self.bind);
+        let startup = describe_startup(addr);
         let mut row = json!({"app":meatbox_core::APP_NAME,
             "schemaVersion":meatbox_core::SCHEMA_VERSION,"endpoint":url});
-        if self.check {
+        let Some(listener) = listener else {
             if self.json_startup {
                 println!("{row}");
             } else {
                 println!("{startup}");
             }
             return Ok(());
-        }
-        let listener = tokio::net::TcpListener::bind(self.bind).await?;
+        };
         let dir = self.data_dir.unwrap_or_else(|| state.join("server"));
         let webhooks = if self.allow_private_webhooks {
             Webhooks::AllowPrivate
@@ -143,7 +164,32 @@ impl Serve {
                 println!("MEATBOX_TOKEN={token}");
             }
         }
-        service.serve(listener, self.exit_on_stdin_eof).await
+        let stdin_closed = Arc::new(Notify::new());
+        if self.exit_on_stdin_eof {
+            let notify = stdin_closed.clone();
+            thread::Builder::new().spawn(move || match read_to_eof(io::stdin().lock()) {
+                Ok(()) => notify.notify_one(),
+                Err(error) => eprintln!("Standard input: {error}"),
+            })?;
+        }
+        service
+            .serve(listener, async move { stdin_closed.notified().await })
+            .await
+    }
+}
+
+fn read_to_eof(mut input: impl Read) -> io::Result<()> {
+    let mut buffer = [0; 4096];
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

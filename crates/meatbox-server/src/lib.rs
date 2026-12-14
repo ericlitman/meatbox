@@ -31,8 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    future::IntoFuture,
-    io,
+    future::{Future, IntoFuture},
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -44,9 +43,7 @@ pub use webhook::Webhooks;
 pub fn parse_bind_addr(address: &str) -> std::result::Result<SocketAddr, &'static str> {
     address
         .parse::<SocketAddr>()
-        .ok()
-        .filter(|addr| addr.port() != 0)
-        .ok_or("Invalid --bind: expected an IP address and port from 1 to 65535")
+        .map_err(|_| "Invalid --bind: expected an IP address and port")
 }
 
 pub fn describe_startup(addr: SocketAddr) -> String {
@@ -226,18 +223,11 @@ impl Service {
     pub async fn serve(
         self,
         listener: tokio::net::TcpListener,
-        exit_on_stdin_eof: bool,
+        shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> std::result::Result<(), ServiceError> {
         let stop = Stopping(self.db.clone());
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         self.gc_expired_uploads().await?;
-        let (stdin_closed, eof) = tokio::sync::oneshot::channel();
-        if exit_on_stdin_eof {
-            std::thread::Builder::new().spawn(move || {
-                let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
-                let _ = stdin_closed.send(());
-            })?;
-        }
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(webhook::dispatch(self.db.clone()));
         tasks.spawn(blobs::collect(self.db.clone()));
@@ -252,7 +242,7 @@ impl Service {
             tokio::select! {
                 _ = term.recv() => (),
                 _ = tokio::signal::ctrl_c() => (),
-                _ = eof, if exit_on_stdin_eof => (),
+                () = shutdown => (),
             }
             let _ = stopping.send(());
         });
@@ -352,7 +342,7 @@ mod tests {
             ("[::1]:65535", Some("[::1]:65535")),
             ("localhost:7420", None),
             ("127.0.0.1", None),
-            ("127.0.0.1:0", None),
+            ("127.0.0.1:0", Some("127.0.0.1:0")),
             ("127.0.0.1:65536", None),
         ] {
             let parsed = parse_bind_addr(address).ok().map(|addr| addr.to_string());

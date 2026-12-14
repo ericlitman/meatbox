@@ -126,7 +126,7 @@ async fn inbox() {
     .await
     .unwrap();
     let token = server.bootstrap_token.clone().unwrap();
-    let task = tokio::spawn(server.serve(listener, false));
+    let task = tokio::spawn(server.serve(listener, std::future::pending()));
     let call = |args: &[&str]| run(cli(root).args(args), 0);
     let t3 = || {
         let mut cmd = cli(root);
@@ -609,7 +609,12 @@ async fn serve(dir: &Path) -> (String, String, tokio::task::JoinHandle<()>) {
         .await
         .unwrap();
     let token = server.bootstrap_token.clone().unwrap();
-    let task = tokio::spawn(async move { server.serve(listener, false).await.unwrap() });
+    let task = tokio::spawn(async move {
+        server
+            .serve(listener, std::future::pending())
+            .await
+            .unwrap()
+    });
     (url, token, task)
 }
 

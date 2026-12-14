@@ -363,7 +363,7 @@ async fn stopped_service_skips_a_queued_post_and_releases_its_directory() {
     .await;
     let job = queued(&db).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let serving = tokio::spawn(service.serve(listener, false));
+    let serving = tokio::spawn(service.serve(listener, std::future::pending()));
     tokio::time::sleep(Duration::from_millis(200)).await;
     serving.abort();
     assert!(serving.await.unwrap_err().is_cancelled());
@@ -391,7 +391,7 @@ async fn stalled_post_releases_the_directory() {
     )
     .await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let serving = tokio::spawn(service.serve(listener, false));
+    let serving = tokio::spawn(service.serve(listener, std::future::pending()));
     tokio::time::timeout(Duration::from_secs(5), connected.recv())
         .await
         .unwrap()

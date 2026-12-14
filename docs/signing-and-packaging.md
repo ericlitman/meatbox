@@ -79,9 +79,10 @@ Pair the signed app, allow notifications and test delivery with a new request on
 
 1. On the build Mac, run `cargo build --release -p meatbox-cli` with the default target
    directory. The Mac target copies `target/release/meatbox`, falls back to
-   `target/debug/meatbox` and omits the helper if neither exists. Build for the Macs you
-   intend to support. The copy phase does not sign the helper. For distribution, sign the
-   executable with the appropriate identity before Xcode signs the enclosing app.
+   `target/debug/meatbox` and omits the helper if neither accepts `--exit-on-stdin-eof`.
+   Build for the Macs you intend to support. The copy phase does not sign the helper. For
+   distribution, sign the executable with the appropriate identity before Xcode signs the
+   enclosing app.
 2. In `Apps/Meatbox.xcodeproj`, choose **MeatboxMac** and a Mac destination. Use
    **Product → Archive**. In Organizer, choose **Distribute App** and export the signed
    `.app`. For direct distribution, use Developer ID, hardened runtime and notarization.
