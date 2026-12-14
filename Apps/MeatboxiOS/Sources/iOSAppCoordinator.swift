@@ -26,6 +26,10 @@ final class IOSAppCoordinator {
         demo ?? sessions.inbox
     }
 
+    var attachments: AttachmentStore? {
+        sessions.transport.flatMap { try? AttachmentStore(transport: $0, byteLimit: .max) }
+    }
+
     var accountId: AccountId? {
         sessions.transport?.accountId ?? demo?.cache.requests.values
             .first?.authority.recipientId
@@ -76,17 +80,9 @@ final class IOSAppCoordinator {
             settings = inbox != nil
             return
         }
-        guard url.host == "request", let accountId, let inbox else { throw InboxError.wrongAccount }
-        let id: RequestId
-        if url.pathComponents.count == 2 {
-            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            guard query.allSatisfy({ $0.name == "account" && $0.value == accountId.stringValue })
-            else { throw InboxError.wrongAccount }
-            id = try RequestId(url.lastPathComponent)
-        } else {
-            id = try InboxActionController.resolve(url, account: accountId)
-        }
-        try await inbox.refresh()
+        guard let accountId, let inbox else { throw InboxError.wrongAccount }
+        let id = try InboxActionController.resolve(url, account: accountId)
+        try? await inbox.refresh()
         try Task.checkCancellation()
         guard inbox === self.inbox, let request = inbox.cache.requests[id],
               request.authority.recipientId == accountId, request.revision.state != .staged
@@ -100,23 +96,44 @@ final class IOSAppCoordinator {
               paired.publicKeyEd25519 == offer.publicKeyEd25519,
               paired.credentialKind == offer.credentialKind,
               !accounts.contains(where: {
-                  $0.id == paired.accountId && $0.key != paired.publicKeyEd25519
+                  $0.id == paired.accountId
+                      && ($0.key != paired.publicKeyEd25519 || $0.endpoint != paired.publicUrl)
               }) else { throw InboxError.wrongAccount }
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: paired.publicUrl, key: paired.publicKeyEd25519)
+        let known = accounts.contains { $0.id == account.id }
+        foreground?.cancel()
         try sessions.close()
         try credentials.setToken(paired.token, for: account.id)
-        try await select(account)
+        do {
+            try await activate(account)
+            try await sessions.inbox?.refresh()
+            try adopt(account)
+        } catch {
+            if known {
+                try? sessions.close()
+            } else {
+                try? sessions.revoke(account.id)
+            }
+            if let current = accounts.first {
+                try? await activate(current)
+            }
+            throw error
+        }
     }
 
     func select(_ account: InboxAccount) async throws {
         foreground?.cancel()
         try await activate(account)
-        guard accountId == account.id, let inbox else { throw CancellationError() }
+        try adopt(account)
+        try? await inbox?.refresh()
+    }
+
+    private func adopt(_ account: InboxAccount) throws {
+        guard accountId == account.id, inbox != nil else { throw CancellationError() }
         accounts = [account] + accounts.filter { $0.id != account.id }
         try persist()
         settings = false
-        try? await inbox.refresh()
     }
 
     private func activate(_ account: InboxAccount) async throws {

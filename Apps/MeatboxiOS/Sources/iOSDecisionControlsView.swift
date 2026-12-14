@@ -3,6 +3,7 @@ import SwiftUI
 
 struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
+    let files: AttachmentStore?
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -134,11 +135,19 @@ struct IOSDecisionControlsView: View {
             let order = draft.order(set)
             let picks = draft.picks(set)
             let tie = draft.flag("tie:\(set.id)")
+            let broken = draft.flag("broken:\(set.id)")
             Text("Set \(index + 1)").font(.headline)
             if spec.allowNoPreference {
                 Toggle("No preference", isOn: tie).frame(minHeight: 44)
             }
-            if !tie.wrappedValue {
+            if spec.permittedExceptions.contains("broken") {
+                Toggle("Broken", isOn: broken).frame(minHeight: 44)
+                if broken.wrappedValue {
+                    TextField("Reason", text: draft.value("reason:\(set.id)"), axis: .vertical)
+                        .draftField()
+                }
+            }
+            if !tie.wrappedValue, !broken.wrappedValue {
                 if order.count < set.variants.count {
                     Text(picks.isEmpty ? "Choose your favorite" :
                         set.variants.count == 3 ? "Choose last" : "Choose next")
@@ -153,6 +162,7 @@ struct IOSDecisionControlsView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(place != nil)
+                    sample(item, label: label)
                 }
                 if !picks.isEmpty {
                     Button("Undo last pick") { draft.pick(nil, in: set) }.frame(minHeight: 44)
@@ -167,7 +177,9 @@ struct IOSDecisionControlsView: View {
         ForEach(spec.items.indices, id: \.self) { index in
             let item = spec.items[index]
             let selection = draft.rating(item)
-            Text(spec.blind ? "Sample \(index + 1)" : item.displayLabel).font(.headline)
+            let label = spec.blind ? "Sample \(index + 1)" : item.displayLabel
+            Text(label).font(.headline)
+            sample(item, label: label)
             ForEach(spec.scale, id: \.id) { score in
                 option("\(score.label) · \(score.meaning)", "#\(score.id)", selection)
             }
@@ -199,6 +211,9 @@ struct IOSDecisionControlsView: View {
 
     @ViewBuilder private func checks(_ spec: BuildCheckSpec) -> some View {
         Text("Required build \(spec.requiredBuild)").font(.headline)
+        if let link = buildLink(spec) {
+            Link("Open build", destination: link).frame(minHeight: 44)
+        }
         if let previous = spec.previousLaterFromBuild {
             Text("Deferred from build \(previous)")
         }
@@ -220,6 +235,20 @@ struct IOSDecisionControlsView: View {
         option("Reject build", "rejected", disposition)
         option("Needs changes", "needsChanges", disposition)
         option("Later", "later", disposition)
+    }
+
+    private func buildLink(_ spec: BuildCheckSpec) -> URL? {
+        guard let url = spec.appLinkUrl.flatMap(URL.init(string:)), url.host() != nil,
+              ["https", "itms-beta"].contains(url.scheme?.lowercased()) else { return nil }
+        return url
+    }
+
+    @ViewBuilder private func sample(_ item: StudyItem, label: String) -> some View {
+        if draft.request.blinded, let attachment = draft.request.evidence.attachments.first(where: {
+            $0.id == item.attachmentId && $0.blindSafe
+        }) {
+            IOSAttachmentView(attachment: attachment, files: files, label: label)
+        }
     }
 
     private func option(_ label: String, _ key: String, _ selection: Binding<String>) -> some View {

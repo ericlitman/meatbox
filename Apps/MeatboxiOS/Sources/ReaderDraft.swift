@@ -28,10 +28,19 @@ final class ReaderDraft {
                 viewport = saved.viewport
                 branches = saved.conflictBranches
             }
-            if revision > 1 {
-                previous = try drafts.load(document.requestId, revision: revision - 1)?.draft
+            for older in (1 ..< max(revision, 1)).reversed() {
+                if let saved = try drafts.load(document.requestId, revision: older) {
+                    previous = saved.draft
+                    break
+                }
             }
         } catch { issue = "Couldn’t read the saved draft." }
+        let id = document.requestId
+        let asked = store.cache.requests[id]?.clarifications.map(\.question.text) ?? []
+        let queued = store.cache.journal.contains { $0.requestId == id }
+        if let question = document.askBackDraft, !queued, asked.contains(question) {
+            edit { $0.askBackDraft = nil }
+        }
     }
 
     func close() {
@@ -45,12 +54,12 @@ final class ReaderDraft {
 
     func edit(_ change: (inout DraftDocument) throws -> Void) {
         do {
-            var next = document
-            try change(&next)
             let timestamp = Date().ISO8601Format(.init(includingFractionalSeconds: true))
-            next.updatedAt = try Timestamp(timestamp)
-            try store.edit(next, viewport: viewport, surface: surface)
-            document = next
+            let updatedAt = try Timestamp(timestamp)
+            document = try store.edit(document, viewport: viewport, surface: surface) { next in
+                try change(&next)
+                next.updatedAt = updatedAt
+            }
             issue = nil
         } catch { issue = "Couldn’t save this edit." }
     }
@@ -125,7 +134,6 @@ final class ReaderDraft {
             guard !response.isBlank else { return nil }
             return .respond(response, wrapUp: flag("wrapUp").wrappedValue)
         case .subset:
-            guard !document.scopeExtensions.isEmpty else { return nil }
             return try .subset(decodeFields([
                 "selectedItemIds": JSONValue(encoding: document.scopeExtensions),
                 "permittedAction": .string("recheck"),
@@ -173,6 +181,10 @@ extension ReaderDraft {
             let preference: JSONValue
             if flag("tie:\(set.id)").wrappedValue {
                 preference = .object(["kind": .string("noPreference")])
+            } else if flag("broken:\(set.id)").wrappedValue {
+                let reason = value("reason:\(set.id)").wrappedValue
+                guard !reason.isBlank else { return nil }
+                preference = .object(["kind": .string("broken"), "reason": .string(reason)])
             } else {
                 let ids = order(set)
                 guard ids.count == set.variants.count else { continue }
@@ -182,7 +194,7 @@ extension ReaderDraft {
             }
             rows.append(.object(["setId": .string(set.id), "preference": preference]))
         }
-        return try study("rank", rows: rows, total: spec.sets.count)
+        return try study("rank", rows: rows, total: spec.sets.count, partial: false)
     }
 
     func rating(_ item: StudyItem) -> Binding<String> {
@@ -208,10 +220,13 @@ extension ReaderDraft {
             }
             rows.append(.object(["itemId": .string(item.id), "evaluation": evaluation]))
         }
-        return try study("rate", rows: rows, total: spec.items.count)
+        let partial = spec.completion == .allowEarlyStop
+        return try study("rate", rows: rows, total: spec.items.count, partial: partial)
     }
 
-    private func study(_ kind: String, rows: [JSONValue], total: Int) throws -> AnswerPayload? {
+    private func study(
+        _ kind: String, rows: [JSONValue], total: Int, partial: Bool
+    ) throws -> AnswerPayload? {
         let result: JSONValue
         if flag("earlyStop").wrappedValue {
             guard !feedback.isBlank else { return nil }
@@ -220,7 +235,7 @@ extension ReaderDraft {
                 "feedback": .string(feedback),
             ])
         } else {
-            guard rows.count == total else { return nil }
+            guard rows.count == total || partial && !rows.isEmpty else { return nil }
             result = .object([
                 "kind": .string("complete"), kind == "rate" ? "ratings" : "rankings": .array(rows),
             ])

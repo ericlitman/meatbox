@@ -5,6 +5,7 @@ struct IOSRequestReaderView: View {
     private let notifications = NotificationCenter.default
     let store: InboxStore
     let request: DecisionRequest
+    let files: AttachmentStore?
     @State private var draft: ReaderDraft
     @State private var correcting = false
     @State private var asking = false
@@ -17,9 +18,10 @@ struct IOSRequestReaderView: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.openURL) private var openURL
 
-    init(store: InboxStore, request: DecisionRequest) {
+    init(store: InboxStore, request: DecisionRequest, files: AttachmentStore?) {
         self.store = store
         self.request = request
+        self.files = files
         _draft = State(initialValue: ReaderDraft(store: store, request: request))
     }
 
@@ -94,6 +96,7 @@ struct IOSRequestReaderView: View {
                 expired = true
             }
         }
+        .onChange(of: store.cache.cursor) { draft.load() }
         .onChange(of: store.unsynced.contains(id)) { _, unsynced in
             if !unsynced {
                 draft.load()
@@ -234,13 +237,11 @@ extension IOSRequestReaderView {
         if !request.blinded {
             ForEach(request.evidence.attachments, id: \.id) { item in
                 Text(item.accessibleDescription)
-                if case let .missing(reason) = item.availability {
-                    Label(reason.reason, systemImage: "exclamationmark.triangle")
-                }
+                IOSAttachmentView(attachment: item, files: files, label: item.accessibleDescription)
             }
         }
         if editable || kind == .artifact || kind == .permission {
-            IOSDecisionControlsView(draft: draft)
+            IOSDecisionControlsView(draft: draft, files: files)
         }
         if editable, kind != .permission {
             DisclosureGroup("Private note") {
@@ -270,6 +271,7 @@ extension IOSRequestReaderView {
                 if let question = saved.askBackDraft {
                     Text(question)
                 }
+                ForEach(saved.scopeExtensions, id: \.self) { Text($0) }
                 ForEach(saved.items.indices, id: \.self) { index in
                     if let note = saved.items[index].note, !request.blinded {
                         Text(note)

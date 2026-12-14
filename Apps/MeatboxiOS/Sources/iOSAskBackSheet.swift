@@ -66,7 +66,9 @@ struct IOSAskBackSheet: View {
                     return
                 }
             }
-            if draft.store.cache.conflicts[draft.document.requestId] == nil {
+            let id = draft.document.requestId
+            let cache = draft.store.cache
+            if cache.conflicts[id] == nil, !cache.journal.contains(where: { $0.requestId == id }) {
                 draft.edit { $0.askBackDraft = nil }
             }
             dismiss()

@@ -1,6 +1,5 @@
 import MeatboxCore
 import SwiftUI
-@preconcurrency import UserNotifications
 
 private struct PairingPreview {
     let client: HTTPInboxTransport
@@ -18,7 +17,6 @@ struct IOSPairingSheet: View {
     @State private var busy = false
     @State private var issue: String?
     @State private var health: MeatboxRuntime.LocalHealth?
-    @State private var notificationStatus: UNAuthorizationStatus?
 
     var body: some View {
         Form {
@@ -45,8 +43,8 @@ struct IOSPairingSheet: View {
                 Button("Done") { app.settings = false }
             }
         }
-        .task(id: app.pairingURL) {
-            if let url = app.pairingURL {
+        .task(id: busy ? nil : app.pairingURL) {
+            if !busy, let url = app.pairingURL {
                 app.pairingURL = nil
                 secret = url.absoluteString
                 inspect()
@@ -56,8 +54,6 @@ struct IOSPairingSheet: View {
             if app.inbox == nil {
                 health = try? await MeatboxRuntime.fetchHealth()
             }
-            notificationStatus = await UNUserNotificationCenter.current()
-                .notificationSettings().authorizationStatus
         }
         .confirmationDialog("Remove this account and its local drafts?", isPresented: Binding(
             get: { removing != nil }, set: {
@@ -94,16 +90,6 @@ struct IOSPairingSheet: View {
                         Button("Remove from iPhone", role: .destructive) { removing = account }
                             .buttonStyle(.borderless)
                             .frame(minHeight: 44)
-                    }
-                }
-                if notificationStatus == .notDetermined {
-                    Button("Notify me about new requests") {
-                        run {
-                            let center = UNUserNotificationCenter.current()
-                            _ = try await center.requestAuthorization(options: [.alert, .badge])
-                            notificationStatus = await center.notificationSettings()
-                                .authorizationStatus
-                        }
                     }
                 }
             }

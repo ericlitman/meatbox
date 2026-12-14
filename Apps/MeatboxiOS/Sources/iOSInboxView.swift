@@ -61,14 +61,37 @@ struct IOSInboxView: View {
                     buffer.update(store.projection.rows, holding: false)
                 }
             }
+            .task(id: deadline) {
+                guard let deadline else { return }
+                try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
+                if !Task.isCancelled {
+                    buffer.update(store.projection.rows, holding: false)
+                }
+            }
             .navigationDestination(for: RequestId.self) { id in
-                if let request = store.cache.requests[id] {
-                    IOSRequestReaderView(store: store, request: request)
+                if let request = store.cache.requests[id], request.revision.state != .staged {
+                    IOSRequestReaderView(store: store, request: request, files: app.attachments)
                         .id(request.revision.revision)
                         .id(id)
                 } else {
                     ContentUnavailableView("Request unavailable", systemImage: "tray")
                 }
+            }
+        }
+    }
+
+    private var deadline: Date? {
+        let now = Date()
+        let expiries = store.cache.requests.values.compactMap { $0.revision.expiresAt?.instant }
+        return (expiries + store.cache.snoozed.values).filter { $0 > now }.min()
+    }
+
+    private var unsupported: [UnsupportedEnvelope] {
+        let term = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cached = store.cache.unsupported.sorted { $0.key < $1.key }.map(\.value)
+        return (app.unsupported + cached).filter { envelope in
+            term.isEmpty || [envelope.title, envelope.summary].contains {
+                $0?.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
             }
         }
     }
@@ -140,7 +163,8 @@ struct IOSInboxView: View {
     @ViewBuilder private var content: some View {
         let rows = buffer.rows.filter(tab.includes)
         let references = buffer.rows.filter { $0.section == .forReference }
-        let showReferences = tab == .open && (!references.isEmpty || !app.unsupported.isEmpty)
+        let envelopes = unsupported
+        let showReferences = tab == .open && (!references.isEmpty || !envelopes.isEmpty)
         if rows.isEmpty, !showReferences {
             ContentUnavailableView("No matching requests", systemImage: "tray")
                 .listRowSeparator(.hidden)
@@ -149,8 +173,8 @@ struct IOSInboxView: View {
         if showReferences {
             Section("For reference") {
                 entries(references)
-                ForEach(app.unsupported.indices, id: \.self) { index in
-                    let envelope = app.unsupported[index]
+                ForEach(envelopes.indices, id: \.self) { index in
+                    let envelope = envelopes[index]
                     VStack(alignment: .leading) {
                         Text(envelope.title ?? "Unsupported request").font(.headline)
                         if let summary = envelope.summary {
