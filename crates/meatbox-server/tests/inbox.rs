@@ -85,10 +85,14 @@ fn revised(request: &Value, question: &str) -> Value {
     replacement["revision"]["revision"] = json!(next);
     replacement["revision"]["changeSummary"] = json!("Reworded the question");
     replacement["presentation"]["question"] = json!(question);
-    let typed: meatbox_core::DecisionRequest = serde_json::from_value(replacement.clone()).unwrap();
-    replacement["revision"]["contentDigest"] =
+    redigested(replacement)
+}
+
+fn redigested(mut request: Value) -> Value {
+    let typed: meatbox_core::DecisionRequest = serde_json::from_value(request.clone()).unwrap();
+    request["revision"]["contentDigest"] =
         json!(meatbox_core::canonical_content_digest(&typed).unwrap());
-    replacement
+    request
 }
 
 #[tear_pbt::test]
@@ -1960,7 +1964,14 @@ async fn permission_revisions_validate_the_submitted_replacement() {
     unconfirmed["authority"]["explicitProjectConfirmed"] = json!(false);
     let mut waiting = replacement.clone();
     waiting["revision"]["state"] = json!("waitingForReply");
-    for bad in [outcome, terminal, impostor, unconfirmed, waiting] {
+    let at: meatbox_core::Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    for (bad, code) in [
+        (outcome, "validation_failed"),
+        (terminal, "validation_failed"),
+        (redigested(impostor), "invalid_replacement"),
+        (redigested(unconfirmed), "validation_failed"),
+        (waiting, "invalid_replacement"),
+    ] {
         let error = owner
             .call(
                 "POST",
@@ -1969,7 +1980,13 @@ async fn permission_revisions_validate_the_submitted_replacement() {
                 422,
             )
             .await;
-        assert_eq!(error["code"], "invalid_replacement");
+        assert_eq!(error["code"], code, "{bad}");
+        if code == "validation_failed" {
+            assert_eq!(
+                error["issues"],
+                json!(meatbox_core::validate_publish(&bad, at))
+            );
+        }
     }
     assert_eq!(
         owner
@@ -2410,4 +2427,259 @@ async fn webhook_urls_are_stored_in_ascii_form() {
     .await
     .unwrap();
     assert_eq!(stored, "https://xn--mnchen-3ya.example/hook");
+}
+
+#[tokio::test]
+async fn revisions_report_the_publish_diagnostics_of_the_submitted_json() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    let request = owner
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await["request"]
+        .clone();
+    let path = format!("/requests/{rid}/revisions");
+    let replacement = revised(&request, "Choose a shade");
+    let mut zero = replacement.clone();
+    zero["schemaVersion"] = json!(0);
+    let mut unknown = replacement.clone();
+    unknown["presentation"]["subtitle"] = json!("extra");
+    let mut reference = replacement.clone();
+    reference["revision"]["state"] = json!("reference");
+    let at: meatbox_core::Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    for bad in [zero, unknown, reference, json!("replacement")] {
+        let error = owner
+            .call(
+                "POST",
+                &path,
+                json!({"requestId":rid,"baseRevision":1,"replacement":bad}),
+                422,
+            )
+            .await;
+        assert_eq!(error["code"], "validation_failed");
+        assert_eq!(
+            error["issues"],
+            json!(meatbox_core::validate_publish(&bad, at)),
+            "{bad}"
+        );
+    }
+    let issues = meatbox_core::validate_publish(&json!({"schemaVersion":0}), at);
+    assert_eq!(issues[0].code, "invalid_schema_version");
+    assert_eq!(
+        owner
+            .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+            .await["request"],
+        request
+    );
+}
+
+#[tokio::test]
+async fn revising_into_an_inactive_consumer_route_is_forbidden() {
+    for change in ["revoked", "expired"] {
+        let inbox = Inbox::open().await;
+        let owner = &inbox.owner;
+        let (device, device_id) = inbox.credential("owner_device").await;
+        let mut first = command();
+        first["conversationId"] = json!("routed");
+        device.call("POST", "/requests", first.clone(), 200).await;
+        let mut later = first.clone();
+        later["idempotencyKey"] = json!("later");
+        let rid = owner.call("POST", "/requests", later, 200).await["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let request = owner
+            .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+            .await["request"]
+            .clone();
+        if change == "revoked" {
+            owner
+                .call(
+                    "POST",
+                    &format!("/credentials/{device_id}/revoke"),
+                    json!({}),
+                    200,
+                )
+                .await;
+        } else {
+            inbox
+                .sql(&format!(
+                    "UPDATE credentials SET expires_at=1 WHERE credential_id='{device_id}'"
+                ))
+                .await;
+        }
+        owner
+            .call(
+                "POST",
+                &format!("/requests/{rid}/revisions"),
+                json!({"requestId":rid,"baseRevision":1,
+                    "replacement":revised(&request, "Choose a shade")}),
+                403,
+            )
+            .await;
+        assert_eq!(
+            owner
+                .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+                .await["request"],
+            request,
+            "{change}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multiple_byte_ranges_return_the_whole_blob() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let content = "abcdefghij";
+    let hex = hex::encode(Sha256::digest(content));
+    let upload = owner
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"publish",
+                "files":[{"digest":format!("sha256:{hex}"),"byteSize":10,
+                    "mediaType":"text/plain"}]}),
+            200,
+        )
+        .await["uploads"][0]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        owner
+            .raw("PUT", &format!("/uploads/{upload}"), Body::from(content))
+            .await
+            .0,
+        204
+    );
+    for (range, status, body) in [
+        ("bytes=0-1, 3-4", 200, content),
+        ("bytes=0-1,3-4", 200, content),
+        ("items=0-1", 200, content),
+        ("bytes=3-4", 206, "de"),
+        ("bytes=10-", 416, ""),
+        ("bytes=4-3", 416, ""),
+    ] {
+        let (code, data) = owner
+            .send(
+                "GET",
+                &format!("/blobs/{hex}"),
+                Body::empty(),
+                &[("range", range)],
+            )
+            .await;
+        assert_eq!((code, data), (status, json!(body)), "{range}");
+    }
+}
+
+#[tokio::test]
+async fn retried_draft_save_after_a_lost_response_succeeds() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let account = account_id(owner).await;
+    let rid = owner.create().await;
+    let path = format!("/requests/{rid}/drafts");
+    let save = draft_put(0, draft_doc(&account, &rid, "main"));
+    let first = owner.call("PUT", &path, save.clone(), 200).await;
+    let cursor = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
+    let retry = owner.call("PUT", &path, save, 200).await;
+    assert_eq!(retry, first);
+    assert_eq!(retry["draftVersion"], 1);
+    assert_eq!(retry["conflictBranches"], json!([]));
+    let page = owner
+        .call("GET", &format!("/sync?cursor={cursor}"), Value::Null, 200)
+        .await;
+    assert_eq!(page["changes"], json!([]));
+    let changed = owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "copy")),
+            409,
+        )
+        .await;
+    assert_eq!(changed["conflictBranches"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_second_lease_survives_a_clock_second_boundary() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await;
+    let offset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis();
+    tokio::time::sleep(Duration::from_millis(u64::from((1900 - offset) % 1000))).await;
+    let leased = owner
+        .call("POST", "/events/pull", json!({"leaseSeconds":1}), 200)
+        .await["events"]
+        .clone();
+    assert_eq!(leased.as_array().unwrap().len(), 1);
+    let granted = Instant::now();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stolen = owner
+        .call("POST", "/events/pull", json!({"leaseSeconds":1}), 200)
+        .await["events"]
+        .clone();
+    assert!(granted.elapsed() < Duration::from_secs(1));
+    assert_eq!(stolen, json!([]));
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let released = owner
+        .call("POST", "/events/pull", json!({"leaseSeconds":1}), 200)
+        .await["events"]
+        .clone();
+    assert_eq!(released[0]["eventId"], leased[0]["eventId"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn active_uploads_extend_their_idle_deadline() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let active = init(owner).await["uploadId"].as_str().unwrap().to_owned();
+    let idle = init(owner).await["uploadId"].as_str().unwrap().to_owned();
+    inbox
+        .sql("UPDATE staged_uploads SET expires_at=unixepoch()+2")
+        .await;
+    let (chunks, stream) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+    let body = Body::from_stream(futures_util::stream::unfold(stream, |mut stream| async {
+        stream.recv().await.map(|chunk| (chunk, stream))
+    }));
+    let writer = owner.clone();
+    let target = format!("/uploads/{active}");
+    let streaming = tokio::spawn(async move { writer.raw("PUT", &target, body).await.0 });
+    chunks.send(Ok(Bytes::from_static(b"a"))).await.unwrap();
+    let extended = "SELECT count(*) FROM staged_uploads WHERE expires_at>unixepoch()+3000";
+    let start = Instant::now();
+    while number(inbox.dir.path(), extended).await != 1 {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for chunk in [b"b", b"c"] {
+        chunks.send(Ok(Bytes::from_static(chunk))).await.unwrap();
+    }
+    drop(chunks);
+    assert_eq!(streaming.await.unwrap(), 204);
+    inbox.service.gc_expired_uploads().await.unwrap();
+    assert_eq!(
+        owner
+            .raw("PUT", &format!("/uploads/{idle}"), Body::from("abc"))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        number(inbox.dir.path(), "SELECT count(*) FROM staged_uploads").await,
+        1
+    );
 }

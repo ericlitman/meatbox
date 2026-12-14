@@ -43,6 +43,8 @@ struct FileSpec {
     media_type: String,
 }
 
+const UPLOAD_IDLE_SECONDS: i64 = 3600;
+
 async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let operation = input["operationKind"].as_str().ok_or(INVALID)?;
@@ -50,7 +52,7 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
         let files: Vec<FileSpec> =
             serde_json::from_value(input["files"].clone()).map_err(|_| INVALID)?;
         let mut uploads = Vec::new();
-        let expires = now() + 3600;
+        let expires = now() + UPLOAD_IDLE_SECONDS;
         for file in files {
             if file.byte_size < 0 || file.media_type.trim().is_empty() {
                 return Err(INVALID);
@@ -133,12 +135,38 @@ async fn still_pending(auth: &Auth, upload: &str) -> Result<Pending> {
         .await
 }
 
+async fn extend(auth: &Auth, upload: &str) -> Result<i64> {
+    let headers = auth.headers.clone();
+    let upload = upload.to_owned();
+    auth.db
+        .clone()
+        .transaction(Access::Write, move |conn, account| {
+            let caller = credentials::authenticate(conn, account, &headers)?;
+            pending(conn, account, &caller, &upload)?;
+            let expires = now() + UPLOAD_IDLE_SECONDS;
+            conn.execute(
+                "UPDATE staged_uploads SET expires_at=? WHERE upload_id=?",
+                params![expires, upload],
+            )?;
+            Ok((expires, true))
+        })
+        .await
+}
+
+fn idle_deadline(expires: i64) -> Result<tokio::time::Instant> {
+    Ok(tokio::time::Instant::now() + until(expires).ok_or(MISSING)?)
+}
+
 async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
     let db = auth.db.clone();
     let mut changed = std::pin::pin!(db.changed.notified());
     changed.as_mut().enable();
-    let Pending { hex, size, expires } = still_pending(&auth, &upload).await?;
-    let deadline = tokio::time::Instant::now() + until(expires).ok_or(MISSING)?;
+    let Pending {
+        hex,
+        size,
+        mut expires,
+    } = still_pending(&auth, &upload).await?;
+    let mut deadline = idle_deadline(expires)?;
     let path = auth.db.account.part(&upload)?;
     let (file, part) = tokio::task::spawn_blocking(move || {
         fs::OpenOptions::new()
@@ -166,6 +194,10 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
                 ))?;
                 hash.update(&chunk);
                 file.write_all(&chunk).await?;
+                if now() + UPLOAD_IDLE_SECONDS > expires {
+                    expires = extend(&auth, &upload).await?;
+                    deadline = idle_deadline(expires)?;
+                }
             }
             () = tokio::time::sleep_until(deadline) => return Err(MISSING),
             () = &mut changed => {
@@ -368,8 +400,23 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
     Ok(())
 }
 
-fn range(header: &str, size: u64) -> Option<(u64, u64)> {
-    let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
+enum Span {
+    Whole,
+    Part(u64, u64),
+    Unsatisfiable,
+}
+
+fn span(header: &str, size: u64) -> Span {
+    match header.strip_prefix("bytes=") {
+        Some(set) if !set.contains(',') => {
+            range(set, size).map_or(Span::Unsatisfiable, |(start, end)| Span::Part(start, end))
+        }
+        _ => Span::Whole,
+    }
+}
+
+fn range(set: &str, size: u64) -> Option<(u64, u64)> {
+    let (start, end) = set.split_once('-')?;
     let last = size.checked_sub(1)?;
     if start.is_empty() {
         let suffix: u64 = end.parse().ok()?;
@@ -442,21 +489,27 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
         let validated = headers
             .get(header::IF_RANGE)
             .is_none_or(|validator| validator.as_bytes() == tag.as_bytes());
-        let length = if let Some(value) = headers.get(header::RANGE).filter(|_| validated) {
-            let Some((start, end)) = value.to_str().ok().and_then(|s| range(s, size)) else {
+        let requested = headers
+            .get(header::RANGE)
+            .filter(|_| validated)
+            .and_then(|value| value.to_str().ok())
+            .map_or(Span::Whole, |value| span(value, size));
+        let length = match requested {
+            Span::Whole => size,
+            Span::Unsatisfiable => {
                 return response
                     .status(416)
                     .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                     .body(Body::empty())
                     .map_err(|_| INTERNAL);
-            };
-            file.seek(SeekFrom::Start(start))?;
-            response = response
-                .status(206)
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-            end - start + 1
-        } else {
-            size
+            }
+            Span::Part(start, end) => {
+                file.seek(SeekFrom::Start(start))?;
+                response = response
+                    .status(206)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+                end - start + 1
+            }
         };
         let reader = tokio::fs::File::from_std(file).take(length);
         let stream = stream::try_unfold(reader, |mut reader| async move {

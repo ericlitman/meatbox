@@ -204,7 +204,7 @@ async fn queued_posts_recheck_delivery_route_and_credential() {
 async fn queued(db: &App) -> Job {
     db.clone()
         .transaction(Access::Read, |conn, account| {
-            Ok((select(conn, account, None)?, true))
+            Ok((select(conn, account, None, "[]")?, true))
         })
         .await
         .unwrap()
@@ -368,4 +368,59 @@ fn stopped_service_skips_a_queued_post_and_releases_its_directory() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_receiver_does_not_stall_other_destinations() {
+    let mut hook = hooked().await;
+    let db = hook.inbox.service.db.clone();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled = format!("http://{}/hook", silent.local_addr().unwrap());
+    let (accepted, mut connected) = unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = vec![];
+        loop {
+            held.push(silent.accept().await.unwrap().0);
+            accepted.send(()).unwrap();
+        }
+    });
+    write(
+        &db,
+        format!("UPDATE conversation_routes SET webhook_url='{stalled}'"),
+    )
+    .await;
+    let dispatcher = tokio::spawn(dispatch(db.clone()));
+    tokio::time::timeout(Duration::from_secs(5), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    hook.device
+        .call(
+            "PUT",
+            "/conversations/healthy/route",
+            json!({"transport":"webhook","webhookUrl":&hook.url}),
+            200,
+        )
+        .await;
+    let mut input = command();
+    input["conversationId"] = json!("healthy");
+    input["idempotencyKey"] = json!("healthy");
+    let rid = hook.device.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut answer = submission(&rid);
+    answer["idempotencyKey"] = json!("healthy");
+    let answered = hook
+        .inbox
+        .owner
+        .call("POST", &format!("/requests/{rid}/answer"), answer, 200)
+        .await;
+    let post = tokio::time::timeout(Duration::from_secs(5), hook.posts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(post["eventId"], answered["event"]["eventId"]);
+    assert_eq!(delivery(&db, &hook.eid).await, "saved");
+    dispatcher.abort();
 }

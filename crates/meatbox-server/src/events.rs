@@ -145,11 +145,34 @@ struct Polled {
     lease_expires: Option<i64>,
 }
 
+fn now_ms() -> i64 {
+    let at = OffsetDateTime::now_utc();
+    at.unix_timestamp() * 1000 + i64::from(at.millisecond())
+}
+
+fn lease_end(start_ms: i64, seconds: u64) -> Result<i64> {
+    let span = seconds
+        .checked_mul(1000)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .filter(|ms| *ms > 0)
+        .ok_or(INVALID)?;
+    let end = start_ms.checked_add(span).ok_or(INVALID)?;
+    lease_timestamp(end)?;
+    Ok(end)
+}
+
+fn lease_timestamp(ms: i64) -> Result<String> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .map_err(|_| INVALID)?
+        .format(&Rfc3339)
+        .map_err(|_| INVALID)
+}
+
 fn wake(deadline: Instant, lease_expires: Option<i64>) -> Instant {
     lease_expires
         .and_then(|end| {
-            let remaining = u64::try_from(end.saturating_sub(now())).unwrap_or(0);
-            Instant::now().checked_add(Duration::from_secs(remaining))
+            let remaining = u64::try_from(end.saturating_sub(now_ms())).unwrap_or(0);
+            Instant::now().checked_add(Duration::from_millis(remaining))
         })
         .map_or(deadline, |at| deadline.min(at))
 }
@@ -173,7 +196,7 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
             .clone()
             .run(move |conn, account, caller| {
                 let state = f.state.as_deref().unwrap_or("pending");
-                let at = now();
+                let at = now_ms();
                 let args = params![
                     account.account_id,
                     !lease && caller.require_owner().is_ok(),
@@ -203,14 +226,14 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                     |r| r.get(0),
                 )?;
                 if lease {
-                    let until = expires_at(at, f.lease_seconds.unwrap_or(30))?;
+                    let until = lease_end(at, f.lease_seconds.unwrap_or(30))?;
                     for event in &mut items {
                         let lease_id = id("lease")?;
                         conn.execute(
                             "UPDATE delivery_events SET lease_until=?,lease_id=? WHERE event_id=?",
                             params![until, lease_id, event["eventId"].as_str()],
                         )?;
-                        event["leaseUntil"] = json!(timestamp(until)?);
+                        event["leaseUntil"] = json!(lease_timestamp(until)?);
                         event["leaseId"] = json!(lease_id);
                     }
                 }
@@ -264,8 +287,8 @@ async fn ack(auth: Auth, Path(eid): Path<String>, Json(input): Json<Value>) -> R
 async fn renew(auth: Auth, Path(eid): Path<String>, Json(lease): Json<Lease>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         authorize(conn, account, caller, &eid, false)?;
-        let at = now();
-        let until = expires_at(at, lease.lease_seconds.unwrap_or(30))?;
+        let at = now_ms();
+        let until = lease_end(at, lease.lease_seconds.unwrap_or(30))?;
         if conn.execute(
             "UPDATE delivery_events SET lease_until=? WHERE event_id=? AND lease_id=? AND
             lease_until>?",
@@ -275,7 +298,7 @@ async fn renew(auth: Auth, Path(eid): Path<String>, Json(lease): Json<Lease>) ->
             return Err(Error::new(StatusCode::CONFLICT, "lease_expired"));
         }
         let mut event = get_event(conn, &eid)?;
-        event["leaseUntil"] = json!(timestamp(until)?);
+        event["leaseUntil"] = json!(lease_timestamp(until)?);
         event["leaseId"] = json!(lease.lease_id);
         Ok(Json(event).into_response())
     })
@@ -516,7 +539,7 @@ mod tests {
     #[test]
     fn elapsed_lease_wakes_immediately() {
         let deadline = Instant::now() + Duration::from_secs(60);
-        assert!(wake(deadline, Some(now() - 10)) <= Instant::now());
+        assert!(wake(deadline, Some(now_ms() - 10)) <= Instant::now());
         assert!(wake(deadline, Some(i64::MIN)) <= Instant::now());
         assert_eq!(wake(deadline, Some(i64::MAX)), deadline);
         assert_eq!(wake(deadline, None), deadline);

@@ -575,6 +575,10 @@ struct Revise {
 
 async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
+        let issues = core::validate_publish(&input["replacement"], clock()?);
+        if !issues.is_empty() {
+            return Err(Error::validation(issues));
+        }
         let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
         let update = command.update;
         check_request(&rid, &update.request_id)?;
@@ -606,6 +610,9 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_replacement",
             ));
+        }
+        if state != RequestState::Staged {
+            events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
         }
         let mut replacement = update.replacement;
         if let Some(event) = &command.reply_to_event_id {

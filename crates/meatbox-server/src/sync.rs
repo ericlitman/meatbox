@@ -216,6 +216,10 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
             .draft
             .filter(|_| i64::try_from(edit.expected_version) != Ok(current.version))
         {
+            if existing == json!(edit.draft) {
+                let saved = remote(conn, account, &rid, base)?.ok_or(INTERNAL)?;
+                return Ok(Json(saved).into_response());
+            }
             let edited = Sha256::digest(serde_json::to_vec(&edit)?);
             let branch = format!("conflict_{}", &hex::encode(edited)[..32]);
             let draft = if conn.execute(

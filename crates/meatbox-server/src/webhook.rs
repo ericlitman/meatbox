@@ -1,9 +1,11 @@
 use super::*;
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::atomic::Ordering,
     time::Duration,
 };
+use tokio::{sync::futures::Notified, task::JoinSet};
 use ureq::{
     tls::{RootCerts, TlsConfig},
     unversioned::{
@@ -119,7 +121,12 @@ struct Job {
     expires_at: Option<i64>,
 }
 
-fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result<Option<Job>> {
+fn select(
+    conn: &Connection,
+    account: &Account,
+    current: Option<&Job>,
+    in_flight: &str,
+) -> Result<Option<Job>> {
     Ok(conn
         .query_row(
             "SELECT e.event_id,event_json,webhook_url,route_version,next_retry_at,
@@ -135,13 +142,15 @@ fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result
             credential_project_grants g
             WHERE g.credential_id=a.credential_id AND g.project_id=e.project_id))
             AND (?3 IS NULL OR (e.event_id=?3 AND route_version=?4 AND webhook_url=?5))
+            AND e.event_id NOT IN (SELECT value FROM json_each(?6))
             ORDER BY next_retry_at,e.seq LIMIT 1",
             params![
                 account.account_id,
                 now(),
                 current.map(|job| &job.event_id),
                 current.map(|job| job.version),
-                current.map(|job| &job.url)
+                current.map(|job| &job.url),
+                in_flight
             ],
             |r| {
                 Ok(Job {
@@ -158,24 +167,18 @@ fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result
         .optional()?)
 }
 
-async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
-    let Some(job) = db
-        .clone()
-        .transaction(Access::Read, |conn, account| {
-            Ok((select(conn, account, None)?, true))
+type InFlight = HashMap<tokio::task::Id, String>;
+
+async fn next(db: &App, in_flight: &InFlight) -> Result<Option<Job>> {
+    let skip = serde_json::to_string(&in_flight.values().collect::<Vec<_>>())?;
+    db.clone()
+        .transaction(Access::Read, move |conn, account| {
+            Ok((select(conn, account, None, &skip)?, true))
         })
-        .await?
-    else {
-        return Ok(None);
-    };
-    let wait = job.due - now();
-    if wait > 0 {
-        return Ok(Some(Duration::from_secs(wait as u64)));
-    }
-    send(db, agent, job).await
+        .await
 }
 
-async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
+async fn send(db: &App, agent: &Agent, job: Job) -> Result<()> {
     let worker = db.clone();
     let stopping = db.stopping.clone();
     let client = agent.clone();
@@ -184,7 +187,7 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
             return Ok(None);
         }
         let current = worker.run(Access::Read, |conn, account| {
-            Ok((select(conn, account, Some(&job))?, true))
+            Ok((select(conn, account, Some(&job), "[]")?, true))
         });
         drop(worker);
         let Some(job) = current? else {
@@ -215,7 +218,7 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
     .await
     .map_err(|_| INTERNAL)??;
     let Some((job, error)) = attempt else {
-        return Ok(Some(Duration::ZERO));
+        return Ok(());
     };
     db.clone()
         .transaction(Access::Write, move |conn, account| {
@@ -241,7 +244,7 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
             if accepted && changed == 1 && job.delivery == "saved" {
                 events::delta(conn, &job.event_id)?
             }
-            Ok((Some(Duration::ZERO), true))
+            Ok(((), true))
         })
         .await
 }
@@ -260,26 +263,55 @@ fn agent(policy: Webhooks) -> Agent {
     Agent::with_parts(config, DefaultConnector::default(), WebhookResolver(policy))
 }
 
+async fn pause(delay: Option<Duration>, notified: Notified<'_>) {
+    match delay {
+        Some(delay) => {
+            let _ = tokio::time::timeout(delay, notified).await;
+        }
+        None => notified.await,
+    }
+}
+
 pub(super) async fn dispatch(db: App) {
     let agent = agent(db.account.webhooks);
+    let mut sends = JoinSet::new();
+    let mut in_flight = InFlight::new();
     let mut failures = 0;
     loop {
         let notified = db.changed.notified();
-        let delivered = deliver(&db, &agent).await;
-        if delivered.is_ok() {
-            failures = 0;
-        }
-        match delivered {
-            Ok(Some(Duration::ZERO)) => continue,
-            Ok(Some(delay)) => {
-                let _ = tokio::time::timeout(delay, notified).await;
+        let delay = match next(&db, &in_flight).await {
+            Ok(Some(job)) if job.due <= now() => {
+                failures = 0;
+                let event_id = job.event_id.clone();
+                let (db, agent) = (db.clone(), agent.clone());
+                let task = sends.spawn(async move { send(&db, &agent, job).await });
+                in_flight.insert(task.id(), event_id);
+                continue;
             }
-            Ok(None) => notified.await,
+            Ok(job) => {
+                failures = 0;
+                job.map(|job| Duration::from_secs(u64::try_from(job.due - now()).unwrap_or(0)))
+            }
             Err(e) => {
                 eprintln!("Webhook delivery: {e:?}");
                 failures += 1;
-                let _ = tokio::time::timeout(Duration::from_secs(failures), notified).await;
+                Some(Duration::from_secs(failures))
             }
+        };
+        tokio::select! {
+            Some(finished) = sends.join_next_with_id() => {
+                let (id, outcome) = match finished {
+                    Ok((id, outcome)) => (id, outcome),
+                    Err(e) => (e.id(), Err(INTERNAL)),
+                };
+                in_flight.remove(&id);
+                if let Err(e) = outcome {
+                    eprintln!("Webhook delivery: {e:?}");
+                    failures += 1;
+                    tokio::time::sleep(Duration::from_secs(failures)).await;
+                }
+            }
+            () = pause(delay, notified) => {}
         }
     }
 }
