@@ -56,8 +56,9 @@ public final class AccountDirectory: Sendable {
             .appending(component: String(digest.stringValue.suffix(64)))
     }
 
-    var endpointFile: URL {
-        directory.appending(component: "endpoint.json")
+    func endpointFile(for token: String) -> URL {
+        directory.appending(path: "endpoints")
+            .appending(component: SHA256.hash(data: Data(token.utf8)).hex + ".json")
     }
 
     func draft(_ id: RequestId, revision: UInt32) -> URL {

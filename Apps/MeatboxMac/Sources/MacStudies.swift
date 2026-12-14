@@ -109,30 +109,16 @@ private struct StudySample: View {
     var body: some View {
         let blind = editor.request.blinded
         let workspace = editor.surface.workspace
+        let evidence = editor.request.studyEvidence(item)
         Text(blind ? "Sample \(index + 1)" : item.displayLabel).font(.headline)
-        if let attachment = sample(blind: blind) {
-            MacEvidenceView(item: attachment, workspace: workspace, blind: blind)
-            if let transcript = viewable(attachment.transcriptAttachmentId, blind: blind) {
-                MacEvidenceView(item: transcript, workspace: workspace, blind: blind)
-            }
+        if let media = evidence.media {
+            MacEvidenceView(item: media, workspace: workspace, blind: blind)
         } else {
             Label("Missing evidence", systemImage: "exclamationmark.triangle")
         }
-    }
-
-    private func sample(blind: Bool) -> Attachment? {
-        let attachment = viewable(item.attachmentId, blind: blind)
-        guard case let .present(media) = attachment?.availability,
-              media.digest == item.attachmentDigest else { return nil }
-        return attachment
-    }
-
-    private func viewable(_ id: AttachmentId?, blind: Bool) -> Attachment? {
-        guard let id,
-              let attachment = editor.request.evidence.attachments.first(where: { $0.id == id }),
-              case .present = attachment.availability,
-              !blind || attachment.blindSafe else { return nil }
-        return attachment
+        if let transcript = evidence.transcript {
+            MacEvidenceView(item: transcript, workspace: workspace, blind: blind)
+        }
     }
 }
 

@@ -1,8 +1,7 @@
 import MeatboxCore
 
 extension MacSelections {
-    func summary(for request: DecisionRequest, revision: UInt32) -> [String] {
-        let labels = SpecLabels(request).previous
+    func summary(labels: SpecLabels) -> [String] {
         func pairs<Value>(
             _ values: [ExactStringKey: Value],
             _ name: (ExactStringKey) -> String?,
@@ -20,12 +19,8 @@ extension MacSelections {
         let chosen = subset.sorted(by: ExactStringKey.precedes).map(\.rawValue)
         let text = [custom, chosen.joined(separator: ", "), feedback, observedBuild]
         let flags = [wrapUp ? "Wrap up" : "", stopEarly ? "Stopped early" : ""]
-        let ranked: [String] = if labels.blinded {
-            orders.isEmpty ? [] : ["Ranking saved for revision \(revision)"]
-        } else {
-            pairs(orders, labels.set) { set, order in
-                order.compactMap { labels.sample($0, in: set) }.joined(separator: ", ")
-            }
+        let ranked = pairs(orders, labels.set) { set, order in
+            order.compactMap { labels.sample($0, in: set) }.joined(separator: ", ")
         }
         let rated = pairs(ratings, { labels.sample($0) }, { labels.rating($1) })
         let subject = { (key: ExactStringKey) in
@@ -41,34 +36,55 @@ extension MacSelections {
 }
 
 extension DecisionRequest {
+    func viewable(_ id: AttachmentId?) -> Attachment? {
+        guard let id, let attachment = evidence.attachments.first(where: { $0.id == id }),
+              !blinded || attachment.blindSafe else { return nil }
+        return attachment
+    }
+
+    func studyEvidence(_ item: StudyItem) -> (media: Attachment?, transcript: Attachment?) {
+        let raw = evidence.attachments.first { $0.id == item.attachmentId }
+        let sample = viewable(item.attachmentId)
+        let matches = if case let .present(content) = sample?.availability {
+            content.digest == item.attachmentDigest
+        } else {
+            false
+        }
+        return (matches ? sample : nil, viewable(raw?.transcriptAttachmentId))
+    }
+
     var supplementary: [Attachment] {
         let attachments = evidence.attachments
-        let samples: [StudyItem] = switch interaction {
-        case let .rank(spec): spec.sets.flatMap(\.variants)
-        case let .rate(spec): spec.items
+        let inline: [AttachmentId?] = switch interaction {
+        case let .rank(spec): spec.sets.flatMap(\.variants).flatMap { inlined($0) }
+        case let .rate(spec): spec.items.flatMap { inlined($0) }
+        case let .choice(spec):
+            spec.choices.flatMap(\.attachmentIds)
+                + (spec.comparisonManifest?.pairs ?? []).flatMap {
+                    [$0.beforeAttachmentId, $0.afterAttachmentId]
+                }
         default: []
         }
-        let inline = Set(samples.flatMap { sample in
-            let transcript = attachments.first { $0.id == sample.attachmentId }?
-                .transcriptAttachmentId
-            return [sample.attachmentId] + (transcript.map { [$0] } ?? [])
-        })
-        return attachments.filter { !inline.contains($0.id) && (!blinded || $0.blindSafe) }
+        let placed = Set(inline.compactMap(\.self))
+        return attachments.filter { !placed.contains($0.id) && (!blinded || $0.blindSafe) }
+    }
+
+    private func inlined(_ sample: StudyItem) -> [AttachmentId?] {
+        let transcript = evidence.attachments.first { $0.id == sample.attachmentId }?
+            .transcriptAttachmentId
+        return [sample.attachmentId, transcript]
     }
 }
 
-struct SpecLabels {
-    private struct Sample {
+struct SpecLabels: Codable {
+    private struct Sample: Codable {
         let set: ExactStringKey?
         let id: ExactStringKey
         let digest: ContentDigest
         let label: String
     }
 
-    private static let replacedSample = "Previous sample"
-    private static let replacedSet = "Previous set"
     let blinded: Bool
-    private var retired = false
     private var sets: [ExactStringKey: String] = [:]
     private var samples: [Sample] = []
     private var choices: [ExactStringKey: String] = [:]
@@ -108,10 +124,13 @@ struct SpecLabels {
                label: blinded ? "Sample \(position + 1)" : item.displayLabel)
     }
 
-    var previous: Self {
-        var copy = self
-        copy.retired = blinded
-        return copy
+    static func unseen(_ current: DecisionRequest) -> Self {
+        var labels = Self(current)
+        labels.sets = [:]
+        labels.choices = [:]
+        labels.scale = [:]
+        labels.checks = [:]
+        return labels
     }
 
     private func fallback(_ key: ExactStringKey) -> String? {
@@ -119,12 +138,10 @@ struct SpecLabels {
     }
 
     func set(_ key: ExactStringKey) -> String? {
-        guard !retired else { return Self.replacedSet }
-        return sets[key] ?? fallback(key)
+        sets[key] ?? fallback(key)
     }
 
     func sample(_ key: ExactStringKey, in set: ExactStringKey? = nil) -> String? {
-        guard !retired else { return Self.replacedSample }
         let match = samples.first { $0.id == key && (set == nil || $0.set == set) }
         return match?.label ?? fallback(key)
     }
@@ -133,13 +150,11 @@ struct SpecLabels {
         sets[key] == nil ? sample(key) : set(key)
     }
 
-    func item(_ draft: ItemDraft) -> String {
+    func item(_ draft: ItemDraft, position: Int) -> String {
         let key = ExactStringKey(draft.itemId)
         let digest = draft.attachmentDigest
-        guard !retired,
-              let match = samples.first(where: { $0.id == key && $0.digest == digest })
-        else {
-            return blinded ? Self.replacedSample : key.rawValue
+        guard let match = samples.first(where: { $0.id == key && $0.digest == digest }) else {
+            return blinded ? "Replaced sample \(position + 1)" : key.rawValue
         }
         guard let set = match.set, let name = sets[set] else { return match.label }
         return "\(name) · \(match.label)"

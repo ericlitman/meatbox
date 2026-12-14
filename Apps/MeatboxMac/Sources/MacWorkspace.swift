@@ -31,6 +31,7 @@ final class MacWorkspace {
     var message: String?
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
+    private var requested: SavedAccount?
 
     var connection: String {
         guard let store else { return health == nil ? "Unavailable" : "Connected" }
@@ -83,17 +84,19 @@ final class MacWorkspace {
                 report(error)
             }
             guard self.store === store else { return }
-            do {
-                for review in reviews.values {
-                    try review.reload()
-                }
-            } catch { report(error) }
+            do { try reloadReviews() } catch { report(error) }
         } else if !preview {
             let status = try? await MeatboxRuntime.fetchHealth()
             guard store == nil, !switching else { return }
             health = status
         }
         coordinator?.updateAttention()
+    }
+
+    func reloadReviews() throws {
+        for review in reviews.values {
+            try review.reload()
+        }
     }
 
     func review(_ request: DecisionRequest, in store: InboxStore) throws -> MacReview {
@@ -108,35 +111,39 @@ final class MacWorkspace {
         return review
     }
 
-    func join(_ pair: PairedAccount, endpoint: URL) async throws {
+    func join(_ pair: PairedAccount, endpoint: URL) throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
-        guard !switching else { throw CancellationError() }
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: endpoint, key: pair.publicKeyEd25519)
         if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
             throw InboxError.wrongAccount
         }
-        try await switchAccount {
-            try await sessions.pair(saved.id, token: pair.token, endpoint: endpoint,
-                                    key: saved.key) { try commit(saved) }
+        try HTTPInboxTransport.authorize(pair.token, at: endpoint, key: saved.key,
+                                         account: AccountDirectory(root: root, accountId: saved.id),
+                                         credentials: credentials)
+        try save([saved] + accounts.filter { $0.id != saved.id })
+        Task {
+            do { try await activate(saved) } catch { report(error) }
+            await refresh()
         }
-        await refresh()
     }
 
     func activate(_ account: SavedAccount) async throws {
-        try await switchAccount {
-            try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
-            try commit(account)
-        }
-    }
-
-    private func switchAccount(_ open: () async throws -> Void) async throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot switch accounts.") }
-        guard !switching else { throw CancellationError() }
+        requested = account
+        guard !switching else { return }
         switching = true
         defer { switching = false }
-        try reset()
-        try await open()
+        while let next = requested {
+            requested = nil
+            do {
+                try reset()
+                try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
+                try commit(next)
+            } catch {
+                guard requested != nil else { throw error }
+            }
+        }
     }
 
     private func commit(_ account: SavedAccount) throws {

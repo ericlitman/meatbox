@@ -141,47 +141,6 @@
             transport = nil
         }
 
-        public func pair(
-            _ id: AccountId,
-            token: String,
-            endpoint: URL,
-            key: String,
-            commit: () throws -> Void
-        ) async throws {
-            try close()
-            let account = AccountDirectory(root: root, accountId: id)
-            let prior = try credentials.token(for: id)
-            let moved: Data? = try account.access {
-                guard FileManager.default.fileExists(atPath: account.endpointFile.path) else {
-                    return nil
-                }
-                let data = try Data(contentsOf: account.endpointFile)
-                try FileManager.default.removeItem(at: account.endpointFile)
-                return data
-            }
-            do {
-                try credentials.setToken(token, for: id)
-                try await activate(id, endpoint: endpoint, key: key)
-                try Task.checkCancellation()
-                try commit()
-            } catch {
-                try? close()
-                do {
-                    try credentials.setToken(prior, for: id)
-                    restore(moved, of: id)
-                } catch {}
-                throw error
-            }
-        }
-
-        private func restore(_ endpoint: Data?, of id: AccountId) {
-            guard let endpoint else { return }
-            let account = AccountDirectory(root: root, accountId: id)
-            try? account.access {
-                try endpoint.write(to: account.endpointFile, options: .atomic)
-            }
-        }
-
         public func revoke(_ id: AccountId) throws {
             if inbox?.engine.drafts.account.accountId == id {
                 try close()

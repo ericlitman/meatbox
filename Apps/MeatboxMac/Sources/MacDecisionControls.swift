@@ -49,7 +49,7 @@ struct MacChoiceView: View {
         }
         if spec.allowCustomResponse {
             TextField("Custom response", text: Binding(
-                get: { editor.review.selections.custom },
+                get: { editor.review.displayedSelections.custom },
                 set: { value in editor.setCustom(value) }
             ), axis: .vertical)
         }

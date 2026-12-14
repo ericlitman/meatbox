@@ -9,6 +9,11 @@ final class MacReview {
         var selections: MacSelections
     }
 
+    private struct Sidecar: Codable {
+        var selections: MacSelections
+        let labels: SpecLabels
+    }
+
     private struct Correction {
         var inputs: Inputs
         let saved: AnswerPayload
@@ -20,12 +25,14 @@ final class MacReview {
     let revision: UInt32
     private let snapshot: DecisionRequest
     private let file: URL?
+    private let labels: SpecLabels
     private var local: Inputs
     private var correction: Correction?
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
+    private(set) var previousLabels: SpecLabels
     var busy = false
     var problem: String?
 
@@ -82,16 +89,25 @@ final class MacReview {
         let id = request.identity.requestId
         self.id = id
         self.revision = revision
-        file = Self.file(id, revision: revision, in: directory)
-        local = try Inputs(
+        let file = Self.file(id, revision: revision, in: directory)
+        self.file = file
+        let labels = SpecLabels(request)
+        self.labels = labels
+        let saved = try Self.sidecar(at: file)
+        local = Inputs(
             document: DraftDocument(request: request, updatedAt: request.revision.updatedAt),
-            selections: Self.selections(at: file) ?? MacSelections()
+            selections: saved?.selections ?? MacSelections()
         )
+        if saved == nil, let file {
+            try JSONEncoder().encode(Sidecar(selections: MacSelections(), labels: labels))
+                .write(to: file, options: .atomic)
+        }
+        let prior = revision > 1
+            ? (try? Self.sidecar(at: Self.file(id, revision: revision - 1, in: directory))) : nil
+        previousLabels = prior?.labels ?? .unseen(request)
+        previousInputs = prior.map { $0.selections.summary(labels: $0.labels) } ?? []
         if revision > 1 {
             previous = try? store.engine.drafts.load(id, revision: revision - 1)?.draft
-            let prior = Self.file(id, revision: revision - 1, in: directory)
-            previousInputs = (try? Self.selections(at: prior))?
-                .summary(for: request, revision: revision - 1) ?? []
         }
         try reload()
     }
@@ -99,12 +115,12 @@ final class MacReview {
     private static func file(_ id: RequestId, revision: UInt32, in directory: URL?) -> URL? {
         let key = "\(id.stringValue):\(revision)"
         let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory?.appending(component: "mac-\(hash).json")
+        return directory?.appending(component: "review-\(hash).json")
     }
 
-    private static func selections(at file: URL?) throws -> MacSelections? {
+    private static func sidecar(at file: URL?) throws -> Sidecar? {
         guard let file, FileManager.default.fileExists(atPath: file.path) else { return nil }
-        return try JSONDecoder().decode(MacSelections.self, from: Data(contentsOf: file))
+        return try JSONDecoder().decode(Sidecar.self, from: Data(contentsOf: file))
     }
 
     func reload() throws {
@@ -154,7 +170,8 @@ final class MacReview {
             return
         }
         if let file {
-            try JSONEncoder().encode(next).write(to: file, options: .atomic)
+            try JSONEncoder().encode(Sidecar(selections: next, labels: labels))
+                .write(to: file, options: .atomic)
         }
         local.selections = next
     }
@@ -276,14 +293,17 @@ struct MacEditor {
                 review.busy = false
                 surface.workspace.coordinator?.updateAttention()
             }
-            do {
-                try await store.perform(action)
-                try review.reload()
-            } catch let InboxError.preflight(issues) {
+            var failure: (any Error)?
+            do { try await store.perform(action) } catch { failure = error }
+            do { try surface.workspace.reloadReviews() } catch {
+                review.problem = error.localizedDescription
+            }
+            switch failure {
+            case nil: break
+            case let InboxError.preflight(issues)?:
                 review.problem = issues.map(\.message).joined(separator: " ")
-            } catch let InboxError.invalidAction(reason) {
-                review.problem = reason
-            } catch {
+            case let InboxError.invalidAction(reason)?: review.problem = reason
+            case let error?:
                 if !pending {
                     review.problem = error.localizedDescription
                 }

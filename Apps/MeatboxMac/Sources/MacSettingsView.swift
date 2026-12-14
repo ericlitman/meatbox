@@ -304,7 +304,7 @@ private struct PairingView: View {
                 else {
                     throw InboxError.wrongAccount
                 }
-                try await workspace.join(pair, endpoint: url)
+                try workspace.join(pair, endpoint: url)
                 attempt = nil
                 guard !workspace.pairingLink.isEmpty else {
                     dismiss()
