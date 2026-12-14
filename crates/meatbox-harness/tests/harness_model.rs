@@ -941,3 +941,28 @@ fn clarification_reply_refuses_a_question_from_another_account() {
     assert_eq!(sends, 1);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn concurrent_t3_threads_cannot_both_reserve_one_webhook() {
+    let root = temp_root();
+    let webhook = "https://example.invalid/wake";
+    let claims: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|n| {
+                let root = &root;
+                scope.spawn(move || {
+                    let store = AccountStore::open(root, id("acct")).unwrap();
+                    let thread = t3(&format!("thread-{n}"), Some("env"), webhook);
+                    let claim = record(&thread, "acct", &format!("c{n}"));
+                    store.reserve_t3_webhook(&claim).map_err(|e| e.kind())
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert_eq!(claims.iter().filter(|c| c.is_ok()).count(), 1, "{claims:?}");
+    assert!(claims
+        .iter()
+        .all(|c| c.is_ok() || *c == Err(ErrorKind::AlreadyExists)));
+    fs::remove_dir_all(root).unwrap();
+}

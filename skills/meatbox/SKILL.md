@@ -81,7 +81,9 @@ The server assigns identity, revision and authority.
    conversation**. Call `schedule_task` with the returned `setup.schedule_task` arguments
    (webhook schedule `{type:"webhook"}` with `bindToCurrentThread:true`). Keep the URL private.
    Run `meatbox connect t3 --webhook-url <url> --publish <id> --revision <n>` with the staged
-   ID and revision. Meatbox reuses the webhook automatically in that conversation.
+   ID and revision. Meatbox reuses the webhook automatically in that conversation. If
+   `nextAction` says the credential lacks route permission, an owner or route-capable credential
+   runs `meatbox connect t3 --webhook-url <url>` in the thread. Then run `setup.argv`.
 4. For a decision, `state: "open"` confirms publication. `deliveryState` is `null` until an answer
    or clarification event exists. In T3, resume on the webhook. For standalone delivery use
    `wait` for one request or `listen` for a persistent consumer.

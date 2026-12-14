@@ -184,7 +184,11 @@ impl AccountStore {
         }
     }
 
-    fn bind_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+    /// Binds the webhook of a T3 `record` to its thread, so that a caller can claim the webhook
+    /// before any server write and no other T3 thread can claim it concurrently. Fails with
+    /// `AlreadyExists` when `record` would reuse a webhook that another T3 thread owns. A binding
+    /// stays with its thread.
+    pub fn reserve_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
         let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
         match self.claim_t3_webhook(record)? {
             Some(bindings) => replace(
@@ -193,13 +197,6 @@ impl AccountStore {
             ),
             None => Ok(()),
         }
-    }
-
-    /// Fails with `AlreadyExists` when `record` would reuse a webhook that another T3 thread
-    /// owns, without recording a binding.
-    pub fn check_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
-        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
-        self.claim_t3_webhook(record).map(drop)
     }
 
     pub fn route(&self, conversation: &ConversationId) -> io::Result<Option<RouteRecord>> {
@@ -227,7 +224,7 @@ impl AccountStore {
         if record.route_version() != 1 {
             return Err(invalid("initial route revision must be one"));
         }
-        self.bind_t3_webhook(record)?;
+        self.reserve_t3_webhook(record)?;
         table.routes.push(record.clone());
         self.save_table(&table)
     }
@@ -249,7 +246,7 @@ impl AccountStore {
             .iter()
             .position(|r| r == previous)
             .ok_or_else(|| invalid("stale route"))?;
-        self.bind_t3_webhook(&next)?;
+        self.reserve_t3_webhook(&next)?;
         next.route.route_revision = previous
             .route_version()
             .checked_add(1)

@@ -107,7 +107,13 @@ fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
 }
 
 pub fn wait_for(client: &Client, id: &RequestId, timeout: Option<u64>, ack: bool) -> Result<Value> {
-    let deadline = timeout.map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    let deadline = timeout
+        .map(|seconds| {
+            Instant::now()
+                .checked_add(Duration::from_secs(seconds))
+                .ok_or_else(|| invalid("timeout out of range"))
+        })
+        .transpose()?;
     client.set_deadline(deadline);
     let result = poll(client, id, deadline, ack);
     client.set_deadline(None);

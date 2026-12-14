@@ -116,7 +116,7 @@ impl RouteRecord {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessContext {
     pub harness_kind: String,

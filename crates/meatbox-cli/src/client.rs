@@ -43,6 +43,26 @@ struct Profile {
     revalidated: bool,
     #[serde(default)]
     last_migration_seq: u64,
+    #[serde(default)]
+    credential_id: String,
+}
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+fn acquire(lock: &fs::File, deadline: Option<Instant>) -> Result<()> {
+    let Some(deadline) = deadline else {
+        return Ok(lock.lock()?);
+    };
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL)
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err("deadline exceeded".into()),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
 }
 
 fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
@@ -126,6 +146,7 @@ impl Profile {
                     credential_kind: String::new(),
                     manages: false,
                     last_migration_seq: 0,
+                    credential_id: String::new(),
                     etag: None,
                     stale: true,
                     config: Value::Null,
@@ -148,14 +169,18 @@ impl Profile {
         Ok(profile)
     }
 
-    fn locked(state: &Path, account_id: &str) -> Result<(fs::File, Option<Self>)> {
+    fn locked(
+        state: &Path,
+        account_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<(fs::File, Option<Self>)> {
         let (hash, dir) = account_dir(state, account_id)?;
         let lock = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .open(dir.join("profile.lock"))?;
-        lock.lock()?;
+        acquire(&lock, deadline)?;
         let saved = if dir.join("profile.json").exists() {
             Some(Self::read(&dir, &hash)?)
         } else {
@@ -164,16 +189,22 @@ impl Profile {
         Ok((lock, saved))
     }
 
-    fn persist(&mut self, state: &Path, moved: Option<Migration>) -> Result<()> {
+    fn persist(
+        &mut self,
+        state: &Path,
+        moved: Option<Migration>,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
         if self.env_cache.is_some() {
             return self.save(state).map(drop);
         }
-        let (_lock, saved) = Self::locked(state, &self.account_id)?;
+        let (_lock, saved) = Self::locked(state, &self.account_id, deadline)?;
         let mut latest = saved.ok_or("missing profile")?;
         if latest.token == self.token {
             latest.config = self.config.clone();
             latest.etag = self.etag.clone();
             latest.stale = self.stale;
+            latest.credential_id = self.credential_id.clone();
         }
         if let Some(moved) = moved.filter(|moved| moved.seq > latest.last_migration_seq) {
             latest.public_url = moved.to_endpoint;
@@ -292,6 +323,14 @@ impl Client {
         } else {
             Ok(known.parse()?)
         }
+    }
+
+    pub fn credential_id(&self) -> Result<String> {
+        let known = self.profile()?.as_ref().unwrap().credential_id.clone();
+        if !known.is_empty() {
+            return Ok(known);
+        }
+        Ok(field(&self.get("/v1/session")?, "credentialId")?.to_owned())
     }
 
     pub fn set_deadline(&self, deadline: Option<Instant>) {
@@ -435,6 +474,13 @@ impl Client {
             saved.stale = true;
             changed = true;
         }
+        if let (true, Ok(data)) = (path == "/v1/session", &data) {
+            let id = field(data, "credentialId")?;
+            if saved.credential_id != id {
+                saved.credential_id = id.to_owned();
+                changed = true;
+            }
+        }
         let moved = headers
             .get("x-meatbox-endpoint-moved")
             .filter(|_| saved.env_cache.is_none())
@@ -450,7 +496,11 @@ impl Client {
                 )
             });
         if changed || moved.is_some() {
-            if let Err(error) = saved.persist(&self.state, moved) {
+            let deadline = *self.deadline.lock().unwrap();
+            if let Err(error) = saved.persist(&self.state, moved, deadline) {
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Err(error);
+                }
                 eprintln!("warning: failed to save account state: {error}");
             }
         }
@@ -494,7 +544,7 @@ impl Client {
             return Err("pairing endpoint mismatch".into());
         }
         let offered_manages = offered["manages"].as_bool().ok_or("missing manages")?;
-        let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?)?;
+        let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?, None)?;
         tempfile::NamedTempFile::new_in(&self.state)?;
         if saved.is_some_and(|saved| saved.manages) && !offered_manages {
             return Err(

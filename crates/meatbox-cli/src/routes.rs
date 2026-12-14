@@ -5,6 +5,7 @@ use meatbox_harness::{
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub const WEBHOOK_HINT: &str = concat!(
     "In T3, create a webhook once per conversation with schedule_task ",
@@ -100,7 +101,8 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
         .join("accounts")
         .join(hex::encode(Sha256::digest(account.as_str())));
     fs::create_dir_all(&dir)?;
-    let path = dir.join("standalone-owner");
+    let credential = hex::encode(Sha256::digest(client.credential_id()?));
+    let path = dir.join(format!("standalone-owner-{credential}"));
     if !path.exists() {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(
@@ -119,9 +121,18 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 }
 
 impl Routing {
+    pub fn intent(&self) -> Value {
+        json!({"harness":self.harness,"owner":self.owner,"conversation":self.conversation,
+            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_url})
+    }
+
+    pub fn explicit_transport(&self) -> bool {
+        self.poll || self.wait || self.webhook_url.is_some()
+    }
+
     pub fn discover(self, client: &Client) -> Result<HarnessContext> {
         let account = client.account()?;
-        let explicit_transport = self.poll || self.wait || self.webhook_url.is_some();
+        let explicit_transport = self.explicit_transport();
         let mut t3 = T3HarnessAdapter::from_env();
         let use_t3 = self.harness.as_deref().map_or_else(
             || t3.detect() && self.owner.is_none() && !self.poll && !self.wait,
@@ -207,7 +218,7 @@ pub fn remember(store: &AccountStore, mut record: RouteRecord, version: u32) -> 
     Ok(())
 }
 
-fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value> {
+pub fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value> {
     record.validate()?;
     let store = client.store()?;
     let cid = &record.conversation_id;
@@ -218,7 +229,7 @@ fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value
     {
         return Err(invalid("Use --handoff to transfer ownership"));
     }
-    store.check_t3_webhook(&record)?;
+    store.reserve_t3_webhook(&record)?;
     let mut body = wire(&record);
     body["handoff"] = json!(handoff);
     let result = client.put(
@@ -233,6 +244,19 @@ fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value
     let version = serde_json::from_value(result["routeVersion"].clone())?;
     remember(&store, record, version)?;
     Ok(result)
+}
+
+fn publishable(client: &Client, request: &Value, revision: u32) -> Result<bool> {
+    let current = &request["revision"];
+    if current["state"] != "staged" || current["revision"] != revision {
+        return Ok(false);
+    }
+    if let Some(expiry) = current["expiresAt"].as_str() {
+        if OffsetDateTime::parse(expiry, &Rfc3339)? <= OffsetDateTime::now_utc() {
+            return Ok(false);
+        }
+    }
+    Ok(request["authority"]["publisherId"] == json!(client.credential_id()?))
 }
 
 fn publish(client: &Client, id: &RequestId, revision: u32) -> Result<Value> {
@@ -250,10 +274,28 @@ impl Command {
                 routing,
             } => {
                 let ctx = routing.discover(client)?;
-                let config = client.snapshot()?;
+                let mut config = client.snapshot()?;
                 let mut output = serde_json::to_value(&ctx)?;
-                let directory = serde_json::from_value(config.clone())?;
-                match project::select(&directory, &ctx, explicit.as_deref(), None, false) {
+                let select = |config: &Value| -> Result<_> {
+                    let directory = serde_json::from_value(config.clone())?;
+                    Ok(project::select(
+                        &directory,
+                        &ctx,
+                        explicit.as_deref(),
+                        None,
+                        false,
+                    ))
+                };
+                let mut selected = select(&config)?;
+                let missed = matches!(&selected, Err(Failure(_, body))
+                    if body["code"] == "project_unknown");
+                if explicit.is_some() && missed {
+                    if let Ok(fresh) = client.config() {
+                        config = fresh;
+                        selected = select(&config)?;
+                    }
+                }
+                match selected {
                     Ok(project) => {
                         output["projectId"] = json!(project.project_id);
                         output["project"] = json!(project);
@@ -305,9 +347,12 @@ impl Command {
                 t3.webhook_url = webhook_url.or(t3.webhook_url);
                 let transfer = handoff.is_some();
                 let mut cid = conversation.or(handoff);
-                if let Some(id) = &id {
+                if let (Some(id), Some(revision)) = (&id, revision) {
                     let r = requests::get(client, id)?;
                     let request = &r["request"];
+                    if !publishable(client, request, revision)? {
+                        return publish(client, id, revision);
+                    }
                     let actual: ConversationId =
                         field(&request["identity"], "conversationId")?.parse()?;
                     if cid.as_ref().is_some_and(|v| v != &actual)
@@ -318,9 +363,6 @@ impl Command {
                         return Err(invalid(
                             "Staged request belongs to another conversation or owner",
                         ));
-                    }
-                    if request["revision"]["revision"] != json!(revision) {
-                        return Err(requests::stale(request));
                     }
                     cid = Some(actual);
                 }
@@ -361,15 +403,17 @@ impl Command {
                     .execute(client);
                 }
                 if let Some(url) = webhook_url {
+                    if !publishable(client, request, revision)? {
+                        return publish(client, &request_id, revision);
+                    }
                     let cid = field(&request["identity"], "conversationId")?.parse()?;
                     let mut record = client
                         .store()?
                         .route(&cid)?
                         .ok_or_else(|| invalid("Unknown conversation"))?;
-                    if request["revision"]["revision"] != revision {
-                        return Err(requests::stale(request));
+                    if record.harness_kind != "t3" {
+                        record.route.transport = Transport::Webhook;
                     }
-                    record.route.transport = Transport::Webhook;
                     record.webhook_url = Some(url);
                     register(client, record, false)?;
                 }

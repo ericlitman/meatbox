@@ -63,7 +63,7 @@ impl Binding {
     fn identity(self) -> Result<(BindingKind, String)> {
         if self.here {
             let cwd = env::current_dir()?;
-            return Ok(match common_dir(&cwd) {
+            return Ok(match common_dir(&cwd)? {
                 Some(dir) => (BindingKind::GitCommonDir, dir.display().to_string()),
                 None => (BindingKind::ExactPath, cwd.display().to_string()),
             });
@@ -136,21 +136,24 @@ impl Project {
     }
 }
 
-fn common_dir(cwd: &Path) -> Option<PathBuf> {
-    let output = Process::new("git")
+fn common_dir(cwd: &Path) -> Result<Option<PathBuf>> {
+    let Ok(output) = Process::new("git")
         .current_dir(cwd)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
-    let dir = String::from_utf8(output.stdout).ok()?;
-    output
-        .status
-        .success()
-        .then(|| PathBuf::from(dir.trim_end_matches(['\r', '\n'])))?
+    else {
+        return Ok(None);
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let dir = String::from_utf8(output.stdout)
+        .map_err(|_| invalid("Git reported a common directory that is not UTF-8"))?;
+    Ok(PathBuf::from(dir.trim_end_matches(['\r', '\n']))
         .canonicalize()
-        .ok()
+        .ok())
 }
 
 pub fn repo(cwd: &Path) -> Option<&Path> {
@@ -176,7 +179,9 @@ pub fn select(
         (BindingKind::GitRepo, root.map(|p| p.display().to_string())),
         (
             BindingKind::GitCommonDir,
-            common_dir(cwd).map(|p| p.display().to_string()),
+            common_dir(cwd)
+                .map_err(|e| Failure(2, json!({"code":"invalid_args","message":e.to_string()})))?
+                .map(|p| p.display().to_string()),
         ),
         (BindingKind::GitRemote, ctx.repo_remote.clone()),
         (BindingKind::GitBranch, ctx.branch.clone()),

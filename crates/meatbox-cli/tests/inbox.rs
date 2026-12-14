@@ -340,15 +340,22 @@ sleep 3
         .join("accounts")
         .join(fs::read_to_string(root.join("active")).unwrap());
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    for name in [
-        "profile.json",
-        "profile.lock",
-        "routes.json",
-        "state.lock",
-        "standalone-owner",
-    ] {
+    for name in ["profile.json", "profile.lock", "routes.json", "state.lock"] {
         assert_eq!(mode(&saved.join(name)), 0o600, "{name}");
     }
+    let owners: Vec<_> = fs::read_dir(&saved)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("standalone-owner-")
+        })
+        .collect();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(mode(&owners[0]), 0o600);
     for dir in [
         root.join("accounts"),
         saved.clone(),
@@ -1014,5 +1021,608 @@ async fn non_utf8_workspace() {
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert!(error["code"].is_string(), "{args:?}");
     }
+    task.abort();
+}
+
+fn grant_args<'a>(digest: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "request-permission",
+        "-p",
+        "demo",
+        "--explicit-project",
+        "--action",
+        "Print",
+        "--payer",
+        "Studio",
+        "--vendor",
+        "Printer",
+        "--unit",
+        "sheet",
+        "--quantity",
+        "1",
+        "--refusal-outcome",
+        "Skip",
+        "--input-digest",
+        digest,
+        "--total-cap",
+        "USD:6.00",
+        "--batch-digest",
+        digest,
+    ];
+    args.extend(extra);
+    args
+}
+
+#[test]
+fn grant_requires_batch_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let args = grant_args(&digest, &["--expires-at", "2099-01-01T00:00:00Z"]);
+    let error = run(cli(dir.path()).args(args), 2);
+    assert_eq!(error["code"], "invalid_args");
+    assert!(error["message"].as_str().unwrap().contains("--batch-id"));
+}
+
+#[test]
+fn grant_rejects_expires_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let args = grant_args(&digest, &["--batch-id", "b", "--expires-in", "600"]);
+    let error = run(cli(dir.path()).args(args), 2);
+    assert_eq!(error["code"], "invalid_args");
+    assert!(error["message"].as_str().unwrap().contains("--expires-at"));
+    let args = grant_args(&digest, &["--batch-id", "b"]);
+    let error = run(cli(dir.path()).args(args), 2);
+    assert!(error["message"].as_str().unwrap().contains("--expires-at"));
+}
+
+#[test]
+fn wait_rejects_overflowing_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = run(
+        cli(dir.path()).args(["wait", "req", "--timeout", &u64::MAX.to_string()]),
+        2,
+    );
+    assert_eq!(error["code"], "invalid_args");
+}
+
+fn env_cli(state: &Path, url: &str, token: &str) -> Command {
+    let mut cmd = cli(state);
+    cmd.env("MEATBOX_URL", url).env("MEATBOX_TOKEN", token);
+    cmd
+}
+
+fn t3_cli(state: &Path, thread: &str) -> Command {
+    let mut cmd = cli(state);
+    cmd.env("T3CODE_THREAD_ID", thread)
+        .env("T3CODE_ENVIRONMENT_ID", "test");
+    cmd
+}
+
+fn permission_record(project_id: &Value) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = run(cli(dir.path()).args(["example", "permission"]), 0);
+    record["identity"]["projectId"] = project_id.clone();
+    record["revision"]["expiresAt"] = json!("2099-01-01T00:00:00Z");
+    record["evidence"]["attachments"] = json!([]);
+    record
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grant_confirmation_binds_to_named_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let demo = run(cli(root).args(["project", "create", "demo"]), 0);
+    run(cli(root).args(["project", "create", "other"]), 0);
+    run(cli(root).arg("context"), 0);
+    let mut manifest = permission_record(&demo["projectId"]);
+    for key in [
+        "identity",
+        "revision",
+        "authority",
+        "returnRoute",
+        "schemaVersion",
+    ] {
+        manifest.as_object_mut().unwrap().remove(key);
+    }
+    manifest["explicitProjectConfirmed"] = json!(true);
+    manifest["expiresAt"] = json!("2099-01-01T00:00:00Z");
+    fs::write(root.join("unbound.json"), manifest.to_string()).unwrap();
+    let checked = run(
+        cli(root).args(["check", "-p", "other", "--file", "unbound.json"]),
+        2,
+    );
+    assert_eq!(checked["issues"][0]["code"], "project_not_confirmed");
+    let full = permission_record(&demo["projectId"]);
+    fs::write(root.join("full.json"), full.to_string()).unwrap();
+    let overridden = run(
+        cli(root).args(["request-permission", "-p", "other", "--file", "full.json"]),
+        2,
+    );
+    assert!(overridden["message"]
+        .as_str()
+        .unwrap()
+        .contains("--explicit-project"));
+    let granted = run(
+        cli(root).args(["request-permission", "--file", "full.json"]),
+        0,
+    );
+    assert_eq!(
+        granted["request"]["identity"]["projectId"],
+        demo["projectId"]
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_schema_version_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let mut record = run(cli(root).args(["example", "single_choice"]), 0);
+    record["schemaVersion"] = json!(2);
+    fs::write(root.join("future.json"), record.to_string()).unwrap();
+    run(
+        cli(root).args(["ask", "-p", "demo", "--file", "future.json"]),
+        2,
+    );
+    let asked = run(
+        cli(root).args(["ask", "-p", "demo", "--question", "Which?"]),
+        0,
+    );
+    let id = asked["requestId"].as_str().unwrap();
+    let update = json!({"schemaVersion":2,"presentation":{"question":"Which now?"},
+        "interaction":{"kind":"response"},"changeSummary":"Reworded"});
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    run(
+        cli(root).args([
+            "revise",
+            id,
+            "--expected-revision",
+            "1",
+            "--file",
+            "update.json",
+        ]),
+        2,
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_full_record_skips_t3_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let record = run(cli(root).args(["example", "single_choice"]), 0);
+    fs::write(root.join("full.json"), record.to_string()).unwrap();
+    let at = record["revision"]["updatedAt"].as_str().unwrap();
+    let checked = run(
+        cli(root).env("T3CODE_THREAD_ID", "thread").args([
+            "check",
+            "--file",
+            "full.json",
+            "--now",
+            at,
+        ]),
+        0,
+    );
+    assert_eq!(checked["pass"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_submission_returns_its_key_and_frees_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let issued = run(
+        cli(root).args(["token", "create", "--operation", "artifact"]),
+        0,
+    );
+    let limited = issued["token"].as_str().unwrap();
+    let refused = run(
+        env_cli(root, &url, limited).args(["ask", "-p", "demo", "--question", "Which?"]),
+        5,
+    );
+    let key = refused["idempotencyKey"].as_str().unwrap();
+    let attempts = fs::read_dir(root.join("accounts"))
+        .unwrap()
+        .map(|account| account.unwrap().path().join("attempts"))
+        .filter(|dir| dir.exists())
+        .flat_map(|dir| fs::read_dir(dir).unwrap())
+        .flat_map(|credential| fs::read_dir(credential.unwrap().path()).unwrap())
+        .count();
+    assert_eq!(attempts, 0);
+    let ready = [
+        "ready",
+        "-p",
+        "demo",
+        "--title",
+        "Report",
+        "--idempotency-key",
+        key,
+        "--expires-in",
+        "600",
+    ];
+    let first = run(env_cli(root, &url, limited).args(ready), 0);
+    let retried = run(env_cli(root, &url, limited).args(ready), 0);
+    assert_eq!(retried["requestId"], first["requestId"]);
+    assert_eq!(retried["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn credentials_keep_separate_owners_and_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let first = run(cli(root).arg("context"), 0)["conversationId"].clone();
+    let offer = run(cli(root).args(["pair", "create"]), 0);
+    run(
+        cli(root).args(["join", offer["pairingUri"].as_str().unwrap()]),
+        0,
+    );
+    let rejoined = run(cli(root).arg("context"), 0)["conversationId"].clone();
+    assert_ne!(rejoined, first);
+    let issued = run(
+        cli(root).args(["token", "create", "--operation", "artifact"]),
+        0,
+    );
+    let limited = issued["token"].as_str().unwrap();
+    let shared = [
+        "ask",
+        "-p",
+        "demo",
+        "--owner",
+        "shared",
+        "--conversation",
+        "shared",
+        "--question",
+        "Which?",
+        "--idempotency-key",
+        "shared",
+        "--expires-in",
+        "600",
+    ];
+    let asked = run(cli(root).args(shared), 0);
+    run(env_cli(root, &url, limited).args(shared), 5);
+    let retried = run(cli(root).args(shared), 0);
+    assert_eq!(retried["requestId"], asked["requestId"]);
+    assert_eq!(retried["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_intent_is_not_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = ["ask", "-p", "demo", "--question", "Which?"];
+    let keyed = |key: &'static str, extra: &[&'static str]| {
+        let mut args = ask.to_vec();
+        args.extend(["--idempotency-key", key]);
+        args.extend(extra);
+        args
+    };
+    run(cli(root).args(keyed("stage", &[])), 0);
+    let staged = run(cli(root).args(keyed("stage", &["--staged"])), 3);
+    assert_eq!(staged["code"], "idempotency_key_conflict");
+    run(cli(root).args(keyed("expiry", &["--expires-in", "600"])), 0);
+    let longer = run(cli(root).args(keyed("expiry", &["--expires-in", "60"])), 3);
+    assert_eq!(longer["code"], "idempotency_key_conflict");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_skips_project_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = ["ask", "--question", "Which?", "--idempotency-key", "sole"];
+    let first = run(cli(root).args(ask), 0);
+    run(cli(root).args(["project", "create", "other"]), 0);
+    let retried = run(cli(root).args(ask), 0);
+    assert_eq!(retried["requestId"], first["requestId"]);
+    assert_eq!(retried["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_transport_switches_saved_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = |question: &'static str, extra: &[&'static str]| {
+        let mut args = vec![
+            "ask",
+            "-p",
+            "demo",
+            "--conversation",
+            "switch",
+            "--question",
+            question,
+        ];
+        args.extend(extra);
+        run(cli(root).args(args), 0)
+    };
+    let listened = ask("Listen?", &[]);
+    assert_eq!(
+        listened["request"]["returnRoute"]["transport"],
+        "outboundConsumer"
+    );
+    let polled = ask("Poll?", &["--poll"]);
+    assert_eq!(polled["request"]["returnRoute"]["transport"], "pollOnly");
+    let hooked = ask("Hook?", &["--webhook-url", "http://127.0.0.1:1/switch"]);
+    assert_eq!(hooked["request"]["returnRoute"]["transport"], "webhook");
+    let repolled = ask("Poll again?", &["--poll"]);
+    assert_eq!(repolled["request"]["returnRoute"]["transport"], "pollOnly");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publish_webhook_keeps_t3_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    let hook = "http://127.0.0.1:1/x";
+    run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--webhook-url",
+            hook,
+            "--publish",
+            id,
+            "--revision",
+            "1",
+        ]),
+        0,
+    );
+    let later = run(
+        t3_cli(root, "x").args(["ask", "--staged", "--question", "Later?"]),
+        0,
+    );
+    assert_eq!(later["request"]["returnRoute"]["transport"], "webhook");
+    let id = later["requestId"].as_str().unwrap();
+    let published = run(
+        t3_cli(root, "x").args(["publish", id, "--revision", "1", "--webhook-url", hook]),
+        0,
+    );
+    assert_eq!(published["state"], "open");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_publisher_without_route_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let issued = run(cli(root).args(["token", "create"]), 0);
+    let publisher = issued["token"].as_str().unwrap();
+    let as_publisher = || {
+        let mut cmd = t3_cli(root, "p");
+        cmd.env("MEATBOX_URL", &url).env("MEATBOX_TOKEN", publisher);
+        cmd
+    };
+    let stage = staged(as_publisher().args(["ask", "--question", "Ship?"]));
+    let next = stage["nextAction"].as_str().unwrap();
+    assert!(next.contains("lacks route permission"), "{next}");
+    assert!(!next.contains("--publish"), "{next}");
+    assert_eq!(stage["setup"]["argv"][1], "publish");
+    let id = stage["requestId"].as_str().unwrap();
+    let hook = "http://127.0.0.1:1/p";
+    let foreign = run(
+        t3_cli(root, "p").args([
+            "connect",
+            "t3",
+            "--webhook-url",
+            hook,
+            "--publish",
+            id,
+            "--revision",
+            "1",
+        ]),
+        5,
+    );
+    assert_eq!(foreign["status"], 403);
+    run(t3_cli(root, "p").args(["connect", "t3"]), 2);
+    run(
+        t3_cli(root, "p").args(["connect", "t3", "--webhook-url", hook]),
+        0,
+    );
+    let published = run(as_publisher().args(["publish", id, "--revision", "1"]), 0);
+    assert_eq!(published["state"], "open");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_publish_replays_without_route_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let connect = |thread: &str, hook: &str, id: &str| {
+        let mut cmd = t3_cli(root, thread);
+        cmd.args([
+            "connect",
+            "t3",
+            "--webhook-url",
+            hook,
+            "--publish",
+            id,
+            "--revision",
+            "1",
+        ]);
+        cmd
+    };
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    assert_eq!(
+        run(&mut connect("x", "http://127.0.0.1:1/x", id), 0)["state"],
+        "open"
+    );
+    let route = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
+    let before = run(t3_cli(root, "x").args(route), 0)["routeVersion"].clone();
+    let moved = run(&mut connect("x", "http://127.0.0.1:1/x2", id), 0);
+    assert_eq!(moved["replayed"], true);
+    assert_eq!(
+        run(t3_cli(root, "x").args(route), 0)["routeVersion"],
+        before
+    );
+    let update = json!({"presentation":{"question":"Ship now?"},
+        "interaction":{"kind":"response"},"changeSummary":"Reworded"});
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    run(
+        cli(root).args([
+            "revise",
+            id,
+            "--expected-revision",
+            "1",
+            "--file",
+            "update.json",
+        ]),
+        0,
+    );
+    let revised = run(&mut connect("x", "http://127.0.0.1:1/x", id), 0);
+    assert_eq!(revised["replayed"], true);
+
+    let cancelled = staged(t3_cli(root, "c").args(["ask", "--question", "Drop?"]));
+    let id = cancelled["requestId"].as_str().unwrap();
+    run(
+        cli(root).args(["cancel", id, "--base-revision", "1", "--reason", "obsolete"]),
+        0,
+    );
+    let refused = run(&mut connect("c", "http://127.0.0.1:1/c", id), 3);
+    assert_eq!(refused["code"], "already_terminal");
+    run(t3_cli(root, "c").args(["connect", "t3"]), 2);
+
+    let expiring =
+        staged(t3_cli(root, "e").args(["ask", "--question", "Soon?", "--expires-in", "1"]));
+    let id = expiring["requestId"].as_str().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let output = connect("e", "http://127.0.0.1:1/e", id).output().unwrap();
+    assert!(!output.status.success());
+    run(t3_cli(root, "e").args(["connect", "t3"]), 2);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_revalidates_unknown_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    let saved = root.join("saved");
+    let writer = root.join("writer");
+    fs::create_dir_all(&writer).unwrap();
+    join(&saved, &url, &token);
+    run(cli(&saved).args(["project", "create", "demo"]), 0);
+    run(cli(&saved).arg("context"), 0);
+    let fresh = run(
+        env_cli(&writer, &url, &token).args(["project", "create", "fresh"]),
+        0,
+    );
+    let found = run(cli(&saved).args(["context", "-p", "fresh"]), 0);
+    assert_eq!(found["projectId"], fresh["projectId"]);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bind_here_rejects_non_utf8_git_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let git = bin.join("git");
+    fs::write(&git, "#!/bin/sh\nprintf '/tmp/\\377\\n'\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/bin:/usr/bin", bin.display());
+    let error = run(
+        cli(root)
+            .env("PATH", path)
+            .args(["project", "bind", "-p", "demo", "--here"]),
+        2,
+    );
+    assert!(error["message"].as_str().unwrap().contains("UTF-8"));
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_timeout_bounds_profile_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    let saved = root.join("saved");
+    let writer = root.join("writer");
+    fs::create_dir_all(&writer).unwrap();
+    let account = join(&saved, &url, &token)["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(cli(&saved).args(["project", "create", "demo"]), 0);
+    let asked = run(
+        cli(&saved).args(["ask", "-p", "demo", "--question", "Which?"]),
+        0,
+    );
+    let id = asked["requestId"].as_str().unwrap();
+    run(
+        env_cli(&writer, &url, &token).args(["project", "create", "bump"]),
+        0,
+    );
+    let lock = fs::OpenOptions::new()
+        .append(true)
+        .open(
+            saved
+                .join("accounts")
+                .join(hex::encode(sha2::Sha256::digest(&account)))
+                .join("profile.lock"),
+        )
+        .unwrap();
+    lock.lock().unwrap();
+    let mut child = cli(&saved)
+        .args(["wait", id, "--timeout", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none()
+        && start.elapsed() < std::time::Duration::from_secs(10)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let finished = child.try_wait().unwrap().is_some();
+    if !finished {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(finished, "wait --timeout 1 still blocked after 10 seconds");
+    assert_eq!(output.status.code(), Some(4));
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "timeout");
     task.abort();
 }

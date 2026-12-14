@@ -94,10 +94,11 @@ meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
 Use `--recommend ID` for one choice and repeat `--scope ID` for optional additions.
 For a grant, pass `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, and
-use `--executor ID`, `--batch-id ID` and `--batch-revision N` to identify the exact work. Write
-each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. Set `--expires-at <RFC3339>` or
-`--expires-in <seconds>`.
+`--batch-id ID` with `--executor ID` and `--batch-revision N` to identify the exact work. Write
+each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-at <RFC3339>`
+with the exact expiry in the hashed manifest. Other requests can use `--expires-in <seconds>`.
 
 Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`
 to block for the first event. In T3, follow the [webhook setup](examples.md#staged-publication)
-once per conversation. If submission status is unknown, reconcile with the original key.
+once per conversation. If submission status is unknown, the error carries `idempotencyKey`.
+Retry with `--idempotency-key <key>` and the same arguments to reconcile.
