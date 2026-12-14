@@ -70,11 +70,13 @@ private func blank() throws -> DraftDocument {
         var playing = false
         var elapsed: Int64 = 0
         var rate: Float = 1
+        var moved = false
         for command in commands {
             switch command {
             case 0:
                 state.play()
                 playing = true
+                moved = true
             case 1, 2:
                 state.pause()
                 playing = false
@@ -84,6 +86,7 @@ private func blank() throws -> DraftDocument {
             case 4, 5:
                 state.skip(forward: command == 4)
                 elapsed = max(0, elapsed + (command == 4 ? 10000 : -10000))
+                moved = true
             case 6:
                 let point = try NormalizedPoint(x: 0.2, y: 0.75)
                 let anchor = PlayheadAnchor(item: item, playheadMs: state.playheadMs, point: point)
@@ -97,11 +100,20 @@ private func blank() throws -> DraftDocument {
                 document.remember(playheadMs: state.playheadMs, for: item)
                 state = MediaPlaybackState(playheadMs: document.playheadMs(for: item), rate: rate)
                 playing = false
+                moved = false
             }
             try context.assert(state.isPlaying == playing && state.selectedRate == rate)
-            try context.assert(state.playheadMs == elapsed)
+            try context.assert(state.playheadMs == elapsed && state.moved == moved)
         }
     }
+}
+
+@Test func onlyScrubbingMovesTheRestoredPlayhead() {
+    var state = MediaPlaybackState(playheadMs: 4000)
+    state.seek(to: 9000)
+    #expect(!state.moved)
+    state.scrub(to: 2000)
+    #expect(state.moved && state.playheadMs == 2000)
 }
 
 @Test func replacedTakesStaySeparate() throws {

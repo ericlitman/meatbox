@@ -6,6 +6,7 @@ public struct MediaPlaybackState: Equatable, Sendable {
     public private(set) var selectedRate: Float = 1
     public private(set) var playheadMs: Int64
     public var durationMs: Int64?
+    public private(set) var moved = false
 
     public init(playheadMs: Int64 = 0, rate: Float = 1) {
         self.playheadMs = max(0, playheadMs)
@@ -14,6 +15,7 @@ public struct MediaPlaybackState: Equatable, Sendable {
 
     public mutating func play() {
         isPlaying = true
+        moved = true
     }
 
     public mutating func pause() {
@@ -30,8 +32,14 @@ public struct MediaPlaybackState: Equatable, Sendable {
         playheadMs = max(0, min(durationMs ?? .max, time))
     }
 
+    public mutating func scrub(to time: Int64) {
+        seek(to: time)
+        moved = true
+    }
+
     public mutating func skip(forward: Bool) {
         seek(to: forward ? min(playheadMs, .max - 10000) + 10000 : playheadMs - 10000)
+        moved = true
     }
 }
 

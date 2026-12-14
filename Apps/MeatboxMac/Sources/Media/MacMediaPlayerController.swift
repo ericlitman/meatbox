@@ -6,7 +6,7 @@ import SwiftUI
 
 struct Playback {
     let asset: AVURLAsset
-    let lease: PlaybackLease?
+    let lease: PlaybackLease
 }
 
 @Observable @MainActor
@@ -34,10 +34,10 @@ class MediaPlayerController {
     ) async throws -> Playback {
         let mime = BlindMetadataSanitizer.mimeType(sample.mediaType)
         guard sample.blind else {
-            let file = try await store.file(for: sample.media)
-            return Playback(asset: AVURLAsset(url: file,
+            let lease = try await store.lease(for: sample.media)
+            return Playback(asset: AVURLAsset(url: lease.url,
                                               options: [AVURLAssetOverrideMIMETypeKey: mime]),
-                            lease: nil)
+                            lease: lease)
         }
         let video = mime.hasPrefix("video/")
         let make: @Sendable (URL, URL) async throws -> Void = {
@@ -163,6 +163,11 @@ class MediaPlayerController {
     func skip(forward: Bool) {
         state.seek(to: instant)
         state.skip(forward: forward)
+        seek(state.playheadMs)
+    }
+
+    func scrub(_ milliseconds: Int64) {
+        state.scrub(to: milliseconds)
         seek(state.playheadMs)
     }
 

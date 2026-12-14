@@ -49,6 +49,19 @@ private final class Peer: DraftTransport {
     }
 }
 
+private struct Stalled: DraftTransport {
+    let entered: AsyncStream<Void>.Continuation
+    let release: AsyncStream<Void>
+
+    func putDraft(_: DraftDocument, expectedVersion _: UInt64) async throws -> RemoteDraft {
+        entered.yield()
+        for await _ in release {
+            break
+        }
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
 private struct Fixture {
     let request: DecisionRequest
     let root = testDirectory()
@@ -134,4 +147,42 @@ private struct Fixture {
     await session.flush()
     #expect(session.status == "Couldn’t save progress.")
     #expect(session.document.generalNote == "first")
+}
+
+@MainActor @Test func editThatChangesDraftIdentityIsRejected() throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let other = try #require(mixedRequests().first {
+        $0.identity.requestId != fixture.request.identity.requestId
+    })
+    let foreign = try DraftDocument(request: other, updatedAt: Timestamp.instant(Date()))
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    session.update { $0.generalNote = "first" }
+    let path = fixture.account.draft(fixture.request.identity.requestId,
+                                     revision: fixture.request.revision.revision)
+    let before = try Data(contentsOf: path)
+    session.update { $0 = foreign }
+    #expect(session.status == "Couldn’t save progress.")
+    #expect(try Data(contentsOf: path) == before)
+}
+
+@MainActor @Test func failedSyncKeepsLocalSaveFailure() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (entered, enter) = AsyncStream.makeStream(of: Void.self)
+    let (release, open) = AsyncStream.makeStream(of: Void.self)
+    let sync = DraftSyncCoordinator(store: fixture.store,
+                                    transport: Stalled(entered: enter, release: release))
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    session.update { $0.generalNote = "first" }
+    let flushing = Task { await session.flush() }
+    for await _ in entered {
+        break
+    }
+    fixture.store.close()
+    session.update { $0.askBackDraft = "second" }
+    open.yield()
+    await flushing.value
+    #expect(session.status == "Couldn’t save progress.")
 }

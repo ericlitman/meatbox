@@ -49,6 +49,10 @@ public actor AttachmentStore {
         }
     }
 
+    public func lease(for media: PresentMedia) async throws -> PlaybackLease {
+        try await leased(media, progress: { _ in })
+    }
+
     func leased(
         _ media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void

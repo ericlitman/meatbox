@@ -41,7 +41,9 @@ public final class DraftSession {
                 status = nil
             }
         } catch {
-            status = "Saved on this device. Sync unavailable."
+            if pending.isEmpty {
+                status = "Saved on this device. Sync unavailable."
+            }
         }
         guard let record = try? store.load(document.requestId, revision: document.baseRevision)
         else { return }
@@ -57,12 +59,12 @@ public final class DraftSession {
         do {
             let stamp = try Timestamp.instant(Date())
             let changes = pending
-            saved = try store.revise(saved) { draft in
+            saved = try store.edit(saved) { draft in
                 for change in changes {
                     change(&draft)
                 }
                 draft.updatedAt = stamp
-            }
+            }.draft
             pending.removeAll()
             document = saved
             status = nil

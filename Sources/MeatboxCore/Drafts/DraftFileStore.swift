@@ -97,20 +97,6 @@ public final class DraftFileStore: Sendable {
         }
     }
 
-    func revise(
-        _ document: DraftDocument,
-        _ change: (inout DraftDocument) -> Void
-    ) throws -> DraftDocument {
-        try update(document) { record in
-            var draft = record.draft
-            change(&draft)
-            if record.draft.synced != draft.synced {
-                record.unsynced = true
-            }
-            record.draft = draft
-        }.draft
-    }
-
     func close() {
         account.invalidate {}
     }

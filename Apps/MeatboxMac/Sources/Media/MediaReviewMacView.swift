@@ -74,14 +74,16 @@ struct ReviewSample: View {
         }
         .task(id: SampleLoad(sample: sample, attempt: attempt)) { await load() }
         .onChange(of: controller.state) { _, state in
-            guard ready, state.playheadMs != session.document.playheadMs(for: item),
+            guard ready, state.moved, state.playheadMs != session.document.playheadMs(for: item),
                   !state.isPlaying || Date().timeIntervalSince(savedAt) >= 2 else { return }
             remember(state.playheadMs)
         }
         .onDisappear {
             if ready {
                 controller.pause()
-                remember(controller.state.playheadMs)
+                if controller.state.moved {
+                    remember(controller.state.playheadMs)
+                }
             }
             controller.stop()
         }
@@ -94,7 +96,7 @@ struct ReviewSample: View {
     }
 
     private func load() async {
-        if ready {
+        if ready, controller.state.moved {
             remember(controller.state.playheadMs)
         }
         controller.stop()
@@ -200,7 +202,7 @@ struct ReviewSample: View {
             .accessibilityHidden(true)
         }
         Slider(value: Binding(get: { Double(controller.state.playheadMs) }, set: {
-            controller.seek(Int64($0))
+            controller.scrub(Int64($0))
         }), in: 0 ... Double(duration)) { Text("Seek") }
         HStack {
             Text(timestamp(controller.state.playheadMs))
