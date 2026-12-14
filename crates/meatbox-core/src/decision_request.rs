@@ -105,6 +105,23 @@ pub struct Attachment {
     pub duration_ms: Option<u64>,
     pub blind_safe: bool,
     pub availability: Availability,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_brief: Option<WebBriefMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peaks: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_attachment_id: Option<AttachmentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebBriefMetadata {
+    pub desktop_preferred: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_width_pt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobile_summary: Option<String>,
+    pub allowed_focus_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

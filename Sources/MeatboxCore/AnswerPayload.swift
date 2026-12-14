@@ -62,6 +62,25 @@ public struct ChoiceAnswer: Codable, Equatable, Sendable {
     public let selectedChoiceId: String?
     public let customResponse: String?
     public let scopes: [String]
+    public private(set) var pins: [AnchoredPin]?
+    public private(set) var candidateNotes: [CandidateNote]?
+    public private(set) var flaggedPairIds: [String]?
+}
+
+public struct AnchoredPin: Codable, Equatable, Sendable {
+    public let number: UInt32
+    public let candidateId: String
+    public let attachmentId: AttachmentId
+    public let attachmentDigest: ContentDigest
+    public let point: NormalizedPoint
+    public let frameMs: MediaCount?
+    public let note: String?
+}
+
+public struct CandidateNote: Codable, Equatable, Sendable {
+    public let candidateId: String
+    public let attachmentDigest: ContentDigest
+    public let text: String
 }
 
 public struct ResponseAnswer: Codable, Equatable, Sendable {
@@ -111,6 +130,15 @@ public struct SubsetAnswer: Codable, Equatable, Sendable {
 
 public struct RankAnswer: Codable, Equatable, Sendable {
     public let result: RankingResult
+    public private(set) var itemNotes: [MediaItemNote]?
+}
+
+public struct MediaItemNote: Codable, Equatable, Sendable {
+    public let itemId: String
+    public let attachmentDigest: ContentDigest
+    public let playheadMs: MediaCount?
+    public let point: NormalizedPoint?
+    public let text: String
 }
 
 public enum RankingResult: Codable, Equatable, Sendable {
@@ -154,11 +182,13 @@ public struct Ranking: Codable, Equatable, Sendable {
 public enum Preference: Codable, Equatable, Sendable {
     case ordered(Ordering)
     case noPreference
+    case broken(BrokenItem)
     public init(from decoder: Decoder) throws {
         let tag = try WireTag(from: decoder)
         switch tag.kind {
         case "ordered": self = try .ordered(Ordering(from: decoder))
         case "noPreference": self = .noPreference
+        case "broken": self = try .broken(BrokenItem(from: decoder))
         default: throw ContractError.unknownKind(tag.kind)
         }
     }
@@ -170,6 +200,9 @@ public enum Preference: Codable, Equatable, Sendable {
             try value.encode(to: encoder)
         case .noPreference:
             try WireTag(kind: "noPreference").encode(to: encoder)
+        case let .broken(value):
+            try WireTag(kind: "broken").encode(to: encoder)
+            try value.encode(to: encoder)
         }
     }
 }
@@ -180,6 +213,7 @@ public struct Ordering: Codable, Equatable, Sendable {
 
 public struct RateAnswer: Codable, Equatable, Sendable {
     public let result: RatingResult
+    public private(set) var itemNotes: [MediaItemNote]?
 }
 
 public enum RatingResult: Codable, Equatable, Sendable {
