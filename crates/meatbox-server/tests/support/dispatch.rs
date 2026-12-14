@@ -1,14 +1,30 @@
 use super::*;
 use crate::support::*;
+use std::sync::OnceLock;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-async fn receiver() -> (String, UnboundedReceiver<Value>) {
+type Acker = Arc<OnceLock<Client>>;
+
+async fn receiver(acker: Acker) -> (String, UnboundedReceiver<Value>) {
     let (sender, posts) = unbounded_channel();
     let app = axum::Router::new().route(
         "/hook",
         axum::routing::post(move |Json(body): Json<Value>| {
             let sender = sender.clone();
+            let acker = acker.clone();
             async move {
+                if let Some(device) = acker.get() {
+                    let eid = body["eventId"].as_str().unwrap();
+                    device
+                        .call(
+                            "POST",
+                            &format!("/events/{eid}/ack"),
+                            json!({"eventId":eid,"ownerConsumerId":body["ownerConsumerId"],
+                                "conversationId":body["conversationId"]}),
+                            200,
+                        )
+                        .await;
+                }
                 sender.send(body).unwrap();
                 StatusCode::NO_CONTENT
             }
@@ -30,7 +46,11 @@ struct Hooked {
 }
 
 async fn hooked() -> Hooked {
-    let (url, posts) = receiver().await;
+    hooked_with(Acker::default()).await
+}
+
+async fn hooked_with(acker: Acker) -> Hooked {
+    let (url, posts) = receiver(acker).await;
     let inbox = Inbox::with(Webhooks::AllowPrivate).await;
     let row = inbox
         .owner
@@ -122,14 +142,7 @@ async fn queued_posts_recheck_delivery_route_and_credential() {
         let db = hook.inbox.service.db.clone();
         let owner = &hook.inbox.owner;
         let (eid, device_id) = (&hook.eid, &hook.device_id);
-        let queued = db
-            .clone()
-            .transaction(Access::Read, |conn, account| {
-                Ok((select(conn, account, None)?, true))
-            })
-            .await
-            .unwrap()
-            .unwrap();
+        let job = queued(&db).await;
         match change {
             "acknowledged" => {
                 hook.device
@@ -181,40 +194,87 @@ async fn queued_posts_recheck_delivery_route_and_credential() {
             }
             _ => {}
         }
-        send(&db, &agent(Webhooks::AllowPrivate), queued)
+        send(&db, &agent(Webhooks::AllowPrivate), job)
             .await
             .unwrap();
         assert_eq!(hook.posts.try_recv().is_ok(), change == "none", "{change}");
     }
 }
 
+async fn queued(db: &App) -> Job {
+    db.clone()
+        .transaction(Access::Read, |conn, account| {
+            Ok((select(conn, account, None)?, true))
+        })
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn last_error(db: &App, eid: &str) -> Option<String> {
+    let eid = eid.to_owned();
+    db.clone()
+        .transaction(Access::Read, move |conn, _| {
+            let error = conn.query_row(
+                "SELECT last_error FROM delivery_events WHERE event_id=?",
+                [eid],
+                |r| r.get(0),
+            )?;
+            Ok((error, true))
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelled_ack_commits_under_the_dispatch_lock() {
+async fn receiver_ack_inside_its_handler_is_not_blocked() {
+    let acker = Acker::default();
+    let mut hook = hooked_with(acker.clone()).await;
+    acker.set(hook.device.clone()).ok().unwrap();
+    let db = hook.inbox.service.db.clone();
+    let job = queued(&db).await;
+    let start = std::time::Instant::now();
+    send(&db, &agent(Webhooks::AllowPrivate), job)
+        .await
+        .unwrap();
+    assert!(start.elapsed() < ATTEMPT_TIMEOUT, "{:?}", start.elapsed());
+    assert!(hook.posts.try_recv().is_ok());
+    assert_eq!(delivery(&db, &hook.eid).await, "acknowledged");
+    assert_eq!(last_error(&db, &hook.eid).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attempt_ends_at_credential_expiry() {
     let hook = hooked().await;
     let db = hook.inbox.service.db.clone();
-    let (locked, wait_locked) = std::sync::mpsc::channel();
-    let (release, wait_release) = std::sync::mpsc::channel::<()>();
-    let holder = db.clone();
-    let thread = std::thread::spawn(move || {
-        let _held = holder.dispatch.lock().unwrap();
-        locked.send(()).unwrap();
-        wait_release.recv().unwrap();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", silent.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = vec![];
+        loop {
+            held.push(silent.accept().await.unwrap().0);
+        }
     });
-    wait_locked.recv().unwrap();
-    let device = hook.device.clone();
-    let body = json!({"eventId":hook.eid,"ownerConsumerId":hook.device_id,
-        "conversationId":"hooked"});
-    let path = format!("/events/{}/ack", hook.eid);
-    let ack = tokio::spawn(async move { device.call("POST", &path, body, 200).await });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    ack.abort();
-    assert!(ack.await.unwrap_err().is_cancelled());
-    assert_eq!(delivery(&db, &hook.eid).await, "saved");
-    release.send(()).unwrap();
-    thread.join().unwrap();
+    write(
+        &db,
+        format!(
+            "UPDATE conversation_routes SET webhook_url='{url}';
+            UPDATE credentials SET expires_at={} WHERE credential_id='{}'",
+            now() + 2,
+            hook.device_id
+        ),
+    )
+    .await;
+    let job = queued(&db).await;
     let start = std::time::Instant::now();
-    while delivery(&db, &hook.eid).await != "acknowledged" {
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    send(&db, &agent(Webhooks::AllowPrivate), job)
+        .await
+        .unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(last_error(&db, &hook.eid).await.is_some());
+    assert_eq!(delivery(&db, &hook.eid).await, "saved");
 }

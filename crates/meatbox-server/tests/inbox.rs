@@ -1,6 +1,5 @@
 mod support;
 use axum::body::{Body, Bytes};
-use futures_util::StreamExt;
 use meatbox_server::{Service, Webhooks};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -489,7 +488,7 @@ async fn draft_versions_survive_delete_and_reject_malformed_drafts() {
     owner
         .call(
             "DELETE",
-            &format!("{path}?baseRevision=1&branchId=main"),
+            &format!("{path}?baseRevision=1&branchId=main&expectedVersion=1"),
             Value::Null,
             204,
         )
@@ -706,7 +705,7 @@ async fn swift_wire_shapes() {
     owner
         .call(
             "DELETE",
-            &format!("{path}?baseRevision=1&branchId=main"),
+            &format!("{path}?baseRevision=1&branchId=main&expectedVersion=1"),
             Value::Null,
             204,
         )
@@ -1229,24 +1228,25 @@ async fn upload_parts_recover_after_drop_and_restart() {
             .count()
     };
     let path = format!("/uploads/{uid}");
+    let (chunks, stream) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+    let body = Body::from_stream(futures_util::stream::unfold(stream, |mut stream| async {
+        stream.recv().await.map(|chunk| (chunk, stream))
+    }));
     let writer = inbox.owner.clone();
     let target = path.clone();
-    let task = tokio::spawn(async move {
-        let first = futures_util::stream::iter([Ok(Bytes::from_static(b"a"))]);
-        let stalled = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
-        let body = Body::from_stream(first.chain(stalled));
-        writer.raw("PUT", &target, body).await
-    });
-    let start = Instant::now();
-    while parts() == 0 {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        tokio::task::yield_now().await;
+    let stalled = tokio::spawn(async move { writer.raw("PUT", &target, body).await.0 });
+    for chunk in [b"a", b"b"] {
+        chunks.send(Ok(Bytes::from_static(chunk))).await.unwrap();
     }
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(parts(), 1);
+    inbox.owner.call("DELETE", &path, Value::Null, 204).await;
+    assert_eq!(stalled.await.unwrap(), 404);
     assert_eq!(parts(), 0);
+    drop(chunks);
+    let retry = init(&inbox.owner).await;
+    let retry = format!("/uploads/{}", retry["uploadId"].as_str().unwrap());
     assert_eq!(
-        inbox.owner.raw("PUT", &path, Body::from("abc")).await.0,
+        inbox.owner.raw("PUT", &retry, Body::from("abc")).await.0,
         204
     );
 
@@ -1444,7 +1444,7 @@ async fn webhooks_retry_until_acknowledged() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn webhook_dispatch_serializes_with_revocation() {
+async fn revocation_does_not_wait_for_an_inflight_webhook() {
     let mut receiver = Receiver::open(0).await;
     let inbox = Inbox::with(Webhooks::AllowPrivate).await;
     let (device, device_id) = inbox.credential("owner_device").await;
@@ -1459,21 +1459,12 @@ async fn webhook_dispatch_serializes_with_revocation() {
     let (owner, _dir) = serve(inbox).await;
     answer(&owner, &device, "revoked").await;
     receiver.next(Duration::from_secs(5)).await.unwrap();
-    let revoker = owner.clone();
-    let revoke = tokio::spawn(async move {
-        revoker
-            .call(
-                "POST",
-                &format!("/credentials/{device_id}/revoke"),
-                json!({}),
-                200,
-            )
-            .await
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!revoke.is_finished());
+    let path = format!("/credentials/{device_id}/revoke");
+    let revoke = owner.call("POST", &path, json!({}), 200);
+    tokio::time::timeout(Duration::from_secs(1), revoke)
+        .await
+        .unwrap();
     receiver.gate.add_permits(1000);
-    revoke.await.unwrap();
     assert!(receiver.next(Duration::from_secs(4)).await.is_none());
 }
 
@@ -1762,30 +1753,41 @@ async fn handoff_keeps_delivery_monotonic_for_the_successor() {
     assert_eq!(acknowledged["delivery"], "acknowledged");
 }
 
+fn attachments() -> Value {
+    json!([{"id":"item","mediaType":"text/plain",
+        "accessibleDescription":"text","blindSafe":true,
+        "availability":{"kind":"present","byteSize":3,"digest":digest()}}])
+}
+
+fn blob() -> String {
+    format!("/blobs/{}", &digest()[7..])
+}
+
+async fn stage_attached(author: &Client) -> String {
+    let upload = init(author).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(author.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let mut staged = command();
+    staged["mode"] = json!("staged");
+    staged["evidence"]["attachments"] = attachments();
+    author.call("POST", "/requests", staged, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
 async fn staged_attachments_stay_private_until_published() {
     let inbox = Inbox::open().await;
     let (author, _) = inbox.credential("publisher").await;
     let (peer, _) = inbox.credential("publisher").await;
-    let upload = init(&author).await;
-    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
-    assert_eq!(author.raw("PUT", &path, Body::from("abc")).await.0, 204);
-    let attachments = json!([{"id":"item","mediaType":"text/plain",
-        "accessibleDescription":"text","blindSafe":true,
-        "availability":{"kind":"present","byteSize":3,"digest":digest()}}]);
-    let mut staged = command();
-    staged["mode"] = json!("staged");
-    staged["evidence"]["attachments"] = attachments.clone();
-    let rid = author.call("POST", "/requests", staged, 200).await["requestId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let blob = format!("/blobs/{}", &digest()[7..]);
+    let rid = stage_attached(&author).await;
+    let blob = blob();
     peer.call("GET", &blob, Value::Null, 404).await;
     assert_eq!(init(&peer).await["status"], "uploadRequired");
     let mut reuse = command();
     reuse["idempotencyKey"] = json!("reuse");
-    reuse["evidence"]["attachments"] = attachments;
+    reuse["evidence"]["attachments"] = attachments();
     let error = peer.call("POST", "/requests", reuse.clone(), 422).await;
     assert_eq!(error["code"], "missing_blob");
     assert_eq!(
@@ -1922,6 +1924,24 @@ async fn permission_revisions_validate_the_submitted_replacement() {
             )
             .await;
     }
+    let (_, other_publisher) = inbox.credential("publisher").await;
+    let mut outcome = replacement.clone();
+    outcome["outcome"] = json!({"kind":"cancelled"});
+    let mut terminal = replacement.clone();
+    terminal["revision"]["state"] = json!("cancelled");
+    let mut impostor = replacement.clone();
+    impostor["authority"]["publisherId"] = json!(other_publisher);
+    for bad in [outcome, terminal, impostor] {
+        let error = owner
+            .call(
+                "POST",
+                &path,
+                json!({"requestId":rid,"baseRevision":1,"replacement":bad}),
+                422,
+            )
+            .await;
+        assert_eq!(error["code"], "invalid_replacement");
+    }
     assert_eq!(
         owner
             .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
@@ -1956,4 +1976,240 @@ async fn permission_revisions_validate_the_submitted_replacement() {
         .clone();
     assert_eq!(found[0]["requestId"], rid);
     assert_eq!(found.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn staged_cancel_keeps_blob_private() {
+    let inbox = Inbox::open().await;
+    let (author, _) = inbox.credential("publisher").await;
+    let (peer, _) = inbox.credential("publisher").await;
+    let rid = stage_attached(&author).await;
+    author
+        .call(
+            "POST",
+            &format!("/requests/{rid}/cancel"),
+            json!({"requestId":rid,"baseRevision":1,"reason":"Not needed"}),
+            200,
+        )
+        .await;
+    peer.call("GET", &blob(), Value::Null, 404).await;
+    assert_eq!(init(&peer).await["status"], "uploadRequired");
+}
+
+#[tokio::test]
+async fn dropped_staged_revision_blob_stays_private() {
+    let inbox = Inbox::open().await;
+    let (author, _) = inbox.credential("publisher").await;
+    let (peer, _) = inbox.credential("publisher").await;
+    let rid = stage_attached(&author).await;
+    let mut request = author
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await["request"]
+        .clone();
+    request["evidence"]["attachments"] = json!([]);
+    author
+        .call(
+            "POST",
+            &format!("/requests/{rid}/revisions"),
+            json!({"requestId":rid,"baseRevision":1,
+                "replacement":revised(&request, "Choose without the sample")}),
+            200,
+        )
+        .await;
+    author
+        .call(
+            "POST",
+            &format!("/requests/{rid}/publish"),
+            json!({"revision":2}),
+            200,
+        )
+        .await;
+    peer.call("GET", &blob(), Value::Null, 404).await;
+    assert_eq!(author.call("GET", &blob(), Value::Null, 200).await, "abc");
+}
+
+#[tokio::test]
+async fn owner_publish_into_narrower_route_is_forbidden() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let demo =
+        owner.call("GET", "/projects", Value::Null, 200).await["projects"][0]["projectId"].clone();
+    owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let row = owner
+        .call(
+            "POST",
+            "/credentials",
+            json!({"credentialKind":"publisher","label":"limited",
+                "allowedOperations":["*"],"allowedProjectIds":[demo]}),
+            201,
+        )
+        .await;
+    let limited = Client {
+        router: inbox.service.router(),
+        token: row["token"].as_str().unwrap().into(),
+    };
+    let mut input = command();
+    input["conversationId"] = json!("narrow");
+    limited.call("POST", "/requests", input.clone(), 200).await;
+    input["project"] = json!("other");
+    input["idempotencyKey"] = json!("other");
+    let error = owner.call("POST", "/requests", input, 403).await;
+    assert_eq!(error["code"], "forbidden");
+    input = command();
+    input["conversationId"] = json!("narrow");
+    input["idempotencyKey"] = json!("demo");
+    owner.call("POST", "/requests", input, 200).await;
+}
+
+#[tokio::test]
+async fn stale_main_draft_delete_conflicts() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let account = account_id(owner).await;
+    let rid = owner.create().await;
+    let path = format!("/requests/{rid}/drafts");
+    let read = format!("{path}?baseRevision=1");
+    let delete = |version: Option<u64>, status: u16| {
+        let query = version.map_or(String::new(), |v| format!("&expectedVersion={v}"));
+        let target = format!("{path}?baseRevision=1&branchId=main{query}");
+        async move { owner.call("DELETE", &target, Value::Null, status).await }
+    };
+    owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "first")),
+            200,
+        )
+        .await;
+    assert_eq!(delete(None, 400).await["code"], "invalid_request");
+    delete(Some(1), 204).await;
+    let edit = draft_doc(&account, &rid, "edit");
+    owner
+        .call("PUT", &path, draft_put(2, edit.clone()), 200)
+        .await;
+    let conflict = delete(Some(1), 409).await;
+    assert_eq!(
+        conflict,
+        json!({"code":"draft_conflict","currentVersion":3,"currentDraft":edit,
+            "conflictBranches":[]})
+    );
+    assert_eq!(
+        owner.call("GET", &read, Value::Null, 200).await["draft"],
+        edit
+    );
+    delete(Some(3), 204).await;
+    delete(Some(1), 204).await;
+    let after = owner.call("GET", &read, Value::Null, 200).await;
+    assert_eq!(after["draftVersion"], 4);
+    assert_eq!(after["draft"]["items"], json!([]));
+}
+
+#[tokio::test]
+async fn search_finds_cancelled_outcomes() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let cancelled = owner.create_with("cancelled").await;
+    let superseded = owner.create_with("superseded").await;
+    let replacement = owner.create_with("replacement").await;
+    let elsewhere = owner.create_with("elsewhere").await;
+    for (rid, extra) in [
+        (&cancelled, json!({})),
+        (&superseded, json!({"replacementRequestId":replacement})),
+        (&elsewhere, json!({"handledElsewhere":true})),
+    ] {
+        let mut body = json!({"requestId":rid,"baseRevision":1,"reason":"Moved on"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        owner
+            .call("POST", &format!("/requests/{rid}/cancel"), body, 200)
+            .await;
+    }
+    for (q, rid) in [
+        ("cancelled", &cancelled),
+        ("superseded", &superseded),
+        ("handledElsewhere", &elsewhere),
+    ] {
+        let found = owner
+            .call("GET", &format!("/search?q={q}"), Value::Null, 200)
+            .await["requests"]
+            .clone();
+        assert_eq!(found, json!([found[0]]), "{q}");
+        assert_eq!(found[0]["requestId"], json!(rid), "{q}");
+    }
+}
+
+#[tokio::test]
+async fn blob_if_none_match_lists() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(owner.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let tag = format!("W/\"{}\", \"x\"", &digest()[7..]);
+    for (headers, status) in [
+        (vec![tag.as_str()], 304),
+        (vec!["\"x\"", tag.as_str()], 304),
+        (vec!["\"x\", W/\"y\""], 200),
+    ] {
+        let headers: Vec<_> = headers.into_iter().map(|v| ("if-none-match", v)).collect();
+        let (code, _) = owner.send("GET", &blob(), Body::empty(), &headers).await;
+        assert_eq!(code, status, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn create_rejects_unsupported_schema_version() {
+    let inbox = Inbox::open().await;
+    let mut input = command();
+    input["schemaVersion"] = json!(2);
+    let error = inbox.owner.call("POST", "/requests", input, 422).await;
+    assert!(
+        error.to_string().contains("unsupported_schema_version"),
+        "{error}"
+    );
+    assert_eq!(
+        inbox.owner.call("GET", "/requests", Value::Null, 200).await["requests"],
+        json!([])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_serve_releases_the_data_directory() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Inbox {
+        service,
+        owner,
+        dir,
+    } = Inbox::open().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serving = tokio::spawn(service.serve(listener));
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: inbox\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut health = String::new();
+    stream.read_to_string(&mut health).await.unwrap();
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    serving.abort();
+    assert!(serving.await.unwrap_err().is_cancelled());
+    drop(owner);
+    let start = Instant::now();
+    while Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        false,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .is_err()
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

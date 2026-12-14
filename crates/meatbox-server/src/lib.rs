@@ -12,7 +12,7 @@ mod webhook;
 use axum::{
     extract::{FromRequestParts, Path, State},
     http::{
-        header::{CACHE_CONTROL, VARY},
+        header::{CACHE_CONTROL, IF_NONE_MATCH, VARY},
         request::Parts,
         HeaderMap, HeaderValue, Method, StatusCode,
     },
@@ -28,7 +28,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::IntoFuture,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub use webhook::Webhooks;
 
@@ -115,6 +121,30 @@ fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
+pub(crate) fn until(unix_seconds: i64) -> Option<Duration> {
+    let end =
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(unix_seconds.try_into().ok()?))?;
+    end.duration_since(SystemTime::now())
+        .ok()
+        .filter(|left| !left.is_zero())
+}
+
+pub(crate) fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|list| {
+            let mut quoted = false;
+            list.split(|c| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            })
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+        })
+}
+
 fn expires_at(start: i64, ttl: u64) -> Result<i64> {
     let end = start
         .checked_add(ttl.try_into().map_err(|_| INVALID)?)
@@ -182,8 +212,9 @@ impl Service {
     ) -> std::result::Result<(), ServiceError> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         self.gc_expired_uploads().await?;
-        let worker = tokio::spawn(webhook::dispatch(self.db.clone()));
-        let collector = tokio::spawn(blobs::collect(self.db.clone()));
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(webhook::dispatch(self.db.clone()));
+        tasks.spawn(blobs::collect(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
             listener,
@@ -201,17 +232,12 @@ impl Service {
             let _ = stopped.await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         };
-        tokio::select! {
-            result = server.into_future() => {
-                worker.abort();
-                collector.abort();
-                result?;
-            }
-            () = drain => {
-                worker.abort();
-                collector.abort();
-            }
-        }
+        let result = tokio::select! {
+            result = server.into_future() => result,
+            () = drain => Ok(()),
+        };
+        tasks.shutdown().await;
+        result?;
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
         Ok(())
     }
@@ -259,11 +285,6 @@ impl FromRequestParts<App> for Auth {
 }
 
 impl Auth {
-    fn dispatching(mut self) -> Self {
-        self.access = Access::Dispatch;
-        self
-    }
-
     async fn run<F>(self, action: F) -> Result<Response>
     where
         F: FnOnce(&Connection, &Account, &Credential) -> Result<Response> + Send + 'static,

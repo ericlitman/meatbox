@@ -1,5 +1,5 @@
 use super::*;
-use axum::http::header::{ETAG, IF_NONE_MATCH};
+use axum::http::header::ETAG;
 use meatbox_core::routing::{Alias, Binding, BindingKind, Directory, Project, Source};
 use serde::Deserializer;
 
@@ -103,28 +103,8 @@ pub(super) fn configuration(
     Ok(config)
 }
 
-fn matches(candidates: &[HeaderValue], etag: &str) -> bool {
-    candidates
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .any(|list| {
-            let mut quoted = false;
-            list.split(|c| {
-                quoted ^= c == '"';
-                c == ',' && !quoted
-            })
-            .map(str::trim)
-            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
-        })
-}
-
 pub(super) async fn config(auth: Auth) -> Result<Response> {
-    let cached: Vec<_> = auth
-        .headers
-        .get_all(IF_NONE_MATCH)
-        .iter()
-        .cloned()
-        .collect();
+    let cached = auth.headers.clone();
     auth.run(move |conn, account, credential| {
         let grants = B64.encode(Sha256::digest(serde_json::to_vec(&credential.grants)?));
         let etag = format!(
@@ -133,7 +113,7 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
             grants,
             account.version(conn)?
         );
-        let mut response = if matches(&cached, &etag) {
+        let mut response = if if_none_match(&cached, &etag) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
             Json(configuration(conn, account, &credential.grants)?).into_response()

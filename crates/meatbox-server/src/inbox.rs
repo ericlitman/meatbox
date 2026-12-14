@@ -290,13 +290,19 @@ fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest
 
 pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     conn.execute(
-        "INSERT INTO request_revisions VALUES (?,?,?)
+        "INSERT INTO request_revisions(request_id,revision,request_json,published)
+            VALUES (?,?,?,?)
             ON CONFLICT(request_id,revision) DO UPDATE SET
-            request_json=excluded.request_json",
+            request_json=excluded.request_json,
+            published=request_revisions.published OR excluded.published",
         params![
             r.identity.request_id.as_str(),
             r.revision.revision,
-            serde_json::to_string(r)?
+            serde_json::to_string(r)?,
+            matches!(
+                r.revision.state,
+                RequestState::Open | RequestState::Reference
+            )
         ],
     )?;
     if r.revision.state == RequestState::Open {
@@ -345,8 +351,12 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
         .collect::<Vec<_>>()
         .join(" ");
     let mut outcome = vec![];
-    if let Some(TerminalOutcome::Answered(record)) = &r.outcome {
-        words(&json!(record.submission.answer), &mut outcome);
+    match &r.outcome {
+        Some(TerminalOutcome::Answered(record)) => {
+            words(&json!(record.submission.answer), &mut outcome)
+        }
+        Some(other) => words(&json!(other), &mut outcome),
+        None => {}
     }
     for clarification in r.clarifications.iter().flatten() {
         outcome.push(clarification.question.text.clone());
@@ -388,14 +398,6 @@ fn header_key(auth: &Auth) -> Result<Option<String>> {
         .transpose()
 }
 
-fn route_auth(auth: Auth, input: &Value) -> Auth {
-    if input["returnRoute"].is_null() {
-        auth
-    } else {
-        auth.dispatching()
-    }
-}
-
 fn check_key(auth: &Auth, input: &Value) -> Result<()> {
     if let Some(key) = header_key(auth)? {
         if input["idempotencyKey"].as_str() != Some(&key) {
@@ -407,7 +409,6 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
 
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
-    let auth = route_auth(auth, &input);
     auth.run(move |conn, account, caller| {
         let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
         let replay = Replay::new(account, caller, "create", key, &input)?;
@@ -433,9 +434,14 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
             conversation,
             &input["returnRoute"],
             false,
+            Some(&project.project_id),
         )?;
         let at = clock()?;
-        let raw = json!({"schemaVersion":SCHEMA_VERSION,"identity":{"requestId":rid,
+        let schema = input
+            .get("schemaVersion")
+            .cloned()
+            .unwrap_or(json!(SCHEMA_VERSION));
+        let raw = json!({"schemaVersion":schema,"identity":{"requestId":rid,
             "workspaceId":account.account_id,"projectId":project.project_id,
             "conversationId":conversation},
             "revision":{"revision":1,"receivedAt":at,"state":state},
@@ -466,7 +472,6 @@ async fn publish(
     Json(input): Json<Value>,
 ) -> Result<Response> {
     let key = header_key(&auth)?;
-    let auth = route_auth(auth, &input);
     auth.run(move |conn, account, caller| {
         let mut r = load(conn, account, caller, &rid)?;
         caller.publisher(&r)?;
@@ -493,6 +498,7 @@ async fn publish(
                 r.identity.conversation_id.as_str(),
                 &input["returnRoute"],
                 false,
+                None,
             )?;
         }
         r.revision.state = published_state(&json!(r.interaction)["kind"]);
@@ -573,9 +579,21 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
         caller.publisher(&r)?;
         check_revision(&r, update.base_revision)?;
         let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
-        if update.replacement.identity != r.identity || update.replacement.revision.revision != next
-        {
+        if update.replacement.revision.revision != next {
             return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_revision"));
+        }
+        let submitted = &update.replacement;
+        if submitted.identity != r.identity
+            || submitted.authority.publisher_id != r.authority.publisher_id
+            || submitted.authority.recipient_id != r.authority.recipient_id
+            || submitted.return_route != r.return_route
+            || submitted.outcome.is_some()
+            || submitted.revision.state.is_terminal()
+        {
+            return Err(Error::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_replacement",
+            ));
         }
         let mut replacement = update.replacement;
         let kind = &json!(replacement.interaction)["kind"];
@@ -598,12 +616,8 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
         replacement.revision.received_at = r.revision.received_at;
         replacement.revision.updated_at = at;
         replacement.presentation.project_display = r.presentation.project_display.clone();
-        replacement.authority.recipient_id = r.authority.recipient_id.clone();
-        replacement.authority.publisher_id = r.authority.publisher_id.clone();
         replacement.authority.explicit_project_confirmed |= r.authority.explicit_project_confirmed;
-        replacement.return_route = r.return_route.clone();
         replacement.clarifications = r.clarifications.clone();
-        replacement.outcome = None;
         r.revise(
             core::RevisionUpdate {
                 request_id: update.request_id,
@@ -634,7 +648,6 @@ struct Cancel {
 }
 
 async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
-    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         let command: Cancel = core::decode_write(&input).map_err(Error::validation)?;
         check_request(&rid, &command.request.request_id)?;
@@ -676,7 +689,7 @@ async fn correct(
     Path(rid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
-    commit_answer(auth.dispatching(), rid, input, true).await
+    commit_answer(auth, rid, input, true).await
 }
 
 async fn commit_answer(

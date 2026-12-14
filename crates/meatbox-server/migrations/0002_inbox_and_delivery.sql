@@ -47,6 +47,7 @@ CREATE TABLE request_revisions (
     request_id TEXT NOT NULL REFERENCES requests,
     revision INTEGER NOT NULL,
     request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+    published INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(request_id, revision)
 );
 CREATE TABLE request_revision_blobs (
@@ -127,6 +128,11 @@ CREATE VIEW active_requests AS
          ORDER BY e.rowid DESC LIMIT 1) AS delivery_state
     FROM requests r JOIN request_revisions v
         ON v.request_id=r.request_id AND v.revision=r.current_revision;
+CREATE VIEW revision_blobs AS
+    SELECT b.account_id, b.sha256_hex, r.project_id, r.publisher_id, v.published
+    FROM request_revision_blobs b
+    JOIN request_revisions v ON v.request_id=b.request_id AND v.revision=b.revision
+    JOIN requests r ON r.request_id=b.request_id;
 CREATE VIEW envelopes AS
     SELECT e.rowid AS seq, e.*, r.project_id,
         json_patch(json_object('eventId',event_id,'ownerConsumerId',owner_consumer_id,

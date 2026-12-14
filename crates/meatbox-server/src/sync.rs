@@ -125,6 +125,7 @@ async fn snapshot(auth: Auth) -> Result<Response> {
 struct Base {
     base_revision: u32,
     branch_id: Option<String>,
+    expected_version: Option<u64>,
 }
 
 struct Primary {
@@ -256,6 +257,14 @@ fn cleared(account: &Account, rid: &str, revision: u32) -> Result<meatbox_core::
     })
 }
 
+fn without_time(draft: &Value) -> Value {
+    let mut draft = draft.clone();
+    if let Some(fields) = draft.as_object_mut() {
+        fields.remove("updatedAt");
+    }
+    draft
+}
+
 async fn delete_draft(
     auth: Auth,
     Path(rid): Path<String>,
@@ -273,6 +282,20 @@ async fn delete_draft(
                 base_revision=? AND branch_id=?",
                 params![account.account_id, rid, revision, branch],
             )? != 0
+        } else if i64::try_from(base.expected_version.ok_or(INVALID)?) != Ok(current.version) {
+            let empty = without_time(&json!(cleared(account, &rid, revision)?));
+            if let Some(draft) = current.draft.filter(|draft| without_time(draft) != empty) {
+                let branches = remote(conn, account, &rid, revision)?.ok_or(INTERNAL)?
+                    ["conflictBranches"]
+                    .clone();
+                return Err(Error(
+                    StatusCode::CONFLICT,
+                    "draft_conflict",
+                    json!({"currentVersion":current.version,"currentDraft":draft,
+                        "conflictBranches":branches}),
+                ));
+            }
+            false
         } else if current.draft.is_some() {
             conn.execute(
                 "UPDATE drafts SET draft_json=?,draft_version=? WHERE account_id=? AND

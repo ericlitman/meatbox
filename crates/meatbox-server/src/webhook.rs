@@ -23,22 +23,31 @@ pub enum Webhooks {
     AllowPrivate,
 }
 
+// https://www.iana.org/assignments/iana-ipv4-special-registry/
+const NON_GLOBAL_V4: [(Ipv4Addr, u32); 15] = [
+    (Ipv4Addr::new(0, 0, 0, 0), 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    (Ipv4Addr::new(192, 0, 2, 0), 24),
+    (Ipv4Addr::new(192, 88, 99, 0), 24),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(198, 18, 0, 0), 15),
+    (Ipv4Addr::new(198, 51, 100, 0), 24),
+    (Ipv4Addr::new(203, 0, 113, 0), 24),
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
 fn public(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 198 && (18..20).contains(&b)))
-        }
+        IpAddr::V4(ip) => !NON_GLOBAL_V4.iter().any(|&(network, length)| {
+            let mask = u32::MAX << (32 - length);
+            u32::from(ip) & mask == u32::from(network)
+        }),
         IpAddr::V6(ip) => {
             let [first, second, ..] = ip.segments();
             let global_unicast = first & 0xe000 == 0x2000;
@@ -105,13 +114,14 @@ struct Job {
     version: u32,
     due: i64,
     delivery: String,
+    expires_at: Option<i64>,
 }
 
 fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result<Option<Job>> {
     Ok(conn
         .query_row(
             "SELECT e.event_id,event_json,webhook_url,route_version,next_retry_at,
-            delivery FROM envelopes e JOIN conversation_routes c
+            delivery,a.expires_at FROM envelopes e JOIN conversation_routes c
             USING(account_id,conversation_id)
             JOIN credentials a ON a.account_id=e.account_id
             AND a.credential_id=e.credential_id
@@ -139,6 +149,7 @@ fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result
                     version: r.get(3)?,
                     due: r.get(4)?,
                     delivery: r.get(5)?,
+                    expires_at: r.get(6)?,
                 })
             },
         )
@@ -166,19 +177,23 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
     let worker = db.clone();
     let client = agent.clone();
     let attempt = tokio::task::spawn_blocking(move || -> Result<Option<(Job, Option<String>)>> {
-        let _dispatching = worker
-            .dispatch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(job) = worker.run(Access::Read, |conn, account| {
             Ok((select(conn, account, Some(&job))?, true))
         })?
         else {
             return Ok(None);
         };
+        let Some(budget) = job.expires_at.map_or(Some(ATTEMPT_TIMEOUT), |end| {
+            until(end).map(|left| left.min(ATTEMPT_TIMEOUT))
+        }) else {
+            return Ok(None);
+        };
         let error = match client
             .post(&job.url)
             .header("content-type", "application/json")
+            .config()
+            .timeout_global(Some(budget))
+            .build()
             .send(job.event.as_bytes())
         {
             Ok(response) if response.status().is_success() => None,
@@ -200,7 +215,7 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
             delivery=CASE WHEN ?2 THEN 'transportAccepted' ELSE delivery END,
             transport_accepted_at=CASE WHEN ?2 THEN coalesce(transport_accepted_at,?3)
             ELSE transport_accepted_at END,
-            next_retry_at=?3+(1 << min(attempt_count,8))
+            next_retry_at=?3+attempt_count+1
             WHERE account_id=?4 AND event_id=?5 AND delivery IN ('saved','transportAccepted')
             AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?4
             AND c.conversation_id=delivery_events.conversation_id AND c.route_version=?6)",
@@ -221,8 +236,9 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
         .await
 }
 
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn agent(policy: Webhooks) -> Agent {
-    let timeout = Some(Duration::from_secs(5));
     let config = Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
@@ -232,19 +248,20 @@ fn agent(policy: Webhooks) -> Agent {
         .proxy(None)
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_global(timeout)
-        .timeout_connect(timeout)
-        .timeout_recv_response(timeout)
-        .timeout_recv_body(timeout)
         .build();
     Agent::with_parts(config, DefaultConnector::default(), WebhookResolver(policy))
 }
 
 pub(super) async fn dispatch(db: App) {
     let agent = agent(db.account.webhooks);
+    let mut failures = 0;
     loop {
         let notified = db.changed.notified();
-        match deliver(&db, &agent).await {
+        let delivered = deliver(&db, &agent).await;
+        if delivered.is_ok() {
+            failures = 0;
+        }
+        match delivered {
             Ok(Some(Duration::ZERO)) => continue,
             Ok(Some(delay)) => {
                 let _ = tokio::time::timeout(delay, notified).await;
@@ -252,7 +269,8 @@ pub(super) async fn dispatch(db: App) {
             Ok(None) => notified.await,
             Err(e) => {
                 eprintln!("Webhook delivery: {e:?}");
-                notified.await;
+                failures += 1;
+                let _ = tokio::time::timeout(Duration::from_secs(failures), notified).await;
             }
         }
     }
@@ -275,6 +293,15 @@ mod tests {
             ("http://100.64.0.1/", false, true),
             ("http://0.0.0.0/", false, true),
             ("http://224.0.0.1/", false, true),
+            ("http://192.0.0.1/", false, true),
+            ("http://192.0.0.170/", false, true),
+            ("http://192.88.99.1/", false, true),
+            ("http://192.0.1.1/", true, true),
+            ("http://100.63.255.255/", true, true),
+            ("http://100.128.0.0/", true, true),
+            ("http://198.17.255.255/", true, true),
+            ("http://198.20.0.0/", true, true),
+            ("http://255.255.255.255/", false, true),
             ("http://[::1]/", false, true),
             ("http://[::]/", false, true),
             ("http://[fd12::1]/", false, true),

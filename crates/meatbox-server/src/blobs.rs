@@ -91,37 +91,54 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     .await
 }
 
+struct Pending {
+    hex: String,
+    size: u64,
+    expires: i64,
+}
+
 fn pending(
     conn: &Connection,
     account: &Account,
     caller: &Credential,
     upload: &str,
-) -> Result<(String, u64)> {
-    let (hex, size, project): (String, i64, String) = conn
+) -> Result<Pending> {
+    let (hex, size, project, expires): (String, i64, String, i64) = conn
         .query_row(
-            "SELECT sha256_hex,byte_size,project_id FROM staged_uploads
+            "SELECT sha256_hex,byte_size,project_id,expires_at FROM staged_uploads
             WHERE account_id=? AND credential_id=? AND upload_id=? AND
             status='pending' AND expires_at>?",
             params![account.account_id, caller.credential_id, upload, now()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
         .ok_or(MISSING)?;
     caller.project(&project)?;
-    Ok((hex, size as u64))
+    Ok(Pending {
+        hex,
+        size: size as u64,
+        expires,
+    })
 }
 
-async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
+async fn still_pending(auth: &Auth, upload: &str) -> Result<Pending> {
     let headers = auth.headers.clone();
-    let uid = upload.clone();
-    let (hex, size) = auth
-        .db
+    let upload = upload.to_owned();
+    auth.db
         .clone()
         .transaction(Access::Read, move |conn, account| {
             let caller = credentials::authenticate(conn, account, &headers)?;
-            Ok((pending(conn, account, &caller, &uid)?, true))
+            Ok((pending(conn, account, &caller, &upload)?, true))
         })
-        .await?;
+        .await
+}
+
+async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
+    let db = auth.db.clone();
+    let mut changed = std::pin::pin!(db.changed.notified());
+    changed.as_mut().enable();
+    let Pending { hex, size, expires } = still_pending(&auth, &upload).await?;
+    let deadline = tokio::time::Instant::now() + until(expires).ok_or(MISSING)?;
     let path = auth.db.account.part(&upload)?;
     let (file, part) = tokio::task::spawn_blocking(move || {
         fs::OpenOptions::new()
@@ -136,14 +153,27 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     let mut bytes = body.into_data_stream();
     let mut hash = Sha256::new();
     let mut remaining = size;
-    while let Some(chunk) = bytes.next().await {
-        let chunk = chunk.map_err(|_| INVALID)?;
-        remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "upload_too_large",
-        ))?;
-        hash.update(&chunk);
-        file.write_all(&chunk).await?;
+    loop {
+        tokio::select! {
+            chunk = bytes.next() => {
+                let Some(chunk) = chunk else {
+                    break;
+                };
+                let chunk = chunk.map_err(|_| INVALID)?;
+                remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "upload_too_large",
+                ))?;
+                hash.update(&chunk);
+                file.write_all(&chunk).await?;
+            }
+            () = tokio::time::sleep_until(deadline) => return Err(MISSING),
+            () = &mut changed => {
+                changed.set(db.changed.notified());
+                changed.as_mut().enable();
+                still_pending(&auth, &upload).await?;
+            }
+        }
     }
     if remaining != 0 || hex::encode(hash.finalize()) != hex {
         return Err(Error::new(
@@ -274,10 +304,9 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
             sha256_hex=?2
             AND project_id=?4 AND credential_id=?5 AND status='uploaded' AND
             expires_at>?6)
-            OR EXISTS(SELECT 1 FROM request_revision_blobs JOIN active_requests
-            USING(account_id,request_id)
+            OR EXISTS(SELECT 1 FROM revision_blobs
             WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4
-            AND (request_json->>'$.revision.state'<>'staged' OR publisher_id=?5))))",
+            AND (published OR publisher_id=?5))))",
             params![
                 account,
                 hex,
@@ -341,11 +370,9 @@ fn visible_size(
         .query_row(
             "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
          AND (EXISTS(
-             SELECT 1 FROM request_revision_blobs JOIN active_requests
-             USING(request_id,account_id)
-             WHERE account_id=?1 AND sha256_hex=?2
+             SELECT 1 FROM revision_blobs WHERE account_id=?1 AND sha256_hex=?2
              AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))
-             AND (request_json->>'$.revision.state'<>'staged' OR publisher_id=?5 OR ?7))
+             AND (published OR publisher_id=?5 OR ?7))
          OR EXISTS(
              SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
              AND credential_id=?5 AND status='uploaded' AND expires_at>?6
@@ -375,10 +402,7 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
         let mut response = Response::builder()
             .header(header::ETAG, &tag)
             .header(header::ACCEPT_RANGES, "bytes");
-        if headers
-            .get(header::IF_NONE_MATCH)
-            .is_some_and(|v| v == &tag || v == "*")
-        {
+        if if_none_match(&headers, &tag) {
             return response
                 .status(304)
                 .body(Body::empty())

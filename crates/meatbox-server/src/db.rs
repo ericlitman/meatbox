@@ -6,7 +6,7 @@ use std::{
     fs::{DirBuilder, File, OpenOptions},
     net::IpAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -14,7 +14,6 @@ use std::{
 pub(super) enum Access {
     Read,
     Write,
-    Dispatch,
 }
 
 pub(super) struct Database {
@@ -23,7 +22,6 @@ pub(super) struct Database {
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     pub changed: tokio::sync::Notify,
-    pub dispatch: Mutex<()>,
     _lock: File,
 }
 
@@ -185,7 +183,6 @@ impl Database {
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
                 changed: Default::default(),
-                dispatch: Default::default(),
                 _lock: lock,
             }),
             bootstrap_token,
@@ -197,8 +194,6 @@ impl Database {
         access: Access,
         action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)>,
     ) -> Result<T> {
-        let _dispatching = (access == Access::Dispatch)
-            .then(|| self.dispatch.lock().unwrap_or_else(PoisonError::into_inner));
         let (conn, mode) = if access == Access::Read {
             (&self.reader, TransactionBehavior::Deferred)
         } else {

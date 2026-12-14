@@ -240,7 +240,6 @@ struct Lease {
 }
 
 async fn ack(auth: Auth, Path(eid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
-    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         let event = authorize(conn, account, caller, &eid, false)?;
         let receipt: EventAcknowledgement =
@@ -304,16 +303,39 @@ async fn register(
     Path(cid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
-    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         caller.operation("route")?;
-        let route = route(conn, account, caller, &cid, &input, true)?;
+        let route = route(conn, account, caller, &cid, &input, true, None)?;
         let mut result = json!(route);
         result["routeVersion"] = json!(route.route_revision);
         result["conversationId"] = json!(cid);
         Ok(Json(result).into_response())
     })
     .await
+}
+
+fn covers(
+    conn: &Connection,
+    account: &Account,
+    credential: &str,
+    cid: &str,
+    new_project: Option<&str>,
+) -> Result<()> {
+    let covered: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE account_id=?1 AND credential_id=?2
+        AND (allow_all_projects OR NOT EXISTS(
+            SELECT project_id FROM requests WHERE account_id=?1 AND conversation_id=?3
+            UNION SELECT ?4 WHERE ?4 IS NOT NULL
+            EXCEPT SELECT project_id FROM credential_project_grants
+            WHERE account_id=?1 AND credential_id=?2)))",
+        params![account.account_id, credential, cid, new_project],
+        |r| r.get(0),
+    )?;
+    if covered {
+        Ok(())
+    } else {
+        Err(FORBIDDEN)
+    }
 }
 
 pub(super) fn route(
@@ -323,6 +345,7 @@ pub(super) fn route(
     cid: &str,
     input: &Value,
     register: bool,
+    new_project: Option<&str>,
 ) -> Result<ReturnRoute> {
     cid.parse::<meatbox_core::ConversationId>()
         .map_err(|_| INVALID)?;
@@ -378,6 +401,7 @@ pub(super) fn route(
         }
         if !handoff && owner == consumer && kind == transport && verified == link && webhook == url
         {
+            covers(conn, account, &credential, cid, new_project)?;
             return Ok(ReturnRoute {
                 route_revision: prior,
                 owner_consumer_id: consumer.parse().map_err(|_| INTERNAL)?,
@@ -401,14 +425,10 @@ pub(super) fn route(
         }
         credential = conn
             .query_row(
-                "SELECT credential_id FROM credentials a WHERE account_id=?1 AND
+                "SELECT credential_id FROM credentials WHERE account_id=?1 AND
             credential_id=?2 AND revoked_at IS NULL
-            AND (expires_at IS NULL OR expires_at>?3)
-            AND (allow_all_projects OR NOT EXISTS(SELECT 1 FROM requests r
-            WHERE r.account_id=?1 AND r.conversation_id=?4 AND NOT EXISTS(
-            SELECT 1 FROM credential_project_grants g WHERE g.account_id=?1
-            AND g.credential_id=a.credential_id AND g.project_id=r.project_id)))",
-                params![account.account_id, owner, now(), cid],
+            AND (expires_at IS NULL OR expires_at>?3)",
+                params![account.account_id, owner, now()],
                 |r| r.get(0),
             )
             .optional()?
@@ -425,6 +445,7 @@ pub(super) fn route(
         (Transport::Webhook, None) | (_, Some(_)) => return Err(INVALID),
         _ => {}
     }
+    covers(conn, account, &credential, cid, new_project)?;
     conn.execute(
         "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?)
             ON CONFLICT(account_id,conversation_id) DO UPDATE SET
