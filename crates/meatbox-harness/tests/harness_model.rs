@@ -54,10 +54,11 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
         let i = usize::from(step & 1);
         let account = &accounts[i];
         let owner = owners[i];
+        let version = versions[i];
         let actor = adapter(t3, owner);
         let store = AccountStore::open(&root, account.clone()).unwrap();
         let route = store.route(&conversation).unwrap().unwrap();
-        assert_eq!(route.route_version(), versions[i]);
+        assert_eq!(route.route_version(), version);
         assert_eq!(
             route.route.owner_consumer_id,
             actor.resolve_identity().unwrap()
@@ -75,11 +76,20 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             }),
         };
         let event_id = event.event_id.clone();
-        let first = seen.insert((i, owner, event_id.clone()));
+        let key = (i, owner, version, event_id.clone());
+        let first = !seen.contains(&key);
+        if step & 16 != 0 {
+            let failed = store.deliver(actor.as_ref(), &route, &request, &event, None, |_| {
+                Err(io::Error::other("hook failed"))
+            });
+            assert_eq!(failed.is_err(), first);
+        }
+        seen.insert(key);
         let receipt = store
             .deliver(actor.as_ref(), &route, &request, &event, None, |wake| {
                 executions += 1;
                 assert_eq!(wake.event_id, event_id);
+                assert_eq!(&wake.account, account);
                 assert!(!serde_json::to_string(wake)
                     .unwrap()
                     .contains("private question"));
@@ -90,9 +100,7 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
         assert_eq!(executions, seen.len());
         let reopened = AccountStore::open(&root, account.clone()).unwrap();
         let duplicate = reopened
-            .deliver(actor.as_ref(), &route, &request, &event, None, |_| {
-                panic!("repeated side effect")
-            })
+            .deliver(actor.as_ref(), &route, &request, &event, None, never)
             .unwrap();
         assert_eq!(duplicate.disposition, DeliveryDisposition::Duplicate);
         let other = AccountStore::open(&root, accounts[1 - i].clone()).unwrap();
@@ -118,8 +126,8 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             .unwrap()
             .into_record();
         assert!(store.register(&target).is_err());
-        let handoff = store.handoff(&route, target.clone()).unwrap();
-        assert_eq!(handoff.current.route_version(), versions[i]);
+        let moved = store.handoff(&route, target.clone()).unwrap();
+        assert_eq!(moved.route_version(), versions[i]);
         assert!(store.handoff(&route, target).is_err());
         assert!(store
             .deliver(actor.as_ref(), &route, &request, &event, None, |_| panic!(
@@ -130,9 +138,7 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             store.acknowledge(&receipt, &mut event).unwrap(),
             AckEligibility::StaleOwner
         );
-        handoff.retarget(&mut event).unwrap();
-        store.complete_handoff(&handoff.handoff_id).unwrap();
-        assert!(store.pending_handoffs().unwrap().is_empty());
+        store.retarget(&mut event).unwrap();
         assert_eq!(event.event_id, event_id);
         assert_eq!(event.owner_consumer_id, next.resolve_identity().unwrap());
         assert_eq!(
@@ -140,9 +146,19 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             AckEligibility::StaleOwner
         );
         assert_eq!(event.delivery, DeliveryState::Saved);
-        assert!(actor
-            .validate_consumer_ownership(&handoff.current, &event)
-            .is_err());
+        assert!(actor.validate_consumer_ownership(&moved, &event).is_err());
+        let redelivered = store
+            .deliver(next.as_ref(), &moved, &request, &event, None, |_| {
+                executions += 1;
+                Ok(())
+            })
+            .unwrap();
+        let fresh = seen.insert((i, owners[i], versions[i], event_id.clone()));
+        assert_eq!(
+            redelivered.disposition == DeliveryDisposition::Delivered,
+            fresh
+        );
+        assert_eq!(executions, seen.len());
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -197,24 +213,15 @@ fn question(request: &str) -> EventPayload {
     })
 }
 
-fn sent(log: &mut usize) -> impl FnOnce(&WakeEnvelope) -> Result<(), SendError> + '_ {
+fn sent(log: &mut usize) -> impl FnOnce(&WakeEnvelope) -> io::Result<()> + '_ {
     |_| {
         *log += 1;
         Ok(())
     }
 }
 
-fn never(_: &WakeEnvelope) -> Result<(), SendError> {
+fn never(_: &WakeEnvelope) -> io::Result<()> {
     panic!("replayed side effect")
-}
-
-fn attempt(error: io::Error) -> AttemptId {
-    error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<UncertainAttempt>())
-        .expect("uncertain delivery")
-        .attempt_id
-        .clone()
 }
 
 #[test]
@@ -263,6 +270,23 @@ fn t3_identity_requires_environment_and_thread() {
 }
 
 #[test]
+fn t3_route_owner_must_match_its_thread_link() {
+    let webhook = "https://example.invalid/wake";
+    let thread_a = record(&t3("thread-a", Some("env"), webhook), "acct", "c");
+    let thread_b = record(&t3("thread-b", Some("env"), webhook), "acct", "c");
+    thread_a.validate().unwrap();
+    thread_b.validate().unwrap();
+    let mut forged = thread_a.clone();
+    forged.route.verified_conversation_link = thread_b.route.verified_conversation_link;
+    assert!(forged.validate().is_err());
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    assert!(store.register(&forged).is_err());
+    assert!(store.route(&id("c")).unwrap().is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn t3_webhook_binding_spans_accounts_and_rotations() {
     let root = temp_root();
     let left = AccountStore::open(&root, id("left")).unwrap();
@@ -280,10 +304,9 @@ fn t3_webhook_binding_spans_accounts_and_rotations() {
         ErrorKind::AlreadyExists
     );
     let rotated = t3("first", Some("env"), "https://example.invalid/rotated");
-    let handoff = left
+    let moved = left
         .handoff(&current, record(&rotated, "left", "one"))
         .unwrap();
-    left.complete_handoff(&handoff.handoff_id).unwrap();
     for (store, account) in [(&left, "left"), (&right, "right")] {
         assert_eq!(
             store
@@ -294,7 +317,7 @@ fn t3_webhook_binding_spans_accounts_and_rotations() {
         );
     }
     assert_eq!(
-        left.handoff(&handoff.current, record(&intruder, "left", "one"))
+        left.handoff(&moved, record(&intruder, "left", "one"))
             .err()
             .unwrap()
             .kind(),
@@ -358,56 +381,93 @@ fn webhook_targets_must_parse_as_plain_http_urls() {
 }
 
 #[test]
-fn handoff_waits_for_in_flight_delivery() {
+fn handoff_proceeds_during_send_and_strands_its_receipt() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
     let owner = standalone("old");
     let route = record(&owner, "acct", "c");
     store.register(&route).unwrap();
     let next = record(&standalone("new"), "acct", "c");
-    let wake = event(&route, "e1", question("proof"));
-    let (done, finished) = mpsc::channel();
-    let mut handoff = None;
-    store
+    let mut wake = event(&route, "e1", question("proof"));
+    let receipt = store
         .deliver(&owner, &route, &id("proof"), &wake, None, |_| {
             let (root, route) = (root.clone(), route.clone());
-            handoff = Some(thread::spawn(move || {
+            let (done, finished) = mpsc::channel();
+            thread::spawn(move || {
                 let result = AccountStore::open(&root, id("acct"))
                     .and_then(|store| store.handoff(&route, next));
-                done.send(()).unwrap();
-                result
-            }));
-            assert!(finished.recv_timeout(Duration::from_millis(300)).is_err());
+                done.send(result).unwrap();
+            });
+            let moved = finished
+                .recv_timeout(Duration::from_secs(5))
+                .expect("handoff blocked behind delivery")
+                .unwrap();
+            assert_eq!(moved.route_version(), 2);
             Ok(())
         })
         .unwrap();
-    let moved = handoff.unwrap().join().unwrap().unwrap();
-    assert_eq!(store.route(&id("c")).unwrap().unwrap().route_version(), 2);
-    assert!(moved.current.route.owner_consumer_id != route.route.owner_consumer_id);
+    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
+    assert_eq!(
+        store.acknowledge(&receipt, &mut wake).unwrap(),
+        AckEligibility::StaleOwner
+    );
+    assert_eq!(wake.delivery, DeliveryState::Saved);
+    assert!(store
+        .deliver(&owner, &route, &id("proof"), &wake, None, never)
+        .is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn delivery_callback_can_register_another_conversation() {
+fn delivery_callback_can_use_the_store() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
     let owner = standalone("owner");
     let route = record(&owner, "acct", "first");
     store.register(&route).unwrap();
+    let mut sends = 0;
+    let earlier = event(&route, "e0", question("proof"));
+    let receipt = store
+        .deliver(
+            &owner,
+            &route,
+            &id("proof"),
+            &earlier,
+            None,
+            sent(&mut sends),
+        )
+        .unwrap();
     let wake = event(&route, "e1", question("proof"));
+    let later = event(&route, "e2", question("proof"));
     let other = record(&owner, "acct", "second");
     store
         .deliver(&owner, &route, &id("proof"), &wake, None, |_| {
-            let (root, other) = (root.clone(), other.clone());
+            let (root, other, route) = (root.clone(), other.clone(), route.clone());
+            let mut earlier = earlier.clone();
             let (done, finished) = mpsc::channel();
             thread::spawn(move || {
-                let result = AccountStore::open(&root, id("acct")).and_then(|s| s.register(&other));
+                let result = AccountStore::open(&root, id("acct")).and_then(|store| {
+                    store.register(&other)?;
+                    let ack = store.acknowledge(&receipt, &mut earlier)?;
+                    let nested = store.deliver(
+                        &standalone("owner"),
+                        &route,
+                        &id("proof"),
+                        &later,
+                        None,
+                        |_| Ok(()),
+                    )?;
+                    Ok((ack, nested.disposition, earlier.delivery))
+                });
                 done.send(result).unwrap();
             });
-            finished
+            let (ack, nested, delivery) = finished
                 .recv_timeout(Duration::from_secs(5))
-                .expect("register deadlocked behind delivery")
+                .expect("store call deadlocked behind delivery")
                 .unwrap();
+            assert!(matches!(ack, AckEligibility::Eligible(_)));
+            assert_eq!(nested, DeliveryDisposition::Delivered);
+            assert_eq!(delivery, DeliveryState::Acknowledged);
             Ok(())
         })
         .unwrap();
@@ -416,105 +476,67 @@ fn delivery_callback_can_register_another_conversation() {
 }
 
 #[test]
-fn handoff_requires_completing_the_pending_one() {
+fn stale_acknowledgements_are_refused_after_handoff() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
-    let first = record(&standalone("a"), "acct", "c");
-    store.register(&first).unwrap();
-    let moved = store
-        .handoff(&first, record(&standalone("b"), "acct", "c"))
-        .unwrap();
-    let third = record(&standalone("c"), "acct", "c");
-    assert_eq!(
-        store
-            .handoff(&moved.current, third.clone())
-            .err()
-            .unwrap()
-            .kind(),
-        ErrorKind::ResourceBusy
-    );
-    assert_eq!(store.pending_handoffs().unwrap().len(), 1);
-    store.complete_handoff(&moved.handoff_id).unwrap();
-    let last = store.handoff(&moved.current, third).unwrap();
-    assert_eq!(last.current.route_version(), 3);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn acknowledgement_requires_current_route_without_pending_handoff() {
-    let root = temp_root();
-    let store = AccountStore::open(&root, id("acct")).unwrap();
-    let owner = standalone("old");
-    let route = record(&owner, "acct", "c");
-    store.register(&route).unwrap();
-    let mut wake = event(&route, "e1", question("proof"));
-    let mut sends = 0;
-    let receipt = store
-        .deliver(&owner, &route, &id("proof"), &wake, None, sent(&mut sends))
-        .unwrap();
-    let handoff = store
-        .handoff(&route, record(&standalone("new"), "acct", "c"))
-        .unwrap();
-    assert_eq!(
-        store.acknowledge(&receipt, &mut wake).unwrap(),
-        AckEligibility::StaleOwner
-    );
-    assert_eq!(wake.delivery, DeliveryState::Saved);
-    handoff.retarget(&mut wake).unwrap();
-    store.complete_handoff(&handoff.handoff_id).unwrap();
-    assert_eq!(
-        store.acknowledge(&receipt, &mut wake).unwrap(),
-        AckEligibility::StaleOwner
-    );
-    assert_eq!(wake.delivery, DeliveryState::Saved);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn reconciliation_binds_to_account_and_attempt() {
-    let root = temp_root();
-    let store = AccountStore::open(&root, id("acct")).unwrap();
-    let owner = standalone("owner");
-    let route = record(&owner, "acct", "c");
-    store.register(&route).unwrap();
     let request = id("proof");
-    let wake = event(&route, "e1", question("proof"));
-    let timed_out = || {
-        attempt(
-            store
-                .deliver(&owner, &route, &request, &wake, None, |_| {
-                    Err(SendError::Uncertain(io::Error::other("timed out")))
-                })
-                .unwrap_err(),
+    let first_owner = standalone("a");
+    let v1 = record(&first_owner, "acct", "c");
+    store.register(&v1).unwrap();
+    let mut sends = 0;
+    let mut unmoved = event(&v1, "e1", question("proof"));
+    let mut moved = event(&v1, "e2", question("proof"));
+    let unmoved_receipt = store
+        .deliver(
+            &first_owner,
+            &v1,
+            &request,
+            &unmoved,
+            None,
+            sent(&mut sends),
         )
-    };
-    let blocked = || {
-        attempt(
-            store
-                .deliver(&owner, &route, &request, &wake, None, never)
-                .unwrap_err(),
-        )
-    };
-    let reconcile = |record: &RouteRecord, attempt: &AttemptId, resolution| {
-        store.reconcile_interrupted(&owner, record, &wake, attempt, resolution)
-    };
-
-    let first = timed_out();
-    let foreign = record(&owner, "other", "c");
-    assert!(reconcile(&foreign, &first, ReconcileResolution::ConfirmedNotDelivered).is_err());
-    assert!(reconcile(&foreign, &first, ReconcileResolution::ConfirmedDelivered).is_err());
-    assert_eq!(blocked(), first);
-    reconcile(&route, &first, ReconcileResolution::ConfirmedNotDelivered).unwrap();
-
-    let second = timed_out();
-    assert_ne!(first, second);
-    assert!(reconcile(&route, &first, ReconcileResolution::ConfirmedNotDelivered).is_err());
-    assert_eq!(blocked(), second);
-    reconcile(&route, &second, ReconcileResolution::ConfirmedDelivered).unwrap();
-    let receipt = store
-        .deliver(&owner, &route, &request, &wake, None, never)
         .unwrap();
-    assert_eq!(receipt.disposition, DeliveryDisposition::Duplicate);
+    let moved_receipt = store
+        .deliver(&first_owner, &v1, &request, &moved, None, sent(&mut sends))
+        .unwrap();
+    let v2 = store
+        .handoff(&v1, record(&standalone("b"), "acct", "c"))
+        .unwrap();
+    assert_eq!(
+        store.acknowledge(&unmoved_receipt, &mut unmoved).unwrap(),
+        AckEligibility::StaleOwner
+    );
+    store.retarget(&mut moved).unwrap();
+    assert_eq!(
+        store.acknowledge(&moved_receipt, &mut moved).unwrap(),
+        AckEligibility::StaleOwner
+    );
+    let v3 = store
+        .handoff(&v2, record(&first_owner, "acct", "c"))
+        .unwrap();
+    assert_eq!(v3.route_version(), 3);
+    assert_eq!(v3.route.owner_consumer_id, v1.route.owner_consumer_id);
+    store.retarget(&mut moved).unwrap();
+    assert_eq!(moved.owner_consumer_id, v1.route.owner_consumer_id);
+    for (receipt, event) in [
+        (&unmoved_receipt, &mut unmoved),
+        (&moved_receipt, &mut moved),
+    ] {
+        assert_eq!(
+            store.acknowledge(receipt, event).unwrap(),
+            AckEligibility::StaleOwner
+        );
+        assert_eq!(event.delivery, DeliveryState::Saved);
+    }
+    let current = store
+        .deliver(&first_owner, &v3, &request, &moved, None, sent(&mut sends))
+        .unwrap();
+    assert_eq!(current.disposition, DeliveryDisposition::Delivered);
+    assert!(matches!(
+        store.acknowledge(&current, &mut moved).unwrap(),
+        AckEligibility::Eligible(_)
+    ));
+    assert_eq!(sends, 3);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -531,23 +553,36 @@ fn clarification_reply_binds_to_its_question() {
         }),
     );
     let request = id("proof");
-    let wake = WakeEnvelope::new(&request, &reply, Some(&asked)).unwrap();
+    let wake = WakeEnvelope::new(&id("acct"), &request, &reply, Some(&asked)).unwrap();
     assert_eq!(wake.event_kind, "clarificationReply");
-    assert!(WakeEnvelope::new(&request, &reply, None).is_err());
-    assert!(WakeEnvelope::new(&id("other"), &reply, Some(&asked)).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &request, &reply, None).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &id("other"), &reply, Some(&asked)).is_err());
     let other_request = event(&route, "q1", question("other"));
-    assert!(WakeEnvelope::new(&request, &reply, Some(&other_request)).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&other_request)).is_err());
     let other_question = event(&route, "q2", question("proof"));
-    assert!(WakeEnvelope::new(&request, &reply, Some(&other_question)).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&other_question)).is_err());
     let mut elsewhere = asked.clone();
     elsewhere.conversation_id = id("elsewhere");
-    assert!(WakeEnvelope::new(&request, &reply, Some(&elsewhere)).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&elsewhere)).is_err());
     let not_a_question = event(&route, "q1", reply.payload.clone());
-    assert!(WakeEnvelope::new(&request, &reply, Some(&not_a_question)).is_err());
+    assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&not_a_question)).is_err());
 }
 
 #[test]
-fn uncertain_sends_block_replay_until_reconciled() {
+fn wake_names_its_account() {
+    let route = record(&standalone("owner"), "-acct", "c");
+    let asked = event(&route, "q1", question("proof"));
+    let wake = WakeEnvelope::new(&id("-acct"), &id("proof"), &asked, None).unwrap();
+    assert_eq!(
+        wake.next_command,
+        ["meatbox", "get", "--account=-acct", "--", "proof"]
+    );
+    let json = serde_json::to_value(&wake).unwrap();
+    assert_eq!(json["account"], "-acct");
+}
+
+#[test]
+fn failed_sends_record_nothing_and_the_next_delivery_sends_again() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
     let owner = standalone("owner");
@@ -555,40 +590,24 @@ fn uncertain_sends_block_replay_until_reconciled() {
     store.register(&route).unwrap();
     let request = id("proof");
     let mut sends = 0;
-    let reconcile = |wake: &EventEnvelope, attempt: &AttemptId, resolution| {
-        store.reconcile_interrupted(&owner, &route, wake, attempt, resolution)
+    let retried = |store: &AccountStore, wake: &EventEnvelope, sends: &mut usize| {
+        let receipt = store
+            .deliver(&owner, &route, &request, wake, None, sent(sends))
+            .unwrap();
+        assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
+        let repeat = store
+            .deliver(&owner, &route, &request, wake, None, never)
+            .unwrap();
+        assert_eq!(repeat.disposition, DeliveryDisposition::Duplicate);
     };
 
     let failed_hook = event(&route, "hook", question("proof"));
-    let hook_attempt = attempt(
-        store
-            .deliver(&owner, &route, &request, &failed_hook, None, |wake| {
-                wake.exec(Command::new("sh").args(["-c", "cat >/dev/null; exit 3"]))
-            })
-            .unwrap_err(),
-    );
-    let replay = store
-        .deliver(&owner, &route, &request, &failed_hook, None, never)
+    store
+        .deliver(&owner, &route, &request, &failed_hook, None, |wake| {
+            wake.exec(Command::new("sh").args(["-c", "cat >/dev/null; exit 3"]))
+        })
         .unwrap_err();
-    assert_eq!(attempt(replay), hook_attempt);
-    reconcile(
-        &failed_hook,
-        &hook_attempt,
-        ReconcileResolution::ConfirmedNotDelivered,
-    )
-    .unwrap();
-    let receipt = store
-        .deliver(
-            &owner,
-            &route,
-            &request,
-            &failed_hook,
-            None,
-            sent(&mut sends),
-        )
-        .unwrap();
-    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
-    assert_eq!(sends, 1);
+    retried(&store, &failed_hook, &mut sends);
 
     let unspawned = event(&route, "unspawned", question("proof"));
     store
@@ -596,17 +615,7 @@ fn uncertain_sends_block_replay_until_reconciled() {
             wake.exec(&mut Command::new("/nonexistent/meatbox-hook"))
         })
         .unwrap_err();
-    assert!(reconcile(
-        &unspawned,
-        &id("none"),
-        ReconcileResolution::ConfirmedDelivered
-    )
-    .is_err());
-    let receipt = store
-        .deliver(&owner, &route, &request, &unspawned, None, sent(&mut sends))
-        .unwrap();
-    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
-    assert_eq!(sends, 2);
+    retried(&store, &unspawned, &mut sends);
 
     let crashed = event(&route, "crashed", question("proof"));
     catch_unwind(AssertUnwindSafe(|| {
@@ -616,61 +625,66 @@ fn uncertain_sends_block_replay_until_reconciled() {
     }))
     .unwrap_err();
     let reopened = AccountStore::open(&root, id("acct")).unwrap();
-    let crash_attempt = attempt(
-        reopened
-            .deliver(&owner, &route, &request, &crashed, None, never)
-            .unwrap_err(),
-    );
-    reconcile(
-        &crashed,
-        &crash_attempt,
-        ReconcileResolution::ConfirmedDelivered,
-    )
-    .unwrap();
-    let receipt = reopened
-        .deliver(&owner, &route, &request, &crashed, None, never)
+    retried(&reopened, &crashed, &mut sends);
+
+    let hooked = event(&route, "hooked", question("proof"));
+    let receipt = store
+        .deliver(&owner, &route, &request, &hooked, None, |wake| {
+            wake.exec(Command::new("sh").args(["-c", "grep -q -- '--account=acct'"]))
+        })
         .unwrap();
-    assert_eq!(receipt.disposition, DeliveryDisposition::Duplicate);
-    let mut acknowledged = crashed.clone();
-    assert!(matches!(
-        reopened.acknowledge(&receipt, &mut acknowledged).unwrap(),
-        AckEligibility::Eligible(_)
-    ));
-    assert!(reconcile(
-        &crashed,
-        &crash_attempt,
-        ReconcileResolution::ConfirmedNotDelivered
-    )
-    .is_err());
+    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
+    assert_eq!(sends, 3);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn pending_handoff_survives_restart() {
+fn retarget_after_restart_moves_only_pending_events() {
     let root = temp_root();
     let route = record(&standalone("old"), "acct", "c");
-    let next = record(&standalone("new"), "acct", "c");
     let mut waiting = event(&route, "e1", question("proof"));
-    let id = AccountStore::open(&root, id("acct"))
-        .and_then(|store| {
-            store.register(&route)?;
-            store.handoff(&route, next)
-        })
-        .unwrap()
-        .handoff_id;
-    let restarted = AccountStore::open(&root, self::id("acct")).unwrap();
-    let pending = restarted.pending_handoffs().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].handoff_id, id);
-    assert!(Some(&pending[0].current) == restarted.route(&self::id("c")).unwrap().as_ref());
-    pending[0].retarget(&mut waiting).unwrap();
-    assert_eq!(
-        waiting.owner_consumer_id,
-        pending[0].current.route.owner_consumer_id
-    );
-    restarted.complete_handoff(&id).unwrap();
-    restarted.complete_handoff(&id).unwrap();
-    assert!(restarted.pending_handoffs().unwrap().is_empty());
+    let mut handled = event(&route, "e2", question("proof"));
+    let mut sends = 0;
+    {
+        let store = AccountStore::open(&root, id("acct")).unwrap();
+        store.register(&route).unwrap();
+        let receipt = store
+            .deliver(
+                &standalone("old"),
+                &route,
+                &id("proof"),
+                &handled,
+                None,
+                sent(&mut sends),
+            )
+            .unwrap();
+        assert!(matches!(
+            store.acknowledge(&receipt, &mut handled).unwrap(),
+            AckEligibility::Eligible(_)
+        ));
+        store
+            .handoff(&route, record(&standalone("new"), "acct", "c"))
+            .unwrap();
+    }
+    let restarted = AccountStore::open(&root, id("acct")).unwrap();
+    let current = restarted.route(&id("c")).unwrap().unwrap();
+    restarted.retarget(&mut waiting).unwrap();
+    assert_eq!(waiting.owner_consumer_id, current.route.owner_consumer_id);
+    assert!(restarted.retarget(&mut handled).is_err());
+    assert_eq!(handled.owner_consumer_id, route.route.owner_consumer_id);
+    assert_eq!(handled.delivery, DeliveryState::Acknowledged);
+    let receipt = restarted
+        .deliver(
+            &standalone("new"),
+            &current,
+            &id("proof"),
+            &waiting,
+            None,
+            sent(&mut sends),
+        )
+        .unwrap();
+    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
+    assert_eq!(sends, 2);
     fs::remove_dir_all(root).unwrap();
 }
 

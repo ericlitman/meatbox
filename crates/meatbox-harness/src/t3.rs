@@ -64,6 +64,10 @@ pub(crate) fn is_thread_link(link: &str) -> bool {
         .is_some_and(|(environment, thread)| canonical(environment) && canonical(thread))
 }
 
+pub(crate) fn owner_for(link: &str) -> ConsumerId {
+    format!("t3-{}", digest(link)).parse().unwrap()
+}
+
 fn canonical(encoded: &str) -> bool {
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -122,7 +126,7 @@ impl HarnessAdapter for T3HarnessAdapter {
         let link = self
             .verify_deep_link()
             .ok_or_else(|| invalid("missing or invalid T3 environment or thread ID"))?;
-        Ok(format!("t3-{}", digest(&link)).parse().unwrap())
+        Ok(owner_for(&link))
     }
 
     fn resolve_return_route(&self, owner: ConsumerId) -> io::Result<ReturnRoute> {
@@ -146,5 +150,27 @@ impl HarnessAdapter for T3HarnessAdapter {
         let environment = segment(self.t3_environment_id.as_deref()?)?;
         let thread = segment(self.t3_thread_id.as_deref()?)?;
         Some(format!("t3-thread://v2/{environment}/{thread}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegated_task_ids_round_trip_through_the_link() {
+        let adapter = T3HarnessAdapter::new(
+            "thread:delegated-task:command%3Amcp%3A0f6b2d4e-8a1c-4e3b-9d57-a2c4e6f80b19%3Adelegate-task%3Ameat-9-head-4".into(),
+            None,
+            Some("e2c1a9b4-3f6d-4a8e-9b71-5d0c2f8e6a13".into()),
+            None,
+        );
+        let link = adapter.verify_deep_link().unwrap();
+        assert_eq!(
+            link,
+            "t3-thread://v2/e2c1a9b4-3f6d-4a8e-9b71-5d0c2f8e6a13/thread%3Adelegated-task%3Acommand%253Amcp%253A0f6b2d4e-8a1c-4e3b-9d57-a2c4e6f80b19%253Adelegate-task%253Ameat-9-head-4"
+        );
+        assert!(is_thread_link(&link));
+        assert_eq!(adapter.resolve_identity().unwrap(), owner_for(&link));
     }
 }

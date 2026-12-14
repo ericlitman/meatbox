@@ -1,25 +1,59 @@
 use meatbox_core::Transport;
 use meatbox_harness::{HarnessAdapter, StandaloneHarnessAdapter};
-use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
 
-#[test]
-fn origin_url_follows_git_config_syntax() {
-    let adapter = StandaloneHarnessAdapter::new(
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Meatbox",
+            "-c",
+            "user.email=meatbox@example.invalid",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn discover() -> (Option<String>, Option<String>) {
+    let context = StandaloneHarnessAdapter::new(
         Some("owner".parse().unwrap()),
         Some(Transport::OutboundConsumer),
         None,
-    );
+    )
+    .discover("acct".parse().unwrap(), None)
+    .unwrap();
+    (context.repo_remote, context.branch)
+}
+
+fn origin(value: &str) -> String {
+    format!("[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = {value}\n")
+}
+
+#[test]
+fn origin_and_branch_come_from_git() {
+    env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     let nonce = StandaloneHarnessAdapter::default()
         .resolve_identity()
         .unwrap();
-    let root = std::env::temp_dir().join(nonce.as_str());
+    let root = env::temp_dir().join(nonce.as_str());
     fs::create_dir(&root).unwrap();
-    fs::create_dir(root.join(".git")).unwrap();
-    fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::env::set_current_dir(&root).unwrap();
-    let origin =
-        |value: &str| format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {value}\n");
-    let mut cases = vec![
+    git(&root, &["init", "-q", "-b", "main", "repo"]);
+    let repo = root.join("repo");
+    env::set_current_dir(&repo).unwrap();
+    let included = root.join("included.config");
+    fs::write(
+        &included,
+        "[remote \"origin\"]\n\turl = https://example.invalid/included.git\n",
+    )
+    .unwrap();
+    let cases = [
         (
             origin(r#""https://example.invalid/demo.git" # primary"#),
             Some("https://example.invalid/demo.git"),
@@ -32,12 +66,15 @@ fn origin_url_follows_git_config_syntax() {
             origin(r#""https://example.invalid/a#b;c.git""#),
             Some("https://example.invalid/a#b;c.git"),
         ),
-        (
-            origin(r#""/srv/re\"po\\x.git""#),
-            Some(r#"/srv/re"po\x.git"#),
-        ),
         (origin(r#""https://example.invalid/open.git"#), None),
-        (origin(r"https://example.invalid/\q.git"), None),
+        (
+            origin("https::https://example.invalid/demo.git"),
+            Some("https::https://example.invalid/demo.git"),
+        ),
+        (
+            origin("https::https://user:tok@example.invalid/demo.git"),
+            None,
+        ),
         (
             origin("https://example.invalid/team@demo.git"),
             Some("https://example.invalid/team@demo.git"),
@@ -57,15 +94,9 @@ fn origin_url_follows_git_config_syntax() {
             origin("https://example.invalid/\\\ndemo.git"),
             Some("https://example.invalid/demo.git"),
         ),
-    ];
-    cases.extend([
         (
             "[Remote \"origin\"] # note\n\tURL = https://example.invalid/team@demo.git\n".into(),
             Some("https://example.invalid/team@demo.git"),
-        ),
-        (
-            "[REMOTE \"origin\"]\n\tUrl = https://example.invalid/demo.git\n".into(),
-            Some("https://example.invalid/demo.git"),
         ),
         (
             "[remote \"Origin\"]\n\turl = https://example.invalid/demo.git\n".into(),
@@ -80,15 +111,43 @@ fn origin_url_follows_git_config_syntax() {
             Some("https://example.invalid/demo.git"),
         ),
         (
-            "[remote \"origin\"]\n\tfetch = +refs/*\\\nurl = https://example.invalid/evil.git\n\turl = https://example.invalid/demo.git\n".into(),
-            Some("https://example.invalid/demo.git"),
+            format!("[include]\n\tpath = {}\n", included.display()),
+            Some("https://example.invalid/included.git"),
         ),
-    ]);
+        (
+            "[url \"https://x-access-token:secret@example.invalid/\"]\n\tinsteadOf = https://example.invalid/\n[remote \"origin\"]\n\turl = https://example.invalid/demo.git\n".into(),
+            None,
+        ),
+    ];
     for (config, expected) in cases {
-        fs::write(root.join(".git/config"), &config).unwrap();
-        let context = adapter.discover("acct".parse().unwrap(), None).unwrap();
-        assert_eq!(context.repo_remote.as_deref(), expected, "{config}");
-        assert_eq!(context.branch.as_deref(), Some("main"));
+        fs::write(repo.join(".git/config"), &config).unwrap();
+        assert_eq!(discover().0.as_deref(), expected, "{config}");
     }
+
+    let demo = "https://example.invalid/demo.git";
+    fs::write(repo.join(".git/config"), origin(demo)).unwrap();
+    assert_eq!(discover(), (Some(demo.into()), Some("main".into())));
+
+    git(&root, &["init", "-q", "-b", "elsewhere", "other"]);
+    fs::write(
+        root.join("other/.git/config"),
+        origin("https://example.invalid/other.git"),
+    )
+    .unwrap();
+    env::set_var("GIT_DIR", root.join("other/.git"));
+    assert_eq!(discover(), (Some(demo.into()), Some("main".into())));
+    env::remove_var("GIT_DIR");
+
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feature", "../linked"],
+    );
+    let linked = root.join("linked/nested");
+    fs::create_dir(&linked).unwrap();
+    env::set_current_dir(&linked).unwrap();
+    assert_eq!(discover(), (Some(demo.into()), Some("feature".into())));
+    git(&linked, &["checkout", "-q", "--detach"]);
+    assert_eq!(discover(), (Some(demo.into()), None));
     fs::remove_dir_all(root).unwrap();
 }

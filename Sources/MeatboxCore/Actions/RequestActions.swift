@@ -158,8 +158,19 @@ public struct InboxActionController: Sendable {
 
     public static func openSource(for request: DecisionRequest) -> URL? {
         guard let link = request.returnRoute.verifiedConversationLink, let url = URL(string: link),
-              ["https", "t3"].contains(url.scheme ?? ""), url.host() != nil,
               url.user == nil, url.password == nil else { return nil }
-        return url
+        switch url.scheme {
+        case "https", "t3": return url.host() == nil ? nil : url
+        case "t3-thread": return isT3Thread(url) ? url : nil
+        default: return nil
+        }
+    }
+
+    private static func isT3Thread(_ url: URL) -> Bool {
+        guard url.host() == "v2",
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
+        else { return false }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 3 && parts[0].isEmpty && !parts[1].isEmpty && !parts[2].isEmpty
     }
 }

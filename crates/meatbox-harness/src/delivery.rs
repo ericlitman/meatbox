@@ -1,25 +1,26 @@
 use crate::invalid;
 use meatbox_core::{
-    AttemptId, ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload,
+    AccountId, ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload,
     RequestId,
 };
 use serde::Serialize;
-use std::fmt;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WakeEnvelope {
+    pub account: AccountId,
     pub request_id: RequestId,
     pub event_id: EventId,
     pub event_kind: &'static str,
     pub conversation_id: ConversationId,
-    pub next_command: [String; 4],
+    pub next_command: [String; 5],
 }
 
 impl WakeEnvelope {
     pub fn new(
+        account: &AccountId,
         request: &RequestId,
         event: &EventEnvelope,
         question: Option<&EventEnvelope>,
@@ -51,6 +52,7 @@ impl WakeEnvelope {
             return Err(invalid("request ID mismatch"));
         }
         Ok(Self {
+            account: account.clone(),
             request_id: request.clone(),
             event_id: event.event_id.clone(),
             event_kind,
@@ -58,6 +60,7 @@ impl WakeEnvelope {
             next_command: [
                 "meatbox".into(),
                 "get".into(),
+                format!("--account={}", account.as_str()),
                 "--".into(),
                 request.as_str().into(),
             ],
@@ -70,59 +73,19 @@ impl WakeEnvelope {
         output.flush()
     }
 
-    pub fn exec(&self, command: &mut Command) -> Result<(), SendError> {
+    pub fn exec(&self, command: &mut Command) -> io::Result<()> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .spawn()
-            .map_err(SendError::PreSend)?;
+            .spawn()?;
         let written = self.write_jsonl(child.stdin.take().unwrap());
-        let status = child.wait().map_err(SendError::Uncertain)?;
-        written.map_err(SendError::Uncertain)?;
+        let status = child.wait()?;
+        written?;
         if !status.success() {
-            return Err(SendError::Uncertain(io::Error::other(format!(
-                "delivery hook failed: {status}"
-            ))));
+            return Err(io::Error::other(format!("delivery hook failed: {status}")));
         }
         Ok(())
     }
-}
-
-/// `PreSend` guarantees the wake had no effect. `Uncertain` means it may have taken effect.
-#[derive(Debug)]
-pub enum SendError {
-    PreSend(io::Error),
-    Uncertain(io::Error),
-}
-
-/// Carried by the `io::Error` that `deliver` returns while a send's outcome is unknown. Pass
-/// `attempt_id` to `reconcile_interrupted`.
-#[derive(Debug)]
-pub struct UncertainAttempt {
-    pub attempt_id: AttemptId,
-    pub(crate) cause: Option<io::Error>,
-}
-
-impl fmt::Display for UncertainAttempt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "delivery outcome uncertain; reconcile attempt {}",
-            self.attempt_id.as_str()
-        )?;
-        match &self.cause {
-            Some(cause) => write!(f, ": {cause}"),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for UncertainAttempt {}
-
-#[derive(Debug, PartialEq)]
-pub enum ReconcileResolution {
-    ConfirmedNotDelivered,
-    ConfirmedDelivered,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,7 +99,7 @@ pub struct DeliveryReceipt {
     pub disposition: DeliveryDisposition,
     pub(crate) acknowledgement: EventAcknowledgement,
     pub(crate) version: u32,
-    pub(crate) account: meatbox_core::AccountId,
+    pub(crate) account: AccountId,
 }
 
 #[derive(Debug, PartialEq)]

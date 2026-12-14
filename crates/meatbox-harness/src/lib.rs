@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Error, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use url::Url;
 
 fn invalid(reason: &'static str) -> Error {
@@ -63,14 +64,18 @@ impl RouteRecord {
         if requires_webhook != self.webhook_url.is_some() {
             return Err(invalid("webhook target does not match transport"));
         }
-        if self.route.transport == Transport::T3Thread
-            && !self
+        if self.route.transport == Transport::T3Thread {
+            let Some(link) = self
                 .route
                 .verified_conversation_link
                 .as_deref()
-                .is_some_and(t3::is_thread_link)
-        {
-            return Err(invalid("T3 route requires a verified thread link"));
+                .filter(|link| t3::is_thread_link(link))
+            else {
+                return Err(invalid("T3 route requires a verified thread link"));
+            };
+            if self.route.owner_consumer_id != t3::owner_for(link) {
+                return Err(invalid("T3 route owner does not match its thread link"));
+            }
         }
         self.webhook().map(drop)
     }
@@ -122,139 +127,47 @@ pub struct HarnessContext {
     pub webhook_url: Option<String>,
 }
 
-fn repository(path: &Path) -> (Option<String>, Option<String>) {
-    use std::fs::read_to_string;
-    let Some(dot_git) = path
-        .ancestors()
-        .map(|p| p.join(".git"))
-        .find(|p| p.exists())
-    else {
-        return (None, None);
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let value = String::from_utf8(output.stdout).ok()?;
+    let value = value.trim();
+    (output.status.success() && !value.is_empty()).then(|| value.to_owned())
+}
+
+fn public_remote(remote: String) -> Option<String> {
+    let address = match remote.split_once("::") {
+        Some((helper, address))
+            if !helper.is_empty()
+                && helper
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)) =>
+        {
+            address
+        }
+        _ => &remote,
     };
-    let git = if dot_git.is_file() {
-        let Ok(pointer) = read_to_string(&dot_git) else {
-            return (None, None);
-        };
-        let Some(dir) = pointer.trim().strip_prefix("gitdir: ") else {
-            return (None, None);
-        };
-        dot_git.parent().unwrap().join(dir)
-    } else {
-        dot_git
+    let public = match Url::parse(address) {
+        Ok(url) => url.password().is_none() && (url.username().is_empty() || url.scheme() == "ssh"),
+        Err(_) => {
+            !address.contains('@')
+                || (!address.contains("://")
+                    && address
+                        .split_once(':')
+                        .is_some_and(|(host, _)| host.contains('@') && !host.contains('/')))
+        }
     };
-    let branch = read_to_string(git.join("HEAD")).ok().and_then(|head| {
-        head.trim()
-            .strip_prefix("ref: refs/heads/")
-            .map(str::to_owned)
-    });
-    let common = read_to_string(git.join("commondir"))
-        .map(|dir| git.join(dir.trim()))
-        .unwrap_or(git);
-    let config = read_to_string(common.join("config")).unwrap_or_default();
-    (
-        branch,
-        origin_url(&config).filter(|url| !embeds_credentials(url)),
-    )
-}
-
-fn embeds_credentials(remote: &str) -> bool {
-    Url::parse(remote).is_ok_and(|url| {
-        url.password().is_some_and(|p| !p.is_empty())
-            || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty())
-    })
-}
-
-fn origin_url(config: &str) -> Option<String> {
-    let mut lines = config.lines();
-    let mut in_origin = false;
-    while let Some(line) = lines.next() {
-        let mut entry = line.trim_start();
-        if let Some(header) = entry.strip_prefix('[') {
-            let (origin, rest) = section(header)?;
-            in_origin = origin;
-            entry = rest.trim_start();
-        }
-        if entry.is_empty() || entry.starts_with(['#', ';']) {
-            continue;
-        }
-        let key_end = entry
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .unwrap_or(entry.len());
-        let (key, rest) = entry.split_at(key_end);
-        let Some(raw) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let value = config_value(raw, &mut lines)?;
-        if in_origin && key.eq_ignore_ascii_case("url") {
-            return Some(value);
-        }
-    }
-    None
-}
-
-fn section(header: &str) -> Option<(bool, &str)> {
-    let name_end = header.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.')))?;
-    let (name, rest) = header.split_at(name_end);
-    if let Some(rest) = rest.strip_prefix(']') {
-        return Some((name.eq_ignore_ascii_case("remote.origin"), rest));
-    }
-    if !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    let quoted = rest.trim_start_matches([' ', '\t']).strip_prefix('"')?;
-    let mut subsection = String::new();
-    let mut chars = quoted.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => {
-                let rest = quoted[i + 1..].strip_prefix(']')?;
-                let origin = name.eq_ignore_ascii_case("remote") && subsection == "origin";
-                return Some((origin, rest));
-            }
-            '\\' => subsection.push(chars.next()?.1),
-            c => subsection.push(c),
-        }
-    }
-    None
-}
-
-fn config_value<'a>(first: &'a str, lines: &mut impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut value = String::new();
-    let mut kept = 0;
-    let mut quoted = false;
-    let mut chars = first.chars();
-    while let Some(c) = chars.next() {
-        let literal = match c {
-            '"' => {
-                quoted = !quoted;
-                continue;
-            }
-            '#' | ';' if !quoted => break,
-            '\\' => match chars.next() {
-                None => {
-                    chars = lines.next()?.chars();
-                    continue;
-                }
-                Some('\\') => '\\',
-                Some('"') => '"',
-                Some('n') => '\n',
-                Some('t') => '\t',
-                Some('b') => '\u{8}',
-                Some(_) => return None,
-            },
-            c if c.is_whitespace() && !quoted => {
-                if !value.is_empty() {
-                    value.push(' ');
-                }
-                continue;
-            }
-            c => c,
-        };
-        value.push(literal);
-        kept = value.len();
-    }
-    value.truncate(kept);
-    (!quoted).then_some(value)
+    public.then_some(remote)
 }
 
 impl HarnessContext {
@@ -297,7 +210,9 @@ pub trait HarnessAdapter {
         let owner = self.resolve_identity()?;
         let route = self.resolve_return_route(owner)?;
         let workspace_path = std::env::current_dir()?;
-        let (branch, repo_remote) = repository(&workspace_path);
+        let repo_remote =
+            git(&workspace_path, &["remote", "get-url", "origin"]).and_then(public_remote);
+        let branch = git(&workspace_path, &["symbolic-ref", "--short", "-q", "HEAD"]);
         Ok(HarnessContext {
             harness_kind: self.kind().into(),
             account_scope,
@@ -333,11 +248,12 @@ pub trait HarnessAdapter {
 
     fn format_wake(
         &self,
+        account: &AccountId,
         request_id: &meatbox_core::RequestId,
         event: &EventEnvelope,
         question: Option<&EventEnvelope>,
     ) -> io::Result<WakeEnvelope> {
-        WakeEnvelope::new(request_id, event, question)
+        WakeEnvelope::new(account, request_id, event, question)
     }
 }
 

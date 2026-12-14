@@ -1,10 +1,10 @@
 use crate::{
     digest, invalid, random_id, AckEligibility, DeliveryDisposition, DeliveryReceipt,
-    HarnessAdapter, ReconcileResolution, RouteRecord, SendError, UncertainAttempt, WakeEnvelope,
+    HarnessAdapter, RouteRecord, WakeEnvelope,
 };
 use meatbox_core::{
-    AccountId, AttemptId, ConsumerId, ConversationId, DeliveryState, EventAcknowledgement,
-    EventEnvelope, EventId, RequestId, Transport,
+    AccountId, ConsumerId, ConversationId, DeliveryState, EventAcknowledgement, EventEnvelope,
+    EventId, RequestId, Transport,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,32 +26,6 @@ pub struct AccountStore {
 #[serde(rename_all = "camelCase")]
 struct RouteTable {
     routes: Vec<RouteRecord>,
-    handoffs: Vec<PendingHandoff>,
-}
-
-impl RouteTable {
-    fn handoff_pending(&self, conversation: &ConversationId) -> bool {
-        self.handoffs
-            .iter()
-            .any(|h| &h.current.conversation_id == conversation)
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingHandoff {
-    pub handoff_id: String,
-    previous: RouteRecord,
-    pub current: RouteRecord,
-}
-
-impl PendingHandoff {
-    pub fn retarget(&self, event: &mut EventEnvelope) -> io::Result<()> {
-        self.previous.validate_consumer_ownership(event)?;
-        pending(event)?;
-        event.owner_consumer_id = self.current.route.owner_consumer_id.clone();
-        Ok(())
-    }
 }
 
 fn pending(event: &EventEnvelope) -> io::Result<()> {
@@ -64,18 +38,21 @@ fn pending(event: &EventEnvelope) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Handled {
     event_id: EventId,
     owner_consumer_id: ConsumerId,
-    attempt_id: AttemptId,
-    completed: bool,
+    route_revision: u32,
 }
 
 impl Handled {
-    fn records(&self, event: &EventEnvelope) -> bool {
-        self.event_id == event.event_id && self.owner_consumer_id == event.owner_consumer_id
+    fn new(event: &EventEnvelope, record: &RouteRecord) -> Self {
+        Self {
+            event_id: event.event_id.clone(),
+            owner_consumer_id: event.owner_consumer_id.clone(),
+            route_revision: record.route_version(),
+        }
     }
 }
 
@@ -115,13 +92,6 @@ fn lock(path: &Path) -> io::Result<File> {
         .open(path)?;
     file.lock()?;
     Ok(file)
-}
-
-fn uncertain(attempt_id: &AttemptId, cause: Option<io::Error>) -> Error {
-    Error::other(UncertainAttempt {
-        attempt_id: attempt_id.clone(),
-        cause,
-    })
 }
 
 impl AccountStore {
@@ -228,14 +198,11 @@ impl AccountStore {
         self.save_table(&table)
     }
 
-    /// The route change and its pending handoff are saved together. Retarget the previous
-    /// owner's pending events, then call `complete_handoff` before the next handoff of the
-    /// same conversation.
     pub fn handoff(
         &self,
         previous: &RouteRecord,
         mut next: RouteRecord,
-    ) -> io::Result<PendingHandoff> {
+    ) -> io::Result<RouteRecord> {
         self.validate(&next)?;
         if previous.conversation_id != next.conversation_id {
             return Err(invalid("conversation mismatch"));
@@ -243,12 +210,6 @@ impl AccountStore {
         let _conversation = self.lock_conversation(&next.conversation_id)?;
         let _lock = self.lock()?;
         let mut table = self.table()?;
-        if table.handoff_pending(&next.conversation_id) {
-            return Err(Error::new(
-                ErrorKind::ResourceBusy,
-                "complete the pending handoff first",
-            ));
-        }
         let index = table
             .routes
             .iter()
@@ -259,26 +220,19 @@ impl AccountStore {
             .route_version()
             .checked_add(1)
             .ok_or_else(|| invalid("route revision overflow"))?;
-        let handoff = PendingHandoff {
-            handoff_id: random_id()?,
-            previous: previous.clone(),
-            current: next.clone(),
-        };
-        table.routes[index] = next;
-        table.handoffs.push(handoff.clone());
+        table.routes[index] = next.clone();
         self.save_table(&table)?;
-        Ok(handoff)
+        Ok(next)
     }
 
-    pub fn pending_handoffs(&self) -> io::Result<Vec<PendingHandoff>> {
-        Ok(self.table()?.handoffs)
-    }
-
-    pub fn complete_handoff(&self, handoff_id: &str) -> io::Result<()> {
-        let _lock = self.lock()?;
-        let mut table = self.table()?;
-        table.handoffs.retain(|h| h.handoff_id != handoff_id);
-        self.save_table(&table)
+    pub fn retarget(&self, event: &mut EventEnvelope) -> io::Result<()> {
+        let _lock = self.lock_conversation(&event.conversation_id)?;
+        let current = self
+            .route(&event.conversation_id)?
+            .ok_or_else(|| invalid("no route for this conversation"))?;
+        pending(event)?;
+        event.owner_consumer_id = current.route.owner_consumer_id;
+        Ok(())
     }
 
     fn handled(&self, conversation: &ConversationId) -> io::Result<Vec<Handled>> {
@@ -297,10 +251,8 @@ impl AccountStore {
         replace(&self.conversation_file(conversation, "jsonl"), &bytes)
     }
 
-    /// Sends the wake at most once per conversation, event and owner. The attempt is durable
-    /// before `send` runs, and a handoff of the same conversation waits until the send
-    /// finishes. A crash during the send or a `SendError::Uncertain` blocks automatic replay
-    /// until `reconcile_interrupted` resolves the `UncertainAttempt` this method reports.
+    /// Sends the wake at least once per event, owner and route revision. A failed send records
+    /// nothing, so the next call sends again. `send` runs without the conversation lock.
     pub fn deliver(
         &self,
         adapter: &dyn HarnessAdapter,
@@ -308,43 +260,14 @@ impl AccountStore {
         request: &RequestId,
         event: &EventEnvelope,
         question: Option<&EventEnvelope>,
-        send: impl FnOnce(&WakeEnvelope) -> Result<(), SendError>,
+        send: impl FnOnce(&WakeEnvelope) -> io::Result<()>,
     ) -> io::Result<DeliveryReceipt> {
         pending(event)?;
         adapter.validate_consumer_ownership(record, event)?;
-        let wake = adapter.format_wake(request, event, question)?;
+        let wake = adapter.format_wake(&self.account, request, event, question)?;
         let conversation = &record.conversation_id;
-        let _lock = self.lock_conversation(conversation)?;
-        if self.route(conversation)?.as_ref() != Some(record) {
-            return Err(invalid("stale route"));
-        }
-        let mut log = self.handled(conversation)?;
-        let disposition = match log.iter().find(|row| row.records(event)) {
-            Some(row) if row.completed => DeliveryDisposition::Duplicate,
-            Some(row) => return Err(uncertain(&row.attempt_id, None)),
-            None => {
-                let attempt_id: AttemptId = random_id()?.parse().unwrap();
-                log.push(Handled {
-                    event_id: event.event_id.clone(),
-                    owner_consumer_id: event.owner_consumer_id.clone(),
-                    attempt_id: attempt_id.clone(),
-                    completed: false,
-                });
-                self.save_handled(conversation, &log)?;
-                match send(&wake) {
-                    Ok(()) => log.last_mut().unwrap().completed = true,
-                    Err(SendError::PreSend(e)) => {
-                        log.pop();
-                        self.save_handled(conversation, &log)?;
-                        return Err(e);
-                    }
-                    Err(SendError::Uncertain(e)) => return Err(uncertain(&attempt_id, Some(e))),
-                }
-                self.save_handled(conversation, &log)?;
-                DeliveryDisposition::Delivered
-            }
-        };
-        Ok(DeliveryReceipt {
+        let row = Handled::new(event, record);
+        let receipt = |disposition| DeliveryReceipt {
             disposition,
             account: self.account.clone(),
             version: record.route_version(),
@@ -353,37 +276,28 @@ impl AccountStore {
                 owner_consumer_id: event.owner_consumer_id.clone(),
                 conversation_id: event.conversation_id.clone(),
             },
-        })
-    }
-
-    pub fn reconcile_interrupted(
-        &self,
-        adapter: &dyn HarnessAdapter,
-        record: &RouteRecord,
-        event: &EventEnvelope,
-        attempt: &AttemptId,
-        resolution: ReconcileResolution,
-    ) -> io::Result<()> {
-        self.validate(record)?;
-        adapter.validate_consumer_ownership(record, event)?;
-        let conversation = &record.conversation_id;
+        };
+        {
+            let _lock = self.lock_conversation(conversation)?;
+            if self.route(conversation)?.as_ref() != Some(record) {
+                return Err(invalid("stale route"));
+            }
+            if self.handled(conversation)?.contains(&row) {
+                return Ok(receipt(DeliveryDisposition::Duplicate));
+            }
+        }
+        send(&wake)?;
         let _lock = self.lock_conversation(conversation)?;
         let mut log = self.handled(conversation)?;
-        let index = log
-            .iter()
-            .position(|row| !row.completed && row.records(event) && &row.attempt_id == attempt)
-            .ok_or_else(|| invalid("no uncertain delivery for this attempt"))?;
-        match resolution {
-            ReconcileResolution::ConfirmedNotDelivered => {
-                log.remove(index);
-            }
-            ReconcileResolution::ConfirmedDelivered => log[index].completed = true,
+        if !log.contains(&row) {
+            log.push(row);
+            self.save_handled(conversation, &log)?;
         }
-        self.save_handled(conversation, &log)
+        Ok(receipt(DeliveryDisposition::Delivered))
     }
 
     /// Applies the receipt's acknowledgement to `event` only while the receipt's owner still
-    /// holds the current route and no handoff of the conversation is pending.
+    /// holds the route revision that the receipt was delivered under.
     pub fn acknowledge(
         &self,
         receipt: &DeliveryReceipt,
@@ -400,7 +314,7 @@ impl AccountStore {
                 && r.route_version() == receipt.version
                 && r.route.owner_consumer_id == ack.owner_consumer_id
         });
-        if !owns_route || table.handoff_pending(&ack.conversation_id) {
+        if !owns_route {
             return Ok(AckEligibility::StaleOwner);
         }
         event
