@@ -40,7 +40,7 @@ impl Credential {
             .grants
             .allowed_operations
             .iter()
-            .any(|op| op == "*" || op == kind || op == "publish")
+            .any(|op| op == "*" || op == kind || (op == "publish" && kind != "route"))
         {
             Ok(())
         } else {
@@ -137,13 +137,14 @@ fn conflict(code: &'static str, request: &DecisionRequest) -> Error {
     )
 }
 
-fn check_revision(r: &DecisionRequest, revision: &Value) -> Result<()> {
-    if revision != r.revision.revision {
-        return Err(conflict("stale_revision", r));
-    }
-    if r.revision.state.is_terminal() {
-        return Err(conflict("already_terminal", r));
-    }
+fn revision_number(value: &Value) -> Result<u32> {
+    value
+        .as_u64()
+        .and_then(|v| v.try_into().ok())
+        .ok_or(INVALID)
+}
+
+fn check_expiry(r: &DecisionRequest) -> Result<()> {
     let at = clock()?;
     if r.revision.expires_at.is_some_and(|end| at >= end) {
         return Err(conflict("expired", r));
@@ -151,10 +152,26 @@ fn check_revision(r: &DecisionRequest, revision: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_revision(r: &DecisionRequest, revision: u32) -> Result<()> {
+    if revision != r.revision.revision {
+        return Err(conflict("stale_revision", r));
+    }
+    if r.revision.state.is_terminal() {
+        return Err(conflict("already_terminal", r));
+    }
+    check_expiry(r)
+}
+
+fn check_request(rid: &str, body: &core::RequestId) -> Result<()> {
+    if body.as_str() != rid {
+        return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
+    }
+    Ok(())
+}
+
 struct Replay<'a> {
     account: &'a str,
-    project: &'a str,
-    caller: &'a str,
+    caller: &'a Credential,
     operation: &'a str,
     key: &'a str,
     digest: Vec<u8>,
@@ -162,18 +179,15 @@ struct Replay<'a> {
 impl<'a> Replay<'a> {
     fn new(
         account: &'a Account,
-        project: &'a str,
         caller: &'a Credential,
         operation: &'a str,
-        key: &'a Value,
+        key: &'a str,
         input: &Value,
     ) -> Result<Self> {
-        let key = key.as_str().ok_or(INVALID)?;
         key.parse::<core::IdempotencyKey>().map_err(|_| INVALID)?;
         Ok(Self {
             account: &account.account_id,
-            project,
-            caller: &caller.credential_id,
+            caller,
             operation,
             key,
             digest: Sha256::digest(core::canonical_json(input)).to_vec(),
@@ -182,36 +196,41 @@ impl<'a> Replay<'a> {
     fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Response>> {
         let found = conn
             .query_row(
-                "SELECT digest,result_json FROM idempotency_keys WHERE
-            account_id=? AND project_id=? AND caller_scope=? AND operation_kind=?
-            AND idempotency_key=?",
+                "SELECT project_id,digest,result_json FROM idempotency_keys WHERE
+            account_id=? AND caller_scope=? AND operation_kind=? AND idempotency_key=?",
                 params![
                     self.account,
-                    self.project,
-                    self.caller,
+                    self.caller.credential_id,
                     self.operation,
                     self.key
                 ],
-                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((digest, raw)) = found else {
+        let Some((project, digest, raw)) = found else {
             return Ok(None);
         };
         if self.digest != digest {
             return Err(Error::new(StatusCode::CONFLICT, "idempotency_key_conflict"));
         }
+        self.caller.project(&project)?;
         let mut data: Value = serde_json::from_str(&raw)?;
         data[flag] = json!(true);
         Ok(Some(Json(data).into_response()))
     }
-    fn save(&self, conn: &Connection, result: Value) -> Result<Response> {
+    fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Response> {
         conn.execute(
             "INSERT INTO idempotency_keys VALUES (?,?,?,?,?,?,?)",
             params![
                 self.account,
-                self.project,
-                self.caller,
+                project,
+                self.caller.credential_id,
                 self.operation,
                 self.key,
                 self.digest,
@@ -291,16 +310,35 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             [r.identity.request_id.as_str()],
         )?;
     }
+    let rid = r.identity.request_id.as_str();
+    conn.execute(
+        "UPDATE requests SET updated_at_ns=? WHERE request_id=?",
+        params![
+            i64::try_from(r.revision.updated_at.unix_nanos()).map_err(|_| INVALID)?,
+            rid
+        ],
+    )?;
+    index(conn, r)?;
     sync::log(
         conn,
         r.authority.recipient_id.as_str(),
-        json!({"requests":[r]}),
+        json!({"request":r}),
     )
 }
 
-fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
-    save(conn, r)?;
-    blobs::attach(conn, r)?;
+fn words(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|v| words(v, out)),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| *key != "kind")
+            .for_each(|(_, v)| words(v, out)),
+        _ => {}
+    }
+}
+
+fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     let rid = r.identity.request_id.as_str();
     let labels = r
         .evidence
@@ -309,9 +347,17 @@ fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
         .filter_map(|a| a.label.as_deref())
         .collect::<Vec<_>>()
         .join(" ");
+    let mut outcome = vec![];
+    if let Some(TerminalOutcome::Answered(record)) = &r.outcome {
+        words(&json!(record.submission.answer), &mut outcome);
+    }
+    for clarification in r.clarifications.iter().flatten() {
+        outcome.push(clarification.question.text.clone());
+        outcome.extend(clarification.reply.as_ref().map(|reply| reply.text.clone()));
+    }
     conn.execute("DELETE FROM requests_fts WHERE request_id=?", [rid])?;
     conn.execute(
-        "INSERT INTO requests_fts VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO requests_fts VALUES (?,?,?,?,?,?,?,?)",
         params![
             rid,
             r.authority.recipient_id.as_str(),
@@ -319,10 +365,16 @@ fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             r.presentation.title,
             r.presentation.summary,
             r.presentation.question,
-            labels
+            labels,
+            outcome.join(" ")
         ],
     )?;
     Ok(())
+}
+
+fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+    save(conn, r)?;
+    blobs::attach(conn, r)
 }
 
 fn receipt(r: &DecisionRequest) -> Value {
@@ -332,9 +384,16 @@ fn receipt(r: &DecisionRequest) -> Value {
         "published":r.revision.state!=RequestState::Staged,"replayed":false,"request":r})
 }
 
+fn header_key(auth: &Auth) -> Result<Option<String>> {
+    auth.headers
+        .get("idempotency-key")
+        .map(|key| key.to_str().map(str::to_owned).map_err(|_| INVALID))
+        .transpose()
+}
+
 fn check_key(auth: &Auth, input: &Value) -> Result<()> {
-    if let Some(key) = auth.headers.get("idempotency-key") {
-        if input["idempotencyKey"].as_str() != Some(key.to_str().map_err(|_| INVALID)?) {
+    if let Some(key) = header_key(auth)? {
+        if input["idempotencyKey"].as_str() != Some(&key) {
             return Err(INVALID);
         }
     }
@@ -344,19 +403,13 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
     auth.run(move |conn, account, caller| {
-        let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
-        let project = resolve(conn, account, caller, &input, kind)?;
-        let replay = Replay::new(
-            account,
-            &project.project_id,
-            caller,
-            "create",
-            &input["idempotencyKey"],
-            &input,
-        )?;
+        let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
+        let replay = Replay::new(account, caller, "create", key, &input)?;
         if let Some(response) = replay.read(conn, "replayed")? {
             return Ok(response);
         }
+        let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
+        let project = resolve(conn, account, caller, &input, kind)?;
         let state = match input["mode"].as_str() {
             Some("staged") => RequestState::Staged,
             Some("publish") => published_state(&input["interaction"]["kind"]),
@@ -396,7 +449,7 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
             ],
         )?;
         store_revision(conn, &request)?;
-        replay.save(conn, receipt(&request))
+        replay.save(conn, &project.project_id, receipt(&request))
     })
     .await
 }
@@ -406,21 +459,35 @@ async fn publish(
     Path(rid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
+    let key = header_key(&auth)?;
     auth.run(move |conn, account, caller| {
         let mut r = load(conn, account, caller, &rid)?;
         caller.publisher(&r)?;
-        check_revision(&r, &input["revision"])?;
+        let scoped = json!({"requestId":rid,"body":input});
+        let replay = Replay::new(
+            account,
+            caller,
+            "publish",
+            key.as_deref().unwrap_or(&rid),
+            &scoped,
+        )?;
+        if let Some(response) = replay.read(conn, "replayed")? {
+            return Ok(response);
+        }
+        check_revision(&r, revision_number(&input["revision"])?)?;
         if r.revision.state != RequestState::Staged {
             return Err(conflict("not_staged", &r));
         }
-        r.return_route = events::route(
-            conn,
-            account,
-            caller,
-            r.identity.conversation_id.as_str(),
-            &input["returnRoute"],
-            false,
-        )?;
+        if !input["returnRoute"].is_null() {
+            r.return_route = events::route(
+                conn,
+                account,
+                caller,
+                r.identity.conversation_id.as_str(),
+                &input["returnRoute"],
+                false,
+            )?;
+        }
         r.revision.state = published_state(&json!(r.interaction)["kind"]);
         r.revision.updated_at = clock()?;
         let issues = r.validate(r.revision.updated_at);
@@ -428,7 +495,8 @@ async fn publish(
             return Err(Error::validation(issues));
         }
         save(conn, &r)?;
-        Ok(Json(receipt(&r)).into_response())
+        let project = r.identity.project_id.as_str().to_owned();
+        replay.save(conn, &project, receipt(&r))
     })
     .await
 }
@@ -481,17 +549,32 @@ async fn revision(auth: Auth, Path((rid, rev)): Path<(String, u32)>) -> Result<R
     .await
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Revise {
+    #[serde(flatten)]
+    update: core::RevisionUpdate,
+    reply_to_event_id: Option<core::EventId>,
+}
+
 async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
+        let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
+        let update = command.update;
+        check_request(&rid, &update.request_id)?;
         let mut r = load(conn, account, caller, &rid)?;
         caller.publisher(&r)?;
-        check_revision(&r, &input["expectedRevision"])?;
-        let payload = &input["payload"];
+        check_revision(&r, update.base_revision)?;
+        let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
+        if update.replacement.identity != r.identity || update.replacement.revision.revision != next
+        {
+            return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_revision"));
+        }
+        let payload = json!(update.replacement);
         let kind = &payload["interaction"]["kind"];
         caller.operation(kind.as_str().ok_or(INVALID)?)?;
         let at = clock()?;
         let mut raw = json!(r);
-        let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
         let state = if r.revision.state == RequestState::Staged {
             RequestState::Staged
         } else {
@@ -499,25 +582,23 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
         };
         raw["revision"] =
             json!({"revision":next,"state":state,"receivedAt":r.revision.received_at});
-        if let Some(event) = input["replyToEventId"].as_str() {
+        if let Some(event) = &command.reply_to_event_id {
             if r.revision.state != RequestState::WaitingForReply {
                 return Err(INVALID);
             }
-            record_reply(
-                conn,
-                &mut r,
-                event,
-                payload["changeSummary"].as_str().ok_or(INVALID)?,
-            )?;
+            let summary = update.replacement.revision.change_summary.as_deref();
+            record_reply(conn, &mut r, event.as_str(), summary.ok_or(INVALID)?)?;
             raw["clarifications"] = json!(r.clarifications);
         } else if r.revision.state == RequestState::WaitingForReply {
             return Err(conflict("reply_required", &r));
         }
-        let replacement = build(raw, payload, at)?;
+        let mut replacement = build(raw, &payload, at)?;
+        replacement.presentation.project_display = r.presentation.project_display.clone();
+        replacement.authority.explicit_project_confirmed = r.authority.explicit_project_confirmed;
         r.revise(
             core::RevisionUpdate {
-                request_id: r.identity.request_id.clone(),
-                base_revision: r.revision.revision,
+                request_id: update.request_id,
+                base_revision: update.base_revision,
                 replacement,
             },
             at,
@@ -533,26 +614,31 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
     .await
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cancel {
+    #[serde(flatten)]
+    request: core::CancellationRequest,
+    replacement_request_id: Option<core::RequestId>,
+    #[serde(default)]
+    handled_elsewhere: bool,
+}
+
 async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
+        let command: Cancel = core::decode_write(&input).map_err(Error::validation)?;
+        check_request(&rid, &command.request.request_id)?;
         let mut r = load(conn, account, caller, &rid)?;
         if caller.require_owner().is_err() {
             caller.publisher(&r)?
         }
-        check_revision(&r, &input["baseRevision"])?;
-        let reason = text(&input["reason"])?;
-        r.cancel(
-            &core::CancellationRequest {
-                request_id: r.identity.request_id.clone(),
-                base_revision: r.revision.revision,
-                reason: reason.into(),
-            },
-            clock()?,
-        )
-        .map_err(Error::validation)?;
-        if let Some(replacement) = input["replacementRequestId"].as_str() {
-            if replacement == rid
-                || load(conn, account, caller, replacement)?
+        check_revision(&r, command.request.base_revision)?;
+        text(&json!(command.request.reason))?;
+        r.cancel(&command.request, clock()?)
+            .map_err(Error::validation)?;
+        if let Some(replacement) = &command.replacement_request_id {
+            if replacement.as_str() == rid
+                || load(conn, account, caller, replacement.as_str())?
                     .identity
                     .project_id
                     != r.identity.project_id
@@ -561,7 +647,7 @@ async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
             }
             r.outcome = Some(TerminalOutcome::Superseded);
             r.revision.state = RequestState::Superseded;
-        } else if input["handledElsewhere"] == true {
+        } else if command.handled_elsewhere {
             r.outcome = Some(TerminalOutcome::HandledElsewhere);
             r.revision.state = RequestState::HandledElsewhere;
         }
@@ -615,13 +701,12 @@ async fn commit_answer(
             return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
         }
         let submission: AnswerSubmission = core::decode_write(raw).map_err(Error::validation)?;
-        let project = r.identity.project_id.as_str().to_owned();
+        let key = submission.idempotency_key.clone();
         let replay = Replay::new(
             account,
-            &project,
             caller,
             if correction { "correct" } else { "answer" },
-            &raw["idempotencyKey"],
+            key.as_str(),
             &input,
         )?;
         if let Some(response) = replay.read(conn, "replay")? {
@@ -699,6 +784,7 @@ async fn commit_answer(
         )?;
         replay.save(
             conn,
+            r.identity.project_id.as_str(),
             json!({"status":"committed","replay":false,"outcome":r.outcome,
             "event":event,"currentRevision":rev}),
         )
@@ -714,16 +800,32 @@ fn text(value: &Value) -> Result<&str> {
 }
 
 async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    let key = header_key(&auth)?;
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         let mut r = load(conn, account, caller, &rid)?;
-        check_revision(&r, &input["baseRevision"])?;
+        let scoped = json!({"requestId":rid,"body":input});
+        let replay = match key.as_deref() {
+            Some(key) => Some(Replay::new(account, caller, "clarify", key, &scoped)?),
+            None => None,
+        };
+        if let Some(response) = match &replay {
+            Some(replay) => replay.read(conn, "replay")?,
+            None => None,
+        } {
+            return Ok(response);
+        }
+        if input["requestId"].as_str().is_some_and(|v| v != rid) {
+            return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
+        }
+        let rev = revision_number(&input["baseRevision"])?;
+        check_revision(&r, rev)?;
         if r.revision.state != RequestState::Open {
             return Err(conflict("not_open", &r));
         }
         let question = core::ClarificationQuestion {
             request_id: r.identity.request_id.clone(),
-            base_revision: r.revision.revision,
+            base_revision: rev,
             text: text(&input["text"])?.into(),
         };
         let eid = id("evt")?;
@@ -745,7 +847,12 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         r.revision.state = RequestState::WaitingForReply;
         r.revision.updated_at = clock()?;
         save(conn, &r)?;
-        Ok(Json(json!({"request":r,"event":events::get_event(conn,&eid)?})).into_response())
+        let result = json!({"status":"committed","replay":false,
+            "event":events::get_event(conn,&eid)?,"currentRevision":rev});
+        match replay {
+            Some(replay) => replay.save(conn, r.identity.project_id.as_str(), result),
+            None => Ok(Json(result).into_response()),
+        }
     })
     .await
 }
@@ -788,6 +895,7 @@ async fn reply(
         if r.revision.state != RequestState::WaitingForReply {
             return Err(conflict("not_waiting", &r));
         }
+        check_expiry(&r)?;
         record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
         save(conn, &r)?;
         Ok(Json(json!({"request":r})).into_response())
@@ -807,15 +915,9 @@ async fn search(
     auth: Auth,
     axum::extract::Query(query): axum::extract::Query<Search>,
 ) -> Result<Response> {
-    let q = query
-        .q
-        .chars()
-        .take(1024)
-        .collect::<String>()
-        .replace('\0', " ");
+    let q = query.q.replace('\0', " ");
     let terms = q
         .split_whitespace()
-        .take(32)
         .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
         .collect::<Vec<_>>();
     summaries(auth, Some(terms.join(" "))).await
@@ -840,7 +942,7 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
             WHERE account_id=?1 AND (?2 OR project_id IN (SELECT value FROM
             json_each(?3)))
             AND requests_fts MATCH coalesce(nullif(?4,''),'\"\"')))
-            AND ?4 IS NOT '' ORDER BY request_json->>'$.revision.updatedAt' DESC",
+            AND ?4 IS NOT '' ORDER BY updated_at_ns DESC",
             params![
                 account.account_id,
                 caller.grants.allow_all_projects,

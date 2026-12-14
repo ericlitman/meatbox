@@ -16,6 +16,7 @@ pub(super) struct Database {
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     pub changed: tokio::sync::Notify,
+    pub dispatch: tokio::sync::Mutex<()>,
     _lock: File,
 }
 
@@ -30,6 +31,8 @@ pub(super) struct Account {
     pub key: SigningKey,
     #[serde(skip)]
     pub blobs: PathBuf,
+    #[serde(skip)]
+    pub webhooks: Webhooks,
 }
 
 impl Account {
@@ -79,6 +82,7 @@ impl Database {
         dir: PathBuf,
         url: String,
         bootstrap: bool,
+        webhooks: Webhooks,
     ) -> std::result::Result<Service, ServiceError> {
         let url = endpoint::normalize(&url).ok_or("invalid public URL")?;
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -113,6 +117,12 @@ impl Database {
         }
         let blobs = dir.join("blobs");
         std::fs::create_dir_all(blobs.join(".tmp"))?;
+        for entry in std::fs::read_dir(blobs.join(".tmp"))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "part") {
+                std::fs::remove_file(path)?;
+            }
+        }
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts)", [], |r| {
             r.get::<_, bool>(0)
         })? {
@@ -142,6 +152,7 @@ impl Database {
                     public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
                     key,
                     blobs,
+                    webhooks,
                 })
             },
         )?;
@@ -166,6 +177,7 @@ impl Database {
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
                 changed: Default::default(),
+                dispatch: Default::default(),
                 _lock: lock,
             }),
             bootstrap_token,

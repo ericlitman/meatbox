@@ -1,6 +1,6 @@
 use super::*;
 use axum::{extract::Query, routing::put};
-use meatbox_core::{DecisionRequest, ReturnRoute, Transport};
+use meatbox_core::{DecisionRequest, EventAcknowledgement, EventEnvelope, ReturnRoute, Transport};
 use tokio::time::{timeout_at, Duration, Instant};
 
 pub(super) fn routes() -> Router<App> {
@@ -29,8 +29,8 @@ pub(super) fn get_event(conn: &Connection, eid: &str) -> Result<Value> {
 pub(super) fn delta(conn: &Connection, eid: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO cursor_log(account_id,change_json)
-            SELECT account_id,json_object('deliveryStates',json_array(json_object(
-            'requestId',request_id,'eventId',event_id,'delivery',delivery)))
+            SELECT account_id,json_object('deliveryState',json_object(
+            'eventId',event_id,'delivery',delivery))
             FROM delivery_events WHERE event_id=?",
         [eid],
     )?;
@@ -68,7 +68,7 @@ pub(super) fn insert(
 
 pub(super) fn retire(conn: &Connection, rid: &str, previous: Option<&str>) -> Result<()> {
     let mut stmt = conn.prepare(
-        "UPDATE delivery_events SET delivery='retired',lease_until=NULL
+        "UPDATE delivery_events SET delivery='retired',lease_until=NULL,lease_id=NULL
         WHERE request_id=?1 AND (?2 IS NULL OR event_id=?2)
         AND delivery IN ('saved','transportAccepted') RETURNING event_id",
     )?;
@@ -133,6 +133,18 @@ async fn pull(auth: Auth, Json(filter): Json<Filter>) -> Result<Response> {
     poll(auth, filter, true).await
 }
 
+const MATCHING: &str = "FROM envelopes WHERE account_id=?1
+    AND (?2 OR credential_id=?3) AND (?4 OR project_id IN (SELECT value FROM json_each(?5)))
+    AND (?6 IS NULL OR conversation_id=?6) AND (?7 IS NULL OR request_id=?7)
+    AND (?8 IS NULL OR owner_consumer_id=?8) AND (?9 IS NULL OR project_id=?9)
+    AND (delivery=?10 OR (?10='pending' AND delivery IN ('saved','transportAccepted')))";
+
+#[derive(Clone)]
+struct Polled {
+    empty: bool,
+    lease_expires: Option<i64>,
+}
+
 async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
     let wait = filter.wait_seconds.unwrap_or(0);
     if wait > 30
@@ -148,7 +160,7 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
     loop {
         let notified = auth.db.changed.notified();
         let f = filter.clone();
-        let response = auth
+        let mut response = auth
             .clone()
             .run(move |conn, account, caller| {
                 let state = if lease {
@@ -156,115 +168,129 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                 } else {
                     f.state.as_deref().unwrap_or("pending")
                 };
+                let at = now();
+                let args = params![
+                    account.account_id,
+                    !lease && caller.require_owner().is_ok(),
+                    caller.credential_id,
+                    caller.grants.allow_all_projects,
+                    serde_json::to_string(&caller.grants.allowed_project_ids)?,
+                    f.conversation_id,
+                    f.request_id,
+                    f.owner_consumer_id,
+                    f.project_id,
+                    state,
+                    lease,
+                    at,
+                    f.limit.unwrap_or(50)
+                ];
                 let mut items = sync::values(
                     conn,
-                    "SELECT event_json FROM envelopes WHERE account_id=?1
-            AND (?2 OR credential_id=?3) AND (?4 OR project_id IN (SELECT value FROM
-            json_each(?5)))
-            AND (?6 IS NULL OR conversation_id=?6) AND (?7 IS NULL OR request_id=?7)
-            AND (?8 IS NULL OR owner_consumer_id=?8) AND (?9 IS NULL OR
-            project_id=?9)
-            AND (delivery=?10 OR (?10='pending' AND delivery IN
-            ('saved','transportAccepted')))
-            AND (NOT ?11 OR lease_until IS NULL OR lease_until<=?12) ORDER BY seq
-            LIMIT ?13",
-                    params![
-                        account.account_id,
-                        !lease && caller.require_owner().is_ok(),
-                        caller.credential_id,
-                        caller.grants.allow_all_projects,
-                        serde_json::to_string(&caller.grants.allowed_project_ids)?,
-                        f.conversation_id,
-                        f.request_id,
-                        f.owner_consumer_id,
-                        f.project_id,
-                        state,
-                        lease,
-                        now(),
-                        f.limit.unwrap_or(50)
-                    ],
+                    &format!(
+                        "SELECT event_json {MATCHING} AND (NOT ?11 OR lease_until IS NULL
+                        OR lease_until<=?12) ORDER BY seq LIMIT ?13"
+                    ),
+                    args,
+                )?;
+                let lease_expires = conn.query_row(
+                    &format!("SELECT min(lease_until) {MATCHING} AND ?11 AND lease_until>?12"),
+                    &args[..12],
+                    |r| r.get(0),
                 )?;
                 if lease {
-                    let until = expires_at(now(), f.lease_seconds.unwrap_or(30))?;
+                    let until = expires_at(at, f.lease_seconds.unwrap_or(30))?;
                     for event in &mut items {
+                        let lease_id = id("lease")?;
                         conn.execute(
-                            "UPDATE delivery_events SET lease_until=? WHERE event_id=?",
-                            params![until, event["eventId"].as_str()],
+                            "UPDATE delivery_events SET lease_until=?,lease_id=? WHERE event_id=?",
+                            params![until, lease_id, event["eventId"].as_str()],
                         )?;
                         event["leaseUntil"] = json!(timestamp(until)?);
+                        event["leaseId"] = json!(lease_id);
                     }
                 }
-                let empty = items.is_empty();
                 let mut response = Json(json!({"events":items})).into_response();
-                response.extensions_mut().insert(empty);
+                response.extensions_mut().insert(Polled {
+                    empty: items.is_empty(),
+                    lease_expires,
+                });
                 Ok(response)
             })
             .await?;
-        if response.extensions().get::<bool>() != Some(&true) || Instant::now() >= deadline {
+        let polled = response
+            .extensions_mut()
+            .remove::<Polled>()
+            .ok_or(INTERNAL)?;
+        if !polled.empty || Instant::now() >= deadline {
             return Ok(response);
         }
-        let _ = timeout_at(deadline, notified).await;
+        let wake = polled.lease_expires.map_or(deadline, |end| {
+            deadline.min(Instant::now() + Duration::from_secs(end.saturating_sub(now()) as u64))
+        });
+        let _ = timeout_at(wake, notified).await;
     }
 }
 
-async fn ack(auth: Auth, Path(eid): Path<String>, input: Option<Json<Value>>) -> Result<Response> {
-    change(auth, eid, input, "ack").await
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lease {
+    lease_id: String,
+    lease_seconds: Option<u64>,
 }
-async fn nack(auth: Auth, Path(eid): Path<String>, input: Option<Json<Value>>) -> Result<Response> {
-    change(auth, eid, input, "nack").await
-}
-async fn renew(
-    auth: Auth,
-    Path(eid): Path<String>,
-    input: Option<Json<Value>>,
-) -> Result<Response> {
-    change(auth, eid, input, "renew").await
-}
-async fn change(
-    auth: Auth,
-    eid: String,
-    input: Option<Json<Value>>,
-    action: &'static str,
-) -> Result<Response> {
+
+async fn ack(auth: Auth, Path(eid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let event = authorize(conn, account, caller, &eid, false)?;
-        let input = input.map(|Json(v)| v).unwrap_or(Value::Null);
-        for field in ["eventId", "ownerConsumerId", "conversationId"] {
-            if input.get(field).is_some_and(|v| *v != event[field]) {
-                return Err(Error::new(
-                    StatusCode::FORBIDDEN,
-                    "consumer_ownership_mismatch",
-                ));
-            }
-        }
-        match action {
-            "ack" => {
-                if conn.execute(
-                    "UPDATE delivery_events SET delivery='acknowledged',lease_until=NULL
+        let receipt: EventAcknowledgement =
+            meatbox_core::decode_write(&input).map_err(Error::validation)?;
+        let mut envelope: EventEnvelope = serde_json::from_value(event)?;
+        envelope
+            .acknowledge(&receipt)
+            .map_err(|issue| Error(StatusCode::FORBIDDEN, issue.code, json!({"issues":[issue]})))?;
+        if conn.execute(
+            "UPDATE delivery_events SET delivery='acknowledged',lease_until=NULL,lease_id=NULL
             WHERE event_id=? AND delivery IN ('saved','transportAccepted')",
-                    [&eid],
-                )? != 0
-                {
-                    delta(conn, &eid)?
-                }
-            }
-            "renew" => {
-                let until = expires_at(now(), input["leaseSeconds"].as_u64().unwrap_or(30))?;
-                if conn.execute(
-                    "UPDATE delivery_events SET lease_until=? WHERE event_id=? AND
+            [&eid],
+        )? != 0
+        {
+            delta(conn, &eid)?
+        }
+        Ok(Json(get_event(conn, &eid)?).into_response())
+    })
+    .await
+}
+
+async fn renew(auth: Auth, Path(eid): Path<String>, Json(lease): Json<Lease>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        authorize(conn, account, caller, &eid, false)?;
+        let at = now();
+        let until = expires_at(at, lease.lease_seconds.unwrap_or(30))?;
+        if conn.execute(
+            "UPDATE delivery_events SET lease_until=? WHERE event_id=? AND lease_id=? AND
             lease_until>?",
-                    params![until, eid, now()],
-                )? != 1
-                {
-                    return Err(Error::new(StatusCode::CONFLICT, "lease_expired"));
-                }
-            }
-            _ => {
-                conn.execute(
-                    "UPDATE delivery_events SET lease_until=NULL WHERE event_id=?",
-                    [&eid],
-                )?;
-            }
+            params![until, eid, lease.lease_id, at],
+        )? != 1
+        {
+            return Err(Error::new(StatusCode::CONFLICT, "lease_expired"));
+        }
+        let mut event = get_event(conn, &eid)?;
+        event["leaseUntil"] = json!(timestamp(until)?);
+        event["leaseId"] = json!(lease.lease_id);
+        Ok(Json(event).into_response())
+    })
+    .await
+}
+
+async fn nack(auth: Auth, Path(eid): Path<String>, Json(lease): Json<Lease>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        authorize(conn, account, caller, &eid, false)?;
+        if conn.execute(
+            "UPDATE delivery_events SET lease_until=NULL,lease_id=NULL WHERE event_id=? AND
+            lease_id=?",
+            params![eid, lease.lease_id],
+        )? != 1
+        {
+            return Err(Error::new(StatusCode::CONFLICT, "lease_expired"));
         }
         Ok(Json(get_event(conn, &eid)?).into_response())
     })
@@ -276,6 +302,8 @@ async fn register(
     Path(cid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
+    let db = auth.db.clone();
+    let _dispatch = db.dispatch.lock().await;
     auth.run(move |conn, account, caller| {
         caller.operation("route")?;
         let route = route(conn, account, caller, &cid, &input, true)?;
@@ -384,11 +412,10 @@ pub(super) fn route(
         transport: serde_json::from_value(json!(transport)).map_err(|_| INVALID)?,
         verified_conversation_link: link,
     };
-    if let Some(target) = &url {
-        webhook::validate(target)?
-    }
-    if route.transport == Transport::Webhook && url.is_none() {
-        return Err(INVALID);
+    match (&route.transport, &url) {
+        (Transport::Webhook, Some(target)) => webhook::validate(target, account.webhooks)?,
+        (Transport::Webhook, None) | (_, Some(_)) => return Err(INVALID),
+        _ => {}
     }
     conn.execute(
         "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?)
@@ -412,7 +439,7 @@ pub(super) fn route(
     if version > 1 {
         conn.execute(
             "UPDATE delivery_events SET
-            owner_consumer_id=?,credential_id=?,lease_until=NULL,
+            owner_consumer_id=?,credential_id=?,lease_until=NULL,lease_id=NULL,
             next_retry_at=0,attempt_count=0,last_error=NULL,
             delivery='saved',transport_accepted_at=NULL
             WHERE account_id=? AND conversation_id=? AND delivery IN

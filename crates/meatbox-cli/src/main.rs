@@ -4,7 +4,9 @@ mod project;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use client::{field, Client};
 use meatbox_core::DEFAULT_BIND_ADDR;
-use meatbox_server::{describe_startup, endpoint, parse_bind_addr, Service, ServiceError};
+use meatbox_server::{
+    describe_startup, endpoint, parse_bind_addr, Service, ServiceError, Webhooks,
+};
 use serde_json::{json, Value};
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode};
 
@@ -56,6 +58,8 @@ struct Serve {
     bootstrap_owner: bool,
     #[arg(long)]
     json_startup: bool,
+    #[arg(long)]
+    allow_private_webhooks: bool,
 }
 
 impl Serve {
@@ -71,7 +75,12 @@ impl Serve {
         }
         let listener = tokio::net::TcpListener::bind(self.bind).await?;
         let dir = self.data_dir.unwrap_or_else(|| state.join("server"));
-        let service = Service::open(dir, url.clone(), self.bootstrap_owner).await?;
+        let webhooks = if self.allow_private_webhooks {
+            Webhooks::AllowPrivate
+        } else {
+            Webhooks::PublicOnly
+        };
+        let service = Service::open(dir, url.clone(), self.bootstrap_owner, webhooks).await?;
         if self.json_startup {
             let mut row = json!({"app":meatbox_core::APP_NAME,
                 "schemaVersion":meatbox_core::SCHEMA_VERSION,"endpoint":url});

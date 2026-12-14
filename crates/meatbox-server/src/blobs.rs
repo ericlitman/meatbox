@@ -112,63 +112,73 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
         })
         .await?;
     let part = auth.db.account.part(&upload);
-    let mut file = tokio::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&part)
-        .await
-        .map_err(|e| {
-            if e.kind() == ErrorKind::AlreadyExists {
-                Error::new(StatusCode::CONFLICT, "upload_in_progress")
-            } else {
-                e.into()
-            }
-        })?;
-    let result = async {
-        let mut bytes = body.into_data_stream();
-        let mut hash = Sha256::new();
-        let mut remaining = size;
-        while let Some(chunk) = bytes.next().await {
-            let chunk = chunk.map_err(|_| INVALID)?;
-            remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "upload_too_large",
-            ))?;
-            hash.update(&chunk);
-            file.write_all(&chunk).await?;
+    let (file, _part) = tokio::task::spawn_blocking(move || {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&part)
+            .map(|file| (file, PartFile(part)))
+    })
+    .await
+    .map_err(|_| INTERNAL)?
+    .map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists {
+            Error::new(StatusCode::CONFLICT, "upload_in_progress")
+        } else {
+            e.into()
         }
-        if remaining != 0 || hex::encode(hash.finalize()) != hex {
-            return Err(Error::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "digest_mismatch",
-            ));
-        }
-        file.flush().await?;
-        file.sync_all().await?;
-        auth.run(move |conn, account, caller| {
-            pending(conn, account, caller, &upload)?;
-            let path = account.blob(&hex);
-            let dir = path.parent().ok_or(INTERNAL)?;
-            fs::create_dir_all(dir)?;
-            fs::rename(account.part(&upload), &path)?;
+    })?;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut bytes = body.into_data_stream();
+    let mut hash = Sha256::new();
+    let mut remaining = size;
+    while let Some(chunk) = bytes.next().await {
+        let chunk = chunk.map_err(|_| INVALID)?;
+        remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "upload_too_large",
+        ))?;
+        hash.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    if remaining != 0 || hex::encode(hash.finalize()) != hex {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "digest_mismatch",
+        ));
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    auth.run(move |conn, account, caller| {
+        pending(conn, account, caller, &upload)?;
+        let path = account.blob(&hex);
+        let shard = path.parent().ok_or(INTERNAL)?;
+        fs::create_dir_all(shard)?;
+        fs::rename(account.part(&upload), &path)?;
+        for dir in shard
+            .ancestors()
+            .take_while(|d| d.starts_with(&account.blobs))
+        {
             fs::File::open(dir)?.sync_all()?;
-            conn.execute(
-                "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
-                params![account.account_id, hex, size as i64],
-            )?;
-            conn.execute(
-                "UPDATE staged_uploads SET status='uploaded' WHERE upload_id=?",
-                [upload],
-            )?;
-            Ok(StatusCode::NO_CONTENT.into_response())
-        })
-        .await
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
+            params![account.account_id, hex, size as i64],
+        )?;
+        conn.execute(
+            "UPDATE staged_uploads SET status='uploaded' WHERE upload_id=?",
+            [upload],
+        )?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+struct PartFile(PathBuf);
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
-    .await;
-    if !result.as_ref().is_ok_and(|r| r.status().is_success()) {
-        let _ = tokio::fs::remove_file(part).await;
-    }
-    result
 }
 
 async fn abort(auth: Auth, Path(upload): Path<String>) -> Result<Response> {
@@ -195,46 +205,61 @@ fn remove(path: PathBuf) -> Result<()> {
     }
 }
 
+const UPLOAD_GC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub(super) async fn collect(db: App) {
+    let start = tokio::time::Instant::now() + UPLOAD_GC_INTERVAL;
+    let mut ticks = tokio::time::interval_at(start, UPLOAD_GC_INTERVAL);
+    loop {
+        ticks.tick().await;
+        if let Err(e) = gc(&db).await {
+            eprintln!("Upload GC: {e:?}");
+        }
+    }
+}
+
 impl Service {
     pub async fn gc_expired_uploads(&self) -> std::result::Result<(), ServiceError> {
-        self.db
-            .clone()
-            .transaction(true, |conn, account| {
-                let cutoff = now();
-                let mut stmt = conn.prepare(
-                    "SELECT upload_id,sha256_hex FROM staged_uploads
+        gc(&self.db).await.map_err(|e| e.1.into())
+    }
+}
+
+async fn gc(db: &App) -> Result<()> {
+    db.clone()
+        .transaction(true, |conn, account| {
+            let cutoff = now();
+            let mut stmt = conn.prepare(
+                "SELECT upload_id,sha256_hex FROM staged_uploads
                 WHERE account_id=? AND expires_at<=?",
-                )?;
-                let mut rows = stmt.query(params![account.account_id, cutoff])?;
-                while let Some(row) = rows.next()? {
-                    remove(account.part(&row.get::<_, String>(0)?))?;
-                    let hex: String = row.get(1)?;
-                    let pinned: bool = conn.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM staged_uploads
+            )?;
+            let mut rows = stmt.query(params![account.account_id, cutoff])?;
+            while let Some(row) = rows.next()? {
+                remove(account.part(&row.get::<_, String>(0)?))?;
+                let hex: String = row.get(1)?;
+                let pinned: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM staged_uploads
             WHERE account_id=?1 AND sha256_hex=?2 AND expires_at>?3 AND status IN
             ('pending','uploaded'))
             OR EXISTS(SELECT 1 FROM request_revision_blobs WHERE account_id=?1 AND
             sha256_hex=?2)",
-                        params![account.account_id, hex, cutoff],
-                        |r| r.get(0),
-                    )?;
-                    if !pinned {
-                        conn.execute(
-                            "DELETE FROM blobs WHERE account_id=? AND sha256_hex=?",
-                            params![account.account_id, hex],
-                        )?;
-                        remove(account.blob(&hex))?;
-                    }
-                }
-                conn.execute(
-                    "DELETE FROM staged_uploads WHERE account_id=? AND expires_at<=?",
-                    params![account.account_id, cutoff],
+                    params![account.account_id, hex, cutoff],
+                    |r| r.get(0),
                 )?;
-                Ok(((), true))
-            })
-            .await
-            .map_err(|e| e.1.into())
-    }
+                if !pinned {
+                    conn.execute(
+                        "DELETE FROM blobs WHERE account_id=? AND sha256_hex=?",
+                        params![account.account_id, hex],
+                    )?;
+                    remove(account.blob(&hex))?;
+                }
+            }
+            conn.execute(
+                "DELETE FROM staged_uploads WHERE account_id=? AND expires_at<=?",
+                params![account.account_id, cutoff],
+            )?;
+            Ok(((), true))
+        })
+        .await
 }
 
 pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
@@ -317,14 +342,14 @@ fn visible_size(
     Ok(conn
         .query_row(
             "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
-         AND (?3 OR EXISTS(
+         AND (EXISTS(
              SELECT 1 FROM request_revision_blobs JOIN requests USING(request_id,account_id)
              WHERE account_id=?1 AND sha256_hex=?2
-             AND project_id IN (SELECT value FROM json_each(?4)))
+             AND (?3 OR project_id IN (SELECT value FROM json_each(?4))))
          OR EXISTS(
              SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
              AND credential_id=?5 AND status='uploaded' AND expires_at>?6
-             AND project_id IN (SELECT value FROM json_each(?4))))",
+             AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))))",
             params![
                 account.account_id,
                 hex,

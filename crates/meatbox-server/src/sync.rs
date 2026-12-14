@@ -92,18 +92,24 @@ async fn snapshot(auth: Auth) -> Result<Response> {
         )?;
         let delivery = values(
             conn,
-            "SELECT
-            json_object('requestId',request_id,'eventId',event_id,'delivery',delivery)
+            "SELECT json_object('eventId',event_id,'delivery',delivery)
             FROM delivery_events WHERE account_id=? ORDER BY rowid",
             [&account.account_id],
         )?;
-        let drafts = values(
+        let mut drafts = vec![];
+        for key in values(
             conn,
-            "SELECT json_object('requestId',request_id,'baseRevision',base_revision,
-            'branchId',branch_id,'draftVersion',draft_version,'draft',json(draft_json))
-            FROM drafts WHERE account_id=?",
+            "SELECT json_array(request_id,base_revision) FROM drafts WHERE account_id=?
+            AND branch_id='main' AND draft_json IS NOT NULL ORDER BY rowid",
             [&account.account_id],
-        )?;
+        )? {
+            let rid = key[0].as_str().ok_or(INTERNAL)?;
+            let base = key[1]
+                .as_u64()
+                .and_then(|v| v.try_into().ok())
+                .ok_or(INTERNAL)?;
+            drafts.extend(remote(conn, account, rid, base)?);
+        }
         Ok(Json(
             json!({"cursor":bounds(conn,account)?.1,"configVersion":account.version(conn)?,
             "projects":projects::visible(conn,account,&caller.grants)?,"requests":requests,
@@ -121,92 +127,117 @@ struct Base {
     branch_id: Option<String>,
 }
 
-fn read(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<Value> {
-    let mut primary = json!({"draftVersion":0,"draft":null});
-    let mut branches = vec![];
-    for branch in values(
+struct Primary {
+    version: i64,
+    draft: Option<Value>,
+}
+
+fn primary(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<Primary> {
+    let row = conn
+        .query_row(
+            "SELECT draft_version,draft_json FROM drafts WHERE account_id=? AND
+            request_id=? AND base_revision=? AND branch_id='main'",
+            params![account.account_id, rid, base],
+            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    let Some((version, raw)) = row else {
+        return Ok(Primary {
+            version: 0,
+            draft: None,
+        });
+    };
+    Ok(Primary {
+        version,
+        draft: raw.map(|raw| serde_json::from_str(&raw)).transpose()?,
+    })
+}
+
+fn remote(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<Option<Value>> {
+    let Primary {
+        version,
+        draft: Some(draft),
+    } = primary(conn, account, rid, base)?
+    else {
+        return Ok(None);
+    };
+    let branches = values(
         conn,
-        "SELECT json_object('branchId',branch_id,'draftVersion',draft_version,
-            'draft',json(draft_json)) FROM drafts WHERE account_id=? AND
-            request_id=? AND base_revision=? ORDER BY rowid",
+        "SELECT json_object('branchId',branch_id,'draft',json(draft_json)) FROM drafts
+        WHERE account_id=? AND request_id=? AND base_revision=? AND branch_id<>'main'
+        ORDER BY rowid",
         params![account.account_id, rid, base],
-    )? {
-        if branch["branchId"] == "main" {
-            primary = branch
-        } else {
-            branches.push(branch)
-        }
-    }
-    primary["conflictBranches"] = json!(branches);
-    Ok(primary)
+    )?;
+    Ok(Some(
+        json!({"draftVersion":version,"draft":draft,"conflictBranches":branches}),
+    ))
+}
+
+fn log_draft(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<Value> {
+    let draft = remote(conn, account, rid, base)?.ok_or(INTERNAL)?;
+    log(conn, &account.account_id, json!({"draft":draft}))?;
+    Ok(draft)
 }
 
 async fn drafts(auth: Auth, Path(rid): Path<String>, Query(base): Query<Base>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         inbox::load(conn, account, caller, &rid)?;
-        Ok(Json(read(conn, account, &rid, base.base_revision)?).into_response())
+        let draft = remote(conn, account, &rid, base.base_revision)?.ok_or(MISSING)?;
+        Ok(Json(draft).into_response())
     })
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Edit {
     base_revision: u32,
     expected_version: u64,
-    draft: Value,
+    draft: meatbox_core::DraftDocument,
 }
 
-async fn save(auth: Auth, Path(rid): Path<String>, Json(edit): Json<Edit>) -> Result<Response> {
+async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         inbox::load(conn, account, caller, &rid)?;
+        let edit: Edit = meatbox_core::decode_write(&input).map_err(Error::validation)?;
         let base = edit.base_revision;
-        let draft = edit.draft;
-        if !draft.is_object()
-            || draft.get("requestId").is_some_and(|v| v != &rid)
-            || draft
-                .get("accountId")
-                .is_some_and(|v| v != &account.account_id)
-            || draft.get("baseRevision").is_some_and(|v| v != base)
+        if edit.draft.request_id.as_str() != rid
+            || edit.draft.account_id.as_str() != account.account_id
+            || edit.draft.base_revision != base
         {
             return Err(INVALID);
         }
-        let current = read(conn, account, &rid, base)?;
-        let conflict = current["draftVersion"] != edit.expected_version;
-        let branch = if conflict {
-            id("conflict")?
-        } else {
-            "main".into()
-        };
-        let version: i64 = conn.query_row(
-            "INSERT INTO drafts VALUES (?,?,?,?,1,?)
-            ON CONFLICT(account_id,request_id,base_revision,branch_id)
-            DO UPDATE SET
-            draft_json=excluded.draft_json,draft_version=draft_version+1 RETURNING
-            draft_version",
-            params![account.account_id, rid, base, branch, draft.to_string()],
-            |r| r.get(0),
-        )?;
-        log(
-            conn,
-            &account.account_id,
-            json!({"drafts":[{"requestId":rid,"baseRevision":base,
-            "branchId":branch,"draftVersion":version,"draft":draft}]}),
-        )?;
-        let result = read(conn, account, &rid, base)?;
-        if conflict {
+        let stored = serde_json::to_string(&edit.draft)?;
+        let current = primary(conn, account, &rid, base)?;
+        if let Some(existing) = current
+            .draft
+            .filter(|_| i64::try_from(edit.expected_version) != Ok(current.version))
+        {
+            let branch = id("conflict")?;
+            conn.execute(
+                "INSERT INTO drafts VALUES (?,?,?,?,1,?)",
+                params![account.account_id, rid, base, branch, stored],
+            )?;
+            let draft = log_draft(conn, account, &rid, base)?;
             return Ok((
                 StatusCode::CONFLICT,
-                Json(json!({"code":"draft_conflict",
-                "currentVersion":current["draftVersion"],
-                "currentDraft":current["draft"],"savedConflictBranchId":branch,
-                "conflictBranches":result["conflictBranches"]})),
+                Json(
+                    json!({"code":"draft_conflict","currentVersion":current.version,
+                "currentDraft":existing,"savedConflictBranchId":branch,
+                "conflictBranches":draft["conflictBranches"]}),
+                ),
             )
                 .into_response());
         }
-        Ok(Json(result).into_response())
+        conn.execute(
+            "INSERT INTO drafts VALUES (?,?,?,'main',?,?)
+            ON CONFLICT(account_id,request_id,base_revision,branch_id) DO UPDATE SET
+            draft_json=excluded.draft_json,draft_version=excluded.draft_version",
+            params![account.account_id, rid, base, current.version + 1, stored],
+        )?;
+        Ok(Json(log_draft(conn, account, &rid, base)?).into_response())
     })
     .await
 }
@@ -220,19 +251,20 @@ async fn delete_draft(
         caller.require_owner()?;
         inbox::load(conn, account, caller, &rid)?;
         let branch = base.branch_id.ok_or(INVALID)?;
-        if conn.execute(
-            "DELETE FROM drafts WHERE account_id=? AND request_id=? AND
-            base_revision=? AND branch_id=?",
+        let changed = conn.execute(
+            "UPDATE drafts SET draft_json=NULL,draft_version=draft_version+1
+            WHERE account_id=?1 AND request_id=?2 AND base_revision=?3 AND branch_id=?4
+            AND ?4='main' AND draft_json IS NOT NULL",
             params![account.account_id, rid, base.base_revision, branch],
-        )? != 0
-        {
-            log(
-                conn,
-                &account.account_id,
-                json!({"drafts":[{"requestId":rid,
-                "baseRevision":base.base_revision,
-                "branchId":branch,"deleted":true}]}),
-            )?;
+        )? + conn.execute(
+            "DELETE FROM drafts WHERE account_id=?1 AND request_id=?2 AND
+            base_revision=?3 AND branch_id=?4 AND ?4<>'main'",
+            params![account.account_id, rid, base.base_revision, branch],
+        )?;
+        if changed != 0 {
+            if let Some(draft) = remote(conn, account, &rid, base.base_revision)? {
+                log(conn, &account.account_id, json!({"draft":draft}))?;
+            }
         }
         Ok(StatusCode::NO_CONTENT.into_response())
     })

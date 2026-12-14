@@ -214,6 +214,8 @@ pub(super) async fn list(auth: Auth) -> Result<Response> {
 }
 
 pub(super) async fn revoke(auth: Auth, Path(id): Path<String>) -> Result<Response> {
+    let db = auth.db.clone();
+    let _dispatch = db.dispatch.lock().await;
     auth.run(move |conn, account, owner| {
         owner.require_owner()?;
         let revoked_at: String = conn

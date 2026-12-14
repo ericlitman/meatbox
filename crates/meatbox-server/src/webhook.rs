@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     time::Duration,
 };
 use ureq::{
@@ -12,19 +12,68 @@ use ureq::{
     Agent,
 };
 
-const METADATA: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
+const METADATA: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+];
 
-pub(super) fn validate(target: &str) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Webhooks {
+    PublicOnly,
+    AllowPrivate,
+}
+
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (18..20).contains(&b)))
+        }
+        IpAddr::V6(ip) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local())
+        }
+    }
+}
+
+impl Webhooks {
+    fn permits(self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        !METADATA.contains(&ip) && (self == Self::AllowPrivate || public(ip))
+    }
+
+    fn permits_host(self, host: url::Host<&str>) -> bool {
+        match host {
+            url::Host::Ipv4(ip) => self.permits(ip.into()),
+            url::Host::Ipv6(ip) => self.permits(ip.into()),
+            url::Host::Domain(name) => {
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                self == Self::AllowPrivate || !(name == "localhost" || name.ends_with(".localhost"))
+            }
+        }
+    }
+}
+
+pub(super) fn validate(target: &str, policy: Webhooks) -> Result<()> {
     let url = url::Url::parse(target).map_err(|_| INVALID)?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
+        || !url.host().is_some_and(|host| policy.permits_host(host))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
-        || url
-            .host_str()
-            .and_then(|s| s.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip.to_canonical() == METADATA)
     {
         return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_webhook_url"));
     }
@@ -32,7 +81,7 @@ pub(super) fn validate(target: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct WebhookResolver;
+struct WebhookResolver(Webhooks);
 impl Resolver for WebhookResolver {
     fn resolve(
         &self,
@@ -41,7 +90,7 @@ impl Resolver for WebhookResolver {
         timeout: NextTimeout,
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
-        if addresses.iter().any(|a| a.ip().to_canonical() == METADATA) {
+        if !addresses.iter().all(|a| self.0.permits(a.ip())) {
             return Err(ureq::Error::HostNotFound);
         }
         Ok(addresses)
@@ -49,56 +98,74 @@ impl Resolver for WebhookResolver {
 }
 
 struct Job {
+    event_id: String,
     event: String,
     url: String,
     version: u32,
     due: i64,
+    delivery: String,
 }
 
-async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
-    let Some(job) = db
-        .clone()
-        .transaction(false, |conn, account| {
+async fn next(db: &App, current: Option<&Job>) -> Result<Option<Job>> {
+    let event = current.map(|job| job.event_id.clone());
+    let version = current.map(|job| job.version);
+    let url = current.map(|job| job.url.clone());
+    db.clone()
+        .transaction(false, move |conn, account| {
             let job = conn
                 .query_row(
-                    "SELECT event_json,webhook_url,route_version,next_retry_at
-            FROM envelopes e JOIN conversation_routes c
+                    "SELECT e.event_id,event_json,webhook_url,route_version,next_retry_at,
+            delivery FROM envelopes e JOIN conversation_routes c
             USING(account_id,conversation_id)
-            JOIN credentials a ON a.credential_id=e.credential_id
-            WHERE e.account_id=? AND delivery='saved' AND webhook_url IS NOT NULL
-            AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?)
+            JOIN credentials a ON a.account_id=e.account_id
+            AND a.credential_id=e.credential_id
+            WHERE e.account_id=?1 AND delivery IN ('saved','transportAccepted')
+            AND c.transport='webhook' AND webhook_url IS NOT NULL
+            AND c.credential_id=e.credential_id
+            AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?2)
             AND (a.allow_all_projects OR EXISTS(SELECT 1 FROM
             credential_project_grants g
             WHERE g.credential_id=a.credential_id AND g.project_id=e.project_id))
+            AND (?3 IS NULL OR (e.event_id=?3 AND route_version=?4 AND webhook_url=?5))
             ORDER BY next_retry_at,e.seq LIMIT 1",
-                    params![account.account_id, now()],
+                    params![account.account_id, now(), event, version, url],
                     |r| {
                         Ok(Job {
-                            event: r.get(0)?,
-                            url: r.get(1)?,
-                            version: r.get(2)?,
-                            due: r.get(3)?,
+                            event_id: r.get(0)?,
+                            event: r.get(1)?,
+                            url: r.get(2)?,
+                            version: r.get(3)?,
+                            due: r.get(4)?,
+                            delivery: r.get(5)?,
                         })
                     },
                 )
                 .optional()?;
             Ok((job, true))
         })
-        .await?
-    else {
+        .await
+}
+
+async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
+    let Some(job) = next(db, None).await? else {
         return Ok(None);
     };
     let wait = job.due - now();
     if wait > 0 {
         return Ok(Some(Duration::from_secs(wait as u64)));
     }
-    let event: Value = serde_json::from_str(&job.event)?;
+    let dispatching = db.dispatch.lock().await;
+    let Some(job) = next(db, Some(&job)).await? else {
+        return Ok(Some(Duration::ZERO));
+    };
     let client = agent.clone();
+    let body = job.event.clone();
+    let url = job.url.clone();
     let error = tokio::task::spawn_blocking(move || {
         match client
-            .post(&job.url)
+            .post(&url)
             .header("content-type", "application/json")
-            .send(job.event.as_bytes())
+            .send(body.as_bytes())
         {
             Ok(response) if response.status().is_success() => None,
             Ok(response) => Some(response.status().to_string()),
@@ -107,25 +174,30 @@ async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
     })
     .await
     .map_err(|_| INTERNAL)?;
+    drop(dispatching);
     db.clone()
         .transaction(true, move |conn, account| {
-            let eid = event["eventId"].as_str().ok_or(INTERNAL)?;
-            let success = error.is_none();
+            let accepted = error.is_none();
             let changed = conn.execute(
-                "UPDATE delivery_events SET attempt_count=attempt_count+1,
-            last_error=?1,delivery=CASE WHEN ?2 THEN 'transportAccepted' ELSE
-            'saved' END,
-            transport_accepted_at=CASE WHEN ?2 THEN ?3 END,
-            next_retry_at=CASE WHEN ?2 THEN 0 ELSE ?3+(1 << min(attempt_count,8))
-            END
-            WHERE account_id=?4 AND event_id=?5 AND delivery='saved' AND EXISTS(
-            SELECT 1 FROM conversation_routes c WHERE c.account_id=?4
-            AND c.conversation_id=delivery_events.conversation_id AND
-            c.route_version=?6)",
-                params![error, success, now(), account.account_id, eid, job.version],
+                "UPDATE delivery_events SET attempt_count=attempt_count+1,last_error=?1,
+            delivery=CASE WHEN ?2 THEN 'transportAccepted' ELSE delivery END,
+            transport_accepted_at=CASE WHEN ?2 THEN coalesce(transport_accepted_at,?3)
+            ELSE transport_accepted_at END,
+            next_retry_at=?3+(1 << min(attempt_count,8))
+            WHERE account_id=?4 AND event_id=?5 AND delivery IN ('saved','transportAccepted')
+            AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?4
+            AND c.conversation_id=delivery_events.conversation_id AND c.route_version=?6)",
+                params![
+                    error,
+                    accepted,
+                    now(),
+                    account.account_id,
+                    job.event_id,
+                    job.version
+                ],
             )?;
-            if success && changed == 1 {
-                events::delta(conn, eid)?
+            if accepted && changed == 1 && job.delivery == "saved" {
+                events::delta(conn, &job.event_id)?
             }
             Ok((Some(Duration::ZERO), true))
         })
@@ -148,7 +220,8 @@ pub(super) async fn dispatch(db: App) {
         .timeout_recv_response(timeout)
         .timeout_recv_body(timeout)
         .build();
-    let agent = Agent::with_parts(config, DefaultConnector::default(), WebhookResolver);
+    let resolver = WebhookResolver(db.account.webhooks);
+    let agent = Agent::with_parts(config, DefaultConnector::default(), resolver);
     loop {
         let notified = db.changed.notified();
         match deliver(&db, &agent).await {
@@ -161,6 +234,49 @@ pub(super) async fn dispatch(db: App) {
                 eprintln!("Webhook delivery: {e:?}");
                 notified.await;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_policy() {
+        for (target, public, private) in [
+            ("https://hooks.example/a", true, true),
+            ("http://8.8.8.8/", true, true),
+            ("http://127.0.0.1:9/", false, true),
+            ("http://2130706433/", false, true),
+            ("http://10.0.0.1/", false, true),
+            ("http://172.16.0.1/", false, true),
+            ("http://192.168.1.1/", false, true),
+            ("http://100.64.0.1/", false, true),
+            ("http://0.0.0.0/", false, true),
+            ("http://224.0.0.1/", false, true),
+            ("http://[::1]/", false, true),
+            ("http://[::]/", false, true),
+            ("http://[fd12::1]/", false, true),
+            ("http://[fe80::1]/", false, true),
+            ("http://[::ffff:127.0.0.1]/", false, true),
+            ("http://localhost/", false, true),
+            ("http://api.localhost./", false, true),
+            ("http://169.254.169.254/", false, false),
+            ("http://[::ffff:169.254.169.254]/", false, false),
+            ("http://[fd00:ec2::254]/", false, false),
+            ("file:///tmp/a", false, false),
+        ] {
+            assert_eq!(
+                validate(target, Webhooks::PublicOnly).is_ok(),
+                public,
+                "{target}"
+            );
+            assert_eq!(
+                validate(target, Webhooks::AllowPrivate).is_ok(),
+                private,
+                "{target}"
+            );
         }
     }
 }

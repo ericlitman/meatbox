@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+pub use webhook::Webhooks;
 
 pub fn parse_bind_addr(address: &str) -> std::result::Result<SocketAddr, &'static str> {
     address
@@ -137,8 +138,10 @@ impl Service {
         dir: PathBuf,
         public_url: String,
         bootstrap: bool,
+        webhooks: Webhooks,
     ) -> std::result::Result<Self, ServiceError> {
-        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap)).await?
+        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap, webhooks))
+            .await?
     }
 
     pub fn router(&self) -> Router {
@@ -180,6 +183,7 @@ impl Service {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         self.gc_expired_uploads().await?;
         let worker = tokio::spawn(webhook::dispatch(self.db.clone()));
+        let collector = tokio::spawn(blobs::collect(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
             listener,
@@ -200,10 +204,12 @@ impl Service {
         tokio::select! {
             result = server.into_future() => {
                 worker.abort();
+                collector.abort();
                 result?;
             }
             () = drain => {
                 worker.abort();
+                collector.abort();
             }
         }
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
@@ -307,7 +313,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let url = format!("http://{}", meatbox_core::DEFAULT_BIND_ADDR);
-        let service = Service::open(dir.path().into(), url.clone(), false)
+        let service = Service::open(dir.path().into(), url.clone(), false, Webhooks::PublicOnly)
             .await
             .unwrap();
         let health = json!({"app":"Meatbox","schemaVersion":1,"endpoint":url,"status":"ok"});

@@ -1,0 +1,754 @@
+{
+  "acknowledgement": {
+    "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+    "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+    "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw"
+  },
+  "answerReceipt": {
+    "currentRevision": 1,
+    "event": {
+      "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+      "delivery": "saved",
+      "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+      "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+      "payload": {
+        "answeredAt": "2026-12-14T11:06:12.848987Z",
+        "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+        "kind": "answer",
+        "submission": {
+          "answer": {
+            "kind": "response",
+            "text": "red",
+            "wrapUp": false
+          },
+          "baseRevision": 1,
+          "idempotencyKey": "submit",
+          "requestId": "req_jYP9735LSA5FVjr6xaFrng"
+        }
+      }
+    },
+    "outcome": {
+      "answeredAt": "2026-12-14T11:06:12.848987Z",
+      "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+      "kind": "answered",
+      "submission": {
+        "answer": {
+          "kind": "response",
+          "text": "red",
+          "wrapUp": false
+        },
+        "baseRevision": 1,
+        "idempotencyKey": "submit",
+        "requestId": "req_jYP9735LSA5FVjr6xaFrng"
+      }
+    },
+    "replay": false,
+    "status": "committed"
+  },
+  "askReceipt": {
+    "currentRevision": 1,
+    "event": {
+      "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+      "delivery": "saved",
+      "eventId": "evt_vD6M_VWMef8uEItrkps5Dw",
+      "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+      "payload": {
+        "baseRevision": 1,
+        "kind": "clarificationQuestion",
+        "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+        "text": "Which shade?"
+      }
+    },
+    "replay": false,
+    "status": "committed"
+  },
+  "cancellation": {
+    "baseRevision": 2,
+    "reason": "No longer needed",
+    "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ"
+  },
+  "draft": {
+    "conflictBranches": [],
+    "draft": {
+      "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+      "baseRevision": 1,
+      "generalNote": "main",
+      "items": [],
+      "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+      "scopeExtensions": [],
+      "updatedAt": "2026-01-01T00:00:00Z"
+    },
+    "draftVersion": 1
+  },
+  "draftConflict": {
+    "code": "draft_conflict",
+    "conflictBranches": [
+      {
+        "branchId": "conflict_W6s7Fup1uVSHYukTbaWLDg",
+        "draft": {
+          "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+          "baseRevision": 1,
+          "generalNote": "copy",
+          "items": [],
+          "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+          "scopeExtensions": [],
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    ],
+    "currentDraft": {
+      "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+      "baseRevision": 1,
+      "generalNote": "main",
+      "items": [],
+      "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+      "scopeExtensions": [],
+      "updatedAt": "2026-01-01T00:00:00Z"
+    },
+    "currentVersion": 1,
+    "savedConflictBranchId": "conflict_W6s7Fup1uVSHYukTbaWLDg"
+  },
+  "initialSnapshot": {
+    "configVersion": 2,
+    "cursor": 0,
+    "deliveryStates": [],
+    "drafts": [],
+    "projects": [
+      {
+        "displayName": "demo",
+        "mark": null,
+        "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+        "slug": "demo"
+      }
+    ],
+    "requests": []
+  },
+  "page": {
+    "changes": [
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "contentDigest": "sha256:6d1200139bda68182c49424fc3461b3731da81cee753849b51646ac359f2e7e5",
+            "receivedAt": "2026-12-14T11:06:12.818652Z",
+            "revision": 1,
+            "state": "open",
+            "updatedAt": "2026-12-14T11:06:12.818652Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 1
+      },
+      {
+        "deliveryState": {
+          "delivery": "saved",
+          "eventId": "evt_vD6M_VWMef8uEItrkps5Dw"
+        },
+        "seq": 2
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "clarifications": [
+            {
+              "question": {
+                "baseRevision": 1,
+                "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+                "text": "Which shade?"
+              }
+            }
+          ],
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "contentDigest": "sha256:6d1200139bda68182c49424fc3461b3731da81cee753849b51646ac359f2e7e5",
+            "receivedAt": "2026-12-14T11:06:12.818652Z",
+            "revision": 1,
+            "state": "waitingForReply",
+            "updatedAt": "2026-12-14T11:06:12.821749Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 3
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "clarifications": [
+            {
+              "question": {
+                "baseRevision": 1,
+                "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+                "text": "Which shade?"
+              },
+              "reply": {
+                "questionEventId": "evt_vD6M_VWMef8uEItrkps5Dw",
+                "text": "Any warm one"
+              }
+            }
+          ],
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "contentDigest": "sha256:6d1200139bda68182c49424fc3461b3731da81cee753849b51646ac359f2e7e5",
+            "receivedAt": "2026-12-14T11:06:12.818652Z",
+            "revision": 1,
+            "state": "open",
+            "updatedAt": "2026-12-14T11:06:12.825641Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 4
+      },
+      {
+        "draft": {
+          "conflictBranches": [],
+          "draft": {
+            "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+            "baseRevision": 1,
+            "generalNote": "main",
+            "items": [],
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "scopeExtensions": [],
+            "updatedAt": "2026-01-01T00:00:00Z"
+          },
+          "draftVersion": 1
+        },
+        "seq": 5
+      },
+      {
+        "draft": {
+          "conflictBranches": [
+            {
+              "branchId": "conflict_W6s7Fup1uVSHYukTbaWLDg",
+              "draft": {
+                "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+                "baseRevision": 1,
+                "generalNote": "copy",
+                "items": [],
+                "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+                "scopeExtensions": [],
+                "updatedAt": "2026-01-01T00:00:00Z"
+              }
+            }
+          ],
+          "draft": {
+            "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+            "baseRevision": 1,
+            "generalNote": "main",
+            "items": [],
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "scopeExtensions": [],
+            "updatedAt": "2026-01-01T00:00:00Z"
+          },
+          "draftVersion": 1
+        },
+        "seq": 6
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "clarifications": [
+            {
+              "question": {
+                "baseRevision": 1,
+                "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+                "text": "Which shade?"
+              },
+              "reply": {
+                "questionEventId": "evt_vD6M_VWMef8uEItrkps5Dw",
+                "text": "Any warm one"
+              }
+            }
+          ],
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "outcome": {
+            "answeredAt": "2026-12-14T11:06:12.848987Z",
+            "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+            "kind": "answered",
+            "submission": {
+              "answer": {
+                "kind": "response",
+                "text": "red",
+                "wrapUp": false
+              },
+              "baseRevision": 1,
+              "idempotencyKey": "submit",
+              "requestId": "req_jYP9735LSA5FVjr6xaFrng"
+            }
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "contentDigest": "sha256:6d1200139bda68182c49424fc3461b3731da81cee753849b51646ac359f2e7e5",
+            "receivedAt": "2026-12-14T11:06:12.818652Z",
+            "revision": 1,
+            "state": "answered",
+            "updatedAt": "2026-12-14T11:06:12.848987Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 7
+      },
+      {
+        "deliveryState": {
+          "delivery": "saved",
+          "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ"
+        },
+        "seq": 8
+      },
+      {
+        "deliveryState": {
+          "delivery": "acknowledged",
+          "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ"
+        },
+        "seq": 9
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "contentDigest": "sha256:ab95a05bf5a195ad3fdfb3e3884776ba0a33a9bd55f5bee2c2d14722661fd53e",
+            "receivedAt": "2026-12-14T11:06:12.857176Z",
+            "revision": 1,
+            "state": "open",
+            "updatedAt": "2026-12-14T11:06:12.857176Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 10
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a warmer color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "changeSummary": "Reworded the question",
+            "contentDigest": "sha256:9f76d614ce6dc6b41db5cd4e1e8c46a1f431f29aa4036d688d4c4b6ae971b31a",
+            "receivedAt": "2026-12-14T11:06:12.857176Z",
+            "revision": 2,
+            "state": "open",
+            "updatedAt": "2026-12-14T11:06:12.862203Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 11
+      },
+      {
+        "request": {
+          "authority": {
+            "explicitProjectConfirmed": false,
+            "kind": "advisoryDecision",
+            "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "evidence": {
+            "attachments": []
+          },
+          "identity": {
+            "conversationId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+            "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+            "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+          },
+          "interaction": {
+            "kind": "response"
+          },
+          "outcome": {
+            "kind": "cancelled"
+          },
+          "presentation": {
+            "projectDisplay": "demo",
+            "question": "Choose a warmer color",
+            "title": "Palette"
+          },
+          "requiredFeatures": [],
+          "returnRoute": {
+            "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+            "routeRevision": 1,
+            "transport": "pollOnly"
+          },
+          "revision": {
+            "changeSummary": "Reworded the question",
+            "contentDigest": "sha256:9f76d614ce6dc6b41db5cd4e1e8c46a1f431f29aa4036d688d4c4b6ae971b31a",
+            "receivedAt": "2026-12-14T11:06:12.857176Z",
+            "revision": 2,
+            "state": "cancelled",
+            "updatedAt": "2026-12-14T11:06:12.865641Z"
+          },
+          "schemaVersion": 1
+        },
+        "seq": 12
+      }
+    ],
+    "configVersion": 2,
+    "cursor": 12,
+    "hasMore": false
+  },
+  "revisionUpdate": {
+    "baseRevision": 1,
+    "replacement": {
+      "authority": {
+        "explicitProjectConfirmed": false,
+        "kind": "advisoryDecision",
+        "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+        "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "identity": {
+        "conversationId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+        "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+        "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+        "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+      },
+      "interaction": {
+        "kind": "response"
+      },
+      "presentation": {
+        "projectDisplay": "demo",
+        "question": "Choose a warmer color",
+        "title": "Palette"
+      },
+      "requiredFeatures": [],
+      "returnRoute": {
+        "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+        "routeRevision": 1,
+        "transport": "pollOnly"
+      },
+      "revision": {
+        "changeSummary": "Reworded the question",
+        "contentDigest": "sha256:ab95a05bf5a195ad3fdfb3e3884776ba0a33a9bd55f5bee2c2d14722661fd53e",
+        "receivedAt": "2026-12-14T11:06:12.857176Z",
+        "revision": 2,
+        "state": "open",
+        "updatedAt": "2026-12-14T11:06:12.857176Z"
+      },
+      "schemaVersion": 1
+    },
+    "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ"
+  },
+  "snapshot": {
+    "configVersion": 2,
+    "cursor": 12,
+    "deliveryStates": [
+      {
+        "delivery": "saved",
+        "eventId": "evt_vD6M_VWMef8uEItrkps5Dw"
+      },
+      {
+        "delivery": "acknowledged",
+        "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ"
+      }
+    ],
+    "drafts": [
+      {
+        "conflictBranches": [
+          {
+            "branchId": "conflict_W6s7Fup1uVSHYukTbaWLDg",
+            "draft": {
+              "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+              "baseRevision": 1,
+              "generalNote": "copy",
+              "items": [],
+              "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+              "scopeExtensions": [],
+              "updatedAt": "2026-01-01T00:00:00Z"
+            }
+          }
+        ],
+        "draft": {
+          "accountId": "acct_e2gf4zccSx9VlqN16XmV9Q",
+          "baseRevision": 1,
+          "generalNote": "main",
+          "items": [],
+          "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+          "scopeExtensions": [],
+          "updatedAt": "2026-01-01T00:00:00Z"
+        },
+        "draftVersion": 1
+      }
+    ],
+    "projects": [
+      {
+        "displayName": "demo",
+        "mark": null,
+        "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+        "slug": "demo"
+      }
+    ],
+    "requests": [
+      {
+        "authority": {
+          "explicitProjectConfirmed": false,
+          "kind": "advisoryDecision",
+          "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+          "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+        },
+        "clarifications": [
+          {
+            "question": {
+              "baseRevision": 1,
+              "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+              "text": "Which shade?"
+            },
+            "reply": {
+              "questionEventId": "evt_vD6M_VWMef8uEItrkps5Dw",
+              "text": "Any warm one"
+            }
+          }
+        ],
+        "evidence": {
+          "attachments": []
+        },
+        "identity": {
+          "conversationId": "req_jYP9735LSA5FVjr6xaFrng",
+          "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+          "requestId": "req_jYP9735LSA5FVjr6xaFrng",
+          "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+        },
+        "interaction": {
+          "kind": "response"
+        },
+        "outcome": {
+          "answeredAt": "2026-12-14T11:06:12.848987Z",
+          "eventId": "evt_Vm4iyWK1M_1LKI9F7SlOKQ",
+          "kind": "answered",
+          "submission": {
+            "answer": {
+              "kind": "response",
+              "text": "red",
+              "wrapUp": false
+            },
+            "baseRevision": 1,
+            "idempotencyKey": "submit",
+            "requestId": "req_jYP9735LSA5FVjr6xaFrng"
+          }
+        },
+        "presentation": {
+          "projectDisplay": "demo",
+          "question": "Choose a color",
+          "title": "Palette"
+        },
+        "requiredFeatures": [],
+        "returnRoute": {
+          "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+          "routeRevision": 1,
+          "transport": "pollOnly"
+        },
+        "revision": {
+          "contentDigest": "sha256:6d1200139bda68182c49424fc3461b3731da81cee753849b51646ac359f2e7e5",
+          "receivedAt": "2026-12-14T11:06:12.818652Z",
+          "revision": 1,
+          "state": "answered",
+          "updatedAt": "2026-12-14T11:06:12.848987Z"
+        },
+        "schemaVersion": 1
+      },
+      {
+        "authority": {
+          "explicitProjectConfirmed": false,
+          "kind": "advisoryDecision",
+          "publisherId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+          "recipientId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+        },
+        "evidence": {
+          "attachments": []
+        },
+        "identity": {
+          "conversationId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+          "projectId": "prj_GhmCkGo-6NJlfNPOXPEMGw",
+          "requestId": "req_DmX0ptrk4LFuNJZuTDAEuQ",
+          "workspaceId": "acct_e2gf4zccSx9VlqN16XmV9Q"
+        },
+        "interaction": {
+          "kind": "response"
+        },
+        "outcome": {
+          "kind": "cancelled"
+        },
+        "presentation": {
+          "projectDisplay": "demo",
+          "question": "Choose a warmer color",
+          "title": "Palette"
+        },
+        "requiredFeatures": [],
+        "returnRoute": {
+          "ownerConsumerId": "cred_m_VygISFfvJdE1Hm1ZdsFw",
+          "routeRevision": 1,
+          "transport": "pollOnly"
+        },
+        "revision": {
+          "changeSummary": "Reworded the question",
+          "contentDigest": "sha256:9f76d614ce6dc6b41db5cd4e1e8c46a1f431f29aa4036d688d4c4b6ae971b31a",
+          "receivedAt": "2026-12-14T11:06:12.857176Z",
+          "revision": 2,
+          "state": "cancelled",
+          "updatedAt": "2026-12-14T11:06:12.865641Z"
+        },
+        "schemaVersion": 1
+      }
+    ]
+  }
+}

@@ -37,6 +37,7 @@ CREATE TABLE requests (
     publisher_id TEXT NOT NULL,
     conversation_id TEXT NOT NULL,
     current_revision INTEGER NOT NULL,
+    updated_at_ns INTEGER NOT NULL DEFAULT 0,
     outcome_event_id TEXT REFERENCES delivery_events DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY(account_id, conversation_id) REFERENCES conversation_routes,
     FOREIGN KEY(account_id, project_id) REFERENCES projects(account_id, project_id),
@@ -65,7 +66,7 @@ CREATE TABLE idempotency_keys (
     idempotency_key TEXT NOT NULL,
     digest BLOB NOT NULL,
     result_json TEXT NOT NULL,
-    PRIMARY KEY(account_id, project_id, caller_scope, operation_kind, idempotency_key)
+    PRIMARY KEY(account_id, caller_scope, operation_kind, idempotency_key)
 );
 CREATE TABLE delivery_events (
     event_id TEXT PRIMARY KEY,
@@ -83,6 +84,7 @@ CREATE TABLE delivery_events (
     last_error TEXT,
     transport_accepted_at INTEGER,
     lease_until INTEGER,
+    lease_id TEXT,
     FOREIGN KEY(account_id, conversation_id) REFERENCES conversation_routes,
     FOREIGN KEY(account_id, credential_id) REFERENCES credentials(account_id, credential_id)
 );
@@ -106,7 +108,7 @@ CREATE TABLE drafts (
     base_revision INTEGER NOT NULL,
     branch_id TEXT NOT NULL,
     draft_version INTEGER NOT NULL,
-    draft_json TEXT NOT NULL CHECK(json_type(draft_json)='object'),
+    draft_json TEXT CHECK(draft_json IS NULL OR json_type(draft_json)='object'),
     PRIMARY KEY(account_id, request_id, base_revision, branch_id),
     FOREIGN KEY(request_id, base_revision) REFERENCES request_revisions
 );
@@ -117,7 +119,7 @@ CREATE TABLE cursor_log (
 );
 CREATE VIRTUAL TABLE requests_fts USING fts5(
     request_id UNINDEXED, account_id UNINDEXED, project_id UNINDEXED,
-    title, summary, question, labels, tokenize='unicode61'
+    title, summary, question, labels, outcome, tokenize='unicode61'
 );
 CREATE VIEW active_requests AS
     SELECT r.*, v.request_json,

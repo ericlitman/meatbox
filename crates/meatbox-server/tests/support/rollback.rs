@@ -1,4 +1,4 @@
-use super::Service;
+use super::{Service, Webhooks};
 use serde_json::Value;
 #[path = "mod.rs"]
 mod support;
