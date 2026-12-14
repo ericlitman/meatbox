@@ -50,7 +50,10 @@ struct MacSettingsView: View {
                 ConnectionStatus(workspace: workspace)
                 if let current = workspace.current {
                     Text(current.endpoint.absoluteString).textSelection(.enabled)
-                    Picker("Account", selection: Binding(get: { current.id }, set: switchAccount)) {
+                    Picker(
+                        "Account",
+                        selection: Binding(get: { current.id }, set: { switchAccount($0) })
+                    ) {
                         ForEach(workspace.accounts) { Text($0.name).tag($0.id) }
                     }
                     Button("Revoke on This Mac…", role: .destructive) { revoking = true }

@@ -162,7 +162,7 @@ struct MacQueueView: View {
     var body: some View {
         VStack(spacing: 0) {
             filters
-            List(selection: Binding(get: { surface.selection }, set: select)) {
+            List(selection: Binding(get: { surface.selection }, set: { select($0) })) {
                 ForEach(InboxSection.allCases, id: \.self) { section in
                     let items = buffer.rows.filter { $0.section == section }
                     if !items.isEmpty {
