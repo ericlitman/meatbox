@@ -84,15 +84,18 @@ pub(super) struct Origin {
 impl Origin {
     pub fn of(parts: &Parts) -> Self {
         let header = |name| parts.headers.get(name).and_then(|h| h.to_str().ok());
+        let forwarded = |name| {
+            header(name)
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
         Self {
-            scheme: header("x-forwarded-proto")
-                .and_then(|proto| proto.split(',').next())
-                .map(|proto| proto.trim().to_ascii_lowercase())
+            scheme: forwarded("x-forwarded-proto")
+                .map(str::to_ascii_lowercase)
                 .or_else(|| parts.uri.scheme_str().map(Into::into)),
-            authority: parts
-                .uri
-                .authority()
-                .map(|a| a.as_str())
+            authority: forwarded("x-forwarded-host")
+                .or_else(|| parts.uri.authority().map(|a| a.as_str()))
                 .or_else(|| header("host"))
                 .map(Into::into),
         }

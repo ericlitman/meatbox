@@ -23,6 +23,7 @@ struct Profile {
     account_id: String,
     public_key_ed25519: String,
     public_url: String,
+    credential_kind: String,
     token: String,
     config: Value,
     #[serde(default)]
@@ -63,11 +64,21 @@ impl Profile {
         Ok(profile)
     }
 
-    fn migrate(&self, state: &Path, moved: Migration) -> Result<()> {
-        let (hash, dir) = account_dir(state, &self.account_id)?;
+    fn locked(state: &Path, account_id: &str) -> Result<(fs::File, Option<Self>)> {
+        let (hash, dir) = account_dir(state, account_id)?;
         let lock = fs::File::create(dir.join("profile.lock"))?;
         lock.lock()?;
-        let mut latest = Self::read(&dir, &hash)?;
+        let saved = if dir.join("profile.json").exists() {
+            Some(Self::read(&dir, &hash)?)
+        } else {
+            None
+        };
+        Ok((lock, saved))
+    }
+
+    fn migrate(&self, state: &Path, moved: Migration) -> Result<()> {
+        let (_lock, saved) = Self::locked(state, &self.account_id)?;
+        let mut latest = saved.ok_or("missing profile")?;
         if moved.seq > latest.last_migration_seq {
             latest.public_url = moved.to_endpoint;
             latest.last_migration_seq = moved.seq;
@@ -223,9 +234,19 @@ impl Client {
         if endpoint::normalize(field(&offered, "publicUrl")?).as_deref() != Some(url.as_str()) {
             return Err("pairing endpoint mismatch".into());
         }
-        let (_, dir) = account_dir(&self.state, field(&offered, "accountId")?)?;
-        tempfile::NamedTempFile::new_in(&dir)?;
+        let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?)?;
         tempfile::NamedTempFile::new_in(&self.state)?;
+        if saved
+            .as_ref()
+            .is_some_and(|saved| saved.credential_kind == "owner_device")
+            && field(&offered, "credentialKind")? != "owner_device"
+        {
+            return Err(
+                "account already has a saved owner credential in this state directory; \
+                 use a separate --state-dir for non-owner credentials"
+                    .into(),
+            );
+        }
         proof["deviceName"] = json!(device);
         let mut response = self
             .agent
@@ -242,7 +263,15 @@ impl Client {
                 return Err("pairing mismatch".into());
             }
         }
-        let profile: Profile = serde_json::from_value(joined.clone())?;
+        let mut profile: Profile = serde_json::from_value(joined.clone())?;
+        if let Some(saved) = saved.filter(|saved| {
+            saved.public_key_ed25519 == profile.public_key_ed25519
+                && saved.last_migration_seq > profile.last_migration_seq
+        }) {
+            profile.public_url = saved.public_url;
+            profile.last_migration_seq = saved.last_migration_seq;
+            profile.config["publicUrl"] = json!(profile.public_url);
+        }
         let hash = profile.save(&self.state)?;
         save_file(&self.state, "active", hash.as_bytes())?;
         joined

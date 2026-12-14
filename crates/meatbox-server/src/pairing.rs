@@ -116,7 +116,6 @@ struct Pending {
     id: String,
     grants: Grants,
     expires: i64,
-    by_short_code: bool,
 }
 
 impl Proof {
@@ -130,7 +129,7 @@ impl Proof {
             _ => return Err(INVALID),
         };
         let mut stmt = conn.prepare(
-            "SELECT offer_id,grants_json,expires_at,used_at,attempts>=max_attempts
+            "SELECT offer_id,grants_json,expires_at,used_at
              FROM pairing_offers WHERE account_id=? AND (token_hash=? OR short_code_hash=?)",
         )?;
         let mut rows = stmt.query(params![account.account_id, token, code])?;
@@ -144,30 +143,17 @@ impl Proof {
         if expires <= now() {
             return Err(Error(StatusCode::GONE, "pairing_token_expired"));
         }
-        if code.is_some() && row.get::<_, bool>(4)? {
-            return Err(Error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "pairing_attempts_exhausted",
-            ));
-        }
         Ok(Pending {
             id: row.get(0)?,
             grants: serde_json::from_str(&row.get::<_, String>(1)?)?,
             expires,
-            by_short_code: code.is_some(),
         })
     }
 }
 
 async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Response> {
-    db.transaction(true, move |conn, account| {
+    db.transaction(false, move |conn, account| {
         let offer = proof.pending(conn, account)?;
-        if offer.by_short_code {
-            conn.execute(
-                "UPDATE pairing_offers SET attempts=attempts+1 WHERE offer_id=?",
-                [&offer.id],
-            )?;
-        }
         let mut data = json!(account);
         data["offerId"] = json!(offer.id);
         data["credentialKind"] = json!(offer.grants.credential_kind);

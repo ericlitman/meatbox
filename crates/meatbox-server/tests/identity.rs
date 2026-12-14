@@ -187,6 +187,11 @@ async fn owner_contracts() {
     )
     .await;
     let path = format!("/v1/projects/{}", project["projectId"].as_str().unwrap());
+    for (method, target) in [("POST", "/v1/projects"), ("PATCH", path.as_str())] {
+        let clash = request(method, target, owner);
+        let (status, _, _) = send(router.clone(), clash, json!({"slug":"prj_alpha"})).await;
+        assert_eq!(status, 400, "{method}");
+    }
     let patch = |body| send(router.clone(), request("PATCH", &path, owner), body);
     assert_eq!(patch(json!({})).await.2["mark"], "A");
     assert_eq!(patch(json!({"mark":null})).await.2["mark"], Value::Null);
@@ -207,6 +212,10 @@ async fn owner_contracts() {
     )
     .await;
     let etag = config["etag"].to_str().unwrap().to_owned();
+    let listed = request("GET", "/v1/projects", owner);
+    let (_, listed, _) = send(router.clone(), listed, Value::Null).await;
+    assert_eq!(listed["cache-control"], "private, no-cache");
+    assert_eq!(listed["vary"], "Authorization");
     for (candidates, status) in [
         (vec!["\"other\"", etag.as_str()], 304),
         (vec!["\"a,*,b\""], 200),
@@ -221,17 +230,26 @@ async fn owner_contracts() {
         assert_eq!(headers["vary"], "Authorization");
     }
 
-    let offer = json!({"credentialKind":"publisher","label":"job","ttlSeconds":60});
+    let offer = json!({"credentialKind":"publisher","label":"job","ttlSeconds":60,
+        "includeShortCode":true});
     let (_, offer) = post(router.clone(), "/v1/pair/offers", owner, offer).await;
-    for _ in 0..12 {
-        let inspect = json!({"token":offer["token"]});
+    for field in ["token", "shortCode"].repeat(6) {
+        let inspect = json!({(field):offer[field]});
         assert_eq!(
             post(router.clone(), "/v1/pair/inspect", None, inspect)
                 .await
                 .0,
-            200
+            200,
+            "{field}"
         );
     }
+    let exchange = json!({"shortCode":offer["shortCode"],"deviceName":"job"});
+    assert_eq!(
+        post(router.clone(), "/v1/pair/exchange", None, exchange)
+            .await
+            .0,
+        200
+    );
     let guess = json!({"token":"guess"});
     for status in [404; 10].into_iter().chain([429]) {
         assert_eq!(
@@ -253,20 +271,30 @@ async fn owner_contracts() {
     let service = Service::open(dir.path().into(), "https://new.example".into(), false)
         .await
         .unwrap();
-    for (host, proto, notified) in [
-        ("inbox.example", "https", true),
-        ("new.example", "https", false),
-        ("inbox.example", "http", false),
+    for (host, forwarded, proto, notified) in [
+        ("inbox.example", None, "https", true),
+        ("new.example", None, "https", false),
+        ("inbox.example", None, "http", false),
+        ("127.0.0.1:7420", Some("inbox.example"), "https", true),
+        (
+            "127.0.0.1:7420",
+            Some("new.example, proxy.example"),
+            "https",
+            false,
+        ),
     ] {
-        let call = request("POST", "/v1/credentials/missing/revoke", owner)
+        let mut call = request("POST", "/v1/credentials/missing/revoke", owner)
             .header("host", host)
             .header("x-forwarded-proto", proto);
+        if let Some(forwarded) = forwarded {
+            call = call.header("x-forwarded-host", forwarded);
+        }
         let (status, headers, _) = send(service.router(), call, json!({})).await;
         assert_eq!(status, 404);
         assert_eq!(
             headers.contains_key("x-meatbox-endpoint-moved"),
             notified,
-            "{host}"
+            "{host} {forwarded:?}"
         );
     }
 }

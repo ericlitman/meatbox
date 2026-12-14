@@ -139,8 +139,31 @@ fn pairing_migration_and_shutdown() {
     assert_eq!(missing["status"], 404);
     let active = std::fs::read_to_string(state.join("active")).unwrap();
     let profile = state.join("accounts").join(active).join("profile.json");
-    let profile: Value = serde_json::from_slice(&std::fs::read(profile).unwrap()).unwrap();
-    assert_eq!(profile["publicUrl"], "https://new.example");
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&profile).unwrap()).unwrap();
+    let owned = saved();
+    assert_eq!(owned["publicUrl"], "https://new.example");
+
+    let publisher = meatbox(&state, &owner, &["pair", "create", "--kind", "publisher"]);
+    let publisher = publisher["token"].as_str().unwrap();
+    let refused = meatbox(&state, &pairing, &["join", publisher]);
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("owner credential"));
+    let unused = meatbox(&state, &pairing, &["pair", "inspect", publisher]);
+    assert_eq!(unused["credentialKind"], "publisher");
+    assert_eq!(saved()["token"], owned["token"]);
+
+    let again = meatbox(&state, &owner, &["pair", "create"]);
+    meatbox(
+        &state,
+        &pairing,
+        &["join", again["token"].as_str().unwrap()],
+    );
+    let rejoined = saved();
+    assert_ne!(rejoined["token"], owned["token"]);
+    assert_eq!(rejoined["publicUrl"], "https://new.example");
+    assert_eq!(rejoined["lastMigrationSeq"], 1);
 
     let mut stalled = TcpStream::connect(&bind).unwrap();
     stalled

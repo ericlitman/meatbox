@@ -64,8 +64,6 @@ CREATE TABLE IF NOT EXISTS pairing_offers (
     short_code_hash BLOB UNIQUE,
     grants_json TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    max_attempts INTEGER NOT NULL DEFAULT 5,
     used_at INTEGER
 );
 INSERT OR IGNORE INTO schema_migrations VALUES (1);

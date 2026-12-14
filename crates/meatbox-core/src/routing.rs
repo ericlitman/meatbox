@@ -99,8 +99,14 @@ impl Directory {
             let exact = |field: fn(&Project) -> &str| {
                 self.projects.iter().find(|project| field(project) == name)
             };
-            if let Some(project) = exact(|p| &p.project_id).or_else(|| exact(|p| &p.slug)) {
-                return Ok(project.project_id.as_str());
+            match (exact(|p| &p.project_id), exact(|p| &p.slug)) {
+                (Some(id), Some(slug)) if id.project_id != slug.project_id => {
+                    return Err(reject("project_ambiguous"));
+                }
+                (Some(project), _) | (None, Some(project)) => {
+                    return Ok(project.project_id.as_str());
+                }
+                (None, None) => {}
             }
             let mut ids = BTreeSet::new();
             for project in &self.projects {
@@ -253,7 +259,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(directory.resolve(target, |_| true).unwrap().project_id, "b");
-        for (id, slug) in [("c", "team/x"), ("d", "x")] {
+        for (id, slug) in [("c", "team/x"), ("d", "x"), ("e", "d")] {
             directory.projects.push(Project {
                 project_id: id.into(),
                 slug: slug.into(),
@@ -266,5 +272,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(directory.resolve(exact, |_| true).unwrap().project_id, "d");
+        let clash = Target {
+            explicit: Some("d"),
+            ..Default::default()
+        };
+        let error = directory.resolve(clash, |_| true).unwrap_err();
+        assert_eq!(error.code, "project_ambiguous");
     }
 }

@@ -117,6 +117,13 @@ fn matches(candidates: &[HeaderValue], etag: &str) -> bool {
         })
 }
 
+fn private(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    headers.insert(VARY, HeaderValue::from_static("Authorization"));
+    response
+}
+
 pub(super) async fn config(auth: Auth) -> Result<Response> {
     let cached: Vec<_> = auth
         .headers
@@ -132,15 +139,14 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
             grants,
             account.version(conn)?
         );
-        let mut response = if matches(&cached, &etag) {
+        let mut response = private(if matches(&cached, &etag) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
             Json(configuration(conn, account, &credential.grants)?).into_response()
-        };
-        let headers = response.headers_mut();
-        headers.insert(ETAG, etag.parse().map_err(|_| INTERNAL)?);
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-        headers.insert(VARY, HeaderValue::from_static("Authorization"));
+        });
+        response
+            .headers_mut()
+            .insert(ETAG, etag.parse().map_err(|_| INTERNAL)?);
         Ok(response)
     })
     .await
@@ -148,7 +154,9 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
 
 pub(super) async fn list(auth: Auth) -> Result<Response> {
     auth.run(|conn, account, credential| {
-        Ok(Json(directory(conn, account, &credential.grants)?).into_response())
+        Ok(private(
+            Json(directory(conn, account, &credential.grants)?).into_response(),
+        ))
     })
     .await
 }
@@ -193,7 +201,10 @@ fn present<'de, D: Deserializer<'de>>(
 impl Edit {
     fn validate(&self) -> Result<()> {
         if self.slug.as_ref().is_some_and(|s| {
-            s.is_empty() || s.contains(char::is_whitespace) || s.split('/').any(str::is_empty)
+            s.is_empty()
+                || s.starts_with("prj_")
+                || s.contains(char::is_whitespace)
+                || s.split('/').any(str::is_empty)
         }) || self
             .display_name
             .as_ref()
