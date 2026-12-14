@@ -151,26 +151,47 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !value.is_empty()).then(|| value.to_owned())
 }
 
+fn public_url(remote: &str) -> bool {
+    remote
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains("::"))
+        && Url::parse(remote).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http" | "ssh" | "git")
+                && url.host().is_some()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && (url.username().is_empty() || !matches!(url.scheme(), "https" | "http"))
+        })
+}
+
+fn public_scp(remote: &str) -> bool {
+    let Some((authority, path)) = remote.split_once(':') else {
+        return false;
+    };
+    let host = match authority.split_once('@') {
+        Some((user, host)) if !user.is_empty() && !host.contains('@') => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    !host.is_empty()
+        && !authority.contains('/')
+        && !path.is_empty()
+        && path
+            .split_once(':')
+            .is_none_or(|(head, _)| !head.is_empty() && !head.contains('@'))
+}
+
 fn public_remote(remote: String) -> Option<String> {
-    if remote.contains("::") || remote.chars().any(char::is_whitespace) {
+    if remote.is_empty() || remote.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    let url = Url::parse(&remote).is_ok_and(|url| {
-        matches!(url.scheme(), "https" | "http" | "ssh" | "git")
-            && url.password().is_none()
-            && (url.username().is_empty() || url.scheme() == "ssh")
-    });
-    let scp = !remote.contains("://")
-        && remote.split_once(':').is_some_and(|(host, _)| {
-            !host.contains('/')
-                && match host.split_once('@') {
-                    Some((user, host)) => {
-                        !user.is_empty() && !host.is_empty() && !host.contains('@')
-                    }
-                    None => !host.is_empty() && !remote.contains('@'),
-                }
-        });
-    (url || scp).then_some(remote)
+    let public = if remote.contains("://") {
+        public_url(&remote)
+    } else {
+        public_scp(&remote)
+    };
+    public.then_some(remote)
 }
 
 impl HarnessContext {
@@ -215,7 +236,7 @@ pub trait HarnessAdapter {
         let workspace_path = std::env::current_dir()?;
         let repo_remote =
             git(&workspace_path, &["remote", "get-url", "origin"]).and_then(public_remote);
-        let branch = git(&workspace_path, &["symbolic-ref", "--short", "-q", "HEAD"]);
+        let branch = git(&workspace_path, &["branch", "--show-current"]);
         Ok(HarnessContext {
             harness_kind: self.kind().into(),
             account_scope,

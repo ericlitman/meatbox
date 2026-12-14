@@ -63,9 +63,25 @@ fn origin_and_branch_come_from_git() {
             Some("https://example.invalid/demo.git"),
         ),
         (
-            origin(r#""https://example.invalid/a#b;c.git""#),
-            Some("https://example.invalid/a#b;c.git"),
+            origin(r#""example.invalid:team/a#b;c.git""#),
+            Some("example.invalid:team/a#b;c.git"),
         ),
+        (origin(r#""https://example.invalid/a#b;c.git""#), None),
+        (
+            origin("https://example.invalid/demo.git?token=secret"),
+            None,
+        ),
+        (origin(r#""https://example.invalid/demo.git#token""#), None),
+        (
+            origin("helper::https://example.invalid/demo.git"),
+            None,
+        ),
+        (origin("ext::git-upload-pack"), None),
+        (
+            origin("ssh://git@[2001:db8::1]/demo.git"),
+            Some("ssh://git@[2001:db8::1]/demo.git"),
+        ),
+        (origin("user:pass@example.invalid:repo.git"), None),
         (origin(r#""https://example.invalid/open.git"#), None),
         (origin("https::https://example.invalid/demo.git"), None),
         (
@@ -78,7 +94,10 @@ fn origin_and_branch_come_from_git() {
         ),
         (origin("fd::7"), None),
         (origin("user:secret@example.invalid:team/demo.git"), None),
-        (origin("example.invalid:team@demo.git"), None),
+        (
+            origin("example.invalid:team@demo.git"),
+            Some("example.invalid:team@demo.git"),
+        ),
         (
             origin("example.invalid:team/demo.git"),
             Some("example.invalid:team/demo.git"),
@@ -152,6 +171,8 @@ fn origin_and_branch_come_from_git() {
     env::remove_var("GIT_DIR");
 
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    git(&repo, &["tag", "main"]);
+    assert_eq!(discover(), (Some(demo.into()), Some("main".into())));
     git(
         &repo,
         &["worktree", "add", "-q", "-b", "feature", "../linked"],

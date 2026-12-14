@@ -53,11 +53,11 @@ struct Handled {
 }
 
 impl Handled {
-    fn new(event: &EventEnvelope, record: &RouteRecord) -> Self {
+    fn new(receipt: &DeliveryReceipt) -> Self {
         Self {
-            event_id: event.event_id.clone(),
-            owner_consumer_id: event.owner_consumer_id.clone(),
-            route_revision: record.route_version(),
+            event_id: receipt.acknowledgement.event_id.clone(),
+            owner_consumer_id: receipt.acknowledgement.owner_consumer_id.clone(),
+            route_revision: receipt.version,
         }
     }
 }
@@ -155,12 +155,12 @@ impl AccountStore {
     }
 
     fn bind_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
-        let (Transport::T3Thread, Some(url), Some(link)) = (
-            record.route.transport,
-            record.webhook()?,
-            &record.route.verified_conversation_link,
-        ) else {
+        let Some(url) = record.webhook()? else {
             return Ok(());
+        };
+        let link = match record.route.transport {
+            Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
+            _ => None,
         };
         let _lock = lock(&self.root.join("t3-webhooks.lock"))?;
         let path = self.root.join(T3_WEBHOOKS);
@@ -168,16 +168,17 @@ impl AccountStore {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => BTreeMap::new(),
         };
-        match bindings.get(url.as_str()) {
-            Some(bound) if bound == link => Ok(()),
-            Some(_) => Err(Error::new(
+        match (bindings.get(url.as_str()), link) {
+            (Some(bound), Some(link)) if bound == link => Ok(()),
+            (Some(_), _) => Err(Error::new(
                 ErrorKind::AlreadyExists,
-                "webhook is bound to another T3 thread",
+                "webhook is bound to a T3 thread",
             )),
-            None => {
+            (None, Some(link)) => {
                 bindings.insert(url.into(), link.clone());
                 replace(&path, &serde_json::to_vec(&bindings)?)
             }
+            (None, None) => Ok(()),
         }
     }
 
@@ -266,24 +267,31 @@ impl AccountStore {
         replace(&self.conversation_file(conversation, "jsonl"), &bytes)
     }
 
-    /// Sends the wake at least once per event, owner and route revision. A failed send records
-    /// nothing, so the next call sends again. `send` runs without the conversation lock.
+    /// Sends the wake on every call until `acknowledge` records the event as handled for its
+    /// owner and route revision. `send` runs without the conversation lock.
     pub fn deliver(
         &self,
         adapter: &dyn HarnessAdapter,
         record: &RouteRecord,
         request: &RequestId,
         fetched: &AccountEvent,
-        question: Option<&EventEnvelope>,
+        question: Option<&AccountEvent>,
         send: impl FnOnce(&WakeEnvelope) -> io::Result<()>,
     ) -> io::Result<DeliveryReceipt> {
         self.owns(fetched)?;
+        if let Some(question) = question {
+            self.owns(question)?;
+        }
         let event = &fetched.event;
         pending(event)?;
         adapter.validate_consumer_ownership(record, event)?;
-        let wake = adapter.format_wake(&self.account, request, event, question)?;
+        let wake = adapter.format_wake(
+            &self.account,
+            request,
+            event,
+            question.map(|question| &question.event),
+        )?;
         let conversation = &record.conversation_id;
-        let row = Handled::new(event, record);
         let receipt = |disposition| DeliveryReceipt {
             disposition,
             account: self.account.clone(),
@@ -299,22 +307,21 @@ impl AccountStore {
             if self.route(conversation)?.as_ref() != Some(record) {
                 return Err(invalid("stale route"));
             }
-            if self.handled(conversation)?.contains(&row) {
-                return Ok(receipt(DeliveryDisposition::Duplicate));
+            let duplicate = receipt(DeliveryDisposition::Duplicate);
+            if self
+                .handled(conversation)?
+                .contains(&Handled::new(&duplicate))
+            {
+                return Ok(duplicate);
             }
         }
         send(&wake)?;
-        let _lock = self.lock_conversation(conversation)?;
-        let mut log = self.handled(conversation)?;
-        if !log.contains(&row) {
-            log.push(row);
-            self.save_handled(conversation, &log)?;
-        }
         Ok(receipt(DeliveryDisposition::Delivered))
     }
 
     /// Applies the receipt's acknowledgement to `event` only while the receipt's owner still
-    /// holds the route revision that the receipt was delivered under.
+    /// holds the route revision that the receipt was delivered under, and records the event as
+    /// handled for that owner and route revision.
     pub fn acknowledge(
         &self,
         receipt: &DeliveryReceipt,
@@ -336,9 +343,17 @@ impl AccountStore {
         if !owns_route {
             return Ok(AckEligibility::StaleOwner);
         }
-        event
+        let mut acknowledged = event.clone();
+        acknowledged
             .acknowledge(ack)
             .map_err(|_| invalid("receipt does not match the event"))?;
+        let row = Handled::new(receipt);
+        let mut log = self.handled(&ack.conversation_id)?;
+        if !log.contains(&row) {
+            log.push(row);
+            self.save_handled(&ack.conversation_id, &log)?;
+        }
+        *event = acknowledged;
         Ok(AckEligibility::Eligible(ack.clone()))
     }
 }

@@ -37,8 +37,9 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
     let request: RequestId = "proof".parse().unwrap();
     let mut owners = [0, 0];
     let mut versions = [1, 1];
-    let mut seen = HashSet::new();
+    let mut acknowledged = HashSet::new();
     let mut executions = 0;
+    let mut expected = 0;
     let accounts: [AccountId; 2] = ["left", "right"].map(|s| s.parse().unwrap());
     for account in &accounts {
         let route = adapter(t3, 0)
@@ -80,14 +81,13 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
         };
         let event_id = event.event.event_id.clone();
         let key = (i, owner, version, event_id.clone());
-        let first = !seen.contains(&key);
+        let pending = !acknowledged.contains(&key);
         if step & 16 != 0 {
             let failed = store.deliver(actor.as_ref(), &route, &request, &event, None, |_| {
                 Err(io::Error::other("hook failed"))
             });
-            assert_eq!(failed.is_err(), first);
+            assert_eq!(failed.is_err(), pending);
         }
-        seen.insert(key);
         let receipt = store
             .deliver(actor.as_ref(), &route, &request, &event, None, |wake| {
                 executions += 1;
@@ -99,13 +99,23 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(receipt.disposition == DeliveryDisposition::Delivered, first);
-        assert_eq!(executions, seen.len());
+        assert_eq!(
+            receipt.disposition == DeliveryDisposition::Delivered,
+            pending
+        );
         let reopened = AccountStore::open(&root, account.clone()).unwrap();
-        let duplicate = reopened
-            .deliver(actor.as_ref(), &route, &request, &event, None, never)
+        let restarted = reopened
+            .deliver(actor.as_ref(), &route, &request, &event, None, |_| {
+                executions += 1;
+                Ok(())
+            })
             .unwrap();
-        assert_eq!(duplicate.disposition, DeliveryDisposition::Duplicate);
+        assert_eq!(
+            restarted.disposition == DeliveryDisposition::Delivered,
+            pending
+        );
+        expected += 2 * usize::from(pending);
+        assert_eq!(executions, expected);
         let other = AccountStore::open(&root, accounts[1 - i].clone()).unwrap();
         assert_eq!(
             other.acknowledge(&receipt, &mut event).unwrap_err().kind(),
@@ -121,11 +131,17 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
         );
         assert_eq!(event.event.delivery, DeliveryState::Saved);
         if step & 2 == 0 {
+            let stale_copy = event.clone();
             assert!(matches!(
                 store.acknowledge(&receipt, &mut event).unwrap(),
                 AckEligibility::Eligible(_)
             ));
             assert_eq!(event.event.delivery, DeliveryState::Acknowledged);
+            acknowledged.insert(key);
+            let duplicate = reopened
+                .deliver(actor.as_ref(), &route, &request, &stale_copy, None, never)
+                .unwrap();
+            assert_eq!(duplicate.disposition, DeliveryDisposition::Duplicate);
             continue;
         }
 
@@ -169,12 +185,9 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
                 Ok(())
             })
             .unwrap();
-        let fresh = seen.insert((i, owners[i], versions[i], event_id.clone()));
-        assert_eq!(
-            redelivered.disposition == DeliveryDisposition::Delivered,
-            fresh
-        );
-        assert_eq!(executions, seen.len());
+        assert_eq!(redelivered.disposition, DeliveryDisposition::Delivered);
+        expected += 1;
+        assert_eq!(executions, expected);
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -602,7 +615,7 @@ fn wake_names_its_account() {
 }
 
 #[test]
-fn failed_sends_record_nothing_and_the_next_delivery_sends_again() {
+fn failed_sends_and_unacknowledged_wakes_are_sent_again() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
     let owner = standalone("owner");
@@ -615,7 +628,18 @@ fn failed_sends_record_nothing_and_the_next_delivery_sends_again() {
             .deliver(&owner, &route, &request, wake, None, sent(sends))
             .unwrap();
         assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
-        let repeat = store
+        let restarted = AccountStore::open(&root, id("acct")).unwrap();
+        let unacknowledged = restarted
+            .deliver(&owner, &route, &request, wake, None, sent(sends))
+            .unwrap();
+        assert_eq!(unacknowledged.disposition, DeliveryDisposition::Delivered);
+        let mut handled = wake.clone();
+        assert!(matches!(
+            restarted.acknowledge(&receipt, &mut handled).unwrap(),
+            AckEligibility::Eligible(_)
+        ));
+        let repeat = AccountStore::open(&root, id("acct"))
+            .unwrap()
             .deliver(&owner, &route, &request, wake, None, never)
             .unwrap();
         assert_eq!(repeat.disposition, DeliveryDisposition::Duplicate);
@@ -654,7 +678,7 @@ fn failed_sends_record_nothing_and_the_next_delivery_sends_again() {
         })
         .unwrap();
     assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
-    assert_eq!(sends, 3);
+    assert_eq!(sends, 6);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -835,6 +859,85 @@ fn store_operations_refuse_events_from_another_account() {
         left.acknowledge(&receipt, &mut local).unwrap(),
         AckEligibility::Eligible(_)
     ));
+    assert_eq!(sends, 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn standalone_webhook_cannot_reuse_a_t3_thread_webhook() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let webhook = "https://example.invalid/wake";
+    store
+        .register(&record(&t3("thread", Some("env"), webhook), "acct", "t3"))
+        .unwrap();
+    let hooked = |owner: &str, conversation: &str, url: &str| {
+        record(
+            &StandaloneHarnessAdapter::new(Some(id(owner)), None, Some(url.into())),
+            "acct",
+            conversation,
+        )
+    };
+    assert_eq!(
+        store
+            .register(&hooked("owner", "standalone", webhook))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    let current = hooked("owner", "c", "https://example.invalid/own");
+    store.register(&current).unwrap();
+    assert_eq!(
+        store
+            .handoff(&current, hooked("next", "c", webhook))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert!(store.route(&id("standalone")).unwrap().is_none());
+    assert!(store.route(&id("c")).unwrap() == Some(current));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn clarification_reply_refuses_a_question_from_another_account() {
+    let root = temp_root();
+    let left = AccountStore::open(&root, id("left")).unwrap();
+    let owner = standalone("owner");
+    let route = record(&owner, "left", "c");
+    left.register(&route).unwrap();
+    let asked = event(&route, "q1", question("proof"));
+    let foreign = AccountEvent {
+        account: id("right"),
+        event: asked.event.clone(),
+    };
+    let reply = event(
+        &route,
+        "r1",
+        EventPayload::ClarificationReply(ClarificationReply {
+            question_event_id: id("q1"),
+            text: "reply".into(),
+        }),
+    );
+    assert_eq!(
+        left.deliver(&owner, &route, &id("proof"), &reply, Some(&foreign), never)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    let mut sends = 0;
+    let receipt = left
+        .deliver(
+            &owner,
+            &route,
+            &id("proof"),
+            &reply,
+            Some(&asked),
+            sent(&mut sends),
+        )
+        .unwrap();
+    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
     assert_eq!(sends, 1);
     fs::remove_dir_all(root).unwrap();
 }
