@@ -73,7 +73,7 @@
 		B00000000000000000000064 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B0000000000000000000006E;
-			buildPhases = (B00000000000000000000067, B00000000000000000000068);
+			buildPhases = (B00000000000000000000067, B00000000000000000000068, B00000000000000000000144);
 			buildRules = ();
 			dependencies = ();
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
@@ -376,6 +376,18 @@
 		B00000000000000000000143 = {
 			isa = PBXBuildFile;
 			productRef = B00000000000000000000142;
+		};
+		B00000000000000000000144 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Embed meatbox Helper";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "helpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    exit 0\n  fi\ndone\n";
 		};
 	};
 	rootObject = B00000000000000000000001;
