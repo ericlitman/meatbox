@@ -1,13 +1,19 @@
 use super::*;
-use meatbox_core::{migration::Migration, routing::Directory};
+use meatbox_core::{migration::Migration, routing::Directory, IdempotencyKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
+    time::{Duration, Instant},
+};
 use time::OffsetDateTime;
 use ureq::{
-    http::Request,
+    http::{Request, Response},
     tls::{RootCerts, TlsConfig},
-    Agent,
+    Agent, AsSendBody, Body,
 };
 use url::Url;
 
@@ -28,7 +34,35 @@ struct Profile {
     token: String,
     config: Value,
     #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    stale: bool,
+    #[serde(skip)]
+    env_cache: Option<String>,
+    #[serde(skip)]
+    revalidated: bool,
+    #[serde(default)]
     last_migration_seq: u64,
+    #[serde(default)]
+    credential_id: String,
+}
+
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+fn acquire(lock: &fs::File, deadline: Option<Instant>) -> Result<()> {
+    let Some(deadline) = deadline else {
+        return Ok(lock.lock()?);
+    };
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL)
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err("deadline exceeded".into()),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
 }
 
 fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
@@ -44,31 +78,109 @@ fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
 impl Profile {
     fn save(&self, state: &Path) -> Result<String> {
         let (hash, dir) = account_dir(state, &self.account_id)?;
-        save_file(&dir, "profile.json", &serde_json::to_vec(self)?)?;
+        if let Some(cache) = &self.env_cache {
+            let mut data = json!(self);
+            data["token"] = json!("");
+            save_file(&dir, cache, &serde_json::to_vec(&data)?)?;
+        } else {
+            save_file(&dir, "profile.json", &serde_json::to_vec(self)?)?;
+        }
         Ok(hash)
     }
 
-    fn load(state: &Path) -> Result<Self> {
-        let hash = fs::read_to_string(state.join("active"))
-            .map_err(|_| "use meatbox join or set MEATBOX_URL and MEATBOX_TOKEN")?;
-        if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err("invalid active account".into());
+    fn load(state: &Path, account: Option<&AccountId>) -> Result<Self> {
+        if let Some(account) = account {
+            let hash = hex::encode(Sha256::digest(account.as_str()));
+            let dir = state.join("accounts").join(&hash);
+            if dir.join("profile.json").exists() {
+                return Self::read(&dir, &hash);
+            }
         }
-        Self::read(&state.join("accounts").join(&hash), &hash)
+        let profile = Self::from_env(state)?;
+        match (profile, account) {
+            (Some(profile), Some(account))
+                if !profile.account_id.is_empty() && profile.account_id != account.as_str() =>
+            {
+                Err(Failure(5, json!({"code":"account_mismatch"})).into())
+            }
+            (Some(profile), _) => Ok(profile),
+            (None, Some(_)) => Err(Failure(5, json!({"code":"account_unknown"})).into()),
+            (None, None) => {
+                let hash = fs::read_to_string(state.join("active"))
+                    .map_err(|_| "use meatbox join or set MEATBOX_URL and MEATBOX_TOKEN")?;
+                if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("invalid active account".into());
+                }
+                Self::read(&state.join("accounts").join(&hash), &hash)
+            }
+        }
+    }
+
+    fn from_env(state: &Path) -> Result<Option<Self>> {
+        match (env::var("MEATBOX_URL"), env::var("MEATBOX_TOKEN")) {
+            (Ok(url), Ok(token)) => {
+                let url =
+                    endpoint::normalize(&url).ok_or_else(|| invalid("invalid MEATBOX_URL"))?;
+                let cache = format!(
+                    "config-{}.json",
+                    hex::encode(Sha256::digest(format!("{url}\n{token}")))
+                );
+                if let Ok(dirs) = fs::read_dir(state.join("accounts")) {
+                    for dir in dirs {
+                        let path = dir?.path().join(&cache);
+                        if path.is_file() {
+                            let mut profile: Self = serde_json::from_slice(&fs::read(path)?)?;
+                            profile.token = token;
+                            profile.env_cache = Some(cache);
+                            return Ok(Some(profile));
+                        }
+                    }
+                }
+                Ok(Some(Self {
+                    public_url: url,
+                    token,
+                    env_cache: Some(cache),
+                    revalidated: false,
+                    account_id: String::new(),
+                    public_key_ed25519: String::new(),
+                    credential_kind: String::new(),
+                    manages: false,
+                    last_migration_seq: 0,
+                    credential_id: String::new(),
+                    etag: None,
+                    stale: true,
+                    config: Value::Null,
+                }))
+            }
+            (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => Ok(None),
+            _ => Err(invalid("set both MEATBOX_URL and MEATBOX_TOKEN")),
+        }
     }
 
     fn read(dir: &Path, hash: &str) -> Result<Self> {
-        let profile: Self = serde_json::from_slice(&fs::read(dir.join("profile.json"))?)?;
+        let path = dir.join("profile.json");
+        if fs::metadata(&path)?.permissions().mode() & 0o077 != 0 {
+            return Err("profile.json must have mode 0600".into());
+        }
+        let profile: Self = serde_json::from_slice(&fs::read(path)?)?;
         if hex::encode(Sha256::digest(&profile.account_id)) != hash {
             return Err("account mismatch".into());
         }
         Ok(profile)
     }
 
-    fn locked(state: &Path, account_id: &str) -> Result<(fs::File, Option<Self>)> {
+    fn locked(
+        state: &Path,
+        account_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<(fs::File, Option<Self>)> {
         let (hash, dir) = account_dir(state, account_id)?;
-        let lock = fs::File::create(dir.join("profile.lock"))?;
-        lock.lock()?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join("profile.lock"))?;
+        acquire(&lock, deadline)?;
         let saved = if dir.join("profile.json").exists() {
             Some(Self::read(&dir, &hash)?)
         } else {
@@ -77,15 +189,33 @@ impl Profile {
         Ok((lock, saved))
     }
 
-    fn migrate(&self, state: &Path, moved: Migration) -> Result<()> {
-        let (_lock, saved) = Self::locked(state, &self.account_id)?;
+    fn persist(
+        &mut self,
+        state: &Path,
+        moved: Option<Migration>,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
+        if self.env_cache.is_some() {
+            return self.save(state).map(drop);
+        }
+        let (_lock, saved) = Self::locked(state, &self.account_id, deadline)?;
         let mut latest = saved.ok_or("missing profile")?;
-        if moved.seq > latest.last_migration_seq {
+        if latest.token == self.token {
+            latest.config = self.config.clone();
+            latest.etag = self.etag.clone();
+            latest.stale = self.stale;
+            latest.credential_id = self.credential_id.clone();
+        }
+        if let Some(moved) = moved.filter(|moved| moved.seq > latest.last_migration_seq) {
             latest.public_url = moved.to_endpoint;
             latest.last_migration_seq = moved.seq;
-            latest.config["publicUrl"] = json!(latest.public_url);
-            latest.save(state)?;
         }
+        if latest.config.is_object() {
+            latest.config["publicUrl"] = json!(latest.public_url);
+        }
+        latest.save(state)?;
+        latest.revalidated = self.revalidated && latest.token == self.token;
+        *self = latest;
         Ok(())
     }
 }
@@ -103,6 +233,12 @@ fn short_code(input: &str) -> Option<String> {
     .then_some(code)
 }
 
+pub fn idempotency_key() -> Result<IdempotencyKey> {
+    let mut bytes = [0; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("key_{}", hex::encode(bytes)).parse()?)
+}
+
 fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(data)?;
@@ -111,98 +247,258 @@ fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 }
 
 pub struct Client {
-    state: PathBuf,
-    agent: Agent,
+    pub state: PathBuf,
+    expected_account: Option<AccountId>,
+    deadline: std::sync::Mutex<Option<Instant>>,
+    profile: std::sync::Mutex<Option<Profile>>,
+    agent: std::sync::LazyLock<Agent>,
 }
 
 impl Client {
-    pub fn new(state: PathBuf) -> Self {
-        let config = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_recv_body(Some(Duration::from_secs(30)))
-            .build();
+    pub fn new(state: PathBuf, expected_account: Option<AccountId>) -> Self {
         Self {
             state,
-            agent: Agent::new_with_config(config),
+            expected_account,
+            deadline: Default::default(),
+            profile: Default::default(),
+            agent: std::sync::LazyLock::new(|| {
+                let config = Agent::config_builder()
+                    .tls_config(
+                        TlsConfig::builder()
+                            .root_certs(RootCerts::PlatformVerifier)
+                            .build(),
+                    )
+                    .http_status_as_error(false)
+                    .max_redirects(0)
+                    .timeout_connect(Some(Duration::from_secs(5)))
+                    .timeout_recv_response(Some(Duration::from_secs(30)))
+                    .timeout_recv_body(Some(Duration::from_secs(30)))
+                    .build();
+                Agent::new_with_config(config)
+            }),
         }
     }
 
+    fn profile(&self) -> Result<std::sync::MutexGuard<'_, Option<Profile>>> {
+        let mut saved = self.profile.lock().unwrap();
+        if saved.is_none() {
+            *saved = Some(Profile::load(&self.state, self.expected_account.as_ref())?);
+        }
+        Ok(saved)
+    }
+
+    pub fn cached(&self) -> Result<Value> {
+        if !self.state.join("active").exists() && env::var_os("MEATBOX_TOKEN").is_none() {
+            return Ok(Value::Null);
+        }
+        Ok(self.profile()?.as_ref().unwrap().config.clone())
+    }
+
+    pub fn snapshot(&self) -> Result<Value> {
+        {
+            let saved = self.profile()?;
+            let profile = saved.as_ref().unwrap();
+            if !profile.stale && !profile.config.is_null() {
+                return Ok(profile.config.clone());
+            }
+        }
+        self.get("/v1/config")
+    }
+
+    pub fn config(&self) -> Result<Value> {
+        {
+            let saved = self.profile()?;
+            let profile = saved.as_ref().unwrap();
+            if profile.revalidated && !profile.stale {
+                return Ok(profile.config.clone());
+            }
+        }
+        self.get("/v1/config")
+    }
+
+    pub fn account(&self) -> Result<AccountId> {
+        let known = self.profile()?.as_ref().unwrap().account_id.clone();
+        if known.is_empty() {
+            Ok(field(&self.config()?, "accountId")?.parse()?)
+        } else {
+            Ok(known.parse()?)
+        }
+    }
+
+    pub fn credential_id(&self) -> Result<String> {
+        let known = self.profile()?.as_ref().unwrap().credential_id.clone();
+        if !known.is_empty() {
+            return Ok(known);
+        }
+        Ok(field(&self.get("/v1/session")?, "credentialId")?.to_owned())
+    }
+
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        *self.deadline.lock().unwrap() = deadline;
+    }
+
+    fn send<S: AsSendBody>(&self, request: Request<S>) -> Result<Response<Body>> {
+        let Some(deadline) = *self.deadline.lock().unwrap() else {
+            return Ok(self.agent.run(request)?);
+        };
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or("deadline exceeded")?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(remaining))
+            .build();
+        Ok(self.agent.run(request)?)
+    }
+
+    pub fn store(&self) -> Result<AccountStore> {
+        let account = self.account()?;
+        let (_, dir) = account_dir(&self.state, account.as_str())?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir.join("conversations"))?;
+        Ok(AccountStore::open(&self.state, account)?)
+    }
+
     pub fn directory(&self) -> Result<Directory> {
-        Ok(serde_json::from_value(self.get("/v1/projects")?)?)
+        Ok(serde_json::from_value(self.config()?)?)
     }
 
     pub fn get(&self, path: &str) -> Result<Value> {
-        self.authenticated(path, None)
+        self.authenticated("GET", path, None, None)
     }
 
     pub fn post(&self, path: &str, body: Value) -> Result<Value> {
-        self.authenticated(path, Some(body))
+        self.authenticated("POST", path, Some(body), None)
     }
 
-    fn authenticated(&self, path: &str, body: Option<Value>) -> Result<Value> {
-        let (url, token, profile) = match (env::var("MEATBOX_URL"), env::var("MEATBOX_TOKEN")) {
-            (Ok(url), Ok(token)) => (
-                endpoint::normalize(&url).ok_or("invalid MEATBOX_URL")?,
-                token,
-                None,
-            ),
-            (Err(_), Err(_)) => {
-                let profile = Profile::load(&self.state)?;
-                (
-                    profile.public_url.clone(),
-                    profile.token.clone(),
-                    Some(profile),
-                )
-            }
-            _ => return Err("set both MEATBOX_URL and MEATBOX_TOKEN".into()),
-        };
-        let request = Request::builder()
-            .uri(format!("{url}{path}"))
+    pub fn put(&self, path: &str, body: Value) -> Result<Value> {
+        self.authenticated("PUT", path, Some(body), None)
+    }
+
+    pub fn upload(&self, id: &str, file: fs::File) -> Result<Value> {
+        self.authenticated(
+            "PUT",
+            &format!("/v1/uploads/{}", segment(id)),
+            None,
+            Some(file),
+        )
+    }
+
+    fn authenticated(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        file: Option<fs::File>,
+    ) -> Result<Value> {
+        let unverified = self.profile()?.as_ref().unwrap().account_id.is_empty();
+        if method != "GET" && unverified && self.expected_account.is_some() {
+            self.get("/v1/config")?;
+        }
+        let mut profile = self.profile()?;
+        let saved = profile.as_mut().unwrap();
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", saved.public_url))
             .header("x-meatbox-schema-version", "1")
-            .header("authorization", format!("Bearer {token}"));
-        let mut response = match body {
-            None => self.agent.run(request.method("GET").body(())?)?,
-            Some(body) => self.agent.run(
+            .header("authorization", format!("Bearer {}", saved.token));
+        let config = path == "/v1/config";
+        if config {
+            if let Some(etag) = &saved.etag {
+                request = request.header("if-none-match", etag);
+            }
+        }
+        let mut response = if let Some(file) = file {
+            self.send(request.body(file)?)?
+        } else if let Some(body) = body {
+            if let Some(key) = body["idempotencyKey"].as_str() {
+                request = request.header("idempotency-key", key);
+            }
+            self.send(
                 request
-                    .method("POST")
                     .header("content-type", "application/json")
                     .body(body.to_string())?,
-            )?,
+            )?
+        } else {
+            self.send(request.body(())?)?
         };
-        let data = read(&mut response);
-        if let Some(saved) = &profile {
-            let headers = response.headers();
-            match headers.get("x-meatbox-account-id") {
-                None if data.is_err() => {}
-                Some(id) if id.to_str().ok() == Some(saved.account_id.as_str()) => {
-                    let moved = headers
-                        .get("x-meatbox-endpoint-moved")
-                        .and_then(|header| header.to_str().ok())
-                        .and_then(|header| {
-                            endpoint::verify(
-                                header,
-                                &saved.public_key_ed25519,
-                                &saved.account_id,
-                                &url,
-                                saved.last_migration_seq,
-                                OffsetDateTime::now_utc(),
-                            )
-                        });
-                    if let Some(moved) = moved {
-                        if let Err(error) = saved.migrate(&self.state, moved) {
-                            eprintln!("warning: failed to persist endpoint migration: {error}");
-                        }
-                    }
-                }
-                _ => return Err("account mismatch".into()),
+        let data = if config && response.status() == 304 {
+            Ok(saved.config.clone())
+        } else {
+            read(&mut response)
+        };
+        let headers = response.headers();
+        let account = match headers.get("x-meatbox-account-id") {
+            None if data.is_err() => return data,
+            None => return Err("missing account".into()),
+            Some(account) => account.to_str()?,
+        };
+        if self
+            .expected_account
+            .as_ref()
+            .is_some_and(|expected| expected.as_str() != account)
+        {
+            return Err(Failure(5, json!({"code":"account_mismatch"})).into());
+        }
+        if saved.account_id.is_empty() {
+            saved.account_id = account.to_owned();
+        } else if saved.account_id != account {
+            return Err("account mismatch".into());
+        }
+        let mut changed = false;
+        if let (true, Ok(data)) = (config, &data) {
+            if data["accountId"] != account {
+                return Err("config account mismatch".into());
+            }
+            saved.etag = Some(
+                headers
+                    .get("etag")
+                    .ok_or("missing ETag")?
+                    .to_str()?
+                    .to_owned(),
+            );
+            saved.config = data.clone();
+            saved.stale = false;
+            saved.revalidated = true;
+            changed = true;
+        } else if !saved.stale
+            && headers
+                .get("x-meatbox-config-version")
+                .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
+                != saved.config["configVersion"].as_u64()
+        {
+            saved.stale = true;
+            changed = true;
+        }
+        if let (true, Ok(data)) = (path == "/v1/session", &data) {
+            let id = field(data, "credentialId")?;
+            if saved.credential_id != id {
+                saved.credential_id = id.to_owned();
+                changed = true;
+            }
+        }
+        let moved = headers
+            .get("x-meatbox-endpoint-moved")
+            .filter(|_| saved.env_cache.is_none())
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| {
+                endpoint::verify(
+                    header,
+                    &saved.public_key_ed25519,
+                    &saved.account_id,
+                    &saved.public_url,
+                    saved.last_migration_seq,
+                    OffsetDateTime::now_utc(),
+                )
+            });
+        if changed || moved.is_some() {
+            let deadline = self.deadline.lock().unwrap().map(|_| Instant::now());
+            if let Err(error) = saved.persist(&self.state, moved, deadline) {
+                eprintln!("warning: failed to save account state: {error}");
             }
         }
         data
@@ -210,17 +506,20 @@ impl Client {
 
     pub fn pair(&self, input: &str, device: Option<String>) -> Result<Value> {
         let (url, mut proof) = if input.starts_with("meatbox:") {
-            let uri = Url::parse(input)?;
+            let uri = Url::parse(input).map_err(invalid)?;
             if uri.host_str() != Some("pair") {
-                return Err("invalid pairing URI".into());
+                return Err(invalid("invalid pairing URI"));
             }
             let mut pairs = uri.query_pairs();
             let url = pairs
                 .clone()
                 .find(|(k, _)| k == "url")
-                .ok_or("missing URL")?
+                .ok_or_else(|| invalid("missing URL"))?
                 .1;
-            let token = pairs.find(|(k, _)| k == "token").ok_or("missing token")?.1;
+            let token = pairs
+                .find(|(k, _)| k == "token")
+                .ok_or_else(|| invalid("missing token"))?
+                .1;
             (url.into_owned(), json!({"token":token}))
         } else {
             (
@@ -229,7 +528,7 @@ impl Client {
                     .map_or_else(|| json!({"token":input}), |code| json!({"shortCode":code})),
             )
         };
-        let url = endpoint::normalize(&url).ok_or("invalid pairing URL")?;
+        let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid pairing URL"))?;
         let mut response = self
             .agent
             .post(format!("{url}/v1/pair/inspect"))
@@ -242,7 +541,7 @@ impl Client {
             return Err("pairing endpoint mismatch".into());
         }
         let offered_manages = offered["manages"].as_bool().ok_or("missing manages")?;
-        let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?)?;
+        let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?, None)?;
         tempfile::NamedTempFile::new_in(&self.state)?;
         if saved.is_some_and(|saved| saved.manages) && !offered_manages {
             return Err(
@@ -281,16 +580,29 @@ impl Client {
     }
 }
 
-fn read(response: &mut ureq::http::Response<ureq::Body>) -> Result<Value> {
+fn read(response: &mut Response<Body>) -> Result<Value> {
     let status = response.status();
     if !status.is_success() {
         let body = response
             .body_mut()
             .read_json::<Value>()
             .unwrap_or(Value::Null);
-        return Err(json!({"status":status.as_u16(),"code":body["code"]})
-            .to_string()
-            .into());
+        let mut error = if body.is_object() {
+            body
+        } else {
+            json!({"code":"http_error"})
+        };
+        error["status"] = json!(status.as_u16());
+        let exit = match status.as_u16() {
+            401 | 403 => 5,
+            409 => 3,
+            400 | 413 | 422 => 2,
+            _ => 1,
+        };
+        return Err(Failure(exit, error).into());
+    }
+    if status == 204 {
+        return Ok(Value::Null);
     }
     Ok(response.body_mut().read_json()?)
 }
