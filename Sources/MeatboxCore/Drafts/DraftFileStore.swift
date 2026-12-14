@@ -19,6 +19,56 @@ public final class DraftFileStore: Sendable {
         }
     }
 
+    public func older(_ id: RequestId, than revision: UInt32) throws -> [LocalDraftRecord] {
+        let folder = account.drafts(id)
+        let names = try account.access {
+            do {
+                return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            } catch CocoaError.fileReadNoSuchFile {
+                return []
+            }
+        }
+        let revisions = names.compactMap { name in
+            UInt32(name).flatMap { String($0) == name && $0 < revision ? $0 : nil }
+        }
+        return revisions.sorted(by: >).compactMap { try? load(id, revision: $0) }
+    }
+
+    public func recovered(
+        _ id: RequestId, below revision: UInt32, saved: LocalDraftRecord?
+    ) throws -> [RecoveredDraft] {
+        try RecoveredDraft.branches(of: saved, request: nil) + older(id, than: revision).flatMap {
+            let base = $0.draft.baseRevision
+            let stored = try? request(id, revision: base)
+            return [RecoveredDraft(id: "\(base)", draft: $0.draft, request: stored)]
+                + RecoveredDraft.branches(of: $0, request: stored)
+        }
+    }
+
+    public func remember(_ request: DecisionRequest) throws {
+        let url = requestFile(request.identity.requestId, revision: request.revision.revision)
+        try account.access {
+            guard !FileManager.default.fileExists(atPath: url.path) else { return }
+            try account.write(request, to: url)
+        }
+    }
+
+    public func request(_ id: RequestId, revision: UInt32) throws -> DecisionRequest? {
+        try account.access {
+            let file = requestFile(id, revision: revision)
+            guard let saved = try account.load(DecisionRequest.self, at: file) else { return nil }
+            guard saved.identity.requestId == id, saved.revision.revision == revision,
+                  saved.authority.recipientId == account.accountId
+            else { throw InboxError.wrongAccount }
+            return saved
+        }
+    }
+
+    private func requestFile(_ id: RequestId, revision: UInt32) -> URL {
+        account.draft(id, revision: revision).deletingLastPathComponent()
+            .appending(component: "request.json")
+    }
+
     @discardableResult
     public func edit(
         _ draft: DraftDocument,
@@ -49,6 +99,29 @@ public final class DraftFileStore: Sendable {
 
     func close() {
         account.invalidate {}
+    }
+
+    func settle(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
+        let url = account.draft(question.requestId, revision: question.baseRevision)
+        try account.access {
+            guard var record = try account.load(LocalDraftRecord.self, at: url),
+                  record.draft.askBackDraft == question.text,
+                  try record.draft.askBackAnchorIds == anchors
+            else { return }
+            guard record.draft.accountId == account.accountId,
+                  record.draft.requestId == question.requestId,
+                  record.draft.baseRevision == question.baseRevision
+            else { throw InboxError.wrongAccount }
+            var next = record.draft
+            next.clearAskBack()
+            record.unsynced = record.unsynced || record.draft.synced != next.synced
+            record.draft = next
+            try account.write(record, to: url)
+        }
+    }
+
+    func settle(_ pending: [AskBackSettlement]) -> [AskBackSettlement] {
+        pending.filter { (try? settle($0.question, anchors: $0.anchors)) != nil }
     }
 
     func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {

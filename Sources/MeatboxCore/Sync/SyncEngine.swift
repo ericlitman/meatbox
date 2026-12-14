@@ -33,8 +33,14 @@ public actor SyncEngine {
             else { throw InboxError.wrongAccount }
         }
         var loaded = saved ?? InboxCache()
+        let settled = store.settle(loaded.pendingAskBackSettlements)
+        loaded.pendingAskBackSettlements.removeAll(where: settled.contains)
+        var changed = !settled.isEmpty
         if let expected = transport.tokenHash, loaded.tokenHash != expected {
             loaded.rescope(to: expected)
+            changed = true
+        }
+        if changed {
             try account.access { try account.write(loaded, to: url) }
         }
         cache = loaded
@@ -52,6 +58,12 @@ public actor SyncEngine {
             try account.write(next, to: file)
             cache = next
         }
+    }
+
+    private func settleAskBacks() throws {
+        let settled = drafts.settle(cache.pendingAskBackSettlements)
+        guard !settled.isEmpty else { return }
+        try commit { $0.pendingAskBackSettlements.removeAll(where: settled.contains) }
     }
 
     private func release() {
@@ -113,7 +125,15 @@ public actor SyncEngine {
         do {
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
-            try commit { try $0.accept(receipt, for: pending) }
+            try commit { next in
+                try next.accept(receipt, for: pending)
+                if case let .askBack(question, anchors, _) = pending.operation {
+                    next.pendingAskBackSettlements.append(
+                        AskBackSettlement(question: question, anchors: anchors)
+                    )
+                }
+            }
+            try? settleAskBacks()
             return nil
         } catch {
             guard let (code, winner) = Self.permanentRejection(error) else { throw error }
@@ -141,6 +161,7 @@ public actor SyncEngine {
         syncing = true
         defer { release() }
         do {
+            try settleAskBacks()
             if cache.cursor == nil {
                 try await bootstrap()
             }

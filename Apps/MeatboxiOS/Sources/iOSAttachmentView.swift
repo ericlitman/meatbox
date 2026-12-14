@@ -1,0 +1,236 @@
+@preconcurrency import AVFoundation
+import AVKit
+import Combine
+@preconcurrency import ImageIO
+import MeatboxCore
+@preconcurrency import QuickLook
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var attachmentRefreshes = 0
+}
+
+private struct AttachmentLoad: Equatable {
+    let attachment: Attachment
+    let attempt: Int
+}
+
+private enum AttachmentContent {
+    case loading, failed, image(UIImage), text(TextPreview, URL), media(AVPlayer, URL), file(URL)
+
+    var resolved: Bool {
+        switch self {
+        case .loading, .failed: false
+        default: true
+        }
+    }
+}
+
+struct IOSAttachmentView: View {
+    let attachment: Attachment
+    let files: AttachmentStore?
+    let label: String
+    @Environment(\.attachmentRefreshes) private var refreshes
+    @Environment(\.displayScale) private var scale
+    @State private var content = AttachmentContent.loading
+    @State private var source: Attachment?
+    @State private var status = AVPlayer.TimeControlStatus.paused
+    @State private var previewURL: URL?
+    @State private var retries = 0
+
+    private var type: String {
+        attachment.mediaType.lowercased()
+    }
+
+    private var player: AVPlayer? {
+        if case let .media(player, _) = content {
+            return player
+        }
+        return nil
+    }
+
+    var body: some View {
+        Group {
+            if case let .missing(reason) = attachment.availability {
+                Label(reason.reason, systemImage: "exclamationmark.triangle")
+            } else {
+                switch content {
+                case .loading:
+                    if files != nil {
+                        ProgressView()
+                    }
+                case .failed:
+                    Label("Couldn’t load this file.", systemImage: "exclamationmark.triangle")
+                    Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
+                        .frame(minHeight: 44)
+                case let .image(image):
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .accessibilityLabel(label)
+                case let .text(preview, file): text(preview, file: file)
+                case let .media(player, _): media(player)
+                case let .file(file): document(file)
+                }
+            }
+        }
+        .task(id: AttachmentLoad(attachment: attachment, attempt: refreshes + retries)) {
+            await load()
+        }
+        .onReceive(timeControl) { status = $0 }
+        .onReceive(finished) { _ in
+            player?.pause()
+            player?.seek(to: .zero)
+        }
+        .onReceive(playbackFailures) { _ in fallBack() }
+        .onDisappear {
+            player?.pause()
+            if case .image = content {
+                content = .loading
+            }
+        }
+        .quickLookPreview($previewURL)
+    }
+
+    private var timeControl: AnyPublisher<AVPlayer.TimeControlStatus, Never> {
+        guard let player else { return Empty().eraseToAnyPublisher() }
+        return player.publisher(for: \.timeControlStatus).eraseToAnyPublisher()
+    }
+
+    private var finished: AnyPublisher<Notification, Never> {
+        guard let item = player?.currentItem else { return Empty().eraseToAnyPublisher() }
+        return NotificationCenter.default
+            .publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+            .eraseToAnyPublisher()
+    }
+
+    private var playbackFailures: AnyPublisher<Void, Never> {
+        guard let player, let item = player.currentItem else {
+            return Empty().eraseToAnyPublisher()
+        }
+        let itemFailed = item.publisher(for: \.status).filter { $0 == .failed }.map { _ in () }
+        let playerFailed = player.publisher(for: \.status).filter { $0 == .failed }.map { _ in () }
+        let interrupted = NotificationCenter.default
+            .publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .map { _ in () }
+        return itemFailed.merge(with: playerFailed, interrupted)
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    }
+
+    private func fallBack() {
+        guard case let .media(player, file) = content else { return }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        status = .paused
+        content = .file(file)
+    }
+
+    private func load() async {
+        if source != attachment {
+            player?.pause()
+            content = .loading
+            status = .paused
+            source = attachment
+        } else if content.resolved {
+            return
+        }
+        guard case .present = attachment.availability, let files else { return }
+        content = .loading
+        do {
+            let typed = try await files.typedFile(for: attachment, label: label)
+            let next = try await resolve(typed)
+            if !Task.isCancelled {
+                content = next
+            }
+        } catch {
+            if !Task.isCancelled {
+                content = .failed
+            }
+        }
+    }
+
+    private func resolve(_ typed: URL) async throws -> AttachmentContent {
+        if type.hasPrefix("image/") {
+            let edge = UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }
+                .map { max($0.width, $0.height) }.max() ?? 1024
+            let image = await Self.thumbnail(typed, edge: edge * scale)
+            return image.map { .image(UIImage(cgImage: $0)) } ?? .file(typed)
+        }
+        if type.hasPrefix("text/") {
+            return try await Self.preview(typed).map { .text($0, typed) } ?? .file(typed)
+        }
+        if type.hasPrefix("audio/") || type.hasPrefix("video/") {
+            let asset = AVURLAsset(url: typed,
+                                   options: [AVURLAssetOverrideMIMETypeKey: attachment.mediaType])
+            let playable = await (try? asset.load(.isPlayable)) ?? false
+            return playable ? .media(AVPlayer(playerItem: AVPlayerItem(asset: asset)), typed) :
+                .file(typed)
+        }
+        return .file(typed)
+    }
+
+    nonisolated static func thumbnail(_ file: URL, edge: CGFloat) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: edge,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private nonisolated static func preview(_ file: URL) async throws -> TextPreview? {
+        try TextPreview(contentsOf: file)
+    }
+
+    @ViewBuilder private func text(_ preview: TextPreview, file: URL) -> some View {
+        Text(preview.text).textSelection(.enabled)
+        if preview.truncated {
+            Text("Preview shows the first \(Self.bytes(TextPreview.byteLimit))")
+                .foregroundStyle(.secondary)
+            ShareLink("Open full file", item: file).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private func media(_ player: AVPlayer) -> some View {
+        let playing = status != .paused
+        if type.hasPrefix("video/") {
+            VideoPlayer(player: player)
+                .aspectRatio(16 / 9, contentMode: .fit)
+        }
+        Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
+            if playing {
+                player.pause()
+            } else {
+                player.play()
+            }
+        }
+        .frame(minHeight: 44)
+        .accessibilityLabel(playing ? "Pause \(label)" : "Play \(label)")
+    }
+
+    private func document(_ file: URL) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(label, systemImage: "doc")
+            Text("\(attachment.mediaType) · \(Self.bytes(size))")
+                .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                Button("Open", systemImage: "eye") { previewURL = file }
+                    .frame(minHeight: 44)
+                ShareLink(item: file).frame(minHeight: 44)
+            }
+        }
+    }
+
+    private var size: UInt64 {
+        guard case let .present(media) = attachment.availability else { return 0 }
+        return media.byteSize.value
+    }
+
+    private static func bytes(_ count: some BinaryInteger) -> String {
+        Int64(clamping: count).formatted(.byteCount(style: .file))
+    }
+}

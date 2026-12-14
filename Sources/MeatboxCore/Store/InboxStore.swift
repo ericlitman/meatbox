@@ -132,6 +132,21 @@
             try await store.reload()
         }
 
+        public func recognizes(
+            _ endpoint: URL, for id: AccountId, saved: URL, key: String
+        ) async throws -> Bool {
+            let client = try HTTPInboxTransport(endpoint: saved,
+                                                account: AccountDirectory(
+                                                    root: root,
+                                                    accountId: id
+                                                ),
+                                                publicKeyEd25519: key, credentials: credentials)
+            let current = await client.endpoint
+            await client.stop()
+            return try [saved, current].map(EndpointMigration.normalized)
+                .contains(EndpointMigration.normalized(endpoint))
+        }
+
         public func close() throws {
             try inbox?.close()
             inbox = nil
