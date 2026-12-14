@@ -70,6 +70,11 @@ macro_rules! text_codec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp(OffsetDateTime);
 text_codec!(Timestamp);
+impl Timestamp {
+    pub fn unix_nanos(self) -> i128 {
+        self.0.unix_timestamp_nanos()
+    }
+}
 impl FromStr for Timestamp {
     type Err = &'static str;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

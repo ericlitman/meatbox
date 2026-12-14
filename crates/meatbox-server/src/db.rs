@@ -6,15 +6,26 @@ use std::{
     fs::{DirBuilder, File, OpenOptions},
     net::IpAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Read,
+    Write,
+}
 
 pub(super) struct Database {
     pub account: Account,
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    pub changed: tokio::sync::Notify,
+    pub stopping: Arc<AtomicBool>,
     _lock: File,
 }
 
@@ -27,6 +38,10 @@ pub(super) struct Account {
     pub public_key_ed25519: String,
     #[serde(skip)]
     pub key: SigningKey,
+    #[serde(skip)]
+    pub blobs: PathBuf,
+    #[serde(skip)]
+    pub webhooks: Webhooks,
 }
 
 impl Account {
@@ -76,6 +91,7 @@ impl Database {
         dir: PathBuf,
         url: String,
         bootstrap: bool,
+        webhooks: Webhooks,
     ) -> std::result::Result<Service, ServiceError> {
         let url = endpoint::normalize(&url).ok_or("invalid public URL")?;
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -101,6 +117,22 @@ impl Database {
         )?;
         let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("../migrations/0001_identity_and_projects.sql"))?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=2)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0002_inbox_and_delivery.sql"))?;
+        }
+        let blobs = dir.join("blobs");
+        blobs::private_dir(&blobs.join(".tmp"))?;
+        blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
+        for entry in std::fs::read_dir(blobs.join(".tmp"))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "part") {
+                std::fs::remove_file(path)?;
+            }
+        }
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts)", [], |r| {
             r.get::<_, bool>(0)
         })? {
@@ -129,9 +161,12 @@ impl Database {
                     public_url: url,
                     public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
                     key,
+                    blobs,
+                    webhooks,
                 })
             },
         )?;
+        blobs::remove_orphans(&tx, &account).map_err(|e| e.1)?;
         tx.commit()?;
         let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         reader.busy_timeout(Duration::from_secs(5))?;
@@ -152,33 +187,50 @@ impl Database {
                 writer: Mutex::new(writer),
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
+                changed: Default::default(),
+                stopping: Arc::default(),
                 _lock: lock,
             }),
             bootstrap_token,
         })
     }
 
-    pub async fn transaction(
-        self: Arc<Self>,
-        write: bool,
-        action: impl FnOnce(&Connection, &Account) -> Result<(Response, bool)> + Send + 'static,
-    ) -> Result<Response> {
-        tokio::task::spawn_blocking(move || {
-            let (conn, mode) = if write {
-                (&self.writer, TransactionBehavior::Immediate)
-            } else {
-                (&self.reader, TransactionBehavior::Deferred)
-            };
-            let mut conn = conn.lock().map_err(|_| INTERNAL)?;
-            let tx = conn.transaction_with_behavior(mode)?;
-            let (response, commit) = action(&tx, &self.account)?;
-            if commit {
-                tx.commit()?;
+    pub fn run<T>(
+        &self,
+        access: Access,
+        action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let (conn, mode) = if access == Access::Read {
+            (&self.reader, TransactionBehavior::Deferred)
+        } else {
+            (&self.writer, TransactionBehavior::Immediate)
+        };
+        let mut conn = conn.lock().map_err(|_| INTERNAL)?;
+        let changes = conn.total_changes();
+        let tx = conn.transaction_with_behavior(mode)?;
+        let (response, commit) = action(&tx, &self.account)?;
+        if commit {
+            tx.commit()?;
+            if access != Access::Read && changes != conn.total_changes() {
+                self.changed.notify_waiters();
             }
-            Ok(response)
-        })
-        .await
-        .map_err(|_| INTERNAL)?
+        }
+        Ok(response)
+    }
+
+    pub async fn transaction<T: Send + 'static>(
+        self: Arc<Self>,
+        access: Access,
+        action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)> + Send + 'static,
+    ) -> Result<T> {
+        tokio::task::spawn_blocking(move || self.run(access, action))
+            .await
+            .map_err(|_| INTERNAL)?
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.changed.notify_waiters();
     }
 
     pub fn checkpoint(&self) -> std::result::Result<(), ServiceError> {

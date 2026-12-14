@@ -127,7 +127,7 @@ public struct RemoteDraft: Codable, Equatable, Sendable {
 public struct DraftConflict: Decodable, Error {
     public let currentVersion: UInt64
     public let currentDraft: DraftDocument
-    public let savedConflictBranchId: String
+    public let savedConflictBranchId: String?
     public let conflictBranches: [DraftBranch]
 }
 

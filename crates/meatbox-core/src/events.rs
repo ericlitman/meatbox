@@ -176,6 +176,23 @@ pub struct DraftState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DraftDocument {
+    pub account_id: AccountId,
+    pub request_id: RequestId,
+    pub base_revision: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_choice_id: Option<String>,
+    pub items: Vec<ItemDraft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general_note: Option<String>,
+    pub scope_extensions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_back_draft: Option<String>,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemDraft {
     pub item_id: String,
     pub attachment_digest: ContentDigest,

@@ -7,7 +7,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_dalek::{Signer, SigningKey};
 use meatbox_core::migration::Migration;
-use meatbox_server::{endpoint, Service};
+use meatbox_server::{endpoint, Service, Webhooks};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 use time::{Duration, OffsetDateTime};
@@ -53,9 +53,14 @@ fn pairing_single_use(seed: u8) {
         .unwrap()
         .block_on(async {
             let dir = tempfile::tempdir().unwrap();
-            let service = Service::open(dir.path().into(), "https://inbox.example".into(), true)
-                .await
-                .unwrap();
+            let service = Service::open(
+                dir.path().into(),
+                "https://inbox.example".into(),
+                true,
+                Webhooks::PublicOnly,
+            )
+            .await
+            .unwrap();
             let router = service.router();
             let (status, offer) = post(
                 router.clone(),
@@ -154,9 +159,14 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
 #[tokio::test]
 async fn owner_contracts() {
     let dir = tempfile::tempdir().unwrap();
-    let service = Service::open(dir.path().into(), "https://inbox.example".into(), true)
-        .await
-        .unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
     let router = service.router();
     let owner = service.bootstrap_token.clone();
     let owner = owner.as_deref();
@@ -272,9 +282,14 @@ async fn owner_contracts() {
         201
     );
     drop((router, service));
-    let service = Service::open(dir.path().into(), "https://new.example".into(), false)
-        .await
-        .unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://new.example".into(),
+        false,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
     for (host, forwarded, proto, notified) in [
         ("inbox.example", None, Some("https"), true),
         ("new.example", None, Some("https"), false),
