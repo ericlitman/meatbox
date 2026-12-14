@@ -1,6 +1,6 @@
 use super::*;
 use meatbox_core::routing::{BindingKind, Directory, Source, Target};
-use std::process::Command as Process;
+use std::{io::ErrorKind, process::Command as Process};
 
 #[derive(Subcommand)]
 pub enum Project {
@@ -51,12 +51,17 @@ pub struct Binding {
 impl Binding {
     fn identity(self) -> Result<(BindingKind, String)> {
         if self.here {
-            let git = Process::new("git")
+            let git = match Process::new("git")
                 .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-                .output()?;
-            if git.status.success() {
+                .output()
+            {
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                output => Some(output?).filter(|git| git.status.success()),
+            };
+            if let Some(git) = git {
                 let path =
-                    PathBuf::from(String::from_utf8(git.stdout)?.trim_end()).canonicalize()?;
+                    PathBuf::from(String::from_utf8(git.stdout)?.trim_end_matches(['\r', '\n']))
+                        .canonicalize()?;
                 return Ok((
                     BindingKind::GitCommonDir,
                     path.to_string_lossy().into_owned(),

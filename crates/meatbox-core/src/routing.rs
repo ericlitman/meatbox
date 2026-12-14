@@ -96,15 +96,15 @@ impl Directory {
             }
         };
         let named = |name: &str| {
+            let exact = |field: fn(&Project) -> &str| {
+                self.projects.iter().find(|project| field(project) == name)
+            };
+            if let Some(project) = exact(|p| &p.project_id).or_else(|| exact(|p| &p.slug)) {
+                return Ok(project.project_id.as_str());
+            }
             let mut ids = BTreeSet::new();
             for project in &self.projects {
-                if name == project.project_id {
-                    return Ok(project.project_id.as_str());
-                }
-                if name == project.slug
-                    || name == project.display_name
-                    || project.slug.rsplit('/').next() == Some(name)
-                {
+                if name == project.display_name || project.slug.rsplit('/').next() == Some(name) {
                     ids.insert(project.project_id.as_str());
                 }
             }
@@ -253,5 +253,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(directory.resolve(target, |_| true).unwrap().project_id, "b");
+        for (id, slug) in [("c", "team/x"), ("d", "x")] {
+            directory.projects.push(Project {
+                project_id: id.into(),
+                slug: slug.into(),
+                display_name: id.into(),
+                mark: None,
+            });
+        }
+        let exact = Target {
+            explicit: Some("x"),
+            ..Default::default()
+        };
+        assert_eq!(directory.resolve(exact, |_| true).unwrap().project_id, "d");
     }
 }

@@ -18,20 +18,32 @@ async fn limit(
     request: Request,
     next: Next,
 ) -> Result<Response> {
+    let charged = Instant::now();
     {
         let mut attempts = db.attempts.lock().map_err(|_| INTERNAL)?;
-        let now = Instant::now();
         attempts.retain(|_, times| {
-            times.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            times.retain(|t| charged.duration_since(*t) < Duration::from_secs(60));
             !times.is_empty()
         });
         let times = attempts.entry(addr.ip()).or_default();
         if times.len() >= 10 {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
-        times.push(now);
+        times.push(charged);
     }
-    Ok(next.run(request).await)
+    let response = next.run(request).await;
+    if response.status().is_success() {
+        if let Some(times) = db
+            .attempts
+            .lock()
+            .ok()
+            .as_mut()
+            .and_then(|attempts| attempts.get_mut(&addr.ip()))
+        {
+            times.retain(|t| *t != charged);
+        }
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -104,6 +116,7 @@ struct Pending {
     id: String,
     grants: Grants,
     expires: i64,
+    by_short_code: bool,
 }
 
 impl Proof {
@@ -131,7 +144,7 @@ impl Proof {
         if expires <= now() {
             return Err(Error(StatusCode::GONE, "pairing_token_expired"));
         }
-        if row.get::<_, bool>(4)? {
+        if code.is_some() && row.get::<_, bool>(4)? {
             return Err(Error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "pairing_attempts_exhausted",
@@ -141,6 +154,7 @@ impl Proof {
             id: row.get(0)?,
             grants: serde_json::from_str(&row.get::<_, String>(1)?)?,
             expires,
+            by_short_code: code.is_some(),
         })
     }
 }
@@ -148,10 +162,12 @@ impl Proof {
 async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Response> {
     db.transaction(true, move |conn, account| {
         let offer = proof.pending(conn, account)?;
-        conn.execute(
-            "UPDATE pairing_offers SET attempts=attempts+1 WHERE offer_id=?",
-            [&offer.id],
-        )?;
+        if offer.by_short_code {
+            conn.execute(
+                "UPDATE pairing_offers SET attempts=attempts+1 WHERE offer_id=?",
+                [&offer.id],
+            )?;
+        }
         let mut data = json!(account);
         data["offerId"] = json!(offer.id);
         data["credentialKind"] = json!(offer.grants.credential_kind);
@@ -166,14 +182,15 @@ async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Resp
 
 async fn exchange(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Response> {
     db.transaction(true, move |conn, account| {
-        if proof
+        let device = proof
             .device_name
             .as_deref()
-            .is_none_or(|name| name.trim().is_empty())
-        {
-            return Err(INVALID);
-        }
-        let offer = proof.pending(conn, account)?;
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or(INVALID)?
+            .to_owned();
+        let mut offer = proof.pending(conn, account)?;
+        offer.grants.label = format!("{} ({device})", offer.grants.label);
         conn.execute(
             "UPDATE pairing_offers SET used_at=? WHERE offer_id=?",
             params![now(), offer.id],

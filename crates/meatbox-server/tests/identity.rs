@@ -1,7 +1,7 @@
 use axum::{
     body::{to_bytes, Body},
     extract::ConnectInfo,
-    http::Request,
+    http::{request::Builder, HeaderMap, Request},
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -14,21 +14,34 @@ use time::{Duration, OffsetDateTime};
 use tokio::sync::Barrier;
 use tower::ServiceExt;
 
-async fn post(router: Router, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
-    let mut request = Request::post(path)
+fn request(method: &str, path: &str, token: Option<&str>) -> Builder {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
         .header("content-type", "application/json")
         .header("x-meatbox-schema-version", "1")
         .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
-    if let Some(token) = token {
-        request = request.header("authorization", format!("Bearer {token}"));
+    match token {
+        Some(token) => request.header("authorization", format!("Bearer {token}")),
+        None => request,
     }
+}
+
+async fn send(router: Router, request: Builder, body: Value) -> (u16, HeaderMap, Value) {
     let response = router
         .oneshot(request.body(Body::from(body.to_string())).unwrap())
         .await
         .unwrap();
     let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&body).unwrap())
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, headers, body)
+}
+
+async fn post(router: Router, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
+    let (status, _, body) = send(router, request("POST", path, token), body).await;
+    (status, body)
 }
 
 #[tear_pbt::test]
@@ -74,6 +87,10 @@ fn pairing_single_use(seed: u8) {
                     200 => {
                         winners += 1;
                         assert_eq!(data["credentialKind"], "publisher");
+                        let token = data["token"].as_str();
+                        let session = request("GET", "/v1/session", token);
+                        let (_, _, session) = send(router.clone(), session, Value::Null).await;
+                        assert_eq!(session["label"], "job (job)");
                     }
                     409 => assert_eq!(data["code"], "pairing_token_used"),
                     _ => panic!("{status} {data}"),
@@ -132,4 +149,124 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
     assert!(!verify(&sign(&migration, false), "example", from, 0, now));
     migration.to_endpoint = "http://127.0.0.1:7420".into();
     assert!(verify(&sign(&migration, false), "example", from, 0, now));
+}
+
+#[tokio::test]
+async fn owner_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(dir.path().into(), "https://inbox.example".into(), true)
+        .await
+        .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.clone();
+    let owner = owner.as_deref();
+    let id = owner
+        .unwrap()
+        .split_once('.')
+        .unwrap()
+        .0
+        .split_once("_cred_")
+        .unwrap()
+        .1;
+    let revoke = format!("/v1/credentials/cred_{id}/revoke");
+    let (status, data) = post(router.clone(), &revoke, owner, json!({})).await;
+    assert_eq!(
+        (status, data["code"].as_str()),
+        (409, Some("last_owner_credential"))
+    );
+
+    let session = request("GET", "/v1/session", None)
+        .header("authorization", format!("bearer  {}", owner.unwrap()));
+    assert_eq!(send(router.clone(), session, Value::Null).await.0, 200);
+
+    let (_, project) = post(
+        router.clone(),
+        "/v1/projects",
+        owner,
+        json!({"slug":"alpha","mark":"A"}),
+    )
+    .await;
+    let path = format!("/v1/projects/{}", project["projectId"].as_str().unwrap());
+    let patch = |body| send(router.clone(), request("PATCH", &path, owner), body);
+    assert_eq!(patch(json!({})).await.2["mark"], "A");
+    assert_eq!(patch(json!({"mark":null})).await.2["mark"], Value::Null);
+
+    let duplicate = json!({"credentialKind":"publisher","label":"job",
+        "allowedProjectIds":[project["projectId"], project["projectId"]],"ttlSeconds":60});
+    assert_eq!(
+        post(router.clone(), "/v1/pair/offers", owner, duplicate)
+            .await
+            .0,
+        400
+    );
+
+    let (_, config, _) = send(
+        router.clone(),
+        request("GET", "/v1/config", owner),
+        Value::Null,
+    )
+    .await;
+    let etag = config["etag"].to_str().unwrap().to_owned();
+    for (candidates, status) in [
+        (vec!["\"other\"", etag.as_str()], 304),
+        (vec!["\"a,*,b\""], 200),
+    ] {
+        let mut cached = request("GET", "/v1/config", owner);
+        for candidate in candidates {
+            cached = cached.header("if-none-match", candidate);
+        }
+        let (code, headers, _) = send(router.clone(), cached, Value::Null).await;
+        assert_eq!(code, status);
+        assert_eq!(headers["cache-control"], "private, no-cache");
+        assert_eq!(headers["vary"], "Authorization");
+    }
+
+    let offer = json!({"credentialKind":"publisher","label":"job","ttlSeconds":60});
+    let (_, offer) = post(router.clone(), "/v1/pair/offers", owner, offer).await;
+    for _ in 0..12 {
+        let inspect = json!({"token":offer["token"]});
+        assert_eq!(
+            post(router.clone(), "/v1/pair/inspect", None, inspect)
+                .await
+                .0,
+            200
+        );
+    }
+    let guess = json!({"token":"guess"});
+    for status in [404; 10].into_iter().chain([429]) {
+        assert_eq!(
+            post(router.clone(), "/v1/pair/inspect", None, guess.clone())
+                .await
+                .0,
+            status
+        );
+    }
+
+    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60});
+    assert_eq!(
+        post(router.clone(), "/v1/endpoint-migration", owner, moved)
+            .await
+            .0,
+        201
+    );
+    drop((router, service));
+    let service = Service::open(dir.path().into(), "https://new.example".into(), false)
+        .await
+        .unwrap();
+    for (host, proto, notified) in [
+        ("inbox.example", "https", true),
+        ("new.example", "https", false),
+        ("inbox.example", "http", false),
+    ] {
+        let call = request("POST", "/v1/credentials/missing/revoke", owner)
+            .header("host", host)
+            .header("x-forwarded-proto", proto);
+        let (status, headers, _) = send(service.router(), call, json!({})).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            headers.contains_key("x-meatbox-endpoint-moved"),
+            notified,
+            "{host}"
+        );
+    }
 }

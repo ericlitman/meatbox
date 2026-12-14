@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub fn parse_bind_addr(address: &str) -> std::result::Result<SocketAddr, &'static str> {
@@ -145,7 +145,8 @@ impl Service {
         listener: tokio::net::TcpListener,
     ) -> std::result::Result<(), ServiceError> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        axum::serve(
+        let (stopping, stopped) = tokio::sync::oneshot::channel();
+        let server = axum::serve(
             listener,
             self.router()
                 .into_make_service_with_connect_info::<SocketAddr>(),
@@ -155,8 +156,16 @@ impl Service {
                 _ = term.recv() => (),
                 _ = tokio::signal::ctrl_c() => (),
             }
-        })
-        .await?;
+            let _ = stopping.send(());
+        });
+        let drain = async {
+            let _ = stopped.await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        };
+        tokio::select! {
+            result = server.into_future() => result?,
+            () = drain => (),
+        }
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
         Ok(())
     }
@@ -170,6 +179,7 @@ async fn health(State(db): State<App>) -> Json<Value> {
 struct Auth {
     db: App,
     headers: HeaderMap,
+    origin: endpoint::Origin,
     write: bool,
 }
 
@@ -191,6 +201,7 @@ impl FromRequestParts<App> for Auth {
         Ok(Self {
             db: db.clone(),
             headers: parts.headers.clone(),
+            origin: endpoint::Origin::of(parts),
             write: !matches!(parts.method, Method::GET | Method::HEAD),
         })
     }
@@ -207,7 +218,7 @@ impl Auth {
                 let result = action(conn, account, &credential);
                 let commit = result.is_ok();
                 let mut response = result.unwrap_or_else(IntoResponse::into_response);
-                account.add_headers(conn, &mut response)?;
+                account.add_headers(conn, &self.origin, &mut response)?;
                 Ok((response, commit))
             })
             .await

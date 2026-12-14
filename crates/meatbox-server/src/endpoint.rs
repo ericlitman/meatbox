@@ -71,8 +71,44 @@ pub(super) struct Move {
 #[derive(Deserialize, Serialize)]
 pub(super) struct Record {
     pub from_endpoint: String,
+    pub to_endpoint: String,
     pub expires_at: i64,
     pub header: String,
+}
+
+pub(super) struct Origin {
+    scheme: Option<String>,
+    authority: Option<String>,
+}
+
+impl Origin {
+    pub fn of(parts: &Parts) -> Self {
+        let header = |name| parts.headers.get(name).and_then(|h| h.to_str().ok());
+        Self {
+            scheme: header("x-forwarded-proto")
+                .and_then(|proto| proto.split(',').next())
+                .map(|proto| proto.trim().to_ascii_lowercase())
+                .or_else(|| parts.uri.scheme_str().map(Into::into)),
+            authority: parts
+                .uri
+                .authority()
+                .map(|a| a.as_str())
+                .or_else(|| header("host"))
+                .map(Into::into),
+        }
+    }
+
+    pub fn serves(&self, endpoint: &str, public_url: &str) -> bool {
+        let Some(authority) = &self.authority else {
+            return endpoint == public_url;
+        };
+        let Ok(url) = Url::parse(endpoint) else {
+            return false;
+        };
+        let scheme = self.scheme.as_deref().unwrap_or(url.scheme());
+        Url::parse(&format!("{scheme}://{authority}"))
+            .is_ok_and(|request| request.origin() == url.origin())
+    }
 }
 
 pub(super) async fn migrate(auth: Auth, Json(input): Json<Move>) -> Result<Response> {
@@ -102,6 +138,7 @@ pub(super) async fn migrate(auth: Auth, Json(input): Json<Move>) -> Result<Respo
         let sig = account.key.sign(&Migration::message(canonical.as_bytes()));
         let record = Record {
             from_endpoint: account.public_url.clone(),
+            to_endpoint: migration.to_endpoint.clone(),
             expires_at: expires,
             header: format!("{}.{}", B64.encode(canonical), B64.encode(sig.to_bytes())),
         };

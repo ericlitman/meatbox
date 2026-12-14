@@ -1,5 +1,5 @@
 use super::*;
-use meatbox_core::routing::Directory;
+use meatbox_core::{migration::Migration, routing::Directory};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
@@ -29,14 +29,19 @@ struct Profile {
     last_migration_seq: u64,
 }
 
+fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
+    let hash = hex::encode(Sha256::digest(account_id));
+    let dir = state.join("accounts").join(&hash);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    Ok((hash, dir))
+}
+
 impl Profile {
     fn save(&self, state: &Path) -> Result<String> {
-        let hash = hex::encode(Sha256::digest(&self.account_id));
-        let dir = state.join("accounts").join(&hash);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        let (hash, dir) = account_dir(state, &self.account_id)?;
         save_file(&dir, "profile.json", &serde_json::to_vec(self)?)?;
         Ok(hash)
     }
@@ -47,13 +52,43 @@ impl Profile {
         if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("invalid active account".into());
         }
-        let path = state.join("accounts").join(&hash).join("profile.json");
-        let profile: Self = serde_json::from_slice(&fs::read(path)?)?;
+        Self::read(&state.join("accounts").join(&hash), &hash)
+    }
+
+    fn read(dir: &Path, hash: &str) -> Result<Self> {
+        let profile: Self = serde_json::from_slice(&fs::read(dir.join("profile.json"))?)?;
         if hex::encode(Sha256::digest(&profile.account_id)) != hash {
             return Err("account mismatch".into());
         }
         Ok(profile)
     }
+
+    fn migrate(&self, state: &Path, moved: Migration) -> Result<()> {
+        let (hash, dir) = account_dir(state, &self.account_id)?;
+        let lock = fs::File::create(dir.join("profile.lock"))?;
+        lock.lock()?;
+        let mut latest = Self::read(&dir, &hash)?;
+        if moved.seq > latest.last_migration_seq {
+            latest.public_url = moved.to_endpoint;
+            latest.last_migration_seq = moved.seq;
+            latest.config["publicUrl"] = json!(latest.public_url);
+            latest.save(state)?;
+        }
+        Ok(())
+    }
+}
+
+fn short_code(input: &str) -> Option<String> {
+    let code: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    (input.len() != 43
+        && (8..=16).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() && !b"ILOUilou".contains(&b)))
+    .then_some(code)
 }
 
 fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
@@ -101,7 +136,7 @@ impl Client {
     }
 
     fn authenticated(&self, path: &str, body: Option<Value>) -> Result<Value> {
-        let (url, token, mut profile) = match (env::var("MEATBOX_URL"), env::var("MEATBOX_TOKEN")) {
+        let (url, token, profile) = match (env::var("MEATBOX_URL"), env::var("MEATBOX_TOKEN")) {
             (Ok(url), Ok(token)) => (
                 endpoint::normalize(&url).ok_or("invalid MEATBOX_URL")?,
                 token,
@@ -130,37 +165,33 @@ impl Client {
                     .body(body.to_string())?,
             )?,
         };
-        let data = read(&mut response)?;
-        if let Some(saved) = &mut profile {
+        let data = read(&mut response);
+        if let Some(saved) = &profile {
             let headers = response.headers();
-            if headers
-                .get("x-meatbox-account-id")
-                .and_then(|h| h.to_str().ok())
-                != Some(saved.account_id.as_str())
-            {
-                return Err("account mismatch".into());
-            }
-            if let Some(header) = headers.get("x-meatbox-endpoint-moved") {
-                let moved = endpoint::verify(
-                    header.to_str()?,
-                    &saved.public_key_ed25519,
-                    &saved.account_id,
-                    &url,
-                    saved.last_migration_seq,
-                    OffsetDateTime::now_utc(),
-                )
-                .ok_or("invalid endpoint migration")?;
-                saved.public_url = moved.to_endpoint;
-                saved.last_migration_seq = moved.seq;
-                saved.config["publicUrl"] = json!(saved.public_url);
-                saved.save(&self.state)?;
+            match headers.get("x-meatbox-account-id") {
+                None if data.is_err() => {}
+                Some(id) if id.to_str().ok() == Some(saved.account_id.as_str()) => {
+                    if let Some(header) = headers.get("x-meatbox-endpoint-moved") {
+                        let moved = endpoint::verify(
+                            header.to_str()?,
+                            &saved.public_key_ed25519,
+                            &saved.account_id,
+                            &url,
+                            saved.last_migration_seq,
+                            OffsetDateTime::now_utc(),
+                        )
+                        .ok_or("invalid endpoint migration")?;
+                        saved.migrate(&self.state, moved)?;
+                    }
+                }
+                _ => return Err("account mismatch".into()),
             }
         }
-        Ok(data)
+        data
     }
 
     pub fn pair(&self, input: &str, device: Option<String>) -> Result<Value> {
-        let (url, secret) = if input.starts_with("meatbox:") {
+        let (url, mut proof) = if input.starts_with("meatbox:") {
             let uri = Url::parse(input)?;
             if uri.host_str() != Some("pair") {
                 return Err("invalid pairing URI".into());
@@ -172,23 +203,15 @@ impl Client {
                 .ok_or("missing URL")?
                 .1;
             let token = pairs.find(|(k, _)| k == "token").ok_or("missing token")?.1;
-            (url.into_owned(), token.into_owned())
+            (url.into_owned(), json!({"token":token}))
         } else {
             (
                 env::var("MEATBOX_URL").unwrap_or_else(|_| format!("http://{DEFAULT_BIND_ADDR}")),
-                input.to_owned(),
+                short_code(input)
+                    .map_or_else(|| json!({"token":input}), |code| json!({"shortCode":code})),
             )
         };
         let url = endpoint::normalize(&url).ok_or("invalid pairing URL")?;
-        let cleaned: String = secret
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect();
-        let mut proof = if cleaned.len() >= 8 && cleaned.len() < 43 {
-            json!({"shortCode":cleaned})
-        } else {
-            json!({"token":secret})
-        };
         let mut response = self
             .agent
             .post(format!("{url}/v1/pair/inspect"))
@@ -200,6 +223,9 @@ impl Client {
         if endpoint::normalize(field(&offered, "publicUrl")?).as_deref() != Some(url.as_str()) {
             return Err("pairing endpoint mismatch".into());
         }
+        let (_, dir) = account_dir(&self.state, field(&offered, "accountId")?)?;
+        tempfile::NamedTempFile::new_in(&dir)?;
+        tempfile::NamedTempFile::new_in(&self.state)?;
         proof["deviceName"] = json!(device);
         let mut response = self
             .agent

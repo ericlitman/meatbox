@@ -1,6 +1,10 @@
 use super::*;
-use axum::http::header::{ETAG, IF_NONE_MATCH};
+use axum::http::{
+    header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH, VARY},
+    HeaderValue,
+};
 use meatbox_core::routing::{Alias, Binding, BindingKind, Directory, Project, Source};
+use serde::Deserializer;
 
 pub(super) fn exists(conn: &Connection, account: &Account, project: &str) -> Result<()> {
     conn.query_row(
@@ -98,8 +102,28 @@ pub(super) fn configuration(
     Ok(config)
 }
 
+fn matches(candidates: &[HeaderValue], etag: &str) -> bool {
+    candidates
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|list| {
+            let mut quoted = false;
+            list.split(|c| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            })
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+        })
+}
+
 pub(super) async fn config(auth: Auth) -> Result<Response> {
-    let cached = auth.headers.get(IF_NONE_MATCH).cloned();
+    let cached: Vec<_> = auth
+        .headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .cloned()
+        .collect();
     auth.run(move |conn, account, credential| {
         let grants = B64.encode(Sha256::digest(serde_json::to_vec(&credential.grants)?));
         let etag = format!(
@@ -108,21 +132,15 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
             grants,
             account.version(conn)?
         );
-        let mut response = if cached
-            .as_ref()
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| {
-                s.split(',')
-                    .map(str::trim)
-                    .any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag)
-            }) {
+        let mut response = if matches(&cached, &etag) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
             Json(configuration(conn, account, &credential.grants)?).into_response()
         };
-        response
-            .headers_mut()
-            .insert(ETAG, etag.parse().map_err(|_| INTERNAL)?);
+        let headers = response.headers_mut();
+        headers.insert(ETAG, etag.parse().map_err(|_| INTERNAL)?);
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        headers.insert(VARY, HeaderValue::from_static("Authorization"));
         Ok(response)
     })
     .await
@@ -162,7 +180,14 @@ impl Auth {
 pub(super) struct Edit {
     slug: Option<String>,
     display_name: Option<String>,
-    mark: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    mark: Option<Option<String>>,
+}
+
+fn present<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(input).map(Some)
 }
 
 impl Edit {
@@ -188,7 +213,7 @@ pub(super) async fn create(auth: Auth, Json(edit): Json<Edit>) -> Result<Respons
             project_id: id("prj")?,
             display_name: edit.display_name.unwrap_or_else(|| slug.clone()),
             slug,
-            mark: edit.mark,
+            mark: edit.mark.flatten(),
         };
         conn.execute(
             "INSERT INTO projects(project_id,account_id,slug,display_name,mark)
@@ -215,8 +240,14 @@ pub(super) async fn rename(
         edit.validate()?;
         let updated = conn.query_row(
             "UPDATE projects SET slug=coalesce(?,slug), display_name=coalesce(?,display_name),
-             mark=coalesce(?,mark) WHERE project_id=? RETURNING project_id,slug,display_name,mark",
-            params![edit.slug, edit.display_name, edit.mark, pid],
+             mark=iif(?,?,mark) WHERE project_id=? RETURNING project_id,slug,display_name,mark",
+            params![
+                edit.slug,
+                edit.display_name,
+                edit.mark.is_some(),
+                edit.mark.flatten(),
+                pid
+            ],
             project,
         )?;
         Ok(Json(updated).into_response())

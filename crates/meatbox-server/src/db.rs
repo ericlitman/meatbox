@@ -38,7 +38,12 @@ impl Account {
         )?)
     }
 
-    pub fn add_headers(&self, conn: &Connection, response: &mut Response) -> Result<()> {
+    pub fn add_headers(
+        &self,
+        conn: &Connection,
+        origin: &endpoint::Origin,
+        response: &mut Response,
+    ) -> Result<()> {
         let (version, moved): (i64, Option<String>) = conn.query_row(
             "SELECT config_version, endpoint_migration_json FROM accounts WHERE account_id=?",
             [&self.account_id],
@@ -52,7 +57,10 @@ impl Account {
         headers.insert("x-meatbox-config-version", version.into());
         if let Some(moved) = moved {
             let record: endpoint::Record = serde_json::from_str(&moved)?;
-            if record.expires_at > now() && record.from_endpoint == self.public_url {
+            if record.expires_at > now()
+                && origin.serves(&record.from_endpoint, &self.public_url)
+                && !origin.serves(&record.to_endpoint, &self.public_url)
+            {
                 headers.insert(
                     "x-meatbox-endpoint-moved",
                     record.header.parse().map_err(|_| INTERNAL)?,

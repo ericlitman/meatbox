@@ -59,7 +59,10 @@ impl Grants {
         {
             return Err(INVALID);
         }
-        for project in &self.allowed_project_ids {
+        for (i, project) in self.allowed_project_ids.iter().enumerate() {
+            if self.allowed_project_ids[..i].contains(project) {
+                return Err(INVALID);
+            }
             projects::exists(conn, account, project)?;
         }
         Ok(())
@@ -112,7 +115,12 @@ pub(super) fn authenticate(
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
+        .and_then(|value| {
+            let mut parts = value.split_ascii_whitespace();
+            let scheme = parts.next()?;
+            let token = parts.next()?;
+            (scheme.eq_ignore_ascii_case("bearer") && parts.next().is_none()).then_some(token)
+        })
         .ok_or(UNAUTHORIZED)?;
     let (prefix, secret) = token.split_once('.').ok_or(UNAUTHORIZED)?;
     let (_, suffix) = prefix.split_once("_cred_").ok_or(UNAUTHORIZED)?;
@@ -215,6 +223,17 @@ pub(super) async fn revoke(auth: Auth, Path(id): Path<String>) -> Result<Respons
             )
             .optional()?
             .ok_or(MISSING)?;
+        let owners: i64 = conn.query_row(
+            "SELECT count(*) FROM credentials WHERE account_id=? AND kind='owner_device'
+             AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+             AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
+                        WHERE value IN ('*','manage'))",
+            params![account.account_id, now()],
+            |r| r.get(0),
+        )?;
+        if owners == 0 {
+            return Err(Error(StatusCode::CONFLICT, "last_owner_credential"));
+        }
         Ok(Json(json!({"credentialId":id,"revokedAt":revoked_at})).into_response())
     })
     .await
