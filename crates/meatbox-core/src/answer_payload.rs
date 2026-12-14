@@ -2,6 +2,8 @@ use crate::*;
 use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub type MediaCount = u64;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerSubmission {
@@ -51,6 +53,36 @@ pub struct ChoiceAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_response: Option<String>,
     pub scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<AnchoredPin>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_notes: Option<Vec<CandidateNote>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flagged_pair_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchoredPin {
+    pub number: u32,
+    pub candidate_id: String,
+    pub attachment_id: AttachmentId,
+    pub attachment_digest: ContentDigest,
+    pub point: NormalizedPoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "optional_count")]
+    pub frame_ms: Option<MediaCount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateNote {
+    pub candidate_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_digest: Option<ContentDigest>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +126,21 @@ pub struct SubsetAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct RankAnswer {
     pub result: RankingResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_notes: Option<Vec<MediaItemNote>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItemNote {
+    pub item_id: String,
+    pub attachment_digest: ContentDigest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "optional_count")]
+    pub playhead_ms: Option<MediaCount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point: Option<NormalizedPoint>,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +175,7 @@ pub struct Ranking {
 pub enum Preference {
     Ordered(Ordering),
     NoPreference,
+    Broken(BrokenItem),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +188,8 @@ pub struct Ordering {
 #[serde(rename_all = "camelCase")]
 pub struct RateAnswer {
     pub result: RatingResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_notes: Option<Vec<MediaItemNote>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

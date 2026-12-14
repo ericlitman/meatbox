@@ -195,6 +195,11 @@ impl DecisionRequest {
                 "Recompute the digest for this revision.",
             );
         }
+        let blind = match &self.interaction {
+            InteractionSpec::Rank(spec) => spec.blind,
+            InteractionSpec::Rate(spec) => spec.blind,
+            _ => false,
+        };
         let mut ids = HashSet::new();
         for (i, item) in self.evidence.attachments.iter().enumerate() {
             check(
@@ -204,13 +209,37 @@ impl DecisionRequest {
                 format!("/evidence/attachments/{i}/id"),
                 "Give each attachment a unique ID.",
             );
+            if let Some(id) = &item.transcript_attachment_id {
+                let path = format!("/evidence/attachments/{i}/transcriptAttachmentId");
+                let transcript = self.evidence.attachments.iter().find(|a| &a.id == id);
+                check(
+                    &mut issues,
+                    id != &item.id && transcript.is_some(),
+                    "missing_evidence",
+                    &path,
+                    "Reference a different attachment for the transcript.",
+                );
+                check(
+                    &mut issues,
+                    !blind || transcript.is_none_or(|a| a.blind_safe),
+                    "unsafe_blind_evidence",
+                    path,
+                    "Use blind-safe evidence.",
+                );
+            }
         }
         let count = self.validate_interaction(&mut issues);
+        let manifest = matches!(
+            &self.interaction,
+            InteractionSpec::Choice(c) if c.comparison_manifest.is_some()
+        );
         check(
             &mut issues,
-            self.evidence
-                .declared_item_count
-                .is_none_or(|n| n as usize == count),
+            manifest
+                || self
+                    .evidence
+                    .declared_item_count
+                    .is_none_or(|n| n as usize == count),
             "incomplete_baseline",
             "/evidence/declaredItemCount",
             "Supply every declared item.",
@@ -279,7 +308,18 @@ impl DecisionRequest {
                         );
                     }
                 }
-                choices.len()
+                if let Some(manifest) = &spec.comparison_manifest {
+                    check(
+                        issues,
+                        distinct(manifest.pairs.iter().map(|p| &p.id)),
+                        "invalid_pairs",
+                        "/interaction/comparisonManifest/pairs",
+                        "Supply distinct pair IDs.",
+                    );
+                }
+                spec.comparison_manifest
+                    .as_ref()
+                    .map_or(choices.len(), |m| m.pairs.len())
             }
             Permission(p) => {
                 check(
@@ -427,6 +467,13 @@ impl DecisionRequest {
             BuildCheck(s) => {
                 check(
                     issues,
+                    s.app_link_url.as_deref().is_none_or(valid_app_link),
+                    "invalid_app_link",
+                    "/interaction/appLinkUrl",
+                    "Use an https:// or itms-beta:// URL.",
+                );
+                check(
+                    issues,
                     !s.checks.is_empty() && distinct(s.checks.iter().map(|x| &x.id)),
                     "invalid_checks",
                     "/interaction/checks",
@@ -471,10 +518,9 @@ impl DecisionRequest {
         path: String,
     ) {
         let item = self.evidence.attachments.iter().find(|a| &a.id == id);
-        let present = item.is_some_and(|attachment| match &attachment.availability {
-            Availability::Present(media) => digest.is_none_or(|d| d == &media.digest),
-            Availability::Missing(_) => false,
-        });
+        let present = item
+            .and_then(Attachment::digest)
+            .is_some_and(|d| digest.is_none_or(|expected| expected == d));
         check(
             issues,
             present,
@@ -490,4 +536,50 @@ impl DecisionRequest {
             "Use blind-safe evidence.",
         );
     }
+}
+
+impl Attachment {
+    pub(crate) fn digest(&self) -> Option<&ContentDigest> {
+        match &self.availability {
+            Availability::Present(media) => Some(&media.digest),
+            Availability::Missing(_) => None,
+        }
+    }
+}
+
+fn valid_app_link(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("itms-beta://"))
+    else {
+        return false;
+    };
+    let mut bytes = rest.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'%' => {
+                if !(0..2).all(|_| bytes.next().is_some_and(|b| b.is_ascii_hexdigit())) {
+                    return false;
+                }
+            }
+            b'\\' | b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`' => return false,
+            _ if !byte.is_ascii_graphic() => return false,
+            _ => {}
+        }
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_port.rsplit_once(':') {
+        Some((host, port)) if !host_port.ends_with(']') => {
+            if port.parse::<u16>().is_err() {
+                return false;
+            }
+            host
+        }
+        _ => host_port,
+    };
+    if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty() && !host.contains([':', '[', ']'])
 }

@@ -185,6 +185,7 @@ private func preflight(_ row: JSONValue) throws -> [String] {
     }
     let request = try decode(DecisionRequest.self, #require(row["request"]))
     let submission = try decode(AnswerSubmission.self, submissions[0])
+    #expect(try JSONValue(encoding: submission) == submissions[0])
     let issues = try ContractCompatibility.validateAnswerPreFlight(
         request: request, submission: submission, now: Timestamp("2026-06-10T12:00:00Z")
     )
@@ -242,4 +243,134 @@ private func preflight(_ row: JSONValue) throws -> [String] {
     let action = try JSONDecoder().decode(InteractionSpec.self, from: Data(text.utf8))
     let encoded = try JSONEncoder().encode(action)
     #expect(try JSONDecoder().decode(InteractionSpec.self, from: encoded) == action)
+}
+
+@Test func comparisonCoverageOnlyBlocksApproval() throws {
+    var row = try fixture("choice-direction-with-price.json", as: [JSONValue].self)[0]
+    let media = try fixture("rank-blind-study.json", as: [JSONValue].self)[0]
+    let interaction = ["request", "interaction"]
+    let evidence = ["request", "evidence"]
+    let answer = ["submissions", "0", "answer"]
+    let pairs = (1 ... 23).map { index in
+        JSONValue.object(["id": .string(String(index)), "name": .string("Frame \(index)"),
+                          "beforeAttachmentId": .string("A"), "afterAttachmentId": .string("B"),
+                          "isException": .bool(false)])
+    }
+    row = try setting(row, evidence, #require(media["request"]?["evidence"]))
+    row = try setting(row, evidence + ["declaredItemCount"], .number(23))
+    row = try setting(row, interaction + ["choices", "0", "requiresFullCoverage"], .bool(true))
+    row = try setting(row, interaction + ["comparisonManifest"], .object(["pairs": .array(pairs)]))
+    #expect(try preflight(row).isEmpty)
+    let missing = JSONValue.object(["kind": .string("missing"), "reason": .string("Gone")])
+    for incomplete in try [
+        setting(row, evidence + ["declaredItemCount"], .number(24)),
+        setting(row, evidence + ["attachments", "1", "availability"], missing),
+        setting(row, interaction + ["comparisonManifest", "pairs", "0", "afterAttachmentId"],
+                .string("unknown")),
+    ] {
+        #expect(try preflight(incomplete) == ["incomplete_baseline"])
+        let changes = try setting(incomplete, answer + ["selectedChoiceId"], .string("review"))
+        let flags = answer + ["flaggedPairIds"]
+        #expect(try preflight(setting(changes, flags, .array([.string("1")]))).isEmpty)
+        let duplicate = try setting(changes, flags, .array([.string("1"), .string("1")]))
+        #expect(try preflight(duplicate) == ["invalid_answer"])
+    }
+}
+
+@Test func pinsAndNotesBindToCandidateBytes() throws {
+    var row = try fixture("choice-direction-with-price.json", as: [JSONValue].self)[0]
+    let media = try fixture("rank-blind-study.json", as: [JSONValue].self)[0]
+    guard case let .array(items)? = media["request"]?["evidence"]?["attachments"] else {
+        throw ContractError.invalid("attachments")
+    }
+    let answer = ["submissions", "0", "answer"]
+    row = try setting(row, ["request", "evidence", "attachments"], .array(items))
+    row = try setting(row, ["request", "interaction", "choices", "0", "attachmentIds"],
+                      .array([.string("A")]))
+    for key in ["pins", "candidateNotes", "flaggedPairIds"] {
+        row = try setting(row, answer + [key], .array([]))
+    }
+    #expect(try preflight(row).isEmpty)
+    let digest = try #require(items[0]["availability"]?["digest"])
+    row = try setting(row, answer + ["pins"], .array([.object([
+        "number": .number(1), "candidateId": .string("fast"), "attachmentId": .string("A"),
+        "attachmentDigest": digest, "point": .object(["x": .number(0), "y": .number(1)]),
+        "frameMs": .number(42),
+    ])]))
+    row = try setting(row, answer + ["candidateNotes"], .array([.object([
+        "candidateId": .string("fast"), "attachmentDigest": digest, "text": .string("Keep"),
+    ])]))
+    #expect(try preflight(row).isEmpty)
+    for path in [["pins", "0", "candidateId"], ["candidateNotes", "0", "text"]] {
+        #expect(try preflight(setting(row, answer + path, .string(" "))) == ["invalid_answer"])
+    }
+}
+
+@Test func brokenRankRequiresPermissionAndReason() throws {
+    var row = try fixture("rank-blind-study.json", as: [JSONValue].self)[0]
+    let path = ["submissions", "0", "answer", "result", "rankings", "0", "preference"]
+    row = try setting(row, path, .object(["kind": .string("broken"), "reason": .string("Silent")]))
+    #expect(try preflight(row) == ["invalid_answer"])
+    row = try setting(row, ["request", "interaction", "permittedExceptions"],
+                      .array([.string("broken")]))
+    #expect(try preflight(row).isEmpty)
+    #expect(try preflight(setting(row, path + ["reason"], .string(" "))) == ["invalid_answer"])
+}
+
+@Test(arguments: ["rank-blind-study.json", "rate-independent-clips.json"])
+func studyNotesAndTranscripts(_ file: String) throws {
+    var row = try fixture(file, as: [JSONValue].self)[0]
+    guard case var .array(items)? = row["request"]?["evidence"]?["attachments"] else {
+        throw ContractError.invalid("attachments")
+    }
+    let notes = ["submissions", "0", "answer", "itemNotes"]
+    #expect(try preflight(setting(row, notes, .array([]))).isEmpty)
+    row = try setting(row, notes, .array([.object([
+        "itemId": #require(items[0]["id"]), "text": .string("Start"), "playheadMs": .number(2),
+        "attachmentDigest": #require(items[0]["availability"]?["digest"]),
+    ])]))
+    #expect(try preflight(row).isEmpty)
+    let wrong = try #require(items[1]["availability"]?["digest"])
+    let stale = try setting(row, notes + ["0", "attachmentDigest"], wrong)
+    #expect(try preflight(stale) == ["invalid_answer"])
+    let script = try setting(items[0], ["id"], .string("script"))
+    try items.append(setting(script, ["blindSafe"], .bool(false)))
+    items[0] = try setting(items[0], ["transcriptAttachmentId"], .string("script"))
+    row = try setting(row, ["request", "evidence", "attachments"], .array(items))
+    #expect(try preflight(row) == ["unsafe_blind_evidence"])
+}
+
+@Test func canonicalBriefAndTranscript() throws {
+    var row = try fixture("rank-blind-study.json", as: [JSONValue].self)[0]
+    let item = ["request", "evidence", "attachments", "2"]
+    row = try setting(row, item + ["webBrief"], .object([
+        "desktopPreferred": .bool(true), "minimumWidthPt": .number(768),
+        "mobileSummary": .string("A/B"), "allowedFocusIds": .array([.string("intro")]),
+    ]))
+    row = try setting(row, item + ["transcriptAttachmentId"], .string("A"))
+    row = try setting(row, item + ["peaks"], .array([.number(0), .number(255)]))
+    #expect(try preflight(row).isEmpty)
+    let model = try decode(DecisionRequest.self, #require(row["request"]))
+    #expect(try JSONValue(encoding: model) == row["request"])
+    let bytes = try #require(try model.canonicalContent())
+    let hex = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    #expect(hex == "2a69943a6d79ca146a22d6c4871f6c54dc456acb586013eb283c373a9d4cd765")
+}
+
+@Test func buildLinkRequiresSchemeAndHost() throws {
+    let row = try fixture("build-check.json", as: [JSONValue].self)[0]
+    let path = ["request", "interaction", "appLinkUrl"]
+    for link in ["https://testflight.apple.com/join/a", "itms-beta://beta.apple.com/a"] {
+        #expect(try preflight(setting(row, path, .string(link))).isEmpty)
+    }
+    for link in [
+        "",
+        "http://example.org",
+        "https://",
+        "itms-beta:///bad",
+        "https://a b",
+        "https://example.org/%zz",
+    ] {
+        #expect(try preflight(setting(row, path, .string(link))) == ["invalid_app_link"])
+    }
 }

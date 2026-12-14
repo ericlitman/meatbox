@@ -43,14 +43,29 @@ impl DecisionRequest {
         }
         let ok = match (&self.interaction, &s.answer) {
             (I::Choice(c), A::Choice(a)) => {
+                let choice = c
+                    .choices
+                    .iter()
+                    .find(|x| Some(&x.id) == a.selected_choice_id.as_ref());
+                if let Some(manifest) = &c.comparison_manifest {
+                    check(
+                        &mut issues,
+                        choice.and_then(|x| x.requires_full_coverage) != Some(true)
+                            || manifest.complete(&self.evidence),
+                        "incomplete_baseline",
+                        "/interaction/comparisonManifest/pairs",
+                        "Supply both attachments for every declared pair before approval.",
+                    );
+                }
                 let selected = match (&a.selected_choice_id, &a.custom_response) {
-                    (Some(id), None) => c.choices.iter().any(|x| x.id == *id),
+                    (Some(_), None) => choice.is_some(),
                     (None, Some(text)) => c.allow_custom_response && !text.trim().is_empty(),
                     _ => false,
                 };
                 selected
                     && distinct(a.scopes.iter())
                     && a.scopes.iter().all(|v| c.optional_scopes.contains(v))
+                    && c.accepts_annotations(a, &self.evidence)
             }
             (I::Response(c), A::Response(a)) => {
                 !a.text.trim().is_empty() && (!a.wrap_up || c.allow_wrap_up == Some(true))
@@ -78,8 +93,13 @@ impl DecisionRequest {
                         .iter()
                         .all(|v| c.items.iter().any(|x| &x.id == v))
             }
-            (I::Rank(c), A::Rank(a)) => c.accepts(&a.result),
-            (I::Rate(c), A::Rate(a)) => c.accepts(&a.result),
+            (I::Rank(c), A::Rank(a)) => {
+                c.accepts(&a.result)
+                    && valid_notes(&a.item_notes, c.sets.iter().flat_map(|s| &s.variants))
+            }
+            (I::Rate(c), A::Rate(a)) => {
+                c.accepts(&a.result) && valid_notes(&a.item_notes, c.items.iter())
+            }
             (I::BuildCheck(c), A::BuildCheck(a)) => {
                 if a.disposition == Disposition::Approved {
                     check(
@@ -126,6 +146,76 @@ impl DecisionRequest {
     }
 }
 
+impl ComparisonManifest {
+    fn complete(&self, evidence: &Evidence) -> bool {
+        let present = |id: &Option<AttachmentId>| {
+            id.as_ref().is_some_and(|id| {
+                evidence
+                    .attachments
+                    .iter()
+                    .any(|a| &a.id == id && a.digest().is_some())
+            })
+        };
+        evidence
+            .declared_item_count
+            .is_none_or(|n| n as usize == self.pairs.len())
+            && self.pairs.iter().all(|pair| {
+                present(&pair.before_attachment_id) && present(&pair.after_attachment_id)
+            })
+    }
+}
+
+impl ChoiceSpec {
+    fn accepts_annotations(&self, answer: &ChoiceAnswer, evidence: &Evidence) -> bool {
+        let candidate = |id: &str| self.choices.iter().find(|c| c.id == id);
+        let matches = |id: &AttachmentId, digest: &ContentDigest| {
+            evidence
+                .attachments
+                .iter()
+                .any(|a| &a.id == id && a.digest() == Some(digest))
+        };
+        let flags = answer.flagged_pair_ids.as_deref().unwrap_or_default();
+        distinct(flags.iter())
+            && flags.iter().all(|id| {
+                self.comparison_manifest
+                    .as_ref()
+                    .is_some_and(|m| m.pairs.iter().any(|p| &p.id == id))
+            })
+            && answer.pins.iter().flatten().all(|pin| {
+                candidate(&pin.candidate_id)
+                    .is_some_and(|c| c.attachment_ids.contains(&pin.attachment_id))
+                    && matches(&pin.attachment_id, &pin.attachment_digest)
+                    && pin.note.as_ref().is_none_or(|s| !s.trim().is_empty())
+            })
+            && answer.candidate_notes.iter().flatten().all(|note| {
+                !note.text.trim().is_empty()
+                    && candidate(&note.candidate_id).is_some_and(|c| {
+                        note.attachment_digest.as_ref().is_none_or(|digest| {
+                            c.attachment_ids.iter().any(|id| matches(id, digest))
+                        })
+                    })
+            })
+    }
+}
+
+fn valid_notes<'a>(
+    notes: &Option<Vec<MediaItemNote>>,
+    items: impl Iterator<Item = &'a StudyItem> + Clone,
+) -> bool {
+    notes.iter().flatten().all(|note| {
+        !note.text.trim().is_empty()
+            && items.clone().any(|item| {
+                item.id == note.item_id && item.attachment_digest == note.attachment_digest
+            })
+    })
+}
+
+impl BrokenItem {
+    fn allowed(&self, exceptions: &[String]) -> bool {
+        exceptions.iter().any(|e| e == "broken") && !self.reason.trim().is_empty()
+    }
+}
+
 impl RankSpec {
     fn accepts(&self, result: &RankingResult) -> bool {
         let rankings = match result {
@@ -145,6 +235,7 @@ impl RankSpec {
                     .find(|set| set.id == r.set_id)
                     .is_some_and(|set| match &r.preference {
                         Preference::NoPreference => self.allow_no_preference,
+                        Preference::Broken(x) => x.allowed(&self.permitted_exceptions),
                         Preference::Ordered(o) => {
                             o.variant_ids.len() == set.variants.len()
                                 && distinct(o.variant_ids.iter())
@@ -177,10 +268,7 @@ impl RateSpec {
                 self.items.iter().any(|item| item.id == r.item_id)
                     && match &r.evaluation {
                         Evaluation::SkippedNegative => self.allow_negative_skip,
-                        Evaluation::Broken(x) => {
-                            self.permitted_exceptions.iter().any(|e| e == "broken")
-                                && !x.reason.trim().is_empty()
-                        }
+                        Evaluation::Broken(x) => x.allowed(&self.permitted_exceptions),
                         Evaluation::Rated(x) => {
                             self.scale.iter().any(|score| score.id == x.value_id)
                         }

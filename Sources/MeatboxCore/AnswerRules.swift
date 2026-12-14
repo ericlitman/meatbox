@@ -34,13 +34,68 @@ extension PermissionSpec {
     }
 }
 
+extension Evidence {
+    func digest(for id: AttachmentId?) -> ContentDigest? {
+        guard case let .present(media) = attachments.first(where: { $0.id == id })?.availability
+        else { return nil }
+        return media.digest
+    }
+
+    func transcriptIssues(blind: Bool) -> [ValidationIssue] {
+        attachments.enumerated().compactMap { index, item in
+            guard let id = item.transcriptAttachmentId else { return nil }
+            let path = "/evidence/attachments/\(index)/transcriptAttachmentId"
+            guard id != item.id, let transcript = attachments.first(where: { $0.id == id }) else {
+                return ValidationIssue("missing_evidence", path, "Invalid transcript.",
+                                       "Reference a different attachment.")
+            }
+            if blind, !transcript.blindSafe {
+                return ValidationIssue("unsafe_blind_evidence", path, "Unsafe evidence.",
+                                       "Use blind-safe evidence.")
+            }
+            return nil
+        }
+    }
+}
+
 extension ChoiceSpec {
-    func accepts(_ answer: ChoiceAnswer) -> Bool {
-        guard answer.scopes.validSubset(of: optionalScopes) else { return false }
+    func candidate(_ id: String) -> Choice? {
+        choices.first { $0.id.utf8.elementsEqual(id.utf8) }
+    }
+
+    private func acceptsAnnotations(_ answer: ChoiceAnswer, evidence: Evidence) -> Bool {
+        let pairs = comparisonManifest?.pairs.map(\.id) ?? []
+        guard (answer.flaggedPairIds ?? []).validSubset(of: pairs) else { return false }
+        for pin in answer.pins ?? [] {
+            guard candidate(pin.candidateId)?.attachmentIds.contains(pin.attachmentId) == true,
+                  evidence.digest(for: pin.attachmentId) == pin.attachmentDigest,
+                  pin.note?.hasText != false else { return false }
+        }
+        return (answer.candidateNotes ?? []).allSatisfy { note in
+            guard note.text.hasText, let choice = candidate(note.candidateId) else { return false }
+            guard let digest = note.attachmentDigest else { return true }
+            return choice.attachmentIds.contains { evidence.digest(for: $0) == digest }
+        }
+    }
+
+    func accepts(_ answer: ChoiceAnswer, evidence: Evidence) -> Bool {
+        guard answer.scopes.validSubset(of: optionalScopes),
+              acceptsAnnotations(answer, evidence: evidence) else { return false }
         switch (answer.selectedChoiceId, answer.customResponse) {
         case let (id?, nil): return [id].validSubset(of: choices.map(\.id))
         case let (nil, text?): return allowCustomResponse && text.hasText
         default: return false
+        }
+    }
+}
+
+extension [StudyItem] {
+    func accepts(_ notes: [MediaItemNote]?) -> Bool {
+        (notes ?? []).allSatisfy { note in
+            note.text.hasText && contains {
+                $0.id.utf8.elementsEqual(note.itemId.utf8)
+                    && $0.attachmentDigest == note.attachmentDigest
+            }
         }
     }
 }
@@ -60,6 +115,8 @@ extension RankSpec {
             else { return false }
             switch row.preference {
             case .noPreference: return allowNoPreference
+            case let .broken(item):
+                return permittedExceptions.contains("broken") && item.reason.hasText
             case let .ordered(order):
                 return order.variantIds.count == set.variants.count
                     && order.variantIds.validSubset(of: set.variants.map(\.id))
@@ -89,8 +146,20 @@ extension RateSpec {
 }
 
 extension BuildCheckSpec {
+    private static func validAppLink(_ link: String) -> Bool {
+        guard link.hasPrefix("https://") || link.hasPrefix("itms-beta://"),
+              let url = URLComponents(string: link, encodingInvalidCharacters: false),
+              url.host?.isEmpty == false else { return false }
+        return url.port.map { UInt16(exactly: $0) != nil } ?? true
+    }
+
     func issues(_ answer: BuildAnswer) -> [ValidationIssue] {
         var issues = [ValidationIssue]()
+        if let link = appLinkUrl, !Self.validAppLink(link) {
+            issues.append(ValidationIssue("invalid_app_link", "/interaction/appLinkUrl",
+                                          "Invalid build link.",
+                                          "Use an https:// or itms-beta:// URL."))
+        }
         if answer.disposition == .approved {
             if !answer.observedBuild.utf8.elementsEqual(requiredBuild.utf8) {
                 issues.append(ValidationIssue("build_mismatch", "/answer/observedBuild",
@@ -110,6 +179,24 @@ extension BuildCheckSpec {
 }
 
 extension DecisionRequest {
+    func baselineIssue(for answer: AnswerPayload) -> ValidationIssue? {
+        let mismatch = evidence.declaredItemCount.map { Int($0) != itemCount } ?? false
+        if case let .choice(spec) = interaction, let manifest = spec.comparisonManifest {
+            guard case let .choice(value) = answer, let id = value.selectedChoiceId,
+                  spec.candidate(id)?.requiresFullCoverage == true else { return nil }
+            let missing = manifest.pairs.contains {
+                evidence.digest(for: $0.beforeAttachmentId) == nil
+                    || evidence.digest(for: $0.afterAttachmentId) == nil
+            }
+            guard mismatch || missing else { return nil }
+            return ValidationIssue("incomplete_baseline", "/interaction/comparisonManifest/pairs",
+                                   "Incomplete baseline.", "Supply both images for each pair.")
+        }
+        guard mismatch else { return nil }
+        return ValidationIssue("incomplete_baseline", "/evidence/declaredItemCount",
+                               "Incomplete baseline.", "Supply every declared item.")
+    }
+
     func evidenceIssues() -> [ValidationIssue] {
         var issues = [ValidationIssue]()
         func require(_ id: AttachmentId, _ digest: ContentDigest?, _ blind: Bool, _ path: String) {
@@ -126,8 +213,17 @@ extension DecisionRequest {
                 return
             }
         }
+        var blind = false
         switch interaction {
         case let .choice(spec):
+            if let ids = spec.comparisonManifest?.pairs.map(\.id), !ids.validSubset(of: ids) {
+                issues.append(ValidationIssue(
+                    "invalid_pairs",
+                    "/interaction/comparisonManifest/pairs",
+                    "Invalid pairs.",
+                    "Supply distinct pair IDs."
+                ))
+            }
             for (index, choice) in spec.choices.enumerated() {
                 for (offset, key) in choice.attachmentIds.enumerated() {
                     let path = "/interaction/choices/\(index)/attachmentIds/\(offset)"
@@ -135,6 +231,7 @@ extension DecisionRequest {
                 }
             }
         case let .rank(spec):
+            blind = spec.blind
             for (index, group) in spec.sets.enumerated() {
                 for (offset, item) in group.variants.enumerated() {
                     let path = "/interaction/sets/\(index)/variants/\(offset)/attachmentId"
@@ -142,18 +239,19 @@ extension DecisionRequest {
                 }
             }
         case let .rate(spec):
+            blind = spec.blind
             for (index, item) in spec.items.enumerated() {
                 let path = "/interaction/items/\(index)/attachmentId"
                 require(item.attachmentId, item.attachmentDigest, spec.blind, path)
             }
         default: break
         }
-        return issues
+        return issues + evidence.transcriptIssues(blind: blind)
     }
 
     var itemCount: Int {
         switch interaction {
-        case let .choice(spec): spec.choices.count
+        case let .choice(spec): spec.comparisonManifest?.pairs.count ?? spec.choices.count
         case let .permission(spec): Int(spec.quantity)
         case let .subset(spec): spec.items.count
         case let .rank(spec): spec.sets.count

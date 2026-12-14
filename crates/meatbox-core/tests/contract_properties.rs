@@ -365,3 +365,207 @@ fn opaque_numbers_round_trip_exactly() {
     let payload: EventPayload = serde_json::from_value(update.clone()).unwrap();
     assert_eq!(json!(payload), update);
 }
+
+#[test]
+fn manifest_coverage_only_blocks_approval() {
+    let fixture = row("choice-direction-with-price.json", 0);
+    let mut raw = fixture["request"].clone();
+    raw["evidence"]["declaredItemCount"] = json!(23);
+    raw["evidence"]["attachments"] = inbox(5)["evidence"]["attachments"].clone();
+    raw["interaction"]["choices"][0]["requiresFullCoverage"] = json!(true);
+    let pairs: Vec<_> = (1..=23)
+        .map(|i| {
+            json!({
+                "id":i.to_string(), "name":format!("Frame {i}"), "isException":false,
+                "beforeAttachmentId":"A", "afterAttachmentId":"B"
+            })
+        })
+        .collect();
+    raw["interaction"]["comparisonManifest"] = json!({"pairs":pairs});
+    let approval = &fixture["submissions"][0];
+    let mut changes = approval.clone();
+    changes["answer"]["selectedChoiceId"] = json!("review");
+    changes["answer"]["flaggedPairIds"] = json!(["1"]);
+    assert!(validate_answer(&resealed(raw.clone()), approval, now()).is_empty());
+    for case in ["count", "absent", "missing", "unknown"] {
+        let mut request = raw.clone();
+        let pairs = request["interaction"]["comparisonManifest"]["pairs"]
+            .as_array_mut()
+            .unwrap();
+        match case {
+            "count" => {
+                pairs.pop();
+            }
+            "absent" => {
+                pairs[0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("beforeAttachmentId");
+            }
+            "missing" => {
+                request["evidence"]["attachments"][1]["availability"] =
+                    json!({"kind":"missing", "reason":"unavailable"})
+            }
+            _ => pairs[0]["afterAttachmentId"] = json!("gone"),
+        }
+        let request = resealed(request);
+        assert!(validate_publish(&request, now()).is_empty());
+        assert_eq!(
+            codes(&validate_answer(&request, approval, now())),
+            ["incomplete_baseline"]
+        );
+        assert!(validate_answer(&request, &changes, now()).is_empty());
+    }
+    for flags in [json!(["1", "1"]), json!(["24"])] {
+        changes["answer"]["flaggedPairIds"] = flags;
+        assert_eq!(
+            codes(&validate_answer(&resealed(raw.clone()), &changes, now())),
+            ["invalid_answer"]
+        );
+    }
+}
+
+#[test]
+fn annotations_follow_the_candidate_bytes() {
+    let fixture = row("choice-direction-with-price.json", 0);
+    let mut raw = fixture["request"].clone();
+    let media = inbox(5)["evidence"]["attachments"].clone();
+    raw["evidence"]["attachments"] = media.clone();
+    raw["interaction"]["choices"][0]["attachmentIds"] = json!(["A"]);
+    let request = resealed(raw);
+    let mut submission = fixture["submissions"][0].clone();
+    let answer = &mut submission["answer"];
+    answer["pins"] = json!([]);
+    answer["candidateNotes"] = json!([]);
+    answer["flaggedPairIds"] = json!([]);
+    assert_eq!(
+        json!(decode_write::<AnswerPayload>(answer).unwrap()),
+        *answer
+    );
+    let digest = &media[0]["availability"]["digest"];
+    answer["pins"] = json!([{"number":1,"candidateId":"fast","attachmentId":"A",
+        "attachmentDigest":digest,"point":{"x":0.5,"y":0.25},"frameMs":42}]);
+    answer["candidateNotes"] =
+        json!([{"candidateId":"fast","attachmentDigest":digest,"text":"Keep"}]);
+    assert!(validate_answer(&request, &submission, now()).is_empty());
+    for (path, value) in [
+        ("/pins/0/candidateId", json!("review")),
+        (
+            "/pins/0/attachmentDigest",
+            media[1]["availability"]["digest"].clone(),
+        ),
+        ("/candidateNotes/0/text", json!(" ")),
+        ("/candidateNotes/0/candidateId", json!("unknown")),
+    ] {
+        let mut wrong = submission.clone();
+        *wrong["answer"].pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            codes(&validate_answer(&request, &wrong, now())),
+            ["invalid_answer"]
+        );
+    }
+}
+
+#[test]
+fn broken_rank_requires_permission_and_reason() {
+    let fixture = row("rank-blind-study.json", 0);
+    let mut request = fixture["request"].clone();
+    let mut submission = fixture["submissions"][0].clone();
+    submission["answer"]["result"]["rankings"][0]["preference"] =
+        json!({"kind":"broken","reason":"Silent"});
+    assert_eq!(
+        codes(&validate_answer(&request, &submission, now())),
+        ["invalid_answer"]
+    );
+    request["interaction"]["permittedExceptions"] = json!(["broken"]);
+    let request = resealed(request);
+    assert!(validate_answer(&request, &submission, now()).is_empty());
+    submission["answer"]["result"]["rankings"][0]["preference"]["reason"] = json!(" ");
+    assert_eq!(
+        codes(&validate_answer(&request, &submission, now())),
+        ["invalid_answer"]
+    );
+}
+
+#[test]
+fn study_notes_and_transcripts_are_revision_bound() {
+    for file in ["rank-blind-study.json", "rate-independent-clips.json"] {
+        let fixture = row(file, 0);
+        let mut request = fixture["request"].clone();
+        let mut submission = fixture["submissions"][0].clone();
+        let mut media = request["evidence"]["attachments"].clone();
+        submission["answer"]["itemNotes"] = json!([]);
+        assert_eq!(
+            json!(decode_write::<AnswerSubmission>(&submission).unwrap()),
+            submission
+        );
+        submission["answer"]["itemNotes"] = json!([{"itemId":media[0]["id"],
+            "attachmentDigest":media[0]["availability"]["digest"],"text":"Start","playheadMs":2}]);
+        assert!(validate_answer(&request, &submission, now()).is_empty());
+        submission["answer"]["itemNotes"][0]["attachmentDigest"] =
+            media[1]["availability"]["digest"].clone();
+        assert_eq!(
+            codes(&validate_answer(&request, &submission, now())),
+            ["invalid_answer"]
+        );
+        let mut transcript = media[0].clone();
+        transcript["id"] = json!("script");
+        transcript["blindSafe"] = json!(false);
+        media.as_array_mut().unwrap().push(transcript);
+        for (id, code) in [
+            (json!("script"), "unsafe_blind_evidence"),
+            (media[0]["id"].clone(), "missing_evidence"),
+            (json!("absent"), "missing_evidence"),
+        ] {
+            media[0]["transcriptAttachmentId"] = id;
+            request["evidence"]["attachments"] = media.clone();
+            assert_eq!(
+                codes(&validate_publish(&resealed(request.clone()), now())),
+                [code]
+            );
+        }
+    }
+}
+
+#[test]
+fn canonical_brief_and_transcript() {
+    let mut raw = row("rank-blind-study.json", 0)["request"].clone();
+    let item = &mut raw["evidence"]["attachments"][2];
+    item["webBrief"] = json!({"desktopPreferred":true,"minimumWidthPt":768,
+        "mobileSummary":"A/B","allowedFocusIds":["intro"]});
+    item["peaks"] = json!([0, 255]);
+    item["transcriptAttachmentId"] = json!("A");
+    let request = resealed(raw);
+    assert!(validate_publish(&request, now()).is_empty());
+    assert_eq!(
+        request["revision"]["contentDigest"],
+        "sha256:2a69943a6d79ca146a22d6c4871f6c54dc456acb586013eb283c373a9d4cd765"
+    );
+    assert_eq!(
+        canonical_digest(&json!({})).as_str(),
+        "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    );
+}
+
+#[test]
+fn build_link_requires_scheme_and_host() {
+    let mut request = row("build-check.json", 0)["request"].clone();
+    for (link, valid) in [
+        ("https://testflight.apple.com/join/a", true),
+        ("itms-beta://beta.apple.com/a", true),
+        ("", false),
+        ("http://example.org", false),
+        ("https://", false),
+        ("itms-beta:///bad", false),
+        ("https://a b", false),
+        ("https://example.org/%zz", false),
+    ] {
+        request["interaction"]["appLinkUrl"] = json!(link);
+        let issues = validate_publish(&resealed(request.clone()), now());
+        if valid {
+            assert!(issues.is_empty());
+        } else {
+            assert_eq!(codes(&issues), ["invalid_app_link"]);
+        }
+    }
+}
