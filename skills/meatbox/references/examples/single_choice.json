@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-single_choice",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:c91e63334419769d281cefa39ff1cc5f05cbde49f272994ece765cd5a513209b"
+  },
+  "presentation": {
+    "question": "Which interval should the mobile chart use?",
+    "projectDisplay": "Chart kit",
+    "context": "Daily points show the one-day outage. Weekly averages hide it.",
+    "whatWaits": "The default interval for new charts."
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "daily",
+        "label": "Daily",
+        "effect": "Show all 30 points.",
+        "attachmentIds": []
+      },
+      {
+        "id": "weekly",
+        "label": "Weekly",
+        "effect": "Show one average per week.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": [],
+    "recommendedChoiceId": "daily"
+  }
+}

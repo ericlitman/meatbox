@@ -295,7 +295,7 @@ func permissionRequest() throws -> DecisionRequest {
         throw ContractError.invalid("revision")
     }
     revision["expiresAt"] = .string("2099-01-01T00:00:00Z")
-    return try altered(original, field: "revision", value: .object(revision))
+    return try sealed(altered(original, field: "revision", value: .object(revision)))
 }
 
 @Test func draftRejectionKeepsInboxLive() async throws {

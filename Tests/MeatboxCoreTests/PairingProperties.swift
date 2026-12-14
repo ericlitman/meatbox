@@ -1,0 +1,123 @@
+import CryptoKit
+import Foundation
+@testable import MeatboxCore
+import Testing
+
+private func writeDestination(
+    _ url: String, key: String, token: String, in account: AccountDirectory
+) throws {
+    try account.write(JSONValue.object([
+        "url": .string(url), "sequence": .number(5), "publicKeyEd25519": .string(key),
+    ]), to: account.endpointFile(for: token))
+}
+
+@MainActor private func recognized(
+    _ hosts: [(String, String)], credentials: InMemoryCredentialStore, root: URL
+) async throws -> [Bool] {
+    let id = try AccountId("synthetic")
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let saved = try #require(URL(string: "https://paired.example.invalid"))
+    var results: [Bool] = []
+    for (host, key) in hosts {
+        try await results.append(sessions.recognizes(#require(URL(string: host)), for: id,
+                                                     saved: saved, key: key))
+    }
+    return results
+}
+
+@MainActor @Test func recognizesSavedAndCurrentTokensEndpoint() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let account = AccountDirectory(root: root, accountId: id)
+    let key = Data(repeating: 1, count: 32).base64URL
+    let other = Data(repeating: 2, count: 32).base64URL
+    try writeDestination("https://moved.example.invalid", key: key, token: "token", in: account)
+    try writeDestination("https://elsewhere.example.invalid", key: key, token: "other-token",
+                         in: account)
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("token", for: id)
+    let results = try await recognized([
+        ("https://paired.example.invalid", key),
+        ("https://MOVED.example.invalid:443/", key),
+        ("https://moved.example.invalid", other),
+        ("https://paired.example.invalid/", other),
+        ("https://elsewhere.example.invalid", key),
+    ], credentials: credentials, root: root)
+    #expect(results == [true, true, false, true, false])
+}
+
+@MainActor @Test func recognizesSavedEndpointWithoutToken() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let key = Data(repeating: 1, count: 32).base64URL
+    try writeDestination("https://moved.example.invalid", key: key, token: "token", in: account)
+    let results = try await recognized([
+        ("https://paired.example.invalid", key),
+        ("https://moved.example.invalid", key),
+    ], credentials: InMemoryCredentialStore(), root: root)
+    #expect(results == [true, false])
+}
+
+@MainActor @Test func firstPairingCreatesAccountDirectory() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 1, count: 32).base64URL
+    let account = AccountDirectory(root: root, accountId: id)
+    #expect(!FileManager.default.fileExists(atPath: account.directory.path))
+    let credentials = InMemoryCredentialStore()
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    try HTTPInboxTransport.authorize("token", at: paired, key: key, account: account,
+                                     credentials: credentials)
+    #expect(credentials.token(for: id) == "token")
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let saved = try #require(URL(string: "https://saved.example.invalid"))
+    try await sessions.activate(id, endpoint: saved, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == paired.absoluteString)
+    try sessions.close()
+}
+
+private struct Refused: Error {}
+
+private final class OldTokenStore: CredentialStore {
+    func token(for _: AccountId) -> String? {
+        "old-token"
+    }
+
+    func setToken(_: String?, for _: AccountId) throws {
+        throw Refused()
+    }
+}
+
+@Test func authorizeLeavesInboxAndDraftsUntouched() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let requests = try mixedRequests()
+    let request = requests[0]
+    let id = request.authority.recipientId
+    let account = AccountDirectory(root: root, accountId: id)
+    let hash = SHA256.hash(data: Data("old-token".utf8)).hex
+    let seed = try SyncEngine(account: account,
+                              transport: ReplayTransport(snapshot(requests), token: hash))
+    try await seed.synchronize()
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    draft.generalNote = "Saved"
+    try seed.drafts.edit(draft)
+    let files = [
+        account.directory.appending(component: "inbox.json"),
+        account.draft(request.identity.requestId, revision: request.revision.revision),
+    ]
+    let before = try files.map { try Data(contentsOf: $0) }
+    let credentials = OldTokenStore()
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    #expect(throws: Refused.self) {
+        try HTTPInboxTransport.authorize("new-token", at: paired,
+                                         key: Data(repeating: 1, count: 32).base64URL,
+                                         account: account, credentials: credentials)
+    }
+    #expect(credentials.token(for: id) == "old-token")
+    #expect(try files.map { try Data(contentsOf: $0) } == before)
+    seed.drafts.close()
+}

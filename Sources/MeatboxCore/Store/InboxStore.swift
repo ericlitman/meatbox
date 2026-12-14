@@ -40,14 +40,26 @@
         }
 
         public func edit(_ draft: DraftDocument, viewport: DraftViewport, surface: UUID) throws {
-            guard editOwners[draft.requestId] == surface else {
+            try edit(draft, viewport: viewport, surface: surface) { $0 = draft }
+        }
+
+        @discardableResult
+        public func edit(
+            _ base: DraftDocument,
+            viewport: DraftViewport,
+            surface: UUID,
+            change: (inout DraftDocument) throws -> Void
+        ) throws -> DraftDocument {
+            guard editOwners[base.requestId] == surface else {
                 throw InboxError.invalidAction("read only")
             }
-            if try engine.drafts.edit(draft, viewport: viewport).unsynced {
-                unsynced.insert(draft.requestId)
+            let record = try engine.drafts.edit(base, viewport: viewport, change: change)
+            if record.unsynced {
+                unsynced.insert(base.requestId)
             } else {
-                unsynced.remove(draft.requestId)
+                unsynced.remove(base.requestId)
             }
+            return record.draft
         }
 
         public func reload() async throws {
@@ -118,6 +130,21 @@
             transport = client
             inbox = store
             try await store.reload()
+        }
+
+        public func recognizes(
+            _ endpoint: URL, for id: AccountId, saved: URL, key: String
+        ) async throws -> Bool {
+            let client = try HTTPInboxTransport(endpoint: saved,
+                                                account: AccountDirectory(
+                                                    root: root,
+                                                    accountId: id
+                                                ),
+                                                publicKeyEd25519: key, credentials: credentials)
+            let current = await client.endpoint
+            await client.stop()
+            return try [saved, current].map(EndpointMigration.normalized)
+                .contains(EndpointMigration.normalized(endpoint))
         }
 
         public func close() throws {

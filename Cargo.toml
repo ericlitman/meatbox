@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/meatbox-core", "crates/meatbox-server", "crates/meatbox-cli"]
+members = ["crates/meatbox-core", "crates/meatbox-server", "crates/meatbox-cli", "crates/meatbox-executor", "crates/meatbox-harness"]
 resolver = "2"
 
 [workspace.package]

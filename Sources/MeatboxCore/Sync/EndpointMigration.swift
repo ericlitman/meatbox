@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 extension Timestamp {
-    var date: Date {
+    public var date: Date {
         Date(timeIntervalSince1970: Double(unixSeconds) + Double(nanoseconds) / 1_000_000_000)
     }
 
