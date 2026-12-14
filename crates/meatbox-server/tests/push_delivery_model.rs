@@ -24,6 +24,7 @@ struct MockPushProvider {
     stall: Mutex<Option<Arc<Notify>>>,
     responses: Mutex<VecDeque<Delivery>>,
     pending: Mutex<Vec<(String, Value)>>,
+    expiries: Mutex<Vec<Option<i64>>>,
 }
 
 impl PushProvider for MockPushProvider {
@@ -33,6 +34,7 @@ impl PushProvider for MockPushProvider {
                 .lock()
                 .unwrap()
                 .push((job.token_hex.clone(), job.payload.clone()));
+            self.expiries.lock().unwrap().push(job.expires_at);
             let stall = self.stall.lock().unwrap().take();
             if let Some(release) = stall {
                 release.notified().await;
@@ -699,4 +701,108 @@ async fn destination_change_resets_delivery_status() {
     let status = owner.status().await;
     assert!(status["lastApnsStatus"].is_null());
     assert!(status["lastApnsAcceptedAt"].is_null());
+}
+
+async fn registration_column(inbox: &Inbox, column: &'static str) -> Option<String> {
+    let path = inbox.dir.path().join("meatbox.sqlite3");
+    tokio::task::spawn_blocking(move || {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                &format!("SELECT CAST({column} AS TEXT) FROM push_registrations"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn preference_edit_cannot_revive_an_unregistered_token() {
+    let provider = Arc::new(MockPushProvider::default());
+    provider
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(Delivery::Unregistered { timestamp_ms: None });
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    owner
+        .register_with(
+            "aa",
+            json!({"previewMode":"hidden","quietArtifactsMuted":false,"tokenRefreshed":false}),
+        )
+        .await;
+    let status = owner.status().await;
+    assert_eq!(status["registered"], false);
+    assert_eq!(status["providerStatus"], "unregistered");
+    assert_eq!(registration_column(&inbox, "token_hex").await, None);
+    assert!(registration_column(&inbox, "revoked_at").await.is_some());
+    assert_eq!(
+        registration_column(&inbox, "preview_mode").await.as_deref(),
+        Some("hidden")
+    );
+    assert_eq!(
+        registration_column(&inbox, "quiet_artifacts_muted")
+            .await
+            .as_deref(),
+        Some("0")
+    );
+    owner
+        .register_with("aa", json!({"tokenRefreshed":true}))
+        .await;
+    assert_eq!(owner.status().await["registered"], true);
+}
+
+#[tokio::test]
+async fn late_success_cannot_overwrite_an_unregistered_response() {
+    let release = Arc::new(Notify::new());
+    let provider = Arc::new(MockPushProvider {
+        stall: Mutex::new(Some(release.clone())),
+        responses: Mutex::new(VecDeque::from([
+            Delivery::Unregistered { timestamp_ms: None },
+            Delivery::Response(StatusCode::OK),
+        ])),
+        ..Default::default()
+    });
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create_with("first").await;
+    owner.create_with("second").await;
+    let unregistered = async {
+        while owner.status().await["lastApnsStatus"] != 410 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        release.notify_one();
+    };
+    within(async { tokio::join!(provider.drain(&inbox), unregistered) }).await;
+    assert_eq!(provider.expiries.lock().unwrap().len(), 2);
+    let status = owner.status().await;
+    assert_eq!(status["registered"], false);
+    assert_eq!(status["lastApnsStatus"], 410);
+    assert_eq!(registration_column(&inbox, "token_hex").await, None);
+    assert!(registration_column(&inbox, "revoked_at").await.is_some());
+}
+
+#[tokio::test]
+async fn expiring_decisions_carry_their_apns_expiration() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let mut expiring = command();
+    expiring["expiresAt"] = json!("2099-01-01T00:00:00.5Z");
+    owner.call("POST", "/requests", expiring, 200).await;
+    owner.create_with("open-ended").await;
+    assert_eq!(provider.drain(&inbox).await.len(), 2);
+    assert_eq!(
+        *provider.expiries.lock().unwrap(),
+        [Some(4_070_908_800), None]
+    );
 }

@@ -150,13 +150,17 @@ impl ApnsHttp2Provider {
             "ios" => &self.ios_topic,
             _ => return Err(INVALID),
         };
-        Request::post(format!("https://{host}/3/device/{}", job.token_hex))
+        let mut request = Request::post(format!("https://{host}/3/device/{}", job.token_hex))
             .version(axum::http::Version::HTTP_2)
             .header("authorization", self.authorization(now())?)
             .header("apns-topic", topic)
             .header("apns-push-type", "alert")
             .header("apns-collapse-id", collapse_id(&job.request_id))
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        if let Some(expiry) = job.expires_at {
+            request = request.header("apns-expiration", expiry);
+        }
+        request
             .body(Body::from(job.payload.to_string()))
             .map_err(|_| INTERNAL)
     }
@@ -230,9 +234,21 @@ mod tests {
             |part: &str| serde_json::from_slice::<Value>(&B64.decode(part).unwrap()).unwrap();
         assert_eq!(decode(header), json!({"alg":"ES256","kid":"key"}));
         assert_eq!(decode(claims), json!({"iss":"team","iat":10}));
-        for (environment, platform, topic, host) in [
-            ("sandbox", "ios", "custom.ios", "api.sandbox.push.apple.com"),
-            ("production", "macos", "custom.mac", "api.push.apple.com"),
+        for (environment, platform, topic, host, expires_at) in [
+            (
+                "sandbox",
+                "ios",
+                "custom.ios",
+                "api.sandbox.push.apple.com",
+                None,
+            ),
+            (
+                "production",
+                "macos",
+                "custom.mac",
+                "api.push.apple.com",
+                Some(4_070_908_800),
+            ),
         ] {
             let request = provider
                 .request(&Notification {
@@ -241,6 +257,7 @@ mod tests {
                     token_hex: "ab".into(),
                     request_id: "req".into(),
                     payload: Value::Null,
+                    expires_at,
                     credential_id: String::new(),
                     rotated_at: 0,
                     registered_at: 0,
@@ -253,6 +270,13 @@ mod tests {
             assert_eq!(request.headers()["apns-topic"], topic);
             assert_eq!(request.headers()["apns-push-type"], "alert");
             assert_eq!(request.headers()["apns-collapse-id"], "req");
+            assert_eq!(
+                request
+                    .headers()
+                    .get("apns-expiration")
+                    .map(|value| value.to_str().unwrap()),
+                expires_at.map(|_| "4070908800")
+            );
         }
     }
 

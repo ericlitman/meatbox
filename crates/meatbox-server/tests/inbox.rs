@@ -2977,3 +2977,103 @@ async fn deleted_conflict_branch_orders_and_does_not_conflict() {
         )
         .await;
 }
+
+async fn blob_bytes(client: &Client, hex: &str) -> (u16, Bytes) {
+    let request = axum::http::Request::get(format!("/v1/blobs/{hex}"))
+        .header("authorization", format!("Bearer {}", client.token))
+        .header("x-meatbox-schema-version", "1")
+        .body(Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(client.router.clone(), request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn answered_build_check_screenshot_survives_gc_for_paired_devices() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let mut input = command();
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    let rid = inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR synthetic screenshot";
+    let hex = hex::encode(Sha256::digest(png));
+    let digest = format!("sha256:{hex}");
+    let files = json!([{"digest":digest,"byteSize":png.len(),"mediaType":"image/png"}]);
+    phone
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"publish","files":files}),
+            403,
+        )
+        .await;
+    let upload = phone
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await["uploads"][0]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        phone
+            .raw("PUT", &format!("/uploads/{upload}"), Body::from(&png[..]))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
+    phone
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"check",
+                "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+                    "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}}),
+            200,
+        )
+        .await;
+    inbox.sql("UPDATE staged_uploads SET expires_at=0").await;
+    inbox.service.gc_expired_uploads().await.unwrap();
+    let (status, bytes) = blob_bytes(&mac, &hex).await;
+    assert_eq!(status, 200);
+    assert_eq!(&bytes[..], &png[..]);
+}
+
+#[tokio::test]
+async fn build_check_answer_rejects_an_unknown_screenshot() {
+    let inbox = Inbox::open().await;
+    let mut input = command();
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    let rid = inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"absent")));
+    inbox
+        .owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"check",
+                "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+                    "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}}),
+            422,
+        )
+        .await;
+}

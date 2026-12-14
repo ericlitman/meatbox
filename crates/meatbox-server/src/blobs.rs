@@ -1,7 +1,7 @@
 use super::*;
 use axum::{body::Body, http::header, routing::put};
 use futures_util::{stream, StreamExt};
-use meatbox_core::{Availability, ContentDigest, DecisionRequest};
+use meatbox_core::{AnswerPayload, Availability, ContentDigest, DecisionRequest, TerminalOutcome};
 use std::{
     fs,
     io::{ErrorKind, Seek, SeekFrom},
@@ -56,6 +56,10 @@ const UPLOAD_IDLE_SECONDS: i64 = 3600;
 async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let operation = input["operationKind"].as_str().ok_or(INVALID)?;
+        let owner_screenshot = operation == "buildCheck" && caller.require_owner().is_ok();
+        if !owner_screenshot {
+            caller.operation(operation)?;
+        }
         let project = inbox::resolve(conn, account, caller, &input, operation)?;
         let files: Vec<FileSpec> =
             serde_json::from_value(input["files"].clone()).map_err(|_| INVALID)?;
@@ -407,6 +411,42 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
                 project,
                 request.authority.publisher_id.as_str()
             ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote_screenshots(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    request: &DecisionRequest,
+) -> Result<()> {
+    let Some(TerminalOutcome::Answered(record)) = &request.outcome else {
+        return Ok(());
+    };
+    let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
+        return Ok(());
+    };
+    let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
+    for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
+        let hex = &digest.as_str()[7..];
+        if visible_size(conn, account, caller, hex)?.is_none() {
+            return Err(Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob"));
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO request_revision_blobs VALUES (?,?,?,?)",
+            params![
+                request.identity.request_id.as_str(),
+                request.revision.revision,
+                account.account_id,
+                hex
+            ],
+        )?;
+        conn.execute(
+            "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND sha256_hex=?
+            AND credential_id=? AND status='uploaded'",
+            params![account.account_id, hex, caller.credential_id],
         )?;
     }
     Ok(())
