@@ -165,14 +165,14 @@ pub struct Permission {
     #[arg(long, required_unless_present = "file", conflicts_with = "file")]
     #[arg(help = "Name who pays")]
     payer: Option<String>,
-    #[arg(long, conflicts_with = "file", value_name = "ID")]
-    #[arg(help = "Name the executor (defaults to the route owner)")]
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    #[arg(value_name = "ID", help = "Name the executor")]
     executor: Option<String>,
-    #[arg(long, conflicts_with = "file", value_name = "ID")]
-    #[arg(help = "Identify the batch of actions")]
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    #[arg(value_name = "ID", help = "Identify the batch of actions")]
     batch_id: Option<String>,
-    #[arg(long, conflicts_with = "file", value_name = "N")]
-    #[arg(help = "Set the batch revision (defaults to 1)")]
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    #[arg(value_name = "N", help = "Set the batch revision")]
     batch_revision: Option<u32>,
     #[arg(long, required_unless_present = "file", conflicts_with = "file")]
     #[arg(
@@ -224,14 +224,12 @@ impl Permission {
             "quantity":self.quantity,"unit":self.unit,"immutableInputs":self.input_digest,
             "totalCap":money(self.total_cap.as_deref().unwrap_or_default())?,
             "feesIncluded":true,"maxRetries":0,"refusalOutcome":self.refusal_outcome,
-            "batchRevision":self.batch_revision.unwrap_or(1),
+            "executorId":self.executor.ok_or_else(|| invalid("Supply --executor"))?,
+            "batchRevision":self.batch_revision.ok_or_else(|| invalid("Supply --batch-revision"))?,
             "batchId":self.batch_id.ok_or_else(|| invalid("Supply --batch-id"))?,
             "batchDigest":digest});
         if let Some(cap) = self.per_item_cap {
             spec["perItemCap"] = money(&cap)?;
-        }
-        if let Some(executor) = self.executor {
-            spec["executorId"] = json!(executor);
         }
         let question = format!("Allow {}?", self.action.as_deref().unwrap_or_default());
         Ok(json!({"presentation":{"question":question},"interaction":spec}))
@@ -414,9 +412,8 @@ impl Files {
             let (copy, digest, size) = match copy(&path) {
                 Ok(v) => v,
                 Err(e) => {
-                    errors.push(
-                        json!({"code":"unreadable_file","path":path,"message":e.to_string()}),
-                    );
+                    errors.push(json!({"code":"unreadable_file",
+                        "path":path.display().to_string(),"message":e.to_string()}));
                     continue;
                 }
             };
@@ -435,7 +432,8 @@ impl Files {
                 .get("availability")
                 .is_some_and(|v| v != &availability)
             {
-                errors.push(json!({"code":"digest_mismatch","path":path,"actual":availability}));
+                errors.push(json!({"code":"digest_mismatch",
+                    "path":path.display().to_string(),"actual":availability}));
                 continue;
             }
             fields.insert("availability".into(), availability);
@@ -661,7 +659,7 @@ impl Command {
             } => {
                 let mut data = read(&file).map_err(|e| {
                     issues(json!([{"code":"invalid_manifest",
-                    "path":file,"message":e.to_string()}]))
+                    "path":file.display().to_string(),"message":e.to_string()}]))
                 })?;
                 let files = Files::prepare(&mut data, Some(&file), &[])?;
                 manifest_key(&data).map_err(|e| {
@@ -840,6 +838,12 @@ impl Command {
         let ctx = input.routing.discover(client)?;
         intent["ownerConsumerId"] = json!(ctx.owner_consumer_id);
         intent["conversationId"] = json!(ctx.conversation_id);
+        intent["workspace"] = json!({
+            "path":hex::encode(Sha256::digest(ctx.workspace_path.as_os_str().as_encoded_bytes())),
+            "repoRemote":ctx.repo_remote,"branch":ctx.branch,"projectHints":ctx.project_hints});
+        intent["t3WebhookUrl"] = json!((ctx.harness_kind == "t3")
+            .then(|| T3HarnessAdapter::from_env().webhook_url)
+            .flatten());
         let record = ctx.clone().into_record();
         if record.harness_kind != "t3" || record.webhook_url.is_some() {
             record.validate()?;
@@ -851,7 +855,6 @@ impl Command {
             return Err(invalid("--wait requires a published decision"));
         }
         let store = client.store()?;
-        store.reserve_t3_webhook(&record)?;
         let path = attempt_path(client, &record.account_scope, &key)?;
         let (body, owned) = match Attempt::load(&path)? {
             Some(saved) if saved.intent == intent => (saved.body, true),
@@ -871,15 +874,17 @@ impl Command {
                 data["mode"] = json!(if staged { "staged" } else { "publish" });
                 data["conversationId"] = json!(record.conversation_id);
                 data["returnRoute"] = routes::wire(&record);
-                if permission
-                    && input.file.is_none()
-                    && data["interaction"].get("executorId").is_none()
-                {
-                    data["interaction"]["executorId"] = json!(record.route.owner_consumer_id);
-                }
                 data["idempotencyKey"] = json!(key);
-                apply_relative_expiry(&mut data, input.expires_in)?;
+                if let Some(seconds) = input.expires_in {
+                    let end = OffsetDateTime::now_utc()
+                        .checked_add(time::Duration::seconds(
+                            seconds.try_into().map_err(invalid)?,
+                        ))
+                        .ok_or_else(|| invalid("invalid expiry"))?;
+                    data["expiresAt"] = json!(end.format(&Rfc3339).map_err(invalid)?);
+                }
                 validate(&data, now()?)?;
+                store.reserve_t3_webhook(&record)?;
                 let attempt = Attempt {
                     intent: intent.clone(),
                     body: data,
@@ -894,11 +899,13 @@ impl Command {
                 }
             }
         };
-        if record.harness_kind == "standalone" && explicit_transport {
+        if explicit_transport && owned {
             if let Some(current) = store.route(&record.conversation_id)? {
-                if current.route.transport != Transport::PollOnly
-                    && (current.route.transport != record.route.transport
-                        || current.webhook_url != record.webhook_url)
+                let changed = current.route.transport != record.route.transport
+                    || current.webhook_url != record.webhook_url;
+                if changed
+                    && (record.harness_kind == "t3"
+                        || current.route.transport != Transport::PollOnly)
                 {
                     routes::register(client, record.clone(), false)?;
                 }
@@ -911,61 +918,69 @@ impl Command {
                 if owned && rejected(&error) {
                     fs::remove_file(&path)?;
                 }
-                return Err(with_key(error, &key));
+                return Err(with_key(error, &key, None));
             }
         };
-        if !owned {
-            Attempt { intent, body }.save(&path, true)?;
-        }
-        result["idempotencyKey"] = json!(key);
-        let id: RequestId = field(&result, "requestId")?.parse()?;
-        if setup {
-            let revision: u32 = serde_json::from_value(result["revision"].clone())?;
-            result["setup"] = T3HarnessAdapter::default()
-                .setup(&id, revision)
-                .ok_or("missing setup")?;
-            if !requested_stage && result["state"] == "staged" {
-                let session = client.get("/v1/session")?;
-                let routes = session["allowedOperations"]
-                    .as_array()
-                    .is_some_and(|ops| ops.iter().any(|op| op == "*" || op == "route"));
-                let next = if routes {
-                    format!(
-                        "Staged (not yet published): create a T3 webhook once per conversation \
-                         via schedule_task ({{type:\"webhook\", bindToCurrentThread:true}}), then \
-                         run: meatbox connect t3 --webhook-url <url> --publish {} --revision {}",
-                        id.as_str(),
-                        revision
-                    )
-                } else {
-                    result["setup"]["argv"] =
-                        json!(["meatbox", "publish", id, "--revision", revision.to_string()]);
-                    format!(
-                        "Staged (not yet published): this credential lacks route permission. \
-                         Create a T3 webhook once per conversation via schedule_task \
-                         ({{type:\"webhook\", bindToCurrentThread:true}}). An owner or \
-                         route-capable credential must run meatbox connect t3 --webhook-url \
-                         <url> in this thread. Then run: meatbox publish {} --revision {}",
-                        id.as_str(),
-                        revision
-                    )
-                };
-                eprintln!("{next}");
-                result["nextAction"] = json!(next);
+        let id: Option<RequestId> = result["requestId"].as_str().and_then(|v| v.parse().ok());
+        let finish = || -> Result<Value> {
+            let id = id.as_ref().ok_or("missing requestId")?;
+            let mut local = routes::wire(&record);
+            local["routeRevision"] = body["returnRoute"]["routeRevision"].clone();
+            let bound = body["returnRoute"] == local;
+            if !owned {
+                Attempt { intent, body }.save(&path, true)?;
             }
-        } else if (record.harness_kind != "t3" || record.webhook_url.is_some())
-            && (result["replayed"] != true || store.route(&record.conversation_id)?.is_none())
-        {
-            routes::remember(
-                &store,
-                record,
-                serde_json::from_value(result["request"]["returnRoute"]["routeRevision"].clone())?,
-            )?;
-        }
-        if wait {
-            result["event"] = events::wait_for(client, &id, None, false)?;
-        }
-        Ok(result)
+            result["idempotencyKey"] = json!(key);
+            if setup {
+                let revision: u32 = serde_json::from_value(result["revision"].clone())?;
+                result["setup"] = T3HarnessAdapter::default()
+                    .setup(id, revision)
+                    .ok_or("missing setup")?;
+                if result["state"] == "staged" {
+                    let session = client.get("/v1/session")?;
+                    let routes = session["allowedOperations"]
+                        .as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op == "*" || op == "route"));
+                    let next = if routes {
+                        format!(
+                            "Staged (not yet published): create a T3 webhook once per \
+                             conversation via schedule_task ({{type:\"webhook\", \
+                             bindToCurrentThread:true}}), then run: meatbox connect t3 \
+                             --webhook-url <url> --publish {} --revision {}",
+                            id.as_str(),
+                            revision
+                        )
+                    } else {
+                        result["setup"]["argv"] =
+                            json!(["meatbox", "publish", id, "--revision", revision.to_string()]);
+                        format!(
+                            "Staged (not yet published): this credential lacks route \
+                             permission. Create a T3 webhook once per conversation via \
+                             schedule_task ({{type:\"webhook\", bindToCurrentThread:true}}). An \
+                             account owner must run meatbox connect t3 --webhook-url <url> \
+                             --conversation {} in this thread. Then run: meatbox publish {} \
+                             --revision {}",
+                            record.conversation_id.as_str(),
+                            id.as_str(),
+                            revision
+                        )
+                    };
+                    eprintln!("{next}");
+                    result["nextAction"] = json!(next);
+                }
+            } else if bound
+                && (record.harness_kind != "t3" || record.webhook_url.is_some())
+                && (result["replayed"] != true || store.route(&record.conversation_id)?.is_none())
+            {
+                let version = result["request"]["returnRoute"]["routeRevision"].clone();
+                routes::remember(&store, record, serde_json::from_value(version)?)?;
+            }
+            if wait {
+                result["event"] = events::wait_for(client, id, None, false)?;
+            }
+            Ok(result)
+        };
+        finish().map_err(|error| with_key(error, &key, id.as_ref()))
     }
 }
 
@@ -980,7 +995,11 @@ fn rejected(error: &ServiceError) -> bool {
         })
 }
 
-fn with_key(error: ServiceError, key: &core::IdempotencyKey) -> ServiceError {
+fn with_key(
+    error: ServiceError,
+    key: &core::IdempotencyKey,
+    request: Option<&RequestId>,
+) -> ServiceError {
     let unknown = !rejected(&error);
     let (exit, mut body) = match error.downcast::<Failure>() {
         Ok(failure) => (failure.0, failure.1),
@@ -990,25 +1009,20 @@ fn with_key(error: ServiceError, key: &core::IdempotencyKey) -> ServiceError {
         ),
     };
     body["idempotencyKey"] = json!(key);
-    if unknown {
+    if let Some(id) = request {
+        body["requestId"] = json!(id);
+        body["hint"] = json!(format!(
+            "Request {} exists. Retry with --idempotency-key {} and the same arguments to finish.",
+            id.as_str(),
+            key.as_str()
+        ));
+    } else if unknown {
         body["hint"] = json!(format!(
             "The request may exist. Retry with --idempotency-key {} to reconcile.",
             key.as_str()
         ));
     }
     Failure(exit, body).into()
-}
-
-fn apply_relative_expiry(data: &mut Value, expires_in: Option<u64>) -> Result<()> {
-    if let Some(seconds) = expires_in {
-        let end = OffsetDateTime::now_utc()
-            .checked_add(time::Duration::seconds(
-                seconds.try_into().map_err(invalid)?,
-            ))
-            .ok_or_else(|| invalid("invalid expiry"))?;
-        data["expiresAt"] = json!(end.format(&Rfc3339).map_err(invalid)?);
-    }
-    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1079,13 +1093,13 @@ mod tests {
     #[test]
     fn unknown_submission_status_reports_the_key() {
         let key: core::IdempotencyKey = "key_unknown".parse().unwrap();
-        let error = with_key("connection reset".into(), &key);
+        let error = with_key("connection reset".into(), &key, None);
         let Failure(exit, body) = error.downcast_ref::<Failure>().unwrap();
         assert_eq!(*exit, 1);
         assert_eq!(body["idempotencyKey"], "key_unknown");
         assert!(body["hint"].as_str().unwrap().contains("key_unknown"));
         let server = Failure(1, json!({"code":"internal","status":500})).into();
-        let Failure(_, body) = with_key(server, &key)
+        let Failure(_, body) = with_key(server, &key, None)
             .downcast::<Failure>()
             .map(|f| *f)
             .unwrap();

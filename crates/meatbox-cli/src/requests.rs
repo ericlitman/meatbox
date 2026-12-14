@@ -113,15 +113,6 @@ pub fn get(client: &Client, id: &RequestId) -> Result<Value> {
     client.get(&format!("/v1/requests/{}", segment(id.as_str())))
 }
 
-pub fn stale(request: &Value) -> ServiceError {
-    let current = &request["revision"]["revision"];
-    Failure(
-        3,
-        json!({"code":"stale_revision","currentRevision":current}),
-    )
-    .into()
-}
-
 fn summaries(client: &Client, path: &str, project: Option<String>, state: &str) -> Result<Value> {
     let mut data = client.get(path)?;
     let id = project
@@ -160,7 +151,12 @@ impl Command {
                 let current = get(client, &request_id)?;
                 let request = &current["request"];
                 if request["revision"]["revision"] != expected_revision {
-                    return Err(requests::stale(request));
+                    return Err(Failure(
+                        3,
+                        json!({"code":"stale_revision",
+                        "currentRevision":request["revision"]["revision"]}),
+                    )
+                    .into());
                 }
                 let replacement = submit::revision(client, &file, request)?;
                 let mut body = json!({"requestId":request_id,"baseRevision":expected_revision,

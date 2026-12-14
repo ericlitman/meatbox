@@ -155,12 +155,14 @@ impl AccountStore {
         record.validate()
     }
 
-    fn claim_t3_webhook(
-        &self,
-        record: &RouteRecord,
-    ) -> io::Result<Option<BTreeMap<String, String>>> {
+    /// Binds the webhook of a T3 `record` to its thread, so that a caller can claim the webhook
+    /// before any server write and no other T3 thread can claim it concurrently. Fails with
+    /// `AlreadyExists` when `record` would reuse a webhook that another T3 thread owns. A binding
+    /// stays with its thread.
+    pub fn reserve_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
         let Some(url) = record.webhook()? else {
-            return Ok(None);
+            return Ok(());
         };
         let link = match record.route.transport {
             Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
@@ -171,31 +173,19 @@ impl AccountStore {
             None => BTreeMap::new(),
         };
         match (bindings.get(url.as_str()), link) {
-            (Some(bound), Some(link)) if bound == link => Ok(None),
+            (Some(bound), Some(link)) if bound == link => Ok(()),
             (Some(_), _) => Err(Error::new(
                 ErrorKind::AlreadyExists,
                 "webhook is bound to a T3 thread",
             )),
             (None, Some(link)) => {
                 bindings.insert(url.into(), link.clone());
-                Ok(Some(bindings))
+                replace(
+                    &self.root.join(T3_WEBHOOKS),
+                    &serde_json::to_vec(&bindings)?,
+                )
             }
-            (None, None) => Ok(None),
-        }
-    }
-
-    /// Binds the webhook of a T3 `record` to its thread, so that a caller can claim the webhook
-    /// before any server write and no other T3 thread can claim it concurrently. Fails with
-    /// `AlreadyExists` when `record` would reuse a webhook that another T3 thread owns. A binding
-    /// stays with its thread.
-    pub fn reserve_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
-        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
-        match self.claim_t3_webhook(record)? {
-            Some(bindings) => replace(
-                &self.root.join(T3_WEBHOOKS),
-                &serde_json::to_vec(&bindings)?,
-            ),
-            None => Ok(()),
+            (None, None) => Ok(()),
         }
     }
 

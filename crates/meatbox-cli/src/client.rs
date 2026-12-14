@@ -496,11 +496,8 @@ impl Client {
                 )
             });
         if changed || moved.is_some() {
-            let deadline = *self.deadline.lock().unwrap();
+            let deadline = self.deadline.lock().unwrap().map(|_| Instant::now());
             if let Err(error) = saved.persist(&self.state, moved, deadline) {
-                if deadline.is_some_and(|end| Instant::now() >= end) {
-                    return Err(error);
-                }
                 eprintln!("warning: failed to save account state: {error}");
             }
         }

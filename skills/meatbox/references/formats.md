@@ -87,18 +87,20 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 meatbox example <kind>
 meatbox check --file <path|-> [-p <project>]
 meatbox reply <request-id> --event <question-event-id> <text>
-meatbox connect t3 [--webhook-url <url>] [--publish <id> --revision <n>] [--handoff <conversation-id>]
+meatbox connect t3 [--webhook-url <url>] [--conversation <id>] [--publish <id> --revision <n>] [--handoff <conversation-id>]
 meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --jsonl] [--lease-seconds <n>] [--once]
 ```
 
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
 Use `--recommend ID` for one choice and repeat `--scope ID` for optional additions.
-For a grant, pass `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, and
-`--batch-id ID` with `--executor ID` and `--batch-revision N` to identify the exact work. Write
+For a grant from flags, `--executor ID`, `--batch-id ID`, `--batch-revision N` and
+`--batch-digest sha256:<hex>`, the digest of the executor batch manifest, are required. Write
 each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-at <RFC3339>`
 with the exact expiry in the hashed manifest. Other requests can use `--expires-in <seconds>`.
 
 Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`
 to block for the first event. In T3, follow the [webhook setup](examples.md#staged-publication)
-once per conversation. If submission status is unknown, the error carries `idempotencyKey`.
-Retry with `--idempotency-key <key>` and the same arguments to reconcile.
+once per conversation. `publish --webhook-url` on a T3 conversation runs only in the owning
+thread. If submission status is unknown, the error carries `idempotencyKey`. If a step fails
+after the server created the request, the error also carries `requestId`. Retry with
+`--idempotency-key <key>` and the same arguments to reconcile.

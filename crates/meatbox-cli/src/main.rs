@@ -325,17 +325,13 @@ fn segment(id: &str) -> String {
 }
 
 fn main() -> ExitCode {
-    let result = if env::args_os().any(|s| s.to_str().is_none()) {
-        Err(invalid("Arguments must be UTF-8."))
-    } else {
-        match Cli::try_parse_from(env::args_os()) {
-            Ok(cli) => run(cli),
-            Err(error) if !error.use_stderr() => {
-                print!("{error}");
-                Ok(())
-            }
-            Err(error) => Err(invalid(error.to_string().trim())),
+    let result = match Cli::try_parse_from(env::args_os()) {
+        Ok(cli) => run(cli),
+        Err(error) if !error.use_stderr() => {
+            print!("{error}");
+            Ok(())
         }
+        Err(error) => Err(invalid(error.to_string().trim())),
     };
     let Err(error) = result else {
         return ExitCode::SUCCESS;

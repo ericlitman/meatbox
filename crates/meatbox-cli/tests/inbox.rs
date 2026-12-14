@@ -68,6 +68,12 @@ fn argument_errors() {
             "Skip",
             "--input-digest",
             &digest,
+            "--executor",
+            "x",
+            "--batch-id",
+            "b",
+            "--batch-revision",
+            "1",
             "--total-cap",
         ];
         args.push(cap);
@@ -89,9 +95,19 @@ fn argument_errors() {
         assert!(e["message"].is_string() && e["hint"].is_string());
     }
     let raw = OsString::from_vec(vec![255]);
+    let unread = run(cli(dir.path()).args(["check", "--file"]).arg(&raw), 2);
+    assert_eq!(unread["code"], "validation_failed");
+    assert_eq!(unread["issues"][0]["code"], "invalid_manifest");
     assert_eq!(
-        run(cli(dir.path()).args(["check", "--file"]).arg(raw), 2)["code"],
+        run(cli(dir.path()).args(["ask", "--question"]).arg(&raw), 2)["code"],
         "invalid_args"
+    );
+    run(
+        cli(dir.path())
+            .arg("--state-dir")
+            .arg(dir.path().join(&raw))
+            .args(["example", "single_choice"]),
+        0,
     );
 }
 
@@ -1021,6 +1037,18 @@ async fn non_utf8_workspace() {
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert!(error["code"].is_string(), "{args:?}");
     }
+    let asked = cli(root)
+        .current_dir(&workspace)
+        .args(["ask", "--question", "Which?"])
+        .output()
+        .unwrap();
+    assert_ne!(asked.status.code(), Some(101));
+    let printed = if asked.status.success() {
+        asked.stdout
+    } else {
+        asked.stderr
+    };
+    serde_json::from_slice::<Value>(&printed).unwrap();
     task.abort();
 }
 
@@ -1048,9 +1076,30 @@ fn grant_args<'a>(digest: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
         "USD:6.00",
         "--batch-digest",
         digest,
+        "--executor",
+        "x",
+        "--batch-revision",
+        "1",
     ];
     args.extend(extra);
     args
+}
+
+#[test]
+fn grant_requires_executor_and_batch_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let mut args = grant_args(
+        &digest,
+        &["--batch-id", "b", "--expires-at", "2099-01-01T00:00:00Z"],
+    );
+    let executor = args.iter().position(|a| *a == "--executor").unwrap();
+    args.drain(executor..executor + 4);
+    let error = run(cli(dir.path()).args(args), 2);
+    assert_eq!(error["code"], "invalid_args");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("--executor"), "{message}");
+    assert!(message.contains("--batch-revision"), "{message}");
 }
 
 #[test]
@@ -1429,7 +1478,16 @@ async fn t3_publisher_without_route_permission() {
     let next = stage["nextAction"].as_str().unwrap();
     assert!(next.contains("lacks route permission"), "{next}");
     assert!(!next.contains("--publish"), "{next}");
+    assert!(next.contains("account owner"), "{next}");
+    let cid = stage["request"]["identity"]["conversationId"]
+        .as_str()
+        .unwrap();
+    assert!(next.contains(&format!("--conversation {cid}")), "{next}");
     assert_eq!(stage["setup"]["argv"][1], "publish");
+    let held = staged(as_publisher().args(["ask", "--staged", "--question", "Hold?"]));
+    assert_eq!(held["setup"]["argv"][1], "publish");
+    let next = held["nextAction"].as_str().unwrap();
+    assert!(next.contains("lacks route permission"), "{next}");
     let id = stage["requestId"].as_str().unwrap();
     let hook = "http://127.0.0.1:1/p";
     let foreign = run(
@@ -1522,9 +1580,11 @@ async fn t3_publish_replays_without_route_changes() {
         staged(t3_cli(root, "e").args(["ask", "--question", "Soon?", "--expires-in", "1"]));
     let id = expiring["requestId"].as_str().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let output = connect("e", "http://127.0.0.1:1/e", id).output().unwrap();
-    assert!(!output.status.success());
-    run(t3_cli(root, "e").args(["connect", "t3"]), 2);
+    assert_eq!(
+        run(&mut connect("e", "http://127.0.0.1:1/e", id), 3)["code"],
+        "expired"
+    );
+    run(t3_cli(root, "e").args(["connect", "t3"]), 0);
     task.abort();
 }
 
@@ -1603,26 +1663,195 @@ async fn wait_timeout_bounds_profile_lock() {
         )
         .unwrap();
     lock.lock().unwrap();
-    let mut child = cli(&saved)
-        .args(["wait", id, "--timeout", "1"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none()
-        && start.elapsed() < std::time::Duration::from_secs(10)
-    {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let finished = child.try_wait().unwrap().is_some();
-    if !finished {
-        child.kill().unwrap();
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(finished, "wait --timeout 1 still blocked after 10 seconds");
+    let wait = |args: &[&str]| {
+        let mut child = cli(&saved)
+            .args(["wait", id])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none()
+            && start.elapsed() < std::time::Duration::from_secs(10)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let finished = child.try_wait().unwrap().is_some();
+        if !finished {
+            child.kill().unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(finished, "wait {args:?} still blocked after 10 seconds");
+        output
+    };
+    let output = wait(&["--timeout", "1"]);
     assert_eq!(output.status.code(), Some(4));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     assert_eq!(error["code"], "timeout");
+    let answer = run(
+        env_cli(&writer, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let output = wait(&["--timeout", "2", "--ack"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.starts_with("warning:"), "{stderr}");
+    let ack: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(ack["eventId"], answer["event"]["eventId"]);
+    assert_eq!(ack["delivery"], "acknowledged");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_requires_the_same_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let mut projects = vec![];
+    for (slug, workspace) in [("demo", "a"), ("other", "b")] {
+        run(cli(root).args(["project", "create", slug]), 0);
+        let path = root.join(workspace);
+        fs::create_dir(&path).unwrap();
+        run(
+            cli(root)
+                .current_dir(&path)
+                .args(["project", "bind", "-p", slug, "--here"]),
+            0,
+        );
+        projects.push(path);
+    }
+    let ask = ["ask", "--question", "Which?", "--idempotency-key", "where"];
+    run(cli(root).current_dir(&projects[0]).args(ask), 0);
+    let moved = run(cli(root).current_dir(&projects[1]).args(ask), 3);
+    assert_eq!(moved["code"], "idempotency_key_conflict");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_requires_the_same_t3_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = ["ask", "--question", "Hook?", "--idempotency-key", "hooked"];
+    staged(t3_cli(root, "e").args(ask));
+    let hooked = run(
+        t3_cli(root, "e")
+            .env("T3CODE_WEBHOOK_URL", "http://127.0.0.1:1/e")
+            .args(ask),
+        3,
+    );
+    assert_eq!(hooked["code"], "idempotency_key_conflict");
+    run(t3_cli(root, "e").args(["connect", "t3"]), 2);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failure_after_creation_reports_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    let account = join(root, &url, &token)["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    run(cli(root).args(["ask", "--question", "First?"]), 0);
+    let store = root
+        .join("accounts")
+        .join(hex::encode(sha2::Sha256::digest(&account)));
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(store.join("probe"), "").is_err() {
+        let output = cli(root)
+            .args(["ask", "--conversation", "fresh", "--question", "Second?"])
+            .args(["--idempotency-key", "late"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(error["idempotencyKey"], "late");
+        let id = error["requestId"].as_str().unwrap();
+        assert!(error["hint"].as_str().unwrap().contains(id), "{error}");
+    }
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_t3_request_leaves_webhook_unclaimed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let hook = "http://127.0.0.1:1/shared";
+    let ask = |thread: &str, extra: &[&str]| {
+        let mut cmd = t3_cli(root, thread);
+        cmd.args(["ask", "--question", "Which?", "--webhook-url", hook])
+            .args(extra);
+        cmd
+    };
+    run(&mut ask("x", &["-p", "missing"]), 2);
+    assert!(!root.join("t3-webhooks.json").exists());
+    run(&mut ask("y", &[]), 0);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publish_webhook_requires_the_owning_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let route = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
+    let before = run(t3_cli(root, "x").args(route), 0)["routeVersion"].clone();
+    let later = run(
+        t3_cli(root, "x").args(["ask", "--staged", "--question", "Later?"]),
+        0,
+    );
+    let id = later["requestId"].as_str().unwrap();
+    let foreign = run(
+        t3_cli(root, "y").args([
+            "publish",
+            id,
+            "--revision",
+            "1",
+            "--webhook-url",
+            "http://127.0.0.1:1/y",
+        ]),
+        2,
+    );
+    assert_eq!(foreign["code"], "invalid_args");
+    assert_eq!(
+        run(t3_cli(root, "x").args(route), 0)["routeVersion"],
+        before
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_ask_replaces_the_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = |hook: &str| {
+        let mut cmd = t3_cli(root, "x");
+        cmd.args(["ask", "--question", "Which?", "--webhook-url", hook]);
+        run(&mut cmd, 0)
+    };
+    assert_eq!(
+        ask("http://127.0.0.1:1/a")["request"]["returnRoute"]["routeRevision"],
+        1
+    );
+    let moved = ask("http://127.0.0.1:1/b");
+    assert_eq!(moved["request"]["returnRoute"]["routeRevision"], 2);
     task.abort();
 }

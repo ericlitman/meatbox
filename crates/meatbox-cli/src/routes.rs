@@ -5,7 +5,6 @@ use meatbox_harness::{
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub const WEBHOOK_HINT: &str = concat!(
     "In T3, create a webhook once per conversation with schedule_task ",
@@ -251,11 +250,6 @@ fn publishable(client: &Client, request: &Value, revision: u32) -> Result<bool> 
     if current["state"] != "staged" || current["revision"] != revision {
         return Ok(false);
     }
-    if let Some(expiry) = current["expiresAt"].as_str() {
-        if OffsetDateTime::parse(expiry, &Rfc3339)? <= OffsetDateTime::now_utc() {
-            return Ok(false);
-        }
-    }
     Ok(request["authority"]["publisherId"] == json!(client.credential_id()?))
 }
 
@@ -411,6 +405,15 @@ impl Command {
                         .store()?
                         .route(&cid)?
                         .ok_or_else(|| invalid("Unknown conversation"))?;
+                    if record.harness_kind == "t3"
+                        && T3HarnessAdapter::from_env().verify_deep_link()
+                            != record.route.verified_conversation_link
+                    {
+                        return Err(invalid(
+                            "Run publish --webhook-url in the T3 thread that owns this \
+                             conversation, or use meatbox handoff",
+                        ));
+                    }
                     if record.harness_kind != "t3" {
                         record.route.transport = Transport::Webhook;
                     }
