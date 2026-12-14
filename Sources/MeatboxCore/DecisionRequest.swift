@@ -64,6 +64,16 @@ public struct Attachment: Codable, Equatable, Sendable {
     public let durationMs: MediaCount?
     public let blindSafe: Bool
     public let availability: Availability
+    public private(set) var webBrief: WebBriefMetadata?
+    public private(set) var peaks: [UInt8]?
+    public private(set) var transcriptAttachmentId: AttachmentId?
+}
+
+public struct WebBriefMetadata: Codable, Equatable, Sendable {
+    public let desktopPreferred: Bool
+    public let minimumWidthPt: UInt32?
+    public let mobileSummary: String?
+    public let allowedFocusIds: [String]
 }
 
 public enum Availability: Codable, Equatable, Sendable {

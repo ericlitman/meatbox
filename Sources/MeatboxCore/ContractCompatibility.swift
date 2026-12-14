@@ -67,9 +67,8 @@ public enum ContractCompatibility {
         }
         issues += authorityIssues(request)
         issues += request.evidenceIssues()
-        if let declared = request.evidence.declaredItemCount, Int(declared) != request.itemCount {
-            issues.append(ValidationIssue("incomplete_baseline", "/evidence/declaredItemCount",
-                                          "Incomplete baseline.", "Supply every declared item."))
+        if let issue = request.baselineIssue(for: submission.answer) {
+            issues.append(issue)
         }
         issues += answerIssues(request, submission.answer)
         return issues
@@ -142,7 +141,8 @@ public enum ContractCompatibility {
     ) -> [ValidationIssue] {
         let valid: Bool
         switch (request.interaction, answer) {
-        case let (.choice(spec), .choice(value)): valid = spec.accepts(value)
+        case let (.choice(spec), .choice(value)):
+            valid = spec.accepts(value, evidence: request.evidence)
         case let (.response(spec), .response(value)):
             valid = value.text.hasText && (!value.wrapUp || spec.allowWrapUp == true)
         case let (.permission(spec), .permission(value)):
@@ -153,8 +153,11 @@ public enum ContractCompatibility {
                                                       "Echo the batch, cap and expiry.")]
         case let (.subset(spec), .subset(value)):
             valid = value.selectedItemIds.validSubset(of: spec.items.map(\.id))
-        case let (.rank(spec), .rank(value)): valid = spec.accepts(value.result)
-        case let (.rate(spec), .rate(value)): valid = spec.accepts(value.result)
+        case let (.rank(spec), .rank(value)):
+            valid = spec.accepts(value.result) && spec.sets.flatMap(\.variants)
+                .accepts(value.itemNotes)
+        case let (.rate(spec), .rate(value)):
+            valid = spec.accepts(value.result) && spec.items.accepts(value.itemNotes)
         case let (.buildCheck(spec), .buildCheck(value)): return spec.issues(value)
         case (.unknown, _): return []
         default:
