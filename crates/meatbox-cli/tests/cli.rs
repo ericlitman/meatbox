@@ -132,7 +132,7 @@ fn pairing_migration_and_shutdown() {
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, "").unwrap();
     let pairing = [("MEATBOX_URL", url.as_str())];
-    assert!(meatbox(&blocked.join("state"), &pairing, &join)["error"].is_string());
+    assert!(meatbox(&blocked.join("state"), &pairing, &join)["message"].is_string());
     assert_eq!(meatbox(&state, &pairing, &join)["publicUrl"], url.as_str());
 
     let migrate = ["endpoint-migrate", "https://new.example"];
@@ -150,7 +150,7 @@ fn pairing_migration_and_shutdown() {
         let offer = offer["token"].as_str().unwrap();
         let refused = meatbox(&state, &pairing, &["join", "--", offer]);
         assert!(
-            refused["error"]
+            refused["message"]
                 .as_str()
                 .is_some_and(|error| error.contains("owner credential")),
             "{grant:?} {refused}"

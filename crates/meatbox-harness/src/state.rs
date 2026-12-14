@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 const ROUTES: &str = "routes.json";
 const T3_WEBHOOKS: &str = "t3-webhooks.json";
+const T3_WEBHOOKS_LOCK: &str = "t3-webhooks.lock";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountEvent {
@@ -154,17 +155,20 @@ impl AccountStore {
         record.validate()
     }
 
-    fn bind_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+    /// Binds the webhook of a T3 `record` to its thread, so that a caller can claim the webhook
+    /// before any server write and no other T3 thread can claim it concurrently. Fails with
+    /// `AlreadyExists` when `record` would reuse a webhook that another T3 thread owns. A binding
+    /// stays with its thread.
+    pub fn reserve_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
         let Some(url) = record.webhook()? else {
             return Ok(());
         };
+        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
         let link = match record.route.transport {
             Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
             _ => None,
         };
-        let _lock = lock(&self.root.join("t3-webhooks.lock"))?;
-        let path = self.root.join(T3_WEBHOOKS);
-        let mut bindings: BTreeMap<String, String> = match read(&path)? {
+        let mut bindings: BTreeMap<String, String> = match read(&self.root.join(T3_WEBHOOKS))? {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => BTreeMap::new(),
         };
@@ -176,7 +180,10 @@ impl AccountStore {
             )),
             (None, Some(link)) => {
                 bindings.insert(url.into(), link.clone());
-                replace(&path, &serde_json::to_vec(&bindings)?)
+                replace(
+                    &self.root.join(T3_WEBHOOKS),
+                    &serde_json::to_vec(&bindings)?,
+                )
             }
             (None, None) => Ok(()),
         }
@@ -207,7 +214,7 @@ impl AccountStore {
         if record.route_version() != 1 {
             return Err(invalid("initial route revision must be one"));
         }
-        self.bind_t3_webhook(record)?;
+        self.reserve_t3_webhook(record)?;
         table.routes.push(record.clone());
         self.save_table(&table)
     }
@@ -229,7 +236,7 @@ impl AccountStore {
             .iter()
             .position(|r| r == previous)
             .ok_or_else(|| invalid("stale route"))?;
-        self.bind_t3_webhook(&next)?;
+        self.reserve_t3_webhook(&next)?;
         next.route.route_revision = previous
             .route_version()
             .checked_add(1)

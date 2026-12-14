@@ -37,6 +37,20 @@ fn random_id() -> io::Result<String> {
     Ok(hex(&bytes))
 }
 
+pub fn webhook_target(raw: &str) -> io::Result<Url> {
+    let url = Url::parse(raw).map_err(|_| invalid("invalid webhook target"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(invalid("invalid webhook target"));
+    }
+    Ok(url)
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteRecord {
@@ -87,20 +101,7 @@ impl RouteRecord {
     }
 
     pub(crate) fn webhook(&self) -> io::Result<Option<Url>> {
-        let Some(raw) = &self.webhook_url else {
-            return Ok(None);
-        };
-        let url = Url::parse(raw).map_err(|_| invalid("invalid webhook target"))?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none_or(str::is_empty)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || raw.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(invalid("invalid webhook target"));
-        }
-        Ok(Some(url))
+        self.webhook_url.as_deref().map(webhook_target).transpose()
     }
 
     pub fn validate_consumer_ownership(&self, event: &EventEnvelope) -> io::Result<()> {
@@ -116,7 +117,7 @@ impl RouteRecord {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessContext {
     pub harness_kind: String,

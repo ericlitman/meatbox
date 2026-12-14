@@ -1,9 +1,14 @@
 mod client;
+mod events;
 mod project;
+mod requests;
+mod routes;
+mod submit;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use client::{field, Client};
-use meatbox_core::DEFAULT_BIND_ADDR;
+use meatbox_core::{AccountId, ConsumerId, ConversationId, EventId, RequestId, DEFAULT_BIND_ADDR};
+use meatbox_harness::AccountStore;
 use meatbox_server::{
     describe_startup, endpoint, parse_bind_addr, Service, ServiceError, Webhooks,
 };
@@ -13,33 +18,70 @@ use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode};
 type Result<T> = std::result::Result<T, ServiceError>;
 
 #[derive(Parser)]
-#[command(name = "meatbox", version)]
+#[command(
+    name = "meatbox",
+    version,
+    about = "Send and resume human decisions",
+    after_help = concat!(
+        "Examples:\n",
+        "  meatbox context\n",
+        "  meatbox check --file request.json\n",
+        "  meatbox ask --question 'Which build?' --choice a:Alpha --choice b:Beta\n",
+        "  meatbox wait req_id --ack",
+    )
+)]
 struct Cli {
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "Store account and server state here")]
     state_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        help = "Use the saved credential for this account ID"
+    )]
+    account: Option<AccountId>,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Requests(requests::Command),
+    #[command(flatten)]
+    Events(events::Command),
+    #[command(flatten)]
+    Routes(routes::Command),
+    #[command(flatten)]
+    Submit(Box<submit::Command>),
+    #[command(
+        about = "Run the Meatbox service",
+        after_help = "meatbox serve --check"
+    )]
     Serve(Serve),
-    #[command(subcommand)]
+    #[command(subcommand, about = "Create or inspect a pairing offer")]
     Pair(Pair),
+    #[command(
+        about = "Join an account",
+        after_help = "meatbox join -- \"$PAIRING_URI\""
+    )]
     Join {
-        #[arg(allow_hyphen_values = true)]
+        #[arg(allow_hyphen_values = true, help = "Pairing token or URI")]
         token_or_uri: String,
         #[arg(long, default_value = "meatbox-cli")]
+        #[arg(help = "Name this device on the account")]
         device_name: String,
     },
-    #[command(subcommand)]
+    #[command(subcommand, about = "Manage credentials")]
     Token(Token),
-    #[command(subcommand)]
+    #[command(subcommand, about = "Manage projects and routing")]
     Project(project::Project),
+    #[command(about = "Inspect the current credential and account")]
     Session,
+    #[command(about = "Sign an endpoint migration")]
     EndpointMigrate {
+        #[arg(help = "New public endpoint URL")]
         to_endpoint: String,
-        #[arg(long, default_value_t = 86400)]
+        #[arg(long, default_value_t = 86400, help = "Lifetime in seconds")]
         ttl_seconds: u64,
     },
 }
@@ -47,18 +89,19 @@ enum Command {
 #[derive(Args)]
 struct Serve {
     #[arg(long,default_value=DEFAULT_BIND_ADDR,value_parser=parse_bind_addr)]
+    #[arg(help = "Listen on this IP address and port")]
     bind: SocketAddr,
-    #[arg(long)]
+    #[arg(long, help = "Validate settings and exit without starting the service")]
     check: bool,
-    #[arg(long)]
+    #[arg(long, help = "Store the service database and uploads here")]
     data_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Advertise this service URL to clients")]
     public_url: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Issue the initial owner token for a new account")]
     bootstrap_owner: bool,
-    #[arg(long)]
+    #[arg(long, help = "Print startup details and any bootstrap token as JSON")]
     json_startup: bool,
-    #[arg(long)]
+    #[arg(long, help = "Deliver webhooks to private and loopback addresses")]
     allow_private_webhooks: bool,
 }
 
@@ -67,10 +110,16 @@ impl Serve {
         let url = self
             .public_url
             .unwrap_or_else(|| format!("http://{}", self.bind));
-        let url = endpoint::normalize(&url).ok_or("invalid --public-url")?;
+        let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid --public-url"))?;
         let startup = describe_startup(self.bind);
+        let mut row = json!({"app":meatbox_core::APP_NAME,
+            "schemaVersion":meatbox_core::SCHEMA_VERSION,"endpoint":url});
         if self.check {
-            println!("{startup}");
+            if self.json_startup {
+                println!("{row}");
+            } else {
+                println!("{startup}");
+            }
             return Ok(());
         }
         let listener = tokio::net::TcpListener::bind(self.bind).await?;
@@ -80,10 +129,8 @@ impl Serve {
         } else {
             Webhooks::PublicOnly
         };
-        let service = Service::open(dir, url.clone(), self.bootstrap_owner, webhooks).await?;
+        let service = Service::open(dir, url, self.bootstrap_owner, webhooks).await?;
         if self.json_startup {
-            let mut row = json!({"app":meatbox_core::APP_NAME,
-                "schemaVersion":meatbox_core::SCHEMA_VERSION,"endpoint":url});
             if let Some(token) = &service.bootstrap_token {
                 row["ownerToken"] = json!(token);
             }
@@ -100,30 +147,38 @@ impl Serve {
 
 #[derive(Subcommand)]
 enum Pair {
+    #[command(about = "Create a temporary pairing offer")]
     Create {
         #[command(flatten)]
         grant: Grant,
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = 300, help = "Lifetime in seconds")]
         ttl_seconds: u64,
         #[arg(long, alias = "include-short-code")]
+        #[arg(help = "Include a short pairing code")]
         short_code: bool,
     },
+    #[command(about = "Inspect an offer without joining")]
     Inspect {
-        #[arg(allow_hyphen_values = true)]
+        #[arg(allow_hyphen_values = true, help = "Pairing token or URI")]
         token_or_uri: String,
     },
 }
 
 #[derive(Subcommand)]
 enum Token {
+    #[command(about = "Issue a new credential")]
     Create {
         #[command(flatten)]
         grant: Grant,
         #[arg(long, value_enum, default_value = "json")]
+        #[arg(help = "Print JSON or shell variable assignments")]
         format: Format,
     },
+    #[command(about = "List account credentials")]
     List,
+    #[command(about = "Revoke a credential by ID")]
     Revoke {
+        #[arg(help = "Credential ID to revoke")]
         id: String,
     },
 }
@@ -137,14 +192,17 @@ enum Format {
 #[derive(Args)]
 struct Grant {
     #[arg(long,alias="credential-kind",value_parser=["owner_device","publisher"])]
+    #[arg(help = "Choose the credential type")]
     kind: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Name the credential")]
     label: Option<String>,
     #[arg(long, short = 'p', conflicts_with = "all_projects")]
+    #[arg(help = "Limit access to this project (repeatable)")]
     project: Vec<String>,
-    #[arg(long)]
+    #[arg(long, help = "Grant access to every project")]
     all_projects: bool,
     #[arg(long, value_delimiter = ',')]
+    #[arg(help = "Grant one or more comma-separated operations")]
     operation: Vec<String>,
 }
 
@@ -173,8 +231,7 @@ impl Grant {
     }
 }
 
-fn run() -> Result<()> {
-    let cli = Cli::parse();
+fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         Cli::command().print_help()?;
         return Ok(());
@@ -183,8 +240,12 @@ fn run() -> Result<()> {
         .state_dir
         .or_else(|| env::var_os("MEATBOX_STATE_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".meatbox"));
-    let client = Client::new(state.clone());
+    let client = Client::new(state.clone(), cli.account);
     let output = match command {
+        Command::Requests(cmd) => cmd.execute(&client)?,
+        Command::Routes(cmd) => cmd.execute(&client)?,
+        Command::Submit(cmd) => cmd.execute(&client)?,
+        Command::Events(cmd) => return cmd.execute(&client),
         Command::Serve(settings) => {
             return tokio::runtime::Runtime::new()?.block_on(settings.start(state))
         }
@@ -221,7 +282,7 @@ fn run() -> Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             {
-                return Err("invalid credential ID".into());
+                return Err(invalid("invalid credential ID"));
             }
             client.post(&format!("/v1/credentials/{id}/revoke"), json!({}))?
         }
@@ -239,15 +300,55 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let message = error.to_string();
-            let failure = serde_json::from_str::<Value>(&message)
-                .unwrap_or_else(|_| json!({"error":message}));
-            eprintln!("{failure}");
-            ExitCode::FAILURE
-        }
+#[derive(Debug)]
+struct Failure(u8, Value);
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.1.fmt(f)
     }
+}
+
+impl std::error::Error for Failure {}
+
+fn invalid(message: impl std::fmt::Display) -> ServiceError {
+    Failure(
+        2,
+        json!({"code":"invalid_args","message":message.to_string(),
+        "hint":"Run meatbox <command> --help for usage."}),
+    )
+    .into()
+}
+
+fn segment(id: &str) -> String {
+    url::form_urlencoded::byte_serialize(id.as_bytes()).collect()
+}
+
+fn main() -> ExitCode {
+    let result = match Cli::try_parse_from(env::args_os()) {
+        Ok(cli) => run(cli),
+        Err(error) if !error.use_stderr() => {
+            print!("{error}");
+            Ok(())
+        }
+        Err(error) => Err(invalid(error.to_string().trim())),
+    };
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    if let Some(Failure(exit, body)) = error.downcast_ref::<Failure>() {
+        eprintln!("{body}");
+        return ExitCode::from(*exit);
+    }
+    let (exit, code) = match error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+    {
+        Some(std::io::ErrorKind::InvalidInput) => (2, "invalid_args"),
+        Some(std::io::ErrorKind::AlreadyExists) => (3, "conflict"),
+        Some(std::io::ErrorKind::PermissionDenied) => (5, "forbidden"),
+        _ => (1, "operation_failed"),
+    };
+    eprintln!("{}", json!({"code":code,"message":error.to_string()}));
+    ExitCode::from(exit)
 }
