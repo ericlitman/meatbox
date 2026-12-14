@@ -221,7 +221,7 @@ public actor AttachmentStore {
             Transfer.active(in: account).map { (partialFile(account, $0).path, $0.byteSize) },
             uniquingKeysWith: max
         )
-        let protected = Set(leases.withLock { Array($0.keys) } + reserved.keys
+        let protected = Set(leases.withLock { Array($0.keys) } + Array(reserved.keys)
             + [kept?.path].compactMap(\.self))
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         var entries: [(url: URL, values: URLResourceValues)] = []
