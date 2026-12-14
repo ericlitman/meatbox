@@ -1,0 +1,163 @@
+import MeatboxCore
+import SwiftUI
+
+struct ManifestInspector: View {
+    let review: VisualReview
+    let onAskBack: () -> Void
+
+    var body: some View {
+        if let manifest = review.annotations.manifest {
+            let all = Binding(get: { review.annotations.manifest?.showingAll == true },
+                              set: { value in
+                                  review.annotations.manifest?.showingAll = value
+                                  review.pairId = nil
+                              })
+            Picker("Review", selection: all) {
+                Text("Exceptions").tag(false)
+                Text("All pairs (\(manifest.pairs.count))").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if manifest.coverageStatus != .complete {
+                let count = manifest.declaredItemCount.map { " of \($0)" } ?? ""
+                Label("Incomplete coverage · \(manifest.pairs.count)\(count) pairs listed",
+                      systemImage: "exclamationmark.triangle")
+                Button("Ask back", action: onAskBack)
+            } else if review.needsCoverage {
+                ProgressView("Checking images")
+            }
+            if let pair = review.pair {
+                pairControls(pair, manifest)
+            } else {
+                Text("No exceptions")
+            }
+        }
+    }
+
+    @ViewBuilder private func pairControls(
+        _ pair: ComparisonPair, _ manifest: ComparisonManifestEngine
+    ) -> some View {
+        let flagged = manifest.flaggedPairIds.contains(pair.id)
+        HStack {
+            Picker("Pair", selection: Binding(get: { pair.id }, set: {
+                review.pairId = $0
+                review.baseline = false
+            })) {
+                ForEach(manifest.visiblePairs, id: \.id) { item in
+                    let flag = manifest.flaggedPairIds.contains(item.id) ? "⚑ " : ""
+                    Text("\(flag)\(item.name)").tag(item.id)
+                }
+            }
+            Spacer()
+            Button {
+                review.annotations.manifest?.toggleFlag(pair.id)
+            } label: {
+                Label(
+                    flagged ? "Unflag" : "Flag frame",
+                    systemImage: flagged ? "flag.fill" : "flag"
+                )
+            }
+        }
+        if let summary = pair.exceptionSummary {
+            Text(summary)
+        }
+        if !manifest.hasBothImages(pair) {
+            Text("Missing comparison image").foregroundStyle(.orange)
+        }
+    }
+}
+
+struct ChoiceButton: View {
+    let review: VisualReview
+    let choice: Choice
+
+    var body: some View {
+        let chosen = review.annotations.selectedChoiceId == choice.id
+        Button {
+            review.annotations.select(choice.id)
+        } label: {
+            Label("\(chosen ? "Chosen" : "Select") \(choice.label)",
+                  systemImage: chosen ? "checkmark.circle.fill" : "circle")
+        }
+        .buttonStyle(.bordered)
+        .tint(chosen ? Color(red: 0.52, green: 0.3, blue: 0.87) : .primary)
+        .disabled(!review.canSelect(choice))
+    }
+}
+
+struct BaselineButton: View {
+    let review: VisualReview
+
+    var body: some View {
+        let showing = review.baseline || review.viewedIndex == 0
+        let title = showing ? "Show candidate" : "Show baseline"
+        Button(title) { toggle() }
+            .accessibilityAction(named: Text(title)) { toggle() }
+    }
+
+    private func toggle() {
+        if review.viewedIndex == 0 {
+            review.inspect(1)
+        } else {
+            review.baseline.toggle()
+        }
+    }
+}
+
+struct ZoomControls: View {
+    @Bindable var review: VisualReview
+
+    var body: some View {
+        HStack {
+            if review.annotations.manifest == nil {
+                Toggle("Pin", systemImage: "mappin", isOn: $review.annotating)
+                    .toggleStyle(.button)
+            }
+            Slider(value: $review.zoom, in: 1 ... 8) { Text("Zoom") }
+            Button("Reset") { review.reset() }
+        }
+    }
+}
+
+struct ReviewFooter: View {
+    let review: VisualReview
+    let onSend: (ChoiceAnswer) -> Void
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        if let editor = review.annotations.editor {
+            HStack {
+                TextField("Note", text: Binding(
+                    get: { review.annotations.text(for: editor) },
+                    set: { review.annotations.setNote($0) }
+                ), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($editing)
+                    .onAppear { editing = true }
+                Button("Done") { review.annotations.endNoteEdit() }
+            }
+            .id(editor)
+        }
+        let stalePins = review.annotations.pins.filter { review.annotations.isStale($0) }
+        ForEach(stalePins, id: \.number) { pin in
+            Text("Previous image · Pin \(pin.number) \(pin.note ?? "")")
+        }
+        let staleNotes = review.annotations.candidateNotes.filter { review.annotations.isStale($0) }
+        ForEach(staleNotes.indices, id: \.self) { index in
+            let note = staleNotes[index]
+            Text("Previous image · \(note.candidateId) · \(note.text)")
+        }
+        ForEach(review.annotations.spec.optionalScopes, id: \.self) { scope in
+            Toggle(scope, isOn: Binding(
+                get: { review.annotations.scopes.contains(scope) },
+                set: { review.annotations.setScope(scope, enabled: $0) }
+            ))
+        }
+        Button("Send") {
+            if let answer = review.answer {
+                onSend(answer)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(review.answer == nil)
+    }
+}
