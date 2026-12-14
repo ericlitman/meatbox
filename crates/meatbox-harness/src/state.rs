@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 const ROUTES: &str = "routes.json";
 const T3_WEBHOOKS: &str = "t3-webhooks.json";
+const T3_WEBHOOKS_LOCK: &str = "t3-webhooks.lock";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountEvent {
@@ -154,32 +155,51 @@ impl AccountStore {
         record.validate()
     }
 
-    fn bind_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+    fn claim_t3_webhook(
+        &self,
+        record: &RouteRecord,
+    ) -> io::Result<Option<BTreeMap<String, String>>> {
         let Some(url) = record.webhook()? else {
-            return Ok(());
+            return Ok(None);
         };
         let link = match record.route.transport {
             Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
             _ => None,
         };
-        let _lock = lock(&self.root.join("t3-webhooks.lock"))?;
-        let path = self.root.join(T3_WEBHOOKS);
-        let mut bindings: BTreeMap<String, String> = match read(&path)? {
+        let mut bindings: BTreeMap<String, String> = match read(&self.root.join(T3_WEBHOOKS))? {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => BTreeMap::new(),
         };
         match (bindings.get(url.as_str()), link) {
-            (Some(bound), Some(link)) if bound == link => Ok(()),
+            (Some(bound), Some(link)) if bound == link => Ok(None),
             (Some(_), _) => Err(Error::new(
                 ErrorKind::AlreadyExists,
                 "webhook is bound to a T3 thread",
             )),
             (None, Some(link)) => {
                 bindings.insert(url.into(), link.clone());
-                replace(&path, &serde_json::to_vec(&bindings)?)
+                Ok(Some(bindings))
             }
-            (None, None) => Ok(()),
+            (None, None) => Ok(None),
         }
+    }
+
+    fn bind_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
+        match self.claim_t3_webhook(record)? {
+            Some(bindings) => replace(
+                &self.root.join(T3_WEBHOOKS),
+                &serde_json::to_vec(&bindings)?,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// Fails with `AlreadyExists` when `record` would reuse a webhook that another T3 thread
+    /// owns, without recording a binding.
+    pub fn check_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
+        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
+        self.claim_t3_webhook(record).map(drop)
     }
 
     pub fn route(&self, conversation: &ConversationId) -> io::Result<Option<RouteRecord>> {

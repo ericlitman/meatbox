@@ -1,10 +1,12 @@
 use super::*;
+use meatbox_core::routing::Directory;
 use meatbox_core::{self as core, DecisionRequest, Timestamp, Transport};
 use meatbox_harness::{HarnessAdapter, StandaloneHarnessAdapter, T3HarnessAdapter};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek, Write},
+    os::unix::fs::DirBuilderExt,
     path::Path,
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -76,8 +78,8 @@ pub enum Command {
         about = "Request a bounded grant with an explicit project and expiry",
         after_help = concat!(
             "meatbox request-permission -p demo --explicit-project --file permission.json\n",
-            "Use USD:2.00 for a cap and sha256:<hex> for each input digest. Fees are ",
-            "included and retries are disabled.",
+            "Use USD:2.00 for a cap and sha256:<hex> for each input digest and the executor ",
+            "batch manifest digest. Fees are included and retries are disabled.",
         )
     )]
     RequestPermission {
@@ -108,11 +110,27 @@ impl ProjectArgs {
         }
     }
 
-    fn confirmed(&self, data: &Value) -> bool {
-        self.explicit_project.is_some()
-            || data["explicitProject"].is_string()
-            || data["explicitProjectConfirmed"] == true
+    fn confirmed(&self, data: &Value, selects: impl Fn(&str) -> bool) -> bool {
+        if self.explicit_project.is_some() {
+            return true;
+        }
+        let named = data["explicitProject"]
+            .as_str()
+            .or(data["project"].as_str());
+        (data["explicitProject"].is_string() || data["explicitProjectConfirmed"] == true)
+            && named.is_none_or(selects)
     }
+}
+
+fn manifest_key(data: &Value) -> Result<Option<core::IdempotencyKey>> {
+    data.get("idempotencyKey")
+        .map(|key| {
+            key.as_str()
+                .ok_or_else(|| invalid("idempotencyKey must be a string"))?
+                .parse()
+                .map_err(invalid)
+        })
+        .transpose()
 }
 
 #[derive(Args)]
@@ -155,8 +173,11 @@ pub struct Permission {
     #[arg(long, conflicts_with = "file", value_name = "N")]
     #[arg(help = "Set the batch revision (defaults to 1)")]
     batch_revision: Option<u32>,
-    #[arg(long, conflicts_with = "file", value_name = "DIGEST")]
-    #[arg(help = "Supply the batch SHA-256 digest")]
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    #[arg(
+        value_name = "DIGEST",
+        help = "SHA-256 digest of the executor batch manifest"
+    )]
     batch_digest: Option<core::ContentDigest>,
     #[arg(long, required_unless_present = "file", conflicts_with = "file")]
     #[arg(help = "Name who provides the service")]
@@ -184,32 +205,34 @@ pub struct Permission {
     input_digest: Vec<core::ContentDigest>,
 }
 
-fn money(value: &str) -> Value {
-    let (currency, amount) = value.split_once([':', ' ']).unwrap_or(("USD", value));
-    json!({"currency":currency,"amount":amount})
+fn money(value: &str) -> Result<Value> {
+    let (currency, amount) = value
+        .split_once([':', ' '])
+        .filter(|(currency, _)| currency.len() == 3)
+        .ok_or_else(|| invalid(format!("Use CURRENCY:AMOUNT such as USD:2.00, not {value}")))?;
+    Ok(json!({"currency":currency,"amount":amount}))
 }
 
 impl Permission {
-    fn manifest(self) -> Value {
+    fn manifest(self) -> Result<Value> {
+        let digest = self
+            .batch_digest
+            .ok_or_else(|| invalid("Supply --batch-digest"))?;
         let mut spec = json!({"kind":"permission","action":self.action,"payer":self.payer,
             "vendor":self.vendor,
             "quantity":self.quantity,"unit":self.unit,"immutableInputs":self.input_digest,
-            "totalCap":money(self.total_cap.as_deref().unwrap_or_default()),"feesIncluded":true,
-            "maxRetries":0,"refusalOutcome":self.refusal_outcome,
-            "batchRevision":self.batch_revision.unwrap_or(1)});
+            "totalCap":money(self.total_cap.as_deref().unwrap_or_default())?,
+            "feesIncluded":true,"maxRetries":0,"refusalOutcome":self.refusal_outcome,
+            "batchRevision":self.batch_revision.unwrap_or(1),
+            "batchId":self.batch_id.as_deref().unwrap_or(digest.as_str()),"batchDigest":digest});
         if let Some(cap) = self.per_item_cap {
-            spec["perItemCap"] = money(&cap);
+            spec["perItemCap"] = money(&cap)?;
         }
-        let digest = hex::encode(Sha256::digest(core::canonical_json(&spec)));
-        spec["batchDigest"] = json!(self
-            .batch_digest
-            .map_or_else(|| format!("sha256:{digest}"), |v| v.as_str().to_owned()));
-        spec["batchId"] = json!(self.batch_id.unwrap_or(digest));
         if let Some(executor) = self.executor {
             spec["executorId"] = json!(executor);
         }
         let question = format!("Allow {}?", self.action.as_deref().unwrap_or_default());
-        json!({"presentation":{"question":question},"interaction":spec})
+        Ok(json!({"presentation":{"question":question},"interaction":spec}))
     }
 }
 
@@ -223,27 +246,41 @@ fn example(kind: &str) -> Result<Value> {
         "rank" => "blinded_study",
         v => v,
     };
-    macro_rules! examples {
-        ($($name:literal),*)=>{match kind {
-            $($name=>include_str!(concat!(
-                "../../../skills/meatbox/references/examples/",$name,".json"
-            )),)*
-            _=>return Err(invalid(concat!("Choose one of: ",$($name," ",)*))),
-        }}
-    }
-    Ok(serde_json::from_str(examples!(
-        "single_choice",
-        "multi_select",
-        "approval",
-        "permission",
-        "visual_comparison",
-        "blinded_study",
-        "media_review",
-        "open_response",
-        "artifact",
-        "ask_back",
-        "staged_then_publish"
-    ))?)
+    let text = match kind {
+        "single_choice" => {
+            include_str!("../../../skills/meatbox/references/examples/single_choice.json")
+        }
+        "multi_select" => {
+            include_str!("../../../skills/meatbox/references/examples/multi_select.json")
+        }
+        "approval" => include_str!("../../../skills/meatbox/references/examples/approval.json"),
+        "permission" => include_str!("../../../skills/meatbox/references/examples/permission.json"),
+        "visual_comparison" => {
+            include_str!("../../../skills/meatbox/references/examples/visual_comparison.json")
+        }
+        "blinded_study" => {
+            include_str!("../../../skills/meatbox/references/examples/blinded_study.json")
+        }
+        "media_review" => {
+            include_str!("../../../skills/meatbox/references/examples/media_review.json")
+        }
+        "open_response" => {
+            include_str!("../../../skills/meatbox/references/examples/open_response.json")
+        }
+        "artifact" => include_str!("../../../skills/meatbox/references/examples/artifact.json"),
+        "ask_back" => include_str!("../../../skills/meatbox/references/examples/ask_back.json"),
+        "staged_then_publish" => {
+            include_str!("../../../skills/meatbox/references/examples/staged_then_publish.json")
+        }
+        _ => {
+            return Err(invalid(
+                "Choose one of: single_choice multi_select approval permission \
+                 visual_comparison blinded_study media_review open_response artifact ask_back \
+                 staged_then_publish",
+            ))
+        }
+    };
+    Ok(serde_json::from_str(text)?)
 }
 
 pub fn read(file: &Path) -> Result<Value> {
@@ -287,8 +324,9 @@ fn media_type(path: &Path) -> &'static str {
     }
 }
 
-fn hash(path: &Path) -> io::Result<(String, u64)> {
+fn copy(path: &Path) -> io::Result<(fs::File, String, u64)> {
     let mut file = fs::File::open(path)?;
+    let mut copy = tempfile::tempfile()?;
     let mut bytes = [0; 65536];
     let mut digest = Sha256::new();
     let mut size = 0;
@@ -298,14 +336,19 @@ fn hash(path: &Path) -> io::Result<(String, u64)> {
             break;
         }
         digest.update(&bytes[..n]);
+        copy.write_all(&bytes[..n])?;
         size += n as u64;
     }
-    Ok((format!("sha256:{}", hex::encode(digest.finalize())), size))
+    Ok((
+        copy,
+        format!("sha256:{}", hex::encode(digest.finalize())),
+        size,
+    ))
 }
 
 struct Files {
     specs: Vec<Value>,
-    paths: Vec<PathBuf>,
+    copies: Vec<fs::File>,
 }
 
 fn issues(items: Value) -> ServiceError {
@@ -335,11 +378,15 @@ impl Files {
                 issues(json!([{"code":"invalid_evidence","path":"/evidence/attachments"}]))
             })?;
         for path in extra {
-            attachments.push(json!({"path":env::current_dir()?.join(path)}));
+            let path = env::current_dir()?.join(path);
+            let path = path
+                .to_str()
+                .ok_or_else(|| invalid("Attachment paths must be UTF-8"))?;
+            attachments.push(json!({"path":path}));
         }
         let mut files = Self {
             specs: vec![],
-            paths: vec![],
+            copies: vec![],
         };
         let mut errors = vec![];
         for (index, item) in attachments.iter_mut().enumerate() {
@@ -362,7 +409,7 @@ impl Files {
                     .as_str()
                     .ok_or_else(|| invalid("Expected an attachment path"))?,
             );
-            let (digest, size) = match hash(&path) {
+            let (copy, digest, size) = match copy(&path) {
                 Ok(v) => v,
                 Err(e) => {
                     errors.push(
@@ -408,7 +455,7 @@ impl Files {
                 }
             }
             files.specs.push(spec);
-            files.paths.push(path);
+            files.copies.push(copy);
         }
         if !errors.is_empty() {
             return Err(issues(json!(errors)));
@@ -437,7 +484,9 @@ impl Files {
                 .iter()
                 .position(|s| s["digest"] == upload["digest"])
                 .ok_or("unexpected upload digest")?;
-            client.upload(field(upload, "uploadId")?, fs::File::open(&self.paths[i])?)?;
+            let mut copy = self.copies[i].try_clone()?;
+            copy.rewind()?;
+            client.upload(field(upload, "uploadId")?, copy)?;
         }
         Ok(())
     }
@@ -447,15 +496,18 @@ fn now() -> Result<Timestamp> {
     Ok(OffsetDateTime::now_utc().format(&Rfc3339)?.parse()?)
 }
 
+fn authority(kind: &Value) -> &'static str {
+    match kind.as_str() {
+        Some("artifact") => "informational",
+        Some("permission") => "explicitGrant",
+        _ => "advisoryDecision",
+    }
+}
+
 fn validate(data: &Value, at: Timestamp) -> Result<()> {
     let mut raw = data.clone();
     if raw.get("identity").is_none() {
         let kind = &data["interaction"]["kind"];
-        let authority = match kind.as_str() {
-            Some("artifact") => "informational",
-            Some("permission") => "explicitGrant",
-            _ => "advisoryDecision",
-        };
         let state = if data["mode"] == "staged" {
             "staged"
         } else if kind == "artifact" {
@@ -491,7 +543,7 @@ fn validate(data: &Value, at: Timestamp) -> Result<()> {
             "projectId":project,
             "conversationId":data["conversationId"].as_str().unwrap_or("local")});
         raw["revision"] = revision;
-        raw["authority"] = json!({"kind":authority,"recipientId":"local","publisherId":"local",
+        raw["authority"] = json!({"kind":authority(kind),"recipientId":"local","publisherId":"local",
             "explicitProjectConfirmed":data["explicitProjectConfirmed"]==true});
         if raw.get("returnRoute").is_none() {
             raw["returnRoute"] = json!({"routeRevision":1,
@@ -549,9 +601,18 @@ pub fn revision(client: &Client, file: &Path, request: &Value) -> Result<Value> 
     data["project"] = request["identity"]["projectId"].clone();
     let files = Files::prepare(&mut data, Some(file), &[])?;
     let mut replacement = request.clone();
-    for key in ["presentation", "evidence", "interaction"] {
-        replacement[key] = data[key].clone();
+    for key in [
+        "presentation",
+        "evidence",
+        "interaction",
+        "requiredFeatures",
+    ] {
+        match data.get(key) {
+            Some(value) => replacement[key] = value.clone(),
+            None => drop(replacement.as_object_mut().unwrap().remove(key)),
+        }
     }
+    replacement["authority"]["kind"] = json!(authority(&data["interaction"]["kind"]));
     replacement["presentation"]["projectDisplay"] =
         request["presentation"]["projectDisplay"].clone();
     let revision = replacement["revision"]
@@ -598,6 +659,10 @@ impl Command {
                     "path":file,"message":e.to_string()}]))
                 })?;
                 let files = Files::prepare(&mut data, Some(&file), &[])?;
+                manifest_key(&data).map_err(|e| {
+                    issues(json!([{"code":"invalid_idempotency_key",
+                    "path":"/idempotencyKey","message":e.to_string()}]))
+                })?;
                 let config = client.cached()?;
                 let (explicit, name) = target.names(&data);
                 let full = data.get("identity").is_some();
@@ -605,16 +670,8 @@ impl Command {
                 let use_t3 = t3.detect() && data["standaloneOwnerId"].is_null();
                 let mut route_ready = !use_t3 || t3.webhook_url.is_some();
                 let permission = data["interaction"]["kind"] == "permission" && !full;
-                let id = if config.is_null() {
-                    if permission && explicit.is_none() && name.is_none() {
-                        return Err(issues(
-                            json!([{"code":"project_required","path":"/project"}]),
-                        ));
-                    }
-                    explicit
-                        .or(name)
-                        .or(data["identity"]["projectId"].as_str())
-                        .map(String::from)
+                let online = if config.is_null() {
+                    None
                 } else {
                     let account = field(&config, "accountId")?.parse()?;
                     let ctx = if use_t3 {
@@ -630,13 +687,28 @@ impl Command {
                         StandaloneHarnessAdapter::new(None, Some(Transport::PollOnly), None)
                             .discover(account, None)?
                     };
-                    let directory = serde_json::from_value(config)?;
-                    let resolved = project::select(&directory, &ctx, explicit, name, permission)
+                    Some((ctx, serde_json::from_value::<Directory>(config)?))
+                };
+                let id = if full {
+                    data["identity"]["projectId"].as_str().map(String::from)
+                } else if let Some((ctx, directory)) = &online {
+                    let resolved = project::select(directory, ctx, explicit, name, permission)
                         .map_err(|Failure(_, body)| issues(json!([body])))?;
                     Some(resolved.project_id)
+                } else {
+                    if permission && explicit.is_none() && name.is_none() {
+                        return Err(issues(
+                            json!([{"code":"project_required","path":"/project"}]),
+                        ));
+                    }
+                    explicit.or(name).map(String::from)
                 };
                 if !full {
-                    data["explicitProjectConfirmed"] = json!(target.confirmed(&data));
+                    let confirmed = target.confirmed(&data, |named| match &online {
+                        Some((_, directory)) => project::resolve(directory, named).ok() == id,
+                        None => Some(named) == id.as_deref(),
+                    });
+                    data["explicitProjectConfirmed"] = json!(confirmed);
                     data["project"] = json!(id);
                 }
                 validate(&data, clock.unwrap_or(now()?))?;
@@ -695,7 +767,14 @@ impl Command {
                     "whatChanged":input.summary.as_ref().or(title)}});
                 (input, data, "artifact")
             }
-            Self::RequestPermission { input, grant } => (input, grant.manifest(), "permission"),
+            Self::RequestPermission { input, grant } => {
+                let data = if input.file.is_some() {
+                    Value::Null
+                } else {
+                    grant.manifest()?
+                };
+                (input, data, "permission")
+            }
         };
         if let Some(file) = &input.file {
             data = submission(read(file)?)?;
@@ -734,8 +813,11 @@ impl Command {
         let wait = input.routing.wait;
         let ctx = input.routing.discover(client)?;
         let (explicit, name) = input.target.names(&data);
-        let project = project::select(&client.directory()?, &ctx, explicit, name, permission)?;
-        let confirmed = input.target.confirmed(&data);
+        let directory = client.directory()?;
+        let project = project::select(&directory, &ctx, explicit, name, permission)?;
+        let confirmed = input.target.confirmed(&data, |named| {
+            project::resolve(&directory, named).is_ok_and(|id| id == project.project_id)
+        });
         if permission && !confirmed {
             return Err(invalid("Confirm --project with --explicit-project"));
         }
@@ -746,6 +828,8 @@ impl Command {
         if record.harness_kind != "t3" || record.webhook_url.is_some() {
             record.validate()?;
         }
+        let store = client.store()?;
+        store.check_t3_webhook(&record)?;
         let setup = record.harness_kind == "t3" && record.webhook_url.is_none() && !artifact;
         let requested_stage = input.staged || data["mode"] == "staged";
         let staged = setup || requested_stage;
@@ -758,29 +842,48 @@ impl Command {
         if permission && input.file.is_none() && data["interaction"].get("executorId").is_none() {
             data["interaction"]["executorId"] = json!(record.route.owner_consumer_id);
         }
-        let store = client.store()?;
         let key = match input.idempotency_key {
-            Some(key) => json!(key),
-            None if data.get("idempotencyKey").is_some() => json!(field(&data, "idempotencyKey")
-                .map_err(invalid)?
-                .parse::<core::IdempotencyKey>()
-                .map_err(invalid)?),
-            None => json!(client::idempotency_key()?),
+            Some(key) => key,
+            None => match manifest_key(&data)? {
+                Some(key) => key,
+                None => client::idempotency_key()?,
+            },
         };
-        data["idempotencyKey"] = key.clone();
-        if let Some(seconds) = input.expires_in {
-            let start = attempt_time(client, &record.account_scope, &key)?;
-            let end = start
-                .checked_add(time::Duration::seconds(
-                    seconds.try_into().map_err(invalid)?,
-                ))
-                .ok_or_else(|| invalid("invalid expiry"))?;
-            data["expiresAt"] = json!(end.format(&Rfc3339).map_err(invalid)?);
-        }
-        validate(&data, now()?)?;
-        files.upload(client, &data)?;
-        let mut result = client.post("/v1/requests", data)?;
-        result["idempotencyKey"] = key;
+        data["idempotencyKey"] = json!(key);
+        let attempt = attempt_path(client, &record.account_scope, &key)?;
+        let saved = if attempt.exists() {
+            Some(serde_json::from_slice::<Value>(&fs::read(&attempt)?)?)
+        } else {
+            None
+        };
+        let body = match saved {
+            Some(saved) if same_submission(&saved, &data, input.expires_in.is_some()) => saved,
+            Some(_) => {
+                apply_relative_expiry(&mut data, input.expires_in)?;
+                validate(&data, now()?)?;
+                data
+            }
+            None => {
+                apply_relative_expiry(&mut data, input.expires_in)?;
+                validate(&data, now()?)?;
+                let mut tmp = tempfile::NamedTempFile::new_in(attempt.parent().unwrap())?;
+                tmp.write_all(&serde_json::to_vec(&data)?)?;
+                if let Err(e) = tmp.persist_noclobber(&attempt) {
+                    if e.error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(e.into());
+                    }
+                }
+                let persisted: Value = serde_json::from_slice(&fs::read(&attempt)?)?;
+                if same_submission(&persisted, &data, input.expires_in.is_some()) {
+                    persisted
+                } else {
+                    data
+                }
+            }
+        };
+        files.upload(client, &body)?;
+        let mut result = client.post("/v1/requests", body)?;
+        result["idempotencyKey"] = json!(key);
         let id: RequestId = field(&result, "requestId")?.parse()?;
         if setup {
             if !requested_stage && result["state"] == "staged" {
@@ -797,7 +900,9 @@ impl Command {
             result["setup"] = T3HarnessAdapter::default()
                 .setup(&id, serde_json::from_value(result["revision"].clone())?)
                 .ok_or("missing setup")?;
-        } else if record.harness_kind != "t3" || record.webhook_url.is_some() {
+        } else if (record.harness_kind != "t3" || record.webhook_url.is_some())
+            && (result["replayed"] != true || store.route(&record.conversation_id)?.is_none())
+        {
             routes::remember(
                 &store,
                 record,
@@ -811,26 +916,64 @@ impl Command {
     }
 }
 
-fn attempt_time(client: &Client, account: &AccountId, key: &Value) -> Result<OffsetDateTime> {
+fn apply_relative_expiry(data: &mut Value, expires_in: Option<u64>) -> Result<()> {
+    if let Some(seconds) = expires_in {
+        let end = OffsetDateTime::now_utc()
+            .checked_add(time::Duration::seconds(
+                seconds.try_into().map_err(invalid)?,
+            ))
+            .ok_or_else(|| invalid("invalid expiry"))?;
+        data["expiresAt"] = json!(end.format(&Rfc3339).map_err(invalid)?);
+    }
+    Ok(())
+}
+
+fn same_submission(saved: &Value, current: &Value, relative_expiry: bool) -> bool {
+    let normalize = |value: &Value| {
+        let mut copy = value.clone();
+        if let Some(map) = copy.as_object_mut() {
+            map.remove("mode");
+            map.remove("returnRoute");
+            if relative_expiry {
+                map.remove("expiresAt");
+            }
+        }
+        copy
+    };
+    normalize(saved) == normalize(current)
+}
+
+fn attempt_path(
+    client: &Client,
+    account: &AccountId,
+    key: &core::IdempotencyKey,
+) -> Result<PathBuf> {
     let dir = client
         .state
         .join("accounts")
         .join(hex::encode(Sha256::digest(account.as_str())))
         .join("attempts");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join(format!(
-        "{}.start",
-        hex::encode(Sha256::digest(key.to_string()))
-    ));
-    if !path.exists() {
-        use std::io::Write;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(OffsetDateTime::now_utc().format(&Rfc3339)?.as_bytes())?;
-        if let Err(e) = tmp.persist_noclobber(&path) {
-            if e.error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(e.into());
-            }
-        }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    Ok(dir.join(format!(
+        "{}.json",
+        hex::encode(Sha256::digest(key.as_str()))
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    #[test]
+    fn non_utf8_attachment_path_is_an_argument_error() {
+        let mut data = json!({"presentation":{"question":"Which?"},
+            "interaction":{"kind":"response"}});
+        let path = PathBuf::from(OsString::from_vec(vec![b'p', 0xff]));
+        let error = Files::prepare(&mut data, None, &[path]).err().unwrap();
+        assert_eq!(error.downcast_ref::<Failure>().unwrap().0, 2);
     }
-    Ok(OffsetDateTime::parse(&fs::read_to_string(path)?, &Rfc3339)?)
 }

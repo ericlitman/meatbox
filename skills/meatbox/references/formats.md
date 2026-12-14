@@ -88,13 +88,14 @@ meatbox example <kind>
 meatbox check --file <path|-> [-p <project>]
 meatbox reply <request-id> --event <question-event-id> <text>
 meatbox connect t3 [--webhook-url <url>] [--publish <id> --revision <n>] [--handoff <conversation-id>]
-meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...>] [--jsonl] [--lease-seconds <n>] [--once]
+meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --jsonl] [--lease-seconds <n>] [--once]
 ```
 
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
 Use `--recommend ID` for one choice and repeat `--scope ID` for optional additions.
-For a grant, use `--executor ID`, `--batch-id ID`, `--batch-revision N` and
-`--batch-digest sha256:<hex>` to identify the exact work. Set `--expires-at <RFC3339>` or
+For a grant, pass `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, and
+use `--executor ID`, `--batch-id ID` and `--batch-revision N` to identify the exact work. Write
+each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. Set `--expires-at <RFC3339>` or
 `--expires-in <seconds>`.
 
 Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`

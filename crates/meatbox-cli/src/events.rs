@@ -29,7 +29,8 @@ pub enum Command {
         about = "Pull leased events and acknowledge successful delivery",
         after_help = concat!(
             "meatbox listen --once --exec ./hook -- --verbose\n",
-            "The hook reads a JSON wake from stdin. Without a hook, wakes stream as JSON lines.",
+            "The hook reads a JSON wake from stdin. Without a hook, wakes stream as JSON lines. ",
+            "With --jsonl, every line is a wake.",
         )
     )]
     Listen(Listen),
@@ -58,7 +59,8 @@ pub struct Listen {
     args: Vec<String>,
     #[arg(long, help = "Poll once and exit")]
     once: bool,
-    #[arg(long, help = "Print one wake per line (default without --exec)")]
+    #[arg(long, conflicts_with = "exec")]
+    #[arg(help = "Print only wakes, one per line, instead of running a hook")]
     jsonl: bool,
 }
 
@@ -105,7 +107,19 @@ fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
 }
 
 pub fn wait_for(client: &Client, id: &RequestId, timeout: Option<u64>, ack: bool) -> Result<Value> {
-    let start = Instant::now();
+    let deadline = timeout.map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    client.set_deadline(deadline);
+    let result = poll(client, id, deadline, ack);
+    client.set_deadline(None);
+    match result {
+        Err(_) if deadline.is_some_and(|end| Instant::now() >= end) => {
+            Err(Failure(4, json!({"code":"timeout","requestId":id})).into())
+        }
+        result => result,
+    }
+}
+
+fn poll(client: &Client, id: &RequestId, deadline: Option<Instant>, ack: bool) -> Result<Value> {
     let store = client.store()?;
     let current = requests::get(client, id)?;
     let identity = &current["request"]["identity"];
@@ -113,8 +127,10 @@ pub fn wait_for(client: &Client, id: &RequestId, timeout: Option<u64>, ack: bool
         return Err("request identity mismatch".into());
     }
     loop {
-        let seconds = timeout.map_or(25, |limit| {
-            limit.saturating_sub(start.elapsed().as_secs()).min(25)
+        let seconds = deadline.map_or(25, |end| {
+            end.saturating_duration_since(Instant::now())
+                .as_secs()
+                .min(25)
         });
         let result = client.get(&format!(
             "/v1/events?requestId={}&state=pending&waitSeconds={seconds}",
@@ -133,8 +149,8 @@ pub fn wait_for(client: &Client, id: &RequestId, timeout: Option<u64>, ack: bool
                 Ok(raw.clone())
             };
         }
-        if timeout.is_some_and(|n| start.elapsed() >= Duration::from_secs(n)) {
-            return Err(Failure(4, json!({"code":"timeout","requestId":id})).into());
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err("deadline exceeded".into());
         }
     }
 }
@@ -225,7 +241,7 @@ impl Listen {
                     change(client, &fetched.event, "nack", json!({"leaseId":lease}))?;
                     return Err(error);
                 }
-            } else if self.once {
+            } else if self.once && !self.jsonl {
                 println!("{data}");
             }
             if self.once {

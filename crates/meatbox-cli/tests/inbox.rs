@@ -47,12 +47,42 @@ fn run(cmd: &mut Command, code: i32) -> Value {
 #[test]
 fn argument_errors() {
     let dir = tempfile::tempdir().unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let grant = |cap: &'static str| {
+        let mut args = vec![
+            "request-permission",
+            "-p",
+            "demo",
+            "--explicit-project",
+            "--action",
+            "Print",
+            "--payer",
+            "Studio",
+            "--vendor",
+            "Printer",
+            "--unit",
+            "sheet",
+            "--quantity",
+            "1",
+            "--refusal-outcome",
+            "Skip",
+            "--input-digest",
+            &digest,
+            "--total-cap",
+        ];
+        args.push(cap);
+        args
+    };
+    let mut bare_cap = grant("6.00");
+    bare_cap.extend(["--batch-digest", &digest]);
     for args in [
         vec!["ask"],
         vec!["check", "--manifest", "x"],
         vec!["wait", "--bad"],
         vec!["unknown"],
         vec!["answer", "req"],
+        grant("USD:6.00"),
+        bare_cap,
     ] {
         let e = run(cli(dir.path()).args(args), 2);
         assert_eq!(e["code"], "invalid_args");
@@ -547,4 +577,442 @@ fn offline_examples() {
             true
         );
     }
+}
+
+async fn serve(dir: &Path) -> (String, String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = Service::open(dir.to_owned(), url.clone(), true, Webhooks::AllowPrivate)
+        .await
+        .unwrap();
+    let token = server.bootstrap_token.clone().unwrap();
+    let task = tokio::spawn(async move { server.serve(listener).await.unwrap() });
+    (url, token, task)
+}
+
+fn join(state: &Path, url: &str, token: &str) -> Value {
+    fs::create_dir_all(state).unwrap();
+    let offer = run(
+        cli(state)
+            .env("MEATBOX_URL", url)
+            .env("MEATBOX_TOKEN", token)
+            .args(["pair", "create"]),
+        0,
+    );
+    run(
+        cli(state).args(["join", offer["pairingUri"].as_str().unwrap()]),
+        0,
+    )
+}
+
+fn staged(cmd: &mut Command) -> Value {
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn slugs(listed: &Value) -> Vec<&str> {
+    listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["slug"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url_a, token_a, a) = serve(&root.join("a")).await;
+    let (url_b, token_b, b) = serve(&root.join("b")).await;
+    let (saved, fresh, writer) = (root.join("s"), root.join("t"), root.join("u"));
+    fs::create_dir_all(&fresh).unwrap();
+    fs::create_dir_all(&writer).unwrap();
+    let account = join(&saved, &url_a, &token_a)["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let selected = format!("--account={account}");
+    let env = |state: &Path, url: &str, token: &str| {
+        let mut cmd = cli(state);
+        cmd.env("MEATBOX_URL", url).env("MEATBOX_TOKEN", token);
+        cmd
+    };
+    run(
+        env(&writer, &url_a, &token_a).args(["project", "create", "late"]),
+        0,
+    );
+    run(
+        cli(&saved).args(["project", "alias", "-p", "late", "tardy"]),
+        0,
+    );
+    run(
+        env(&saved, &url_b, &token_b).args([selected.as_str(), "project", "create", "alpha"]),
+        0,
+    );
+    assert!(slugs(&run(cli(&saved).args(["project", "list"]), 0)).contains(&"alpha"));
+    let mismatch = run(
+        env(&fresh, &url_b, &token_b).args([selected.as_str(), "project", "create", "beta"]),
+        5,
+    );
+    assert_eq!(mismatch["code"], "account_mismatch");
+    let listed = run(env(&fresh, &url_b, &token_b).args(["project", "list"]), 0);
+    assert!(!slugs(&listed).contains(&"alpha"));
+    assert!(!slugs(&listed).contains(&"beta"));
+    run(
+        env(&fresh, &url_b, &token_b).args(["project", "create", "bravo"]),
+        0,
+    );
+    run(env(&fresh, &url_b, &token_b).arg("context"), 0);
+    assert_eq!(
+        run(
+            env(&fresh, &url_b, &token_b).args([selected.as_str(), "context"]),
+            5
+        )["code"],
+        "account_mismatch"
+    );
+    a.abort();
+    b.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let thread = |id: &str| {
+        let mut cmd = cli(root);
+        cmd.env("T3CODE_THREAD_ID", id)
+            .env("T3CODE_ENVIRONMENT_ID", "test");
+        cmd
+    };
+    let ask = ["ask", "--question", "Ship?", "--idempotency-key", "ship"];
+    let first = staged(thread("x").args(ask));
+    assert_eq!(first["state"], "staged");
+    let id = first["requestId"].as_str().unwrap();
+    let publish = [
+        "connect",
+        "t3",
+        "--webhook-url",
+        "http://127.0.0.1:1/x",
+        "--publish",
+        id,
+        "--revision",
+        "1",
+    ];
+    assert_eq!(run(thread("x").args(publish), 0)["state"], "open");
+    assert_eq!(run(thread("x").args(publish), 0)["replayed"], true);
+    let retried = run(thread("x").args(ask), 0);
+    assert_eq!(retried["requestId"], id);
+    assert_eq!(retried["replayed"], true);
+    let conflict = run(
+        thread("x").args([
+            "ask",
+            "--question",
+            "Different?",
+            "--idempotency-key",
+            "ship",
+        ]),
+        3,
+    );
+    assert_eq!(conflict["code"], "idempotency_key_conflict");
+    let taken = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
+    assert_eq!(run(thread("y").args(taken), 3)["code"], "conflict");
+    let own = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/y"];
+    assert_eq!(run(thread("y").args(own), 0)["routeVersion"], 1);
+    let before = run(cli(root).arg("list"), 0)["requests"].clone();
+    let reused = run(
+        thread("z")
+            .env("T3CODE_WEBHOOK_URL", "http://127.0.0.1:1/x")
+            .args(["ask", "--question", "Reuse?"]),
+        3,
+    );
+    assert_eq!(reused["code"], "conflict");
+    assert_eq!(run(cli(root).arg("list"), 0)["requests"], before);
+    let waiting = staged(thread("w").args(["ask", "--question", "Hand off?"]));
+    let cid = waiting["conversationId"].as_str().unwrap();
+    let moved = run(
+        thread("v").args([
+            "connect",
+            "t3",
+            "--handoff",
+            cid,
+            "--webhook-url",
+            "http://127.0.0.1:1/v",
+        ]),
+        0,
+    );
+    assert_eq!(moved["routeVersion"], 2);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    let other = call(&["project", "create", "other"]);
+    let inspected = cli(root)
+        .env("MEATBOX_URL", &url)
+        .args([
+            "pair",
+            "inspect",
+            "-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ])
+        .output()
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&inspected.stderr).unwrap();
+    assert!(refused["status"].is_u64(), "{refused}");
+
+    let empty = cli(root)
+        .args(["listen", "--once", "--jsonl"])
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    assert!(empty.stdout.is_empty());
+    assert_eq!(
+        run(
+            cli(root).args(["listen", "--once", "--jsonl", "--exec", "/bin/true"]),
+            2
+        )["code"],
+        "invalid_args"
+    );
+
+    let polled = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--poll",
+        "--conversation",
+        "flags",
+        "--question",
+        "Poll?",
+    ]);
+    assert_eq!(polled["request"]["returnRoute"]["transport"], "pollOnly");
+    let hooked = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--webhook-url",
+        "http://127.0.0.1:1/flags",
+        "--conversation",
+        "flags",
+        "--question",
+        "Hook?",
+    ]);
+    assert_eq!(hooked["request"]["returnRoute"]["transport"], "webhook");
+
+    let expiring = [
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Soon?",
+        "--idempotency-key",
+        "soon",
+        "--expires-in",
+        "1",
+    ];
+    let first = call(&expiring);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let retried = call(&expiring);
+    assert_eq!(retried["requestId"], first["requestId"]);
+    assert_eq!(retried["replayed"], true);
+
+    let fifo = root.join("proof.fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let pipe = fifo.clone();
+    std::thread::spawn(move || {
+        for bytes in [&b"hashed"[..], &b"swapped"[..]] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    let attached = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Proof?",
+        "--attach",
+        fifo.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        attached["request"]["evidence"]["attachments"][0]["availability"]["digest"],
+        format!("sha256:{}", hex::encode(sha2::Sha256::digest(b"hashed")))
+    );
+
+    let grant = json!({"explicitProject":"demo","explicitProjectConfirmed":true,
+        "expiresAt":"2099-01-01T00:00:00Z","presentation":{"question":"Print?"},
+        "interaction":{"kind":"permission","action":"Print","executorId":"printer",
+            "batchId":"b","batchRevision":1,"batchDigest":format!("sha256:{}", "a".repeat(64)),
+            "payer":"Studio","vendor":"Printer","unit":"sheet","quantity":1,
+            "immutableInputs":[format!("sha256:{}", "b".repeat(64))],
+            "totalCap":{"currency":"USD","amount":"1.00"},"feesIncluded":true,"maxRetries":0,
+            "refusalOutcome":"Skip"}});
+    fs::write(root.join("grant.json"), grant.to_string()).unwrap();
+    let overridden = run(
+        cli(root).args(["request-permission", "-p", "other", "--file", "grant.json"]),
+        2,
+    );
+    assert!(overridden["message"]
+        .as_str()
+        .unwrap()
+        .contains("--explicit-project"));
+    call(&["request-permission", "--file", "grant.json"]);
+
+    let choice = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Which?",
+        "--choice",
+        "a:Alpha",
+        "--choice",
+        "b:Beta",
+    ]);
+    let id = choice["requestId"].as_str().unwrap();
+    let mut update = json!({"presentation":{"question":"Which?"},
+        "interaction":{"kind":"artifact","whatChanged":"Chose alpha"},
+        "changeSummary":"Report instead","requiredFeatures":["future"]});
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    let revise = [
+        "revise",
+        id,
+        "--expected-revision",
+        "1",
+        "--file",
+        "update.json",
+    ];
+    assert_eq!(
+        run(cli(root).args(revise), 2)["issues"][0]["code"],
+        "unsupported_feature"
+    );
+    update.as_object_mut().unwrap().remove("requiredFeatures");
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    let revised = call(&revise);
+    assert_eq!(revised["request"]["authority"]["kind"], "informational");
+
+    let example = call(&["example", "single_choice"]);
+    fs::write(root.join("example.json"), example.to_string()).unwrap();
+    let at = example["revision"]["updatedAt"].as_str().unwrap();
+    assert_eq!(
+        call(&["check", "--file", "example.json", "--now", at])["projectId"],
+        example["identity"]["projectId"]
+    );
+
+    let bare = root.join("bare.git");
+    assert!(Command::new("git")
+        .args(["init", "--quiet", "--bare"])
+        .arg(&bare)
+        .status()
+        .unwrap()
+        .success());
+    let bound = run(
+        cli(root)
+            .current_dir(&bare)
+            .args(["project", "bind", "-p", "demo", "--here"]),
+        0,
+    );
+    assert_eq!(bound["kind"], "git_common_dir");
+    assert_eq!(
+        bound["value"],
+        bare.canonicalize().unwrap().to_str().unwrap()
+    );
+    let plain = root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let pointed = run(
+        cli(root)
+            .current_dir(&plain)
+            .env("GIT_DIR", &bare)
+            .args(["project", "bind", "-p", "other", "--here"]),
+        0,
+    );
+    assert_eq!(pointed["kind"], "git_common_dir");
+    assert_eq!(pointed["value"], bound["value"]);
+    assert_eq!(pointed["projectId"], other["projectId"]);
+    task.abort();
+}
+
+#[test]
+fn wait_deadline_bounds_setup_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let held: Vec<_> = silent.incoming().collect();
+        drop(held);
+    });
+    let start = Instant::now();
+    let timeout = run(
+        cli(dir.path())
+            .env("MEATBOX_URL", &url)
+            .env("MEATBOX_TOKEN", "token")
+            .args(["wait", "req_slow", "--timeout", "1"]),
+        4,
+    );
+    assert_eq!(timeout["code"], "timeout");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn check_rejects_invalid_idempotency_key() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("request.json"),
+        r#"{"project":"demo","idempotencyKey":5,"presentation":{"question":"Which?"},
+            "interaction":{"kind":"response"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(cli(dir.path()).args(["check", "--file", "request.json"]), 2)["issues"][0]["code"],
+        "invalid_idempotency_key"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_utf8_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let workspace = root.join(OsString::from_vec(vec![b'w', 0xff]));
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join("proof.txt"), "abc").unwrap();
+    for args in [
+        &["context"][..],
+        &["ask", "--question", "Which?", "--attach", "proof.txt"],
+    ] {
+        let output = cli(root)
+            .current_dir(&workspace)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(matches!(output.status.code(), Some(1 | 2)), "{args:?}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(error["code"].is_string(), "{args:?}");
+    }
+    task.abort();
 }

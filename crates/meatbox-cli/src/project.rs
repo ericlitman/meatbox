@@ -1,7 +1,10 @@
 use super::*;
 use meatbox_core::routing::{BindingKind, Directory, Source, Target};
 use meatbox_harness::HarnessContext;
-use std::{fs, path::Path};
+use std::{
+    path::Path,
+    process::{Command as Process, Stdio},
+};
 
 #[derive(Subcommand)]
 pub enum Project {
@@ -134,20 +137,18 @@ impl Project {
 }
 
 fn common_dir(cwd: &Path) -> Option<PathBuf> {
-    let dot = repo(cwd)?.join(".git");
-    let git = if dot.is_file() {
-        dot.parent()?.join(
-            fs::read_to_string(&dot)
-                .ok()?
-                .trim()
-                .strip_prefix("gitdir: ")?,
-        )
-    } else {
-        dot
-    };
-    fs::read_to_string(git.join("commondir"))
-        .map(|d| git.join(d.trim()))
-        .unwrap_or(git)
+    let output = Process::new("git")
+        .current_dir(cwd)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let dir = String::from_utf8(output.stdout).ok()?;
+    output
+        .status
+        .success()
+        .then(|| PathBuf::from(dir.trim_end_matches(['\r', '\n'])))?
         .canonicalize()
         .ok()
 }

@@ -7,13 +7,13 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use time::OffsetDateTime;
 use ureq::{
-    http::Request,
+    http::{Request, Response},
     tls::{RootCerts, TlsConfig},
-    Agent,
+    Agent, AsSendBody, Body,
 };
 use url::Url;
 
@@ -39,6 +39,8 @@ struct Profile {
     stale: bool,
     #[serde(skip)]
     env_cache: Option<String>,
+    #[serde(skip)]
+    revalidated: bool,
     #[serde(default)]
     last_migration_seq: u64,
 }
@@ -67,6 +69,34 @@ impl Profile {
     }
 
     fn load(state: &Path, account: Option<&AccountId>) -> Result<Self> {
+        if let Some(account) = account {
+            let hash = hex::encode(Sha256::digest(account.as_str()));
+            let dir = state.join("accounts").join(&hash);
+            if dir.join("profile.json").exists() {
+                return Self::read(&dir, &hash);
+            }
+        }
+        let profile = Self::from_env(state)?;
+        match (profile, account) {
+            (Some(profile), Some(account))
+                if !profile.account_id.is_empty() && profile.account_id != account.as_str() =>
+            {
+                Err(Failure(5, json!({"code":"account_mismatch"})).into())
+            }
+            (Some(profile), _) => Ok(profile),
+            (None, Some(_)) => Err(Failure(5, json!({"code":"account_unknown"})).into()),
+            (None, None) => {
+                let hash = fs::read_to_string(state.join("active"))
+                    .map_err(|_| "use meatbox join or set MEATBOX_URL and MEATBOX_TOKEN")?;
+                if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("invalid active account".into());
+                }
+                Self::read(&state.join("accounts").join(&hash), &hash)
+            }
+        }
+    }
+
+    fn from_env(state: &Path) -> Result<Option<Self>> {
         match (env::var("MEATBOX_URL"), env::var("MEATBOX_TOKEN")) {
             (Ok(url), Ok(token)) => {
                 let url =
@@ -82,14 +112,15 @@ impl Profile {
                             let mut profile: Self = serde_json::from_slice(&fs::read(path)?)?;
                             profile.token = token;
                             profile.env_cache = Some(cache);
-                            return Ok(profile);
+                            return Ok(Some(profile));
                         }
                     }
                 }
-                return Ok(Self {
+                Ok(Some(Self {
                     public_url: url,
                     token,
                     env_cache: Some(cache),
+                    revalidated: false,
                     account_id: String::new(),
                     public_key_ed25519: String::new(),
                     credential_kind: String::new(),
@@ -98,29 +129,11 @@ impl Profile {
                     etag: None,
                     stale: true,
                     config: Value::Null,
-                });
+                }))
             }
-            (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => {}
-            _ => return Err(invalid("set both MEATBOX_URL and MEATBOX_TOKEN")),
+            (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => Ok(None),
+            _ => Err(invalid("set both MEATBOX_URL and MEATBOX_TOKEN")),
         }
-        let hash = match account {
-            Some(account) => hex::encode(Sha256::digest(account.as_str())),
-            None => fs::read_to_string(state.join("active"))
-                .map_err(|_| "use meatbox join or set MEATBOX_URL and MEATBOX_TOKEN")?,
-        };
-        if account.is_some()
-            && !state
-                .join("accounts")
-                .join(&hash)
-                .join("profile.json")
-                .exists()
-        {
-            return Err(Failure(5, json!({"code":"account_unknown"})).into());
-        }
-        if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err("invalid active account".into());
-        }
-        Self::read(&state.join("accounts").join(&hash), &hash)
     }
 
     fn read(dir: &Path, hash: &str) -> Result<Self> {
@@ -170,6 +183,7 @@ impl Profile {
             latest.config["publicUrl"] = json!(latest.public_url);
         }
         latest.save(state)?;
+        latest.revalidated = self.revalidated && latest.token == self.token;
         *self = latest;
         Ok(())
     }
@@ -204,6 +218,7 @@ fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 pub struct Client {
     pub state: PathBuf,
     expected_account: Option<AccountId>,
+    deadline: std::sync::Mutex<Option<Instant>>,
     profile: std::sync::Mutex<Option<Profile>>,
     agent: std::sync::LazyLock<Agent>,
 }
@@ -213,6 +228,7 @@ impl Client {
         Self {
             state,
             expected_account,
+            deadline: Default::default(),
             profile: Default::default(),
             agent: std::sync::LazyLock::new(|| {
                 let config = Agent::config_builder()
@@ -247,7 +263,7 @@ impl Client {
         Ok(self.profile()?.as_ref().unwrap().config.clone())
     }
 
-    pub fn config(&self) -> Result<Value> {
+    pub fn snapshot(&self) -> Result<Value> {
         {
             let saved = self.profile()?;
             let profile = saved.as_ref().unwrap();
@@ -258,8 +274,44 @@ impl Client {
         self.get("/v1/config")
     }
 
+    pub fn config(&self) -> Result<Value> {
+        {
+            let saved = self.profile()?;
+            let profile = saved.as_ref().unwrap();
+            if profile.revalidated && !profile.stale {
+                return Ok(profile.config.clone());
+            }
+        }
+        self.get("/v1/config")
+    }
+
     pub fn account(&self) -> Result<AccountId> {
-        Ok(field(&self.config()?, "accountId")?.parse()?)
+        let known = self.profile()?.as_ref().unwrap().account_id.clone();
+        if known.is_empty() {
+            Ok(field(&self.config()?, "accountId")?.parse()?)
+        } else {
+            Ok(known.parse()?)
+        }
+    }
+
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        *self.deadline.lock().unwrap() = deadline;
+    }
+
+    fn send<S: AsSendBody>(&self, request: Request<S>) -> Result<Response<Body>> {
+        let Some(deadline) = *self.deadline.lock().unwrap() else {
+            return Ok(self.agent.run(request)?);
+        };
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or("deadline exceeded")?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(remaining))
+            .build();
+        Ok(self.agent.run(request)?)
     }
 
     pub fn store(&self) -> Result<AccountStore> {
@@ -304,6 +356,10 @@ impl Client {
         body: Option<Value>,
         file: Option<fs::File>,
     ) -> Result<Value> {
+        let unverified = self.profile()?.as_ref().unwrap().account_id.is_empty();
+        if method != "GET" && unverified && self.expected_account.is_some() {
+            self.get("/v1/config")?;
+        }
         let mut profile = self.profile()?;
         let saved = profile.as_mut().unwrap();
         let mut request = Request::builder()
@@ -318,18 +374,18 @@ impl Client {
             }
         }
         let mut response = if let Some(file) = file {
-            self.agent.run(request.body(file)?)?
+            self.send(request.body(file)?)?
         } else if let Some(body) = body {
             if let Some(key) = body["idempotencyKey"].as_str() {
                 request = request.header("idempotency-key", key);
             }
-            self.agent.run(
+            self.send(
                 request
                     .header("content-type", "application/json")
                     .body(body.to_string())?,
             )?
         } else {
-            self.agent.run(request.body(())?)?
+            self.send(request.body(())?)?
         };
         let data = if config && response.status() == 304 {
             Ok(saved.config.clone())
@@ -368,6 +424,7 @@ impl Client {
             );
             saved.config = data.clone();
             saved.stale = false;
+            saved.revalidated = true;
             changed = true;
         } else if !saved.stale
             && headers
@@ -476,7 +533,7 @@ impl Client {
     }
 }
 
-fn read(response: &mut ureq::http::Response<ureq::Body>) -> Result<Value> {
+fn read(response: &mut Response<Body>) -> Result<Value> {
     let status = response.status();
     if !status.is_success() {
         let body = response

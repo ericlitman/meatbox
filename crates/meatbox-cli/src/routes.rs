@@ -121,6 +121,7 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 impl Routing {
     pub fn discover(self, client: &Client) -> Result<HarnessContext> {
         let account = client.account()?;
+        let explicit_transport = self.poll || self.wait || self.webhook_url.is_some();
         let mut t3 = T3HarnessAdapter::from_env();
         let use_t3 = self.harness.as_deref().map_or_else(
             || t3.detect() && self.owner.is_none() && !self.poll && !self.wait,
@@ -155,10 +156,12 @@ impl Routing {
             {
                 return Err(Failure(3, json!({"code":"handoff_required"})).into());
             }
-            if ctx.webhook_url.is_none() {
-                ctx.webhook_url = record.webhook_url.clone();
+            if explicit_transport {
+                ctx.route.route_revision = record.route.route_revision;
+            } else {
+                ctx.webhook_url = ctx.webhook_url.or(record.webhook_url);
+                ctx.route = record.route;
             }
-            ctx.route = record.route;
         }
         Ok(ctx)
     }
@@ -208,17 +211,14 @@ fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value
     record.validate()?;
     let store = client.store()?;
     let cid = &record.conversation_id;
-    let old = store.route(cid)?;
-    if handoff && old.is_none() {
-        return Err(invalid("Unknown local conversation"));
-    }
     if !handoff
-        && old
-            .as_ref()
+        && store
+            .route(cid)?
             .is_some_and(|r| r.route.owner_consumer_id != record.route.owner_consumer_id)
     {
         return Err(invalid("Use --handoff to transfer ownership"));
     }
+    store.check_t3_webhook(&record)?;
     let mut body = wire(&record);
     body["handoff"] = json!(handoff);
     let result = client.put(
@@ -250,10 +250,10 @@ impl Command {
                 routing,
             } => {
                 let ctx = routing.discover(client)?;
-                let config = client.config()?;
-                let mut output = json!(ctx);
-                match project::select(&client.directory()?, &ctx, explicit.as_deref(), None, false)
-                {
+                let config = client.snapshot()?;
+                let mut output = serde_json::to_value(&ctx)?;
+                let directory = serde_json::from_value(config.clone())?;
+                match project::select(&directory, &ctx, explicit.as_deref(), None, false) {
                     Ok(project) => {
                         output["projectId"] = json!(project.project_id);
                         output["project"] = json!(project);
@@ -319,9 +319,7 @@ impl Command {
                             "Staged request belongs to another conversation or owner",
                         ));
                     }
-                    if request["revision"]["revision"] != json!(revision)
-                        || request["revision"]["state"] != "staged"
-                    {
+                    if request["revision"]["revision"] != json!(revision) {
                         return Err(requests::stale(request));
                     }
                     cid = Some(actual);
@@ -368,9 +366,7 @@ impl Command {
                         .store()?
                         .route(&cid)?
                         .ok_or_else(|| invalid("Unknown conversation"))?;
-                    if request["revision"]["revision"] != revision
-                        || request["revision"]["state"] != "staged"
-                    {
+                    if request["revision"]["revision"] != revision {
                         return Err(requests::stale(request));
                     }
                     record.route.transport = Transport::Webhook;

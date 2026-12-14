@@ -65,7 +65,7 @@ enum Command {
         after_help = "meatbox join -- \"$PAIRING_URI\""
     )]
     Join {
-        #[arg(help = "Pairing token or URI")]
+        #[arg(allow_hyphen_values = true, help = "Pairing token or URI")]
         token_or_uri: String,
         #[arg(long, default_value = "meatbox-cli")]
         #[arg(help = "Name this device on the account")]
@@ -159,7 +159,7 @@ enum Pair {
     },
     #[command(about = "Inspect an offer without joining")]
     Inspect {
-        #[arg(help = "Pairing token or URI")]
+        #[arg(allow_hyphen_values = true, help = "Pairing token or URI")]
         token_or_uri: String,
     },
 }
