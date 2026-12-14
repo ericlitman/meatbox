@@ -22,7 +22,7 @@ public struct SubsetCalculationEngine: Sendable {
         let estimates = items.map(\.estimatedGain.value)
         let raw = estimates.map(ExactSum.init).reduce(ExactSum(), +)
         let maximum = ExactSum(spec.maximumGain.value)
-        let bounded = spec.maximumIsUpperBound ? min(raw, maximum) : raw
+        let bounded = spec.maximumIsUpperBound && !items.isEmpty ? min(raw, maximum) : raw
         let total = ExactSum(spec.baseline.value) + bounded
         rawSelectedGainSum = raw.text
         gain = bounded.text

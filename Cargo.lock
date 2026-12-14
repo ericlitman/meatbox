@@ -133,6 +133,7 @@ dependencies = [
  "meatbox-core",
  "serde",
  "serde_json",
+ "sha2",
  "tear-pbt",
 ]
 

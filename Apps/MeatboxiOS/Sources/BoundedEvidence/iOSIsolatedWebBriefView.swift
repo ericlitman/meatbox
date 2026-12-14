@@ -113,7 +113,6 @@ private struct BriefWebView: UIViewRepresentable {
         var view: BriefWebView
         private var active = Set<ObjectIdentifier>()
         private var loading: Task<Void, Never>?
-        private(set) var rejectedMessages = 0
 
         init(_ view: BriefWebView) {
             self.view = view
@@ -189,7 +188,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         guard view.policy.allows(task.request.url),
               let response = HTTPURLResponse(url: view.policy.url, statusCode: 200,
                                              httpVersion: nil,
-                                             headerFields: WebBriefPolicy.headers)
+                                             headerFields: view.policy.headers)
         else {
             if active.contains(id) {
                 task.didFailWithError(URLError(.unsupportedURL))
@@ -217,10 +216,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         guard loading != nil, message.name == WebBriefPolicy.channel,
               message.frameInfo.isMainFrame, view.policy.allows(message.frameInfo.request.url),
               let proposal = view.policy.validator.validate(message.body)
-        else {
-            rejectedMessages += 1
-            return
-        }
+        else { return }
         view.propose(proposal)
     }
 }

@@ -2,17 +2,22 @@ use meatbox_core::{canonical_digest, Approval, GrantDecision, MoneyAmount, Times
 use meatbox_executor::*;
 use serde_json::json;
 use std::{
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Barrier,
     },
     thread,
+    time::Duration,
 };
 
 struct LedgerPath(PathBuf);
 impl LedgerPath {
     fn new() -> Self {
+        Self::named("ledger.wal")
+    }
+    fn named(file_name: &str) -> Self {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
         let directory = std::env::temp_dir().join(format!(
             "meatbox-{}-{}",
@@ -20,7 +25,7 @@ impl LedgerPath {
             NUMBER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&directory).unwrap();
-        Self(directory.join("ledger.wal"))
+        Self(directory.join(file_name))
     }
     fn open(&self) -> SpendingExecutor {
         SpendingExecutor::open(&self.0).unwrap()
@@ -197,9 +202,10 @@ impl FakeVendor for PausedVendor<'_> {
 }
 
 #[test]
-fn concurrent_workers_reject_while_vendor_is_blocked() {
+fn concurrent_workers_wait_for_owner_then_see_consumed_grant() {
     let path = LedgerPath::new();
     let executor = path.open();
+    let reopened = path.open();
     let batch = batch();
     let grant = approve(&batch);
     let vendor = PausedVendor {
@@ -210,18 +216,24 @@ fn concurrent_workers_reject_while_vendor_is_blocked() {
     thread::scope(|scope| {
         let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, now));
         vendor.entered.wait();
-        let peers: Vec<_> = (0..8)
+        let mut peers: Vec<_> = (0..8)
             .map(|_| scope.spawn(|| executor.execute(&grant, &batch, &vendor, now)))
             .collect();
-        for peer in peers {
-            assert_eq!(peer.join().unwrap(), Err(Rejected::AlreadyReserved));
-        }
+        peers.push(scope.spawn(|| reopened.execute(&grant, &batch, &vendor, now)));
         assert_eq!(
-            path.open().execute(&grant, &batch, &vendor, now),
-            Err(Rejected::AlreadyReserved)
+            executor
+                .ledger
+                .receipt(&grant.event_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            State::Reserved
         );
         vendor.release.wait();
         assert_eq!(worker.join().unwrap().unwrap().state, State::Completed);
+        for peer in peers {
+            assert_eq!(peer.join().unwrap(), Err(Rejected::AlreadyConsumed));
+        }
     });
     check_history(vendor.inner, 8);
 }
@@ -728,5 +740,132 @@ fn per_item_cap_is_optional_and_enforced_when_present() {
         .execute(&approve(&capped), &capped, &vendor, now)
         .unwrap();
     assert_eq!(receipt.state, State::Failed);
+    check_history(&vendor, 0);
+}
+
+#[test]
+fn reconcile_through_symlinked_wal_sees_worker_in_progress() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let alias_directory = path.0.parent().unwrap().join("alias");
+    std::fs::create_dir(&alias_directory).unwrap();
+    let alias = alias_directory.join("link.wal");
+    std::os::unix::fs::symlink(&path.0, &alias).unwrap();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = PausedVendor {
+        inner: &vendor(vec![]),
+        entered: Barrier::new(2),
+        release: Barrier::new(2),
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, now));
+        vendor.entered.wait();
+        let attempt = SpendingExecutor::open(&alias)
+            .unwrap()
+            .reconcile(&grant.event_id, vendor.inner);
+        vendor.release.wait();
+        assert_eq!(attempt, Err(Rejected::InProgress));
+        assert_eq!(worker.join().unwrap().unwrap().state, State::Completed);
+    });
+}
+
+#[test]
+fn long_wal_file_name_executes() {
+    let path = LedgerPath::named(&format!("{}.wal", "w".repeat(196)));
+    assert_eq!(path.0.file_name().unwrap().len(), 200);
+    let receipt = path
+        .open()
+        .execute(&approve(&batch()), &batch(), &vendor(vec![]), now)
+        .unwrap();
+    assert_eq!(receipt.state, State::Completed);
+}
+
+#[test]
+fn execution_lock_failure_persists_nothing() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let directory = path.0.parent().unwrap();
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = executor.execute(&grant, &batch, &vendor, now);
+    let untouched = executor.ledger.receipt(&grant.event_id);
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(blocked, Err(Rejected::Ledger));
+    assert_eq!(untouched, Ok(None));
+    check_history(&vendor, 0);
+    let receipt = executor.execute(&grant, &batch, &vendor, now).unwrap();
+    assert_eq!(receipt.state, State::Completed);
+}
+
+#[test]
+fn expiry_while_waiting_on_ledger_lock_refuses_grant() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let crossed = AtomicBool::new(false);
+    let holder = std::fs::File::open(&path.0).unwrap();
+    holder.lock().unwrap();
+    let clock = || {
+        if crossed.load(Ordering::SeqCst) {
+            batch.expires_at
+        } else {
+            now()
+        }
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, clock));
+        thread::sleep(Duration::from_millis(100));
+        crossed.store(true, Ordering::SeqCst);
+        holder.unlock().unwrap();
+        assert_eq!(worker.join().unwrap(), Err(Rejected::Expired));
+    });
+    let receipt = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+    assert_eq!(receipt.state, State::Refused(Rejected::Expired));
+    check_history(&vendor, 0);
+}
+
+struct CrashBeforeCharge<'a>(&'a InstrumentedFakeVendor);
+
+impl FakeVendor for CrashBeforeCharge<'_> {
+    fn vendor_name(&self) -> &str {
+        self.0.vendor_name()
+    }
+    fn quote(&self, _: usize) -> Quote {
+        panic!("simulated crash")
+    }
+    fn charge(&self, key: &meatbox_core::ContentDigest, quote: &Quote) -> Charge {
+        self.0.charge(key, quote)
+    }
+    fn status(&self, key: &meatbox_core::ContentDigest) -> Option<bool> {
+        self.0.status(key)
+    }
+}
+
+#[test]
+fn reconcile_fails_reservation_that_never_charged() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let crash = std::panic::catch_unwind(|| {
+        path.open()
+            .execute(&grant, &batch, &CrashBeforeCharge(&vendor), now)
+    });
+    assert!(crash.is_err());
+    let executor = path.open();
+    let pending = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+    assert_eq!((pending.state, pending.last_key), (State::Reserved, None));
+    let settled = executor.reconcile(&grant.event_id, &vendor).unwrap();
+    assert_eq!((settled.paid, settled.state), (0, State::Failed));
+    assert_eq!(executor.ledger.receipt(&grant.event_id), Ok(Some(settled)));
+    assert_eq!(
+        executor.reconcile(&grant.event_id, &vendor),
+        Err(Rejected::NotUnknown)
+    );
     check_history(&vendor, 0);
 }

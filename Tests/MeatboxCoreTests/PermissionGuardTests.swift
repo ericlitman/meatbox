@@ -151,3 +151,60 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
     #expect(await server.sends.count == 1)
     #expect(try await engine.current().0.journal.isEmpty)
 }
+
+@Test func expiryOnlyClosesPhasesThatAcceptDecisions() {
+    let phases: [PermissionReviewPhase] = [
+        .open, .submitting, .notSent, .uncertain, .checking, .expired, .done("Declined"),
+    ]
+    let expired = phases.map { $0.expiring() }
+    #expect(expired == [
+        .expired, .submitting, .expired, .uncertain, .checking, .expired, .done("Declined"),
+    ])
+}
+
+@Test func checkAgainResolvesUncertainty() {
+    let deadline = Date(timeIntervalSince1970: 1000)
+    let before = deadline.addingTimeInterval(-1)
+    let checking = PermissionReviewPhase.checking
+    #expect(checking.checked(refreshed: true, deadline: deadline, now: before) == .open)
+    #expect(checking.checked(refreshed: true, deadline: deadline, now: deadline) == .expired)
+    #expect(checking.checked(refreshed: false, deadline: deadline, now: before) == .uncertain)
+    let uncertain = PermissionReviewPhase.uncertain
+    #expect(uncertain.checked(refreshed: true, deadline: deadline, now: before) == .uncertain)
+}
+
+@Test func submissionOutcomesMapToPhases() {
+    let deadline = Date(timeIntervalSince1970: 1000)
+    let before = deadline.addingTimeInterval(-1)
+    let outcomes: [Result<String?, any Error>] = [
+        .success("Declined"), .success(nil), .failure(InboxError.invalidAction("live")),
+        .failure(InboxError.preflight([])), .failure(InboxError.cursorExpired),
+    ]
+    func phases(at now: Date) -> [PermissionReviewPhase] {
+        outcomes.map { .submitted($0, deadline: deadline, now: now) }
+    }
+    let live = phases(at: before)
+    let late = phases(at: deadline)
+    #expect(live == [.done("Declined"), .open, .notSent, .notSent, .uncertain])
+    #expect(late == [.done("Declined"), .expired, .expired, .expired, .uncertain])
+}
+
+@Test func onlyReviewChangesResetPhase() throws {
+    let request = try permissionRequest()
+    let live = try liveContext(request)
+    let offline = PermissionContext(
+        review: live.review, account: live.account, online: false, revoked: false
+    )
+    let revoked = PermissionContext(
+        review: live.review, account: live.account, online: true, revoked: true
+    )
+    let revised = try liveContext(sealed(altered(
+        request, field: "revision", key: "revision", value: .number(2)
+    )))
+    for phase: PermissionReviewPhase in [.uncertain, .submitting, .checking] {
+        #expect(phase.carried(from: live, to: offline) == phase)
+        #expect(phase.carried(from: live, to: revoked) == phase)
+        #expect(phase.carried(from: offline, to: live) == phase)
+        #expect(phase.carried(from: live, to: revised) == .open)
+    }
+}

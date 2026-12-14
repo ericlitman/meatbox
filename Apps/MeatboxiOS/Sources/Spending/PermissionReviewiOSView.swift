@@ -7,9 +7,7 @@ struct PermissionReviewiOSView: View {
     let refresh: () async throws -> Void
     @State private var session: PermissionReviewSession?
     @State private var submission: Task<Void, Never>?
-    @State private var result: String?
-    @State private var notice: String?
-    @State private var unconfirmed = false
+    @State private var phase = PermissionReviewPhase.open
 
     var body: some View {
         ScrollView {
@@ -19,47 +17,46 @@ struct PermissionReviewiOSView: View {
                     Text(verbatim: context.review.terms[index])
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let result {
-                    Text(verbatim: result)
+                if let message = phase.message {
+                    Text(verbatim: message)
                 }
-                if let notice {
-                    Text(verbatim: notice)
-                }
-                if unconfirmed {
-                    Text("Could not confirm the result.")
+                if phase == .uncertain || phase == .checking {
                     Button("Check again") { checkAgain() }
+                        .disabled(phase == .checking)
                 } else {
-                    Button("Decline", role: .destructive) { submit(nil) }
-                    Button {
-                        session = PermissionReviewSession(reviewing: context)
-                    } label: {
-                        Text("Review spending authorization…")
-                            .fixedSize(horizontal: false, vertical: true)
+                    Group {
+                        Button("Decline", role: .destructive) { submit(nil) }
+                        Button {
+                            session = PermissionReviewSession(reviewing: context)
+                        } label: {
+                            Text("Review spending authorization…")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .disabled(!phase.acceptsDecision || !context.canSubmit(at: Date()))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
-        .disabled(submission != nil || result != nil || !context.canSubmit(at: Date()))
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in
             PermissionConfirmSheetiOSView(review: context.review) {
                 submit(review)
             }
-            .disabled(submission != nil)
+            .disabled(!phase.acceptsDecision)
             .onDisappear { review.dismiss() }
         }
-        .onChange(of: context) {
+        .onChange(of: context) { old, new in
+            closeReview()
+            let carried = phase.carried(from: old, to: new)
+            guard carried != phase else { return }
             submission?.cancel()
             submission = nil
-            closeReview()
-            result = nil
-            notice = nil
-            unconfirmed = false
+            phase = carried
         }
         .onDisappear { closeReview() }
-        .task(id: context) {
+        .task(id: context.review) {
             var remaining = context.deadline.timeIntervalSinceNow
             while remaining > 0 {
                 try? await Task.sleep(for: .seconds(max(0.05, remaining)))
@@ -67,9 +64,7 @@ struct PermissionReviewiOSView: View {
                 remaining = context.deadline.timeIntervalSinceNow
             }
             closeReview()
-            if result == nil {
-                result = "Permission expired"
-            }
+            phase = phase.expiring()
         }
     }
 
@@ -79,35 +74,30 @@ struct PermissionReviewiOSView: View {
     }
 
     private func submit(_ review: PermissionReviewSession?) {
-        guard submission == nil, context.canSubmit(at: Date()) else { return }
-        notice = nil
+        guard phase.acceptsDecision, context.canSubmit(at: Date()) else { return }
+        phase = .submitting
         submission = Task {
-            var outcome: String?
-            var unsent = false
-            var lost = false
+            let outcome: Result<String?, any Error>
             do {
-                outcome = try await send(review)
-            } catch InboxError.invalidAction, InboxError.preflight {
-                unsent = true
+                outcome = try await .success(send(review))
             } catch {
-                lost = true
+                outcome = .failure(error)
             }
             guard !Task.isCancelled else { return }
             submission = nil
             closeReview()
-            result = outcome ?? result
-            unconfirmed = lost
-            notice = unsent ? "Not sent. Try again." : nil
+            phase = .submitted(outcome, deadline: context.deadline, now: Date())
         }
     }
 
     private func checkAgain() {
-        guard submission == nil else { return }
+        guard phase == .uncertain else { return }
+        phase = .checking
         submission = Task {
             let refreshed = await (try? refresh()) != nil
             guard !Task.isCancelled else { return }
             submission = nil
-            unconfirmed = !refreshed
+            phase = phase.checked(refreshed: refreshed, deadline: context.deadline, now: Date())
         }
     }
 

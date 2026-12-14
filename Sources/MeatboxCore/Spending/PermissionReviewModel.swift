@@ -65,3 +65,61 @@ public struct PermissionReviewModel: Equatable, Sendable {
         return "Direction only — authorizes $0.00"
     }
 }
+
+public enum PermissionReviewPhase: Equatable, Sendable {
+    case open
+    case submitting
+    case notSent
+    case uncertain
+    case checking
+    case expired
+    case done(String)
+
+    public var acceptsDecision: Bool {
+        self == .open || self == .notSent
+    }
+
+    public var message: String? {
+        switch self {
+        case .open, .submitting: nil
+        case .notSent: "Not sent. Try again."
+        case .uncertain, .checking: "Could not confirm the result."
+        case .expired: "Permission expired"
+        case let .done(outcome): outcome
+        }
+    }
+
+    public func expiring() -> Self {
+        acceptsDecision ? .expired : self
+    }
+
+    public func at(_ now: Date, deadline: Date) -> Self {
+        now < deadline ? self : expiring()
+    }
+
+    public static func submitted(
+        _ outcome: Result<String?, any Error>, deadline: Date, now: Date
+    ) -> Self {
+        let phase: Self = switch outcome {
+        case let .success(result): result.map(Self.done) ?? .open
+        case let .failure(error): isUnsent(error) ? .notSent : .uncertain
+        }
+        return phase.at(now, deadline: deadline)
+    }
+
+    public func checked(refreshed: Bool, deadline: Date, now: Date) -> Self {
+        guard self == .checking else { return self }
+        return refreshed ? Self.open.at(now, deadline: deadline) : .uncertain
+    }
+
+    public func carried(from old: PermissionContext, to new: PermissionContext) -> Self {
+        old.review == new.review ? self : .open
+    }
+
+    private static func isUnsent(_ error: any Error) -> Bool {
+        switch error as? InboxError {
+        case .invalidAction, .preflight: true
+        default: false
+        }
+    }
+}

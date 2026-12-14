@@ -9,11 +9,12 @@ private func quantity(_ value: String) throws -> MeasuredQuantity {
 }
 
 private func subset(
-    _ gains: [String], baseline: String = "52.99", target: String = "75", bounded: Bool = true
+    _ gains: [String], baseline: String = "52.99", target: String = "75", bounded: Bool = true,
+    maximumGain: String = "35.11"
 ) throws -> SubsetSpec {
     try SubsetSpec(
         measurementTime: Timestamp("2026-06-10T09:00:00Z"),
-        baseline: quantity(baseline), target: quantity(target), maximumGain: quantity("35.11"),
+        baseline: quantity(baseline), target: quantity(target), maximumGain: quantity(maximumGain),
         maximumIsUpperBound: bounded, sharedBlocksNote: "Shared blocks may reduce actual gain.",
         exclusions: [], permittedAction: .recheck, items: gains.enumerated().map { index, value in
             try SubsetItem(id: String(index), paths: ["cache-\(index)"],
@@ -87,4 +88,11 @@ private func subset(
     let result = try SubsetCalculationEngine(spec, selected: ["0", "1", "2"], now: Date())
     #expect(result.projected == "9223372036854775808" + tiny.dropFirst())
     #expect(result.reachesTarget)
+}
+
+@Test func emptySelectionIgnoresNegativeMaximumGain() throws {
+    let spec = try subset([], baseline: "10", target: "10", maximumGain: "-1")
+    let empty = try SubsetCalculationEngine(spec, selected: [], now: spec.measurementTime.date)
+    #expect(empty.projected == "10")
+    #expect(empty.reachesTarget)
 }

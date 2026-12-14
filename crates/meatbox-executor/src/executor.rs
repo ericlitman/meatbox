@@ -4,11 +4,12 @@ use meatbox_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,15 +114,27 @@ impl GrantLedger {
         &self,
         operation: impl FnOnce(&mut File) -> Result<T, Rejected>,
     ) -> Result<T, Rejected> {
-        let file = self.0.lock().map_err(|_| Rejected::Ledger)?;
+        let file = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         file.lock().map_err(|_| Rejected::Ledger)?;
         operation(&mut LockedFile(file).0)
     }
 
-    fn latest(
+    fn by_grant(file: &mut File, id: &EventId) -> Result<Option<ExecutionReceipt>, Rejected> {
+        Self::last_matching(file, |receipt| receipt.grant_event_id == *id)
+    }
+
+    fn live_by_batch(
         file: &mut File,
-        id: &EventId,
-        digest: Option<&ContentDigest>,
+        digest: &ContentDigest,
+    ) -> Result<Option<ExecutionReceipt>, Rejected> {
+        Self::last_matching(file, |receipt| {
+            !matches!(receipt.state, State::Refused(_)) && receipt.batch_digest == *digest
+        })
+    }
+
+    fn last_matching(
+        file: &mut File,
+        matches: impl Fn(&ExecutionReceipt) -> bool,
     ) -> Result<Option<ExecutionReceipt>, Rejected> {
         file.rewind().map_err(|_| Rejected::Ledger)?;
         let mut latest = None;
@@ -137,9 +150,7 @@ impl GrantLedger {
             }
             let receipt: ExecutionReceipt =
                 serde_json::from_slice(&line).map_err(|_| Rejected::Ledger)?;
-            let reserved_batch = !matches!(receipt.state, State::Refused(_))
-                && Some(&receipt.batch_digest) == digest;
-            if receipt.grant_event_id == *id || reserved_batch {
+            if matches(&receipt) {
                 latest = Some(receipt);
             }
             line.clear();
@@ -185,39 +196,43 @@ impl GrantLedger {
     }
 
     pub fn receipt(&self, id: &EventId) -> Result<Option<ExecutionReceipt>, Rejected> {
-        self.transaction(|file| Self::latest(file, id, None))
+        self.transaction(|file| Self::by_grant(file, id))
     }
 }
 
 pub struct SpendingExecutor {
     pub ledger: GrantLedger,
-    path: PathBuf,
+    canonical_path: PathBuf,
+}
+
+fn short_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 impl SpendingExecutor {
     pub fn open(path: &Path) -> io::Result<Self> {
+        let ledger = GrantLedger::open(path)?;
         Ok(Self {
-            ledger: GrantLedger::open(path)?,
-            path: path.to_path_buf(),
+            ledger,
+            canonical_path: std::fs::canonicalize(path)?,
         })
     }
 
-    fn execution_lock_path(&self, id: &EventId) -> PathBuf {
-        let digest = canonical_digest(&json!(id));
-        let mut name = self.path.clone().into_os_string();
-        name.push(format!(
-            ".exec.{}.lock",
-            digest.as_str().trim_start_matches("sha256:")
-        ));
-        name.into()
-    }
-
     fn execution_lock(&self, id: &EventId) -> Result<File, Rejected> {
+        let name = format!(
+            ".mbx-{}-{}.lock",
+            short_sha256(self.canonical_path.as_os_str().as_encoded_bytes()),
+            short_sha256(id.as_str().as_bytes())
+        );
+        let directory = self.canonical_path.parent().ok_or(Rejected::Ledger)?;
         OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.execution_lock_path(id))
+            .open(directory.join(name))
             .map_err(|_| Rejected::Ledger)
     }
 
@@ -226,26 +241,27 @@ impl SpendingExecutor {
         grant: &Grant,
         batch: &ExecutorBatchManifest,
         vendor: &str,
-        time: Timestamp,
+        now: &impl Fn() -> Timestamp,
     ) -> Result<ExecutionReceipt, Rejected> {
         self.ledger.transaction(|file| {
             batch.validate()?;
             let digest = batch.batch_digest();
             let verification = grant.verify(batch, &digest);
-            if let Some(previous) = GrantLedger::latest(file, &grant.event_id, Some(&digest))? {
-                if verification.is_ok()
-                    || GrantLedger::latest(file, &grant.event_id, None)?.is_some()
-                {
-                    verification?;
-                    return Err(if previous.state == State::Reserved {
-                        Rejected::AlreadyReserved
-                    } else {
-                        Rejected::AlreadyConsumed
-                    });
-                }
+            let previous = match GrantLedger::by_grant(file, &grant.event_id)? {
+                Some(own) => Some(own),
+                None if verification.is_ok() => GrantLedger::live_by_batch(file, &digest)?,
+                None => None,
+            };
+            if let Some(previous) = previous {
+                verification?;
+                return Err(if previous.state == State::Reserved {
+                    Rejected::AlreadyReserved
+                } else {
+                    Rejected::AlreadyConsumed
+                });
             }
             let authorized = verification.and_then(|()| {
-                if time >= batch.expires_at {
+                if now() >= batch.expires_at {
                     Err(Rejected::Expired)
                 } else {
                     Ok(())
@@ -278,9 +294,9 @@ impl SpendingExecutor {
         vendor: &impl FakeVendor,
         now: impl Fn() -> Timestamp,
     ) -> Result<ExecutionReceipt, Rejected> {
-        let mut receipt = self.reserve(grant, batch, vendor.vendor_name(), now())?;
         let lock = self.execution_lock(&grant.event_id)?;
         lock.lock().map_err(|_| Rejected::Ledger)?;
+        let mut receipt = self.reserve(grant, batch, vendor.vendor_name(), &now)?;
         let mut spent = Amount::default();
         for (index, input) in batch.immutable_inputs.iter().enumerate() {
             let quote = vendor.quote(index);
@@ -326,24 +342,24 @@ impl SpendingExecutor {
     ) -> Result<ExecutionReceipt, Rejected> {
         let lock = self.execution_lock(id)?;
         lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => Rejected::InProgress,
-            std::fs::TryLockError::Error(_) => Rejected::Ledger,
+            TryLockError::WouldBlock => Rejected::InProgress,
+            TryLockError::Error(_) => Rejected::Ledger,
         })?;
         let mut receipt = self
             .ledger
             .receipt(id)?
-            .filter(|r| {
-                r.state == State::UnknownVendorOutcome
-                    || (r.state == State::Reserved && r.last_key.is_some())
-            })
+            .filter(|r| matches!(r.state, State::UnknownVendorOutcome | State::Reserved))
             .ok_or(Rejected::NotUnknown)?;
         if vendor.vendor_name() != receipt.vendor {
             return Err(Rejected::Mismatch);
         }
-        let key = receipt.last_key.as_ref().ok_or(Rejected::Ledger)?;
-        if let Some(paid) = vendor.status(key) {
+        let paid = match &receipt.last_key {
+            Some(key) => vendor.status(key),
+            None => Some(false),
+        };
+        if let Some(paid) = paid {
             self.ledger.transaction(|file| {
-                if GrantLedger::latest(file, id, None)?.as_ref() != Some(&receipt) {
+                if GrantLedger::by_grant(file, id)?.as_ref() != Some(&receipt) {
                     return Err(Rejected::NotUnknown);
                 }
                 receipt.paid += u32::from(paid);
