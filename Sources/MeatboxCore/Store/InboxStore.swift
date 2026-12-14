@@ -1,0 +1,140 @@
+#if canImport(Observation)
+    import Foundation
+    import Observation
+
+    @MainActor @Observable
+    public final class InboxStore {
+        public private(set) var cache = InboxCache()
+        public private(set) var freshness = SyncFreshness.unavailable
+        public private(set) var unsynced: Set<RequestId> = []
+        public var filter = InboxFilter()
+        public private(set) var editOwners: [RequestId: UUID] = [:]
+        public let engine: SyncEngine
+        private var active = true
+
+        public init(engine: SyncEngine) {
+            self.engine = engine
+        }
+
+        public var projection: InboxProjection {
+            InboxOrdering.project(cache, freshness: freshness, filter: filter, unsynced: unsynced)
+        }
+
+        public func request(for row: PendingDecisionSummary) throws -> DecisionRequest {
+            guard row.accountId == engine.drafts.account.accountId,
+                  let request = cache.requests[row.id],
+                  request.revision.revision == row.expectedRevision
+            else { throw InboxError.invalidAction("stale revision") }
+            return request
+        }
+
+        public func editHere(_ id: RequestId, surface: UUID) {
+            guard active else { return }
+            editOwners[id] = surface
+        }
+
+        public func release(_ id: RequestId, surface: UUID) {
+            if editOwners[id] == surface {
+                editOwners[id] = nil
+            }
+        }
+
+        public func edit(_ draft: DraftDocument, viewport: DraftViewport, surface: UUID) throws {
+            guard editOwners[draft.requestId] == surface else {
+                throw InboxError.invalidAction("read only")
+            }
+            try engine.drafts.edit(draft, viewport: viewport)
+            unsynced.insert(draft.requestId)
+        }
+
+        public func reload() async throws {
+            let (latest, status) = try await engine.current()
+            guard active else { throw CancellationError() }
+            cache = latest
+            freshness = status
+            unsynced = try Set(cache.requests.values.compactMap { request in
+                let id = request.identity.requestId
+                let record = try engine.drafts.load(id, revision: request.revision.revision)
+                return record?.unsynced == true ? id : nil
+            })
+        }
+
+        public func perform(_ action: (InboxActionController) async throws -> Void) async throws {
+            guard active else { throw CancellationError() }
+            do {
+                try await action(InboxActionController(engine: engine))
+            } catch {
+                try await reload()
+                throw error
+            }
+            try await reload()
+            if !cache.journal.isEmpty {
+                try await refresh()
+            }
+        }
+
+        public func refresh() async throws {
+            do {
+                try await engine.synchronize()
+            } catch {
+                try await reload()
+                throw error
+            }
+            try await reload()
+        }
+
+        func close() throws {
+            try engine.drafts.close()
+            active = false
+            cache = InboxCache()
+            freshness = .unavailable
+            unsynced.removeAll()
+            editOwners.removeAll()
+            filter = InboxFilter()
+        }
+    }
+
+    @MainActor @Observable
+    public final class AccountSessionManager {
+        public private(set) var inbox: InboxStore?
+        public private(set) var transport: HTTPInboxTransport?
+        private let root: URL
+        private let credentials: any CredentialStore
+
+        public init(root: URL, credentials: any CredentialStore) {
+            self.root = root
+            self.credentials = credentials
+        }
+
+        public func activate(_ id: AccountId, endpoint: URL, key: String) async throws {
+            try close()
+            let account = AccountDirectory(root: root, accountId: id)
+            let client = try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                                publicKeyEd25519: key, credentials: credentials)
+            let store = try InboxStore(engine: SyncEngine(account: account, transport: client))
+            transport = client
+            inbox = store
+            try await store.reload()
+        }
+
+        public func close() throws {
+            try inbox?.close()
+            inbox = nil
+            if let transport {
+                Task { await transport.stop() }
+            }
+            transport = nil
+        }
+
+        public func revoke(_ id: AccountId) throws {
+            if inbox?.engine.drafts.account.accountId == id {
+                try close()
+            }
+            try credentials.setToken(nil, for: id)
+            let folder = AccountDirectory(root: root, accountId: id).directory
+            if FileManager.default.fileExists(atPath: folder.path) {
+                try FileManager.default.removeItem(at: folder)
+            }
+        }
+    }
+#endif
