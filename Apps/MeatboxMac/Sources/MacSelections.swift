@@ -177,14 +177,22 @@ struct MacSelections: Codable, Equatable {
         draft: DraftDocument,
         correcting saved: AnswerPayload? = nil
     ) throws -> AnswerPayload {
-        let answer = try ordinaryAnswer(for: request, draft: draft)
-        guard let saved else { return answer }
-        return try answer.keepingAnnotations(of: saved)
+        let answer = try ordinaryAnswer(for: request, draft: draft, saved: saved)
+        guard let saved,
+              case var .object(fields) = try JSONValue(encoding: answer),
+              case let .object(previous) = try JSONValue(encoding: saved),
+              fields["kind"] == previous["kind"] else { return answer }
+        let annotations = ["pins", "candidateNotes", "flaggedPairIds", "itemNotes"]
+        for key in annotations where fields[key] == nil {
+            fields[key] = previous[key]
+        }
+        return try JSONValue.object(fields).decoded()
     }
 
     private func ordinaryAnswer(
         for request: DecisionRequest,
-        draft: DraftDocument
+        draft: DraftDocument,
+        saved: AnswerPayload?
     ) throws -> AnswerPayload {
         switch request.interaction {
         case let .choice(spec):
@@ -200,7 +208,7 @@ struct MacSelections: Codable, Equatable {
             ]).decoded()
         case let .rank(spec): return try ranking(spec)
         case let .rate(spec): return try rating(spec)
-        case let .buildCheck(spec): return try build(spec)
+        case let .buildCheck(spec): return try build(spec, saved: saved)
         default: throw InboxError.invalidAction("No ordinary answer")
         }
     }
@@ -260,57 +268,27 @@ struct MacSelections: Codable, Equatable {
         return try JSONValue.object(["kind": .string(kind.rawValue), "result": result]).decoded()
     }
 
-    var summary: [String] {
-        func pairs<Value>(
-            _ values: [ExactStringKey: Value],
-            _ text: (Value) -> String
-        ) -> [String] {
-            values.sorted { ExactStringKey.precedes($0.key, $1.key) }
-                .map { "\($0.key.rawValue): \(text($0.value))" }
-        }
-        func labeled(_ label: String, _ keys: Set<ExactStringKey>) -> [String] {
-            keys.sorted(by: ExactStringKey.precedes).map { "\(label): \($0.rawValue)" }
-        }
-        let chosen = subset.sorted(by: ExactStringKey.precedes).map(\.rawValue)
-        let text = [custom, chosen.joined(separator: ", "), feedback, observedBuild]
-        let flags = [wrapUp ? "Wrap up" : "", stopEarly ? "Stopped early" : ""]
-        let studies = pairs(orders) { $0.map(\.rawValue).joined(separator: ", ") }
-            + labeled("No preference", noPreference) + labeled("Broken", broken)
-            + pairs(ratings) { $0.label } + pairs(reasons) { $0 }
-        let checked = pairs(checks) { $0.rawValue } + pairs(notes) { $0 }
-        let result = [disposition?.rawValue ?? ""]
-        return (text + flags + studies + checked + result).filter { !$0.isEmpty }
-    }
-
-    private func build(_ spec: BuildCheckSpec) throws -> AnswerPayload {
+    private func build(_ spec: BuildCheckSpec, saved: AnswerPayload?) throws -> AnswerPayload {
         guard let disposition, !observedBuild.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw InboxError.invalidAction("Enter the observed build and choose a result.")
         }
-        let results = spec.checks.map { check -> JSONValue in
+        var attachments: [ExactStringKey: [AttachmentId]] = [:]
+        if case let .buildCheck(previous) = saved {
+            for check in previous.checks where attachments[ExactStringKey(check.id)] == nil {
+                attachments[ExactStringKey(check.id)] = check.attachmentIds
+            }
+        }
+        let results = try spec.checks.map { check -> JSONValue in
             let key = ExactStringKey(check.id)
             let status = checks[key] ?? .untouched
-            return .object(["id": .string(check.id), "result": .string(status.rawValue),
-                            "attachmentIds": .array([]),
-                            "note": notes[key].map(JSONValue.string) ?? .null])
+            return try .object(["id": .string(check.id), "result": .string(status.rawValue),
+                                "attachmentIds": JSONValue(encoding: attachments[key] ?? []),
+                                "note": notes[key].map(JSONValue.string) ?? .null])
         }
         return try JSONValue.object([
             "kind": .string("buildCheck"), "observedBuild": .string(observedBuild),
             "checks": .array(results), "disposition": .string(disposition.rawValue),
         ]).decoded()
-    }
-}
-
-extension AnswerPayload {
-    private static let annotations = ["pins", "candidateNotes", "flaggedPairIds", "itemNotes"]
-
-    func keepingAnnotations(of saved: AnswerPayload) throws -> AnswerPayload {
-        guard case var .object(fields) = try JSONValue(encoding: self),
-              case let .object(previous) = try JSONValue(encoding: saved),
-              fields["kind"] == previous["kind"] else { return self }
-        for key in Self.annotations where fields[key] == nil {
-            fields[key] = previous[key]
-        }
-        return try JSONValue.object(fields).decoded()
     }
 }
 
@@ -324,34 +302,6 @@ extension DraftDocument {
         scopeExtensions.removeAll { ExactStringKey($0) == key }
         if included {
             scopeExtensions.append(scope)
-        }
-    }
-
-    mutating func apply(_ edited: Self, since base: Self) {
-        let choice = edited.selectedChoiceId.map { ExactStringKey($0) }
-        if choice != base.selectedChoiceId.map({ ExactStringKey($0) }) {
-            selectedChoiceId = edited.selectedChoiceId
-        }
-        adopt(\.items, from: edited, since: base)
-        adopt(\.generalNote, from: edited, since: base)
-        adopt(\.askBackDraft, from: edited, since: base)
-        let before = Set(base.scopeExtensions.map { ExactStringKey($0) })
-        let after = Set(edited.scopeExtensions.map { ExactStringKey($0) })
-        let removed = before.subtracting(after)
-        scopeExtensions.removeAll { removed.contains(ExactStringKey($0)) }
-        let present = Set(scopeExtensions.map { ExactStringKey($0) })
-        scopeExtensions += edited.scopeExtensions.filter {
-            !before.contains(ExactStringKey($0)) && !present.contains(ExactStringKey($0))
-        }
-    }
-
-    private mutating func adopt(
-        _ field: WritableKeyPath<Self, some Equatable>,
-        from edited: Self,
-        since base: Self
-    ) {
-        if edited[keyPath: field] != base[keyPath: field] {
-            self[keyPath: field] = edited[keyPath: field]
         }
     }
 }

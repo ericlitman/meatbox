@@ -141,7 +141,6 @@ struct MacQueueView: View {
     @State private var hovering = false
     @State private var scrolling = false
     @State private var stale = false
-    @State private var highlight: RequestId?
     @FocusState private var navigating: Bool
 
     private var criteria: Binding<InboxFilter> {
@@ -149,7 +148,7 @@ struct MacQueueView: View {
     }
 
     private var listSelection: Binding<RequestId?> {
-        Binding(get: { highlight ?? surface.selection }, set: { select($0) })
+        Binding(get: { surface.highlight?.id ?? surface.selection }, set: { select($0) })
     }
 
     private var rows: [PendingDecisionSummary] {
@@ -183,9 +182,7 @@ struct MacQueueView: View {
                                                 .expiresAt)
                                     .tag(row.id)
                                     .simultaneousGesture(TapGesture().onEnded {
-                                        if windowOnly(row.id) {
-                                            surface.workspace.coordinator?.open(row.id)
-                                        }
+                                        openInWindow(row.id)
                                     })
                             }
                         }
@@ -196,8 +193,8 @@ struct MacQueueView: View {
                 }
             }
             .contextMenu(forSelectionType: RequestId.self) { _ in } primaryAction: { ids in
-                if let id = ids.first, windowOnly(id) {
-                    surface.workspace.coordinator?.open(id)
+                if let id = ids.first {
+                    openInWindow(id)
                 }
             }
             .listStyle(.inset)
@@ -209,6 +206,7 @@ struct MacQueueView: View {
                 let hold = !buffer.rows.isEmpty && (hovering || scrolling || navigating)
                 buffer.update(next, holding: hold)
             }
+            .onChange(of: buffer.rows) { _, next in dropHighlight(unless: next) }
             .onChange(of: filter) { buffer.update(rows, holding: false) }
             .onChange(of: criteria.wrappedValue) { buffer.update(rows, holding: false) }
             .overlay {
@@ -254,23 +252,41 @@ struct MacQueueView: View {
         return request?.presentation.projectDisplay ?? id.stringValue
     }
 
-    private func windowOnly(_ id: RequestId) -> Bool {
-        compact && store.cache.requests[id]?.compact == false
+    private func resolve(
+        _ id: RequestId
+    ) -> (row: PendingDecisionSummary, request: DecisionRequest)? {
+        guard let row = buffer.rows.first(where: { $0.id == id }) else { return nil }
+        guard let request = try? store.request(for: row) else {
+            stale = true
+            return nil
+        }
+        return (row, request)
+    }
+
+    private func dropHighlight(unless rows: [PendingDecisionSummary]) {
+        guard let highlight = surface.highlight else { return }
+        let listed = rows.contains {
+            $0.id == highlight.id && $0.expectedRevision == highlight.expectedRevision
+        }
+        if !listed {
+            surface.highlight = nil
+        }
+    }
+
+    private func openInWindow(_ id: RequestId) {
+        guard compact, let resolved = resolve(id), !resolved.request.compact else { return }
+        surface.workspace.coordinator?.open(id)
     }
 
     private func select(_ id: RequestId?) {
-        highlight = nil
+        surface.highlight = nil
         guard let id else {
             surface.select(nil)
             return
         }
-        guard let row = buffer.rows.first(where: { $0.id == id }) else { return }
-        guard let request = try? store.request(for: row) else {
-            stale = true
-            return
-        }
-        if compact, !request.compact {
-            highlight = id
+        guard let resolved = resolve(id) else { return }
+        if compact, !resolved.request.compact {
+            surface.highlight = resolved.row
         } else {
             surface.select(id)
         }

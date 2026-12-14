@@ -10,7 +10,7 @@ struct MacChoiceView: View {
         ForEach(spec.choices, id: \.id) { option in
             let selected = editor.review.document.selectedChoiceId == option.id
             Button {
-                editor.draft.selectedChoiceId.wrappedValue = selected ? nil : option.id
+                editor.choose(selected ? nil : option.id)
             } label: {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -48,13 +48,10 @@ struct MacChoiceView: View {
             }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
         }
         if spec.allowCustomResponse {
-            TextField("Custom response", text: Binding(get: { editor.review.selections.custom },
-                                                       set: { value in
-                                                           editor.selections.custom
-                                                               .wrappedValue = value
-                                                           editor.draft.selectedChoiceId
-                                                               .wrappedValue = nil
-                                                       }), axis: .vertical)
+            TextField("Custom response", text: Binding(
+                get: { editor.review.selections.custom },
+                set: { value in editor.setCustom(value) }
+            ), axis: .vertical)
         }
         ForEach(spec.optionalScopes, id: \.self) { scope in
             Toggle(scope, isOn: Binding(
@@ -62,7 +59,7 @@ struct MacChoiceView: View {
                 set: { included in editor.edit { $0.include(scope, included) } }
             ))
         }
-        TextField("Private note", text: editor.draft.generalNote.text, axis: .vertical)
+        TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
     }
 }
 
@@ -71,7 +68,7 @@ struct MacResponseView: View {
     let spec: ResponseSpec
 
     var body: some View {
-        let text = editor.draft.generalNote.text
+        let text = editor.field(\.generalNote).text
         ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
             Button(step) { text.wrappedValue = step }
         }
@@ -150,6 +147,9 @@ struct MacBuildView: View {
 
     var body: some View {
         LabeledContent("Required build", value: spec.requiredBuild)
+        if let link = spec.appLink {
+            Button("Open Build") { NSWorkspace.shared.open(link) }
+        }
         if let previous = spec.previousLaterFromBuild {
             Text("Deferred from \(previous)")
         }
@@ -158,10 +158,10 @@ struct MacBuildView: View {
             let key = ExactStringKey(check.id)
             VStack(alignment: .leading) {
                 Text(check.label).font(.headline)
-                Picker(
-                    check.label,
-                    selection: editor.selections.checks[key].or(.untouched)
-                ) {
+                Picker(check.label, selection: Binding(
+                    get: { editor.review.selections.checks[key] ?? .untouched },
+                    set: { status in editor.change { $0.checks[key] = status } }
+                )) {
                     Text("Untouched").tag(CheckStatus.untouched)
                     Text("Pass").tag(CheckStatus.pass)
                     Text("Fail").tag(CheckStatus.fail)

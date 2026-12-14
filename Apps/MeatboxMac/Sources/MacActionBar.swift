@@ -166,7 +166,7 @@ private struct AskBackView: View {
     @State private var anchors: Set<AttachmentId> = []
 
     var body: some View {
-        let text = editor.draft.askBackDraft.text
+        let text = editor.field(\.askBackDraft).text
         VStack(alignment: .leading, spacing: 14) {
             Text("Ask Back").font(.title2.bold())
             TextField("Question", text: text, axis: .vertical).lineLimit(3...)

@@ -99,7 +99,7 @@ final class MacWorkspace {
     func review(_ request: DecisionRequest, in store: InboxStore) throws -> MacReview {
         guard self.store === store else { throw CancellationError() }
         let id = request.identity.requestId
-        if let review = reviews[id], review.request == request {
+        if let review = reviews[id], review.matches(request, in: store) {
             return review
         }
         let account = current.map { AccountDirectory(root: root, accountId: $0.id) }

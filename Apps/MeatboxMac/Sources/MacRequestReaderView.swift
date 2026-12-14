@@ -13,7 +13,7 @@ struct MacReaderDestination: View {
 
     var body: some View {
         Group {
-            if let review, review.request == request, review.store === surface.workspace.store {
+            if let review, let request, review.matches(request, in: surface.workspace.store) {
                 MacRequestReaderView(editor: MacEditor(review: review, surface: surface))
                     .id(ObjectIdentifier(review))
             } else if let failure {
@@ -71,12 +71,11 @@ struct MacRequestReaderView: View {
                             }
                         }
                         MacReceiptView(editor: editor)
-                        let kind = InteractionKind(request.interaction)
-                        if kind != .rank, kind != .rate {
-                            ForEach(request.evidence.attachments, id: \.id) { item in
-                                MacEvidenceView(item: item, workspace: workspace)
-                            }
+                        ForEach(request.supplementary, id: \.id) { item in
+                            MacEvidenceView(item: item, workspace: workspace,
+                                            blind: request.blinded)
                         }
+                        let kind = InteractionKind(request.interaction)
                         interaction.disabled(!editor.writable && kind != .rank && kind != .rate)
                         clarifications
                     }
@@ -202,35 +201,19 @@ private struct MacReceiptView: View {
         }
         let prior = editor.review.previous
         let inputs = editor.review.previousInputs
+        let labels = SpecLabels(editor.request)
         if prior != nil || !inputs.isEmpty {
             DisclosureGroup("Draft from revision \(editor.request.revision.revision - 1)") {
-                if let text = prior?.generalNote {
-                    Text(text).textSelection(.enabled)
-                }
-                if let choice = prior?.selectedChoiceId {
-                    Text(choice).textSelection(.enabled)
-                }
-                if let question = prior?.askBackDraft {
-                    Text(question).textSelection(.enabled)
-                }
-                ForEach(prior?.scopeExtensions ?? [], id: \.self) { scope in
-                    Label(scope, systemImage: "plus.circle").textSelection(.enabled)
+                if let prior {
+                    DraftSummary(draft: prior, labels: labels)
                 }
                 ForEach(inputs, id: \.self) { Text($0).textSelection(.enabled) }
             }
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in
             DisclosureGroup("Conflicting draft · \(branch.draft.updatedAt.local)") {
-                if let text = branch.draft.generalNote {
-                    Text(text).textSelection(.enabled)
-                }
-                if let choice = branch.draft.selectedChoiceId {
-                    Text(choice)
-                }
-                if let question = branch.draft.askBackDraft {
-                    Text(question).textSelection(.enabled)
-                }
-                Button("Use This Draft") { editor.draft.wrappedValue = branch.draft }
+                DraftSummary(draft: branch.draft, labels: labels)
+                Button("Use This Draft") { editor.adopt(branch) }
                     .disabled(!editor.writable)
             }
         }
@@ -274,5 +257,44 @@ private struct MacReceiptView: View {
             return "Authorized once · \(approval.totalCap.display)"
         }
         return "Declined"
+    }
+}
+
+private struct DraftSummary: View {
+    let draft: DraftDocument
+    let labels: SpecLabels
+
+    var body: some View {
+        if let text = draft.generalNote {
+            Text(text).textSelection(.enabled)
+        }
+        if let choice = draft.selectedChoiceId.flatMap(labels.choice) {
+            Text(choice).textSelection(.enabled)
+        }
+        if let question = draft.askBackDraft {
+            Text(question).textSelection(.enabled)
+        }
+        ForEach(draft.scopeExtensions, id: \.self) { scope in
+            Label(scope, systemImage: "plus.circle").textSelection(.enabled)
+        }
+        ForEach(draft.items.indices, id: \.self) { index in
+            let item = draft.items[index]
+            if let name = labels.item(item) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).fontWeight(.medium)
+                    ForEach(details(item), id: \.self) { Text($0).textSelection(.enabled) }
+                }
+            }
+        }
+    }
+
+    private func details(_ item: ItemDraft) -> [String] {
+        let playhead = item.playheadMs.map {
+            Duration.milliseconds(Int64(clamping: $0.value))
+                .formatted(.time(pattern: .minuteSecond))
+        }
+        let count = item.pins.count
+        let pins = count == 0 ? nil : "\(count) \(count == 1 ? "pin" : "pins")"
+        return [item.note, item.ratingDraft.map(labels.score), playhead, pins].compactMap(\.self)
     }
 }

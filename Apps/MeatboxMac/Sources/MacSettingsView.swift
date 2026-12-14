@@ -96,7 +96,7 @@ struct MacSettingsView: View {
         .formStyle(.grouped)
         .frame(width: 470, height: 540)
         .sheet(isPresented: $pairing) {
-            PairingView(workspace: workspace).onDisappear { workspace.pairingLink = "" }
+            PairingView(workspace: workspace)
         }
         .onChange(of: workspace.pairingLink, initial: true) {
             if !workspace.pairingLink.isEmpty {
@@ -144,73 +144,148 @@ struct MacSettingsView: View {
     }
 }
 
+struct PairingEntry: Equatable {
+    var endpoint = MeatboxRuntime.defaultEndpoint
+    var input = ""
+    var shortCode = false
+
+    var parsed: Self {
+        guard let link = URLComponents(string: input), link.scheme == "meatbox",
+              link.host == "pair",
+              let url = link.queryItems?.first(where: { $0.name == "url" })?.value,
+              let token = link.queryItems?.first(where: { $0.name == "token" })?.value
+        else { return self }
+        return Self(endpoint: url, input: token, shortCode: false)
+    }
+
+    var code: PairingCode {
+        shortCode ? .shortCode(input) : .token(input)
+    }
+}
+
 private struct PairingView: View {
+    private enum Step {
+        case entry, inspecting
+        case offer(PairingOffer, endpoint: URL, code: PairingCode)
+        case joining(PairingOffer)
+    }
+
     let workspace: MacWorkspace
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint = MeatboxRuntime.defaultEndpoint
-    @State private var input = ""
-    @State private var shortCode = false
-    @State private var offer: PairingOffer?
+    @State private var step = Step.entry
+    @State private var entry = PairingEntry()
     @State private var problem: String?
-    @State private var busy = false
+    @State private var attempt: Task<Void, Never>?
+
+    private var shown: PairingOffer? {
+        switch step {
+        case let .offer(offer, _, _), let .joining(offer): offer
+        case .entry, .inspecting: nil
+        }
+    }
+
+    private var busy: Bool {
+        switch step {
+        case .inspecting, .joining: true
+        case .entry, .offer: false
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Pair Account").font(.title2.bold())
-            if let offer {
+            if let offer = shown {
                 Text(offer.accountDisplayName).font(.headline)
                 Text(offer.publicUrl.absoluteString)
                 Text(offer.allowedOperations.joined(separator: ", "))
                 Text(offer.publicKeyEd25519).font(.caption.monospaced()).textSelection(.enabled)
             } else {
-                TextField("Service URL", text: $endpoint)
-                Picker("Pair with", selection: $shortCode) {
-                    Text("Link or token").tag(false)
-                    Text("Short code").tag(true)
-                }.pickerStyle(.segmented)
-                SecureField(shortCode ? "Short code" : "Pairing link or token", text: $input)
-                    .onChange(of: input) { parseLink() }
+                Group {
+                    TextField("Service URL", text: $entry.endpoint)
+                    Picker("Pair with", selection: $entry.shortCode) {
+                        Text("Link or token").tag(false)
+                        Text("Short code").tag(true)
+                    }.pickerStyle(.segmented)
+                    SecureField(entry.shortCode ? "Short code" : "Pairing link or token",
+                                text: $entry.input)
+                }.disabled(busy)
             }
             if let problem {
                 Text(problem).foregroundStyle(.red)
             }
             HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { cancel() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(offer == nil ? "Inspect" : "Join") { Task { await pair() } }
-                    .disabled(input.isEmpty).keyboardShortcut(.defaultAction)
+                Button(shown == nil ? "Inspect" : "Join") { proceed() }
+                    .disabled(busy || entry.input.isEmpty).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 440).disabled(busy)
+        .padding(24).frame(width: 440)
         .onChange(of: workspace.pairingLink, initial: true) { receive(workspace.pairingLink) }
+        .onDisappear { stopInspecting() }
+    }
+
+    private func stopInspecting() {
+        if case .inspecting = step {
+            attempt?.cancel()
+        }
+    }
+
+    private func cancel() {
+        stopInspecting()
+        dismiss()
     }
 
     private func receive(_ link: String) {
         guard !link.isEmpty else { return }
-        offer = nil
+        if case .joining = step {
+            return
+        }
+        workspace.pairingLink = ""
+        attempt?.cancel()
+        attempt = nil
+        step = .entry
         problem = nil
-        input = link
+        entry = PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode)
+            .parsed
     }
 
-    private func parseLink() {
-        guard let link = URLComponents(string: input), link.scheme == "meatbox",
-              link.host == "pair",
-              let url = link.queryItems?.first(where: { $0.name == "url" })?.value,
-              let token = link.queryItems?.first(where: { $0.name == "token" })?.value
-        else { return }
-        endpoint = url
-        input = token
-        shortCode = false
+    private func proceed() {
+        switch step {
+        case .entry: inspect()
+        case let .offer(offer, endpoint, code): join(offer, endpoint: endpoint, code: code)
+        case .inspecting, .joining: break
+        }
     }
 
-    private func pair() async {
-        busy = true
-        defer { busy = false }
-        do {
-            guard let url = URL(string: endpoint) else { throw URLError(.badURL) }
-            let transport = try HTTPInboxTransport(endpoint: url)
-            let code: PairingCode = shortCode ? .shortCode(input) : .token(input)
-            if let offer {
+    private func inspect() {
+        entry = entry.parsed
+        problem = nil
+        guard let url = URL(string: entry.endpoint) else {
+            problem = "Pairing failed. Check the service address and code."
+            return
+        }
+        let code = entry.code
+        step = .inspecting
+        attempt = Task {
+            do {
+                let offer = try await HTTPInboxTransport(endpoint: url).inspect(code)
+                guard !Task.isCancelled else { return }
+                step = .offer(offer, endpoint: url, code: code)
+            } catch {
+                guard !Task.isCancelled else { return }
+                step = .entry
+                problem = "Pairing failed. Check the service address and code."
+            }
+        }
+    }
+
+    private func join(_ offer: PairingOffer, endpoint url: URL, code: PairingCode) {
+        step = .joining(offer)
+        problem = nil
+        Task {
+            do {
+                let transport = try HTTPInboxTransport(endpoint: url)
                 let pair = try await transport.exchange(code, deviceName: "Meatbox for Mac")
                 guard pair.accountId == offer.accountId,
                       pair.publicKeyEd25519 == offer.publicKeyEd25519
@@ -219,10 +294,10 @@ private struct PairingView: View {
                 }
                 try await workspace.join(pair, endpoint: url)
                 dismiss()
-            } else {
-                offer = try await transport.inspect(code)
-                problem = nil
+            } catch {
+                step = .offer(offer, endpoint: url, code: code)
+                problem = "Pairing failed. Check the service address and code."
             }
-        } catch { problem = "Pairing failed. Check the service address and code." }
+        }
     }
 }

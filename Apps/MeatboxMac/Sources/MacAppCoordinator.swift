@@ -185,7 +185,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
               let review = try? workspace.review(request, in: store) else { return false }
         let editor = MacEditor(review: review, surface: surface)
         guard editor.writable else { return false }
-        editor.draft.selectedChoiceId.wrappedValue = spec.choices[ordinal - 1].id
+        editor.choose(spec.choices[ordinal - 1].id)
         return true
     }
 

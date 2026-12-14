@@ -12,10 +12,13 @@ final class MacReview {
     private struct Correction {
         var inputs: Inputs
         let saved: AnswerPayload
+        let eventId: EventId
     }
 
-    let request: DecisionRequest
     let store: InboxStore
+    let id: RequestId
+    let revision: UInt32
+    private let snapshot: DecisionRequest
     private let file: URL?
     private var local: Inputs
     private var correction: Correction?
@@ -26,31 +29,47 @@ final class MacReview {
     var busy = false
     var problem: String?
 
-    var id: RequestId {
-        request.identity.requestId
+    var request: DecisionRequest {
+        guard let current = store.cache.requests[id], current.revision.revision == revision else {
+            return snapshot
+        }
+        return current
+    }
+
+    func matches(_ request: DecisionRequest, in store: InboxStore?) -> Bool {
+        self.store === store && id == request.identity.requestId
+            && revision == request.revision.revision
+    }
+
+    private var active: Correction? {
+        guard let correction, case let .answered(record) = request.outcome,
+              record.eventId == correction.eventId else { return nil }
+        return correction
     }
 
     var document: DraftDocument {
-        (correction?.inputs ?? local).document
+        (active?.inputs ?? local).document
     }
 
     var selections: MacSelections {
-        (correction?.inputs ?? local).selections
+        (active?.inputs ?? local).selections
     }
 
     var correcting: Bool {
-        correction != nil
+        active != nil
     }
 
     var correctedAnswer: AnswerPayload? {
-        correction?.saved
+        active?.saved
     }
 
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
-        self.request = request
+        snapshot = request
         self.store = store
         let revision = request.revision.revision
         let id = request.identity.requestId
+        self.id = id
+        self.revision = revision
         file = Self.file(id, revision: revision, in: directory)
         local = try Inputs(
             document: DraftDocument(request: request, updatedAt: request.revision.updatedAt),
@@ -59,7 +78,7 @@ final class MacReview {
         if revision > 1 {
             previous = try store.engine.drafts.load(id, revision: revision - 1)?.draft
             let prior = Self.file(id, revision: revision - 1, in: directory)
-            previousInputs = try Self.selections(at: prior)?.summary ?? []
+            previousInputs = try Self.selections(at: prior)?.summary(for: request) ?? []
         }
         try reload()
     }
@@ -76,20 +95,18 @@ final class MacReview {
     }
 
     func reload() throws {
-        if let record = try store.engine.drafts.load(id, revision: request.revision.revision) {
+        if correction != nil, active == nil {
+            correction = nil
+        }
+        if let record = try store.engine.drafts.load(id, revision: revision) {
             local.document = record.draft
             viewport = record.viewport
             conflicts = record.conflictBranches
         }
     }
 
-    func save(_ draft: DraftDocument, from surface: UUID) throws {
-        let base = document
-        try mutate(from: surface) { $0.apply(draft, since: base) }
-    }
-
     func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
-        if var active = correction {
+        if var active {
             change(&active.inputs.document)
             correction = active
             return
@@ -107,7 +124,7 @@ final class MacReview {
         var document = local.document
         let selections = try MacSelections(correcting: saved, document: &document)
         correction = Correction(inputs: Inputs(document: document, selections: selections),
-                                saved: saved)
+                                saved: saved, eventId: record.eventId)
     }
 
     func cancelCorrection() {
@@ -115,7 +132,7 @@ final class MacReview {
     }
 
     func save(_ next: MacSelections) throws {
-        if var active = correction {
+        if var active {
             active.inputs.selections = next
             correction = active
             return
@@ -154,7 +171,7 @@ struct MacEditor {
 
     var ownsLease: Bool {
         surface.workspace.store === store && store.editOwners[id] == surface.id
-            && store.cache.requests[id] == request
+            && store.cache.requests[id]?.revision.revision == review.revision
     }
 
     var expired: Bool {
@@ -168,20 +185,46 @@ struct MacEditor {
                 InteractionKind(request.interaction) != .permission)
     }
 
-    var draft: Binding<DraftDocument> {
-        Binding(get: { review.document }, set: { next in
-            guard writable else { return }
-            do {
-                try review.save(next, from: surface.id)
-            } catch { review.problem = error.localizedDescription }
+    func field<Value: Sendable>(
+        _ path: WritableKeyPath<DraftDocument, Value> & Sendable
+    ) -> Binding<Value> {
+        Binding(get: { review.document[keyPath: path] }, set: { value in
+            edit { $0[keyPath: path] = value }
         })
     }
 
-    func edit(_ change: (inout DraftDocument) -> Void) {
-        guard writable else { return }
+    @discardableResult
+    func edit(_ change: (inout DraftDocument) -> Void) -> Bool {
+        guard writable else { return false }
         do {
             try review.mutate(from: surface.id, change)
-        } catch { review.problem = error.localizedDescription }
+            return true
+        } catch {
+            review.problem = error.localizedDescription
+            return false
+        }
+    }
+
+    func choose(_ choice: String?) {
+        guard edit({ $0.selectedChoiceId = choice }) else { return }
+        if choice != nil, !review.selections.custom.isEmpty {
+            change { $0.custom = "" }
+        }
+    }
+
+    func setCustom(_ value: String) {
+        guard writable else { return }
+        if !value.isEmpty, review.document.selectedChoiceId != nil {
+            guard edit({ $0.selectedChoiceId = nil }) else { return }
+        }
+        change { $0.custom = value }
+    }
+
+    func adopt(_ branch: DraftBranch) {
+        guard edit({ $0 = branch.draft }) else { return }
+        if branch.draft.selectedChoiceId != nil, !review.selections.custom.isEmpty {
+            change { $0.custom = "" }
+        }
     }
 
     func change(_ edit: (inout MacSelections) -> Void) {
@@ -239,12 +282,6 @@ struct MacEditor {
         } catch let InboxError.invalidAction(reason) {
             review.problem = reason
         } catch { review.problem = error.localizedDescription }
-    }
-}
-
-extension Binding {
-    func or<T: Sendable>(_ fallback: T) -> Binding<T> where Value == T? {
-        Binding<T>(get: { wrappedValue ?? fallback }, set: { wrappedValue = $0 })
     }
 }
 

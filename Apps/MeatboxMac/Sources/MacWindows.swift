@@ -7,6 +7,7 @@ final class MacSurface {
     let id = UUID()
     let workspace: MacWorkspace
     private(set) var selection: RequestId?
+    var highlight: PendingDecisionSummary?
     var submit: (() -> Void)?
 
     init(workspace: MacWorkspace) {
@@ -25,6 +26,7 @@ final class MacSurface {
 
     func release() {
         submit = nil
+        highlight = nil
         if let selection {
             workspace.store?.release(selection, surface: id)
         }
@@ -212,7 +214,7 @@ private struct CompactView: View {
                     Text("Meatbox").font(.headline)
                 }
                 Spacer()
-                Button("Open in Window") { surface.workspace.coordinator?.open(surface.selection) }
+                Button("Open in Window") { openInWindow() }
                 Button("Dismiss", systemImage: "xmark.circle") {
                     surface.workspace.coordinator?.toggleCompact()
                 }.labelStyle(.iconOnly)
@@ -237,5 +239,13 @@ private struct CompactView: View {
         .clipShape(.rect(bottomLeadingRadius: 18, bottomTrailingRadius: 18))
         .environment(\.colorScheme, .dark)
         .tint(.meatbox)
+    }
+
+    private func openInWindow() {
+        let coordinator = surface.workspace.coordinator
+        let highlighted = surface.highlight.flatMap { row in
+            (try? surface.workspace.store?.request(for: row)).map { _ in row.id }
+        }
+        coordinator?.open(surface.selection ?? highlighted)
     }
 }
