@@ -1,0 +1,327 @@
+{
+  "now": "2026-06-10T12:00:00Z",
+  "files": [
+    {
+      "file": "mixed-inbox.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            []
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        }
+      ]
+    },
+    {
+      "file": "sibling-threads.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [],
+          "ackCodes": [
+            [],
+            [],
+            [
+              "consumer_ownership_mismatch"
+            ],
+            [
+              "consumer_ownership_mismatch"
+            ]
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        }
+      ]
+    },
+    {
+      "file": "choice-direction-with-price.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "file": "permission-verified-batch.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "file": "subset-bounded-recheck.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "file": "rank-blind-study.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "file": "rate-independent-clips.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [],
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "file": "build-check.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            []
+          ]
+        },
+        {
+          "publish": [
+            "expired"
+          ],
+          "support": [],
+          "answers": [
+            [
+              "expired"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "file": "missing-images.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [
+            "incomplete_baseline"
+          ],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [
+            "missing_evidence"
+          ],
+          "support": [],
+          "answers": []
+        }
+      ]
+    },
+    {
+      "file": "lifecycle-events-and-drafts.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [],
+          "stale": [
+            "stale_revision"
+          ],
+          "cancelAgain": [
+            "already_terminal"
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [],
+          "correction": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [],
+          "correction": [
+            "permission_not_correctable"
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [],
+          "staleDraft": true
+        }
+      ]
+    },
+    {
+      "file": "compatibility-future.json",
+      "expected": [
+        {
+          "publish": [
+            "unsupported_schema_version"
+          ],
+          "support": [
+            "unsupported_schema_version"
+          ],
+          "answers": [
+            [
+              "unsupported_schema_version"
+            ]
+          ]
+        },
+        {
+          "publish": [
+            "unsupported_feature"
+          ],
+          "support": [
+            "unsupported_feature"
+          ],
+          "answers": [
+            [
+              "unsupported_feature"
+            ]
+          ]
+        },
+        {
+          "publish": [
+            "unsupported_action"
+          ],
+          "support": [
+            "unsupported_action"
+          ],
+          "answers": [
+            [
+              "unsupported_action"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "file": "invalid-cases.json",
+      "expected": [
+        {
+          "publish": [
+            "invalid_choices"
+          ],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [
+            "project_not_confirmed"
+          ],
+          "support": [],
+          "answers": [
+            [
+              "project_not_confirmed"
+            ]
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [
+              "answer_kind_mismatch"
+            ],
+            [
+              "grant_mismatch"
+            ]
+          ]
+        },
+        {
+          "publish": [
+            "unsafe_blind_evidence"
+          ],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [
+            "unknown_field"
+          ],
+          "support": [],
+          "answers": []
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [
+              "build_mismatch",
+              "failed_check"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

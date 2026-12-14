@@ -1,0 +1,88 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "storage",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-storage"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:7815678df97569199ce9a8fc7a69e4040e548b5036b3544d8387f75238707e78"
+      },
+      "presentation": {
+        "question": "Which estimates should we recheck?",
+        "projectDisplay": "Harbor",
+        "title": "At most 88.10 GiB"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-storage",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/storage",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "subset",
+        "measurementTime": "2026-06-10T09:01:02.123456789Z",
+        "baseline": {
+          "value": "52.99",
+          "unit": "GiB"
+        },
+        "target": {
+          "value": "75",
+          "unit": "GiB"
+        },
+        "maximumGain": {
+          "value": "35.11",
+          "unit": "GiB"
+        },
+        "maximumIsUpperBound": true,
+        "sharedBlocksNote": "Shared blocks can reduce the gain.",
+        "exclusions": [],
+        "permittedAction": "recheck",
+        "items": [
+          {
+            "id": "cache",
+            "paths": [
+              "/srv/synthetic/cache"
+            ],
+            "estimatedGain": {
+              "value": "35.11",
+              "unit": "GiB"
+            },
+            "survives": "Source tracks",
+            "recovery": "Rebuild the cache"
+          }
+        ]
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "storage",
+        "baseRevision": 1,
+        "idempotencyKey": "reply cache",
+        "answer": {
+          "kind": "subset",
+          "selectedItemIds": [
+            "cache"
+          ],
+          "permittedAction": "recheck"
+        }
+      }
+    ]
+  }
+]

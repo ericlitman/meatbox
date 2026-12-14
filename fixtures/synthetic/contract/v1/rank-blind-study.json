@@ -1,0 +1,191 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "study",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-study"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:91033710543ae4380975b6a5f34beba648aceaa265609d367bb97e4e5c5f0d0a"
+      },
+      "presentation": {
+        "question": "Which variants do you prefer?",
+        "projectDisplay": "Atelier",
+        "title": "Blind review"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "A",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample A",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "B",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample B",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "C",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample C",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "D",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample D",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          }
+        ],
+        "declaredItemCount": 2
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-study",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/study",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rank",
+        "sourceRevision": 4,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "allowNoPreference": true,
+        "permittedExceptions": [],
+        "sets": [
+          {
+            "id": "text",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "audio",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "study",
+        "baseRevision": 1,
+        "idempotencyKey": "reply complete",
+        "answer": {
+          "kind": "rank",
+          "result": {
+            "kind": "complete",
+            "rankings": [
+              {
+                "setId": "text",
+                "preference": {
+                  "kind": "ordered",
+                  "variantIds": [
+                    "B",
+                    "A"
+                  ]
+                }
+              },
+              {
+                "setId": "audio",
+                "preference": {
+                  "kind": "noPreference"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "requestId": "study",
+        "baseRevision": 1,
+        "idempotencyKey": "reply stop",
+        "answer": {
+          "kind": "rank",
+          "result": {
+            "kind": "earlyStop",
+            "feedback": "Need headphones.",
+            "observations": [
+              {
+                "setId": "text",
+                "preference": {
+                  "kind": "ordered",
+                  "variantIds": [
+                    "B",
+                    "A"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+]

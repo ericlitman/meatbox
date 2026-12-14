@@ -1,0 +1,656 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "direction",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-direction"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:f6229c005a25f994e7783003043b3ed40cb0adf0345ef994cdb3f9897b36ccdc"
+      },
+      "presentation": {
+        "question": "Which direction should we explore?",
+        "projectDisplay": "Atelier",
+        "summary": "Café / Café",
+        "lead": "Choose a direction only.",
+        "context": "Estimates do not authorize spending.",
+        "whatWaits": "Cover layout",
+        "provenance": "Synthetic design brief",
+        "title": "方向 🎨"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-direction",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/direction",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "fast",
+            "label": "Sketch",
+            "effect": "Prepare a sketch plan",
+            "attachmentIds": [],
+            "nonBindingEstimate": {
+              "priceRange": "$18–36",
+              "timeEstimate": "2–3 hrs",
+              "tradeoff": "loss of concept review"
+            }
+          },
+          {
+            "id": "review",
+            "label": "Review",
+            "effect": "Keep the concept review",
+            "attachmentIds": []
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "cover"
+        ],
+        "recommendedChoiceId": "review",
+        "wrapUpChoiceId": "fast"
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "reply",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-reply"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:b306380cf9f32c1447d2bd707b8de8fcea872f97c779276cab707bbde115346f"
+      },
+      "presentation": {
+        "question": "What would you change?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-reply",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/reply",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "response"
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "reply text",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "notes",
+        "workspaceId": "studio",
+        "projectId": "fieldwork",
+        "conversationId": "thread-notes"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "reference",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:d50c84213513784d0449da071cef779d04bb127bc544b819bcc3c4301ae6305d"
+      },
+      "presentation": {
+        "question": "What changed in the field notes?",
+        "projectDisplay": "Fieldwork",
+        "title": "Field notes from the north coast after the first survey of all seven observation sites and the return trip through the harbor"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "map",
+            "mediaType": "image/png",
+            "accessibleDescription": "Sample map",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:431347bd1780a40bf03d10246f6683849fc0ee58586ca8d21f08b5dd6c70bbb9",
+              "byteSize": 20
+            },
+            "widthPx": 1600,
+            "heightPx": 1024
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "informational",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-notes",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/notes",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "artifact",
+        "whatChanged": "Added a map."
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "record",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-record"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:1408bf61a304a36020499f88b598e08a4268bfb527f5b395922a03a54bfa7b0d"
+      },
+      "presentation": {
+        "question": "Approve the eight takes?",
+        "projectDisplay": "Atelier",
+        "title": "Recording"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "explicitGrant",
+        "explicitProjectConfirmed": true
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-record",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/record",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "permission",
+        "action": "Record eight takes",
+        "executorId": "recorder",
+        "batchId": "takes",
+        "batchRevision": 3,
+        "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+        "payer": "Atelier",
+        "vendor": "Studio",
+        "unit": "take",
+        "quantity": 8,
+        "immutableInputs": [
+          "sha256:55ddfb7d4e7c9f3a9a3c7288a28e8b1c5801181eac5779b0e6a20c8d20202856",
+          "sha256:1e177c8c827c3efeb259963b8bd3fdca3dc9a0fb3d9ff71ec88328afff8b44ea",
+          "sha256:83df3c598577a1b172d7773c17ac9932e4e4cb900146aa1b9ebe4a27326e2c16",
+          "sha256:a9887388e9563cfda11a9dc72e82a9e34d1d0c13820c2439ee55729bbb295e9d",
+          "sha256:9c9294d77c15ba6cd2fa5b72651cd71d362d73e4000744acb8182ede468ef321",
+          "sha256:24dcc293da0f7b4653a46de67a260cf052257a24ba330f445865ac3d4b4dc0ce",
+          "sha256:71c66a10b084bbfab90a177d63deac68c0e9e47744900274687d079bf8cfc026",
+          "sha256:32b0715761e8ce24ad4fa5ab680eb362d3d7d6f6b79d6ab403f1eb2546485f4f"
+        ],
+        "perItemCap": {
+          "amount": "1.25",
+          "currency": "USD"
+        },
+        "totalCap": {
+          "amount": "10.00",
+          "currency": "USD"
+        },
+        "feesIncluded": true,
+        "maxRetries": 0,
+        "refusalOutcome": "Skip recording."
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "storage",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-storage"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:7815678df97569199ce9a8fc7a69e4040e548b5036b3544d8387f75238707e78"
+      },
+      "presentation": {
+        "question": "Which estimates should we recheck?",
+        "projectDisplay": "Harbor",
+        "title": "At most 88.10 GiB"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-storage",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/storage",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "subset",
+        "measurementTime": "2026-06-10T09:01:02.123456789Z",
+        "baseline": {
+          "value": "52.99",
+          "unit": "GiB"
+        },
+        "target": {
+          "value": "75",
+          "unit": "GiB"
+        },
+        "maximumGain": {
+          "value": "35.11",
+          "unit": "GiB"
+        },
+        "maximumIsUpperBound": true,
+        "sharedBlocksNote": "Shared blocks can reduce the gain.",
+        "exclusions": [],
+        "permittedAction": "recheck",
+        "items": [
+          {
+            "id": "cache",
+            "paths": [
+              "/srv/synthetic/cache"
+            ],
+            "estimatedGain": {
+              "value": "35.11",
+              "unit": "GiB"
+            },
+            "survives": "Source tracks",
+            "recovery": "Rebuild the cache"
+          }
+        ]
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "study",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-study"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:91033710543ae4380975b6a5f34beba648aceaa265609d367bb97e4e5c5f0d0a"
+      },
+      "presentation": {
+        "question": "Which variants do you prefer?",
+        "projectDisplay": "Atelier",
+        "title": "Blind review"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "A",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample A",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "B",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample B",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "C",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample C",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "D",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample D",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          }
+        ],
+        "declaredItemCount": 2
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-study",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/study",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rank",
+        "sourceRevision": 4,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "allowNoPreference": true,
+        "permittedExceptions": [],
+        "sets": [
+          {
+            "id": "text",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "audio",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "clips",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-clips"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:b8c215d8f41836ae48bf1d4d28656102bdb869e7148f671295bc13c505e07c1f"
+      },
+      "presentation": {
+        "question": "Rate each clip independently.",
+        "projectDisplay": "Atelier",
+        "title": "Clips"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "clip1",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip1",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:b50229851400266dd93b119bf714a9ceb5a9ce116cc6d3e22459560596a7791f",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip2",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip2",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:07f63de7e5ac4d39de73b72accbf887088165ad77879eaa37949cbf5842d754d",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip3",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip3",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5d157f981c3869ff3e029b920e69403c80cbfacb769307a0fcf570f5e5d3afd0",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip4",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip4",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:6d8da15a7bb1117b3e70f6aa7914a72a69be6c12718f699ba44f54919e88ab36",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-clips",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/clips",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rate",
+        "sourceRevision": 2,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "scale": [
+          {
+            "id": "clear",
+            "label": "Clear",
+            "meaning": "Every word is audible"
+          },
+          {
+            "id": "soft",
+            "label": "Soft",
+            "meaning": "Words are hard to hear"
+          }
+        ],
+        "allowNegativeSkip": true,
+        "permittedExceptions": [
+          "broken"
+        ],
+        "items": [
+          {
+            "id": "clip1",
+            "displayLabel": "Sample clip1",
+            "attachmentId": "clip1",
+            "attachmentDigest": "sha256:b50229851400266dd93b119bf714a9ceb5a9ce116cc6d3e22459560596a7791f"
+          },
+          {
+            "id": "clip2",
+            "displayLabel": "Sample clip2",
+            "attachmentId": "clip2",
+            "attachmentDigest": "sha256:07f63de7e5ac4d39de73b72accbf887088165ad77879eaa37949cbf5842d754d"
+          },
+          {
+            "id": "clip3",
+            "displayLabel": "Sample clip3",
+            "attachmentId": "clip3",
+            "attachmentDigest": "sha256:5d157f981c3869ff3e029b920e69403c80cbfacb769307a0fcf570f5e5d3afd0"
+          },
+          {
+            "id": "clip4",
+            "displayLabel": "Sample clip4",
+            "attachmentId": "clip4",
+            "attachmentDigest": "sha256:6d8da15a7bb1117b3e70f6aa7914a72a69be6c12718f699ba44f54919e88ab36"
+          }
+        ]
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "verify",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-verify"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:b62e174e7d820ad61d0b2f026736d21b160b8aa8bbabb74442b9e798d814547e"
+      },
+      "presentation": {
+        "question": "Does the build open the map?",
+        "projectDisplay": "Harbor",
+        "title": "Map"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-verify",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/verify",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "buildCheck",
+        "requiredBuild": "12.4",
+        "checks": [
+          {
+            "id": "map",
+            "label": "Open map"
+          }
+        ],
+        "previousLaterFromBuild": "12.3"
+      }
+    },
+    "submissions": []
+  }
+]

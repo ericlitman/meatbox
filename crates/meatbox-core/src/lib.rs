@@ -1,3 +1,24 @@
 pub const APP_NAME: &str = "Meatbox";
 pub const SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7420";
+
+mod answer_payload;
+mod answers;
+mod compatibility;
+mod decision_request;
+mod digest;
+mod events;
+mod interaction_spec;
+mod lifecycle;
+mod primitives;
+mod validate;
+
+pub use answer_payload::*;
+pub use answers::validate_answer;
+pub use compatibility::*;
+pub use decision_request::*;
+pub use digest::*;
+pub use events::*;
+pub use interaction_spec::*;
+pub use primitives::*;
+pub use validate::*;

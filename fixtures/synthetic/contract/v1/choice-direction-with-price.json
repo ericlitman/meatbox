@@ -1,0 +1,97 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "direction",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-direction"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:f6229c005a25f994e7783003043b3ed40cb0adf0345ef994cdb3f9897b36ccdc"
+      },
+      "presentation": {
+        "question": "Which direction should we explore?",
+        "projectDisplay": "Atelier",
+        "summary": "Café / Café",
+        "lead": "Choose a direction only.",
+        "context": "Estimates do not authorize spending.",
+        "whatWaits": "Cover layout",
+        "provenance": "Synthetic design brief",
+        "title": "方向 🎨"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-direction",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/direction",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "fast",
+            "label": "Sketch",
+            "effect": "Prepare a sketch plan",
+            "attachmentIds": [],
+            "nonBindingEstimate": {
+              "priceRange": "$18–36",
+              "timeEstimate": "2–3 hrs",
+              "tradeoff": "loss of concept review"
+            }
+          },
+          {
+            "id": "review",
+            "label": "Review",
+            "effect": "Keep the concept review",
+            "attachmentIds": []
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "cover"
+        ],
+        "recommendedChoiceId": "review",
+        "wrapUpChoiceId": "fast"
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "direction",
+        "baseRevision": 1,
+        "idempotencyKey": "reply sketch",
+        "answer": {
+          "kind": "choice",
+          "selectedChoiceId": "fast",
+          "scopes": [
+            "cover"
+          ]
+        }
+      },
+      {
+        "requestId": "direction",
+        "baseRevision": 1,
+        "idempotencyKey": "reply review",
+        "answer": {
+          "kind": "choice",
+          "selectedChoiceId": "review",
+          "scopes": []
+        }
+      }
+    ]
+  }
+]

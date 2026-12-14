@@ -1,0 +1,197 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "clips",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-clips"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:b8c215d8f41836ae48bf1d4d28656102bdb869e7148f671295bc13c505e07c1f"
+      },
+      "presentation": {
+        "question": "Rate each clip independently.",
+        "projectDisplay": "Atelier",
+        "title": "Clips"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "clip1",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip1",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:b50229851400266dd93b119bf714a9ceb5a9ce116cc6d3e22459560596a7791f",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip2",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip2",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:07f63de7e5ac4d39de73b72accbf887088165ad77879eaa37949cbf5842d754d",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip3",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip3",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5d157f981c3869ff3e029b920e69403c80cbfacb769307a0fcf570f5e5d3afd0",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "clip4",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample clip4",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:6d8da15a7bb1117b3e70f6aa7914a72a69be6c12718f699ba44f54919e88ab36",
+              "byteSize": 22
+            },
+            "durationMs": 18127
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-clips",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/clips",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rate",
+        "sourceRevision": 2,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "scale": [
+          {
+            "id": "clear",
+            "label": "Clear",
+            "meaning": "Every word is audible"
+          },
+          {
+            "id": "soft",
+            "label": "Soft",
+            "meaning": "Words are hard to hear"
+          }
+        ],
+        "allowNegativeSkip": true,
+        "permittedExceptions": [
+          "broken"
+        ],
+        "items": [
+          {
+            "id": "clip1",
+            "displayLabel": "Sample clip1",
+            "attachmentId": "clip1",
+            "attachmentDigest": "sha256:b50229851400266dd93b119bf714a9ceb5a9ce116cc6d3e22459560596a7791f"
+          },
+          {
+            "id": "clip2",
+            "displayLabel": "Sample clip2",
+            "attachmentId": "clip2",
+            "attachmentDigest": "sha256:07f63de7e5ac4d39de73b72accbf887088165ad77879eaa37949cbf5842d754d"
+          },
+          {
+            "id": "clip3",
+            "displayLabel": "Sample clip3",
+            "attachmentId": "clip3",
+            "attachmentDigest": "sha256:5d157f981c3869ff3e029b920e69403c80cbfacb769307a0fcf570f5e5d3afd0"
+          },
+          {
+            "id": "clip4",
+            "displayLabel": "Sample clip4",
+            "attachmentId": "clip4",
+            "attachmentDigest": "sha256:6d8da15a7bb1117b3e70f6aa7914a72a69be6c12718f699ba44f54919e88ab36"
+          }
+        ]
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "clips",
+        "baseRevision": 1,
+        "idempotencyKey": "reply scores",
+        "answer": {
+          "kind": "rate",
+          "result": {
+            "kind": "complete",
+            "ratings": [
+              {
+                "itemId": "clip1",
+                "evaluation": {
+                  "kind": "rated",
+                  "valueId": "clear"
+                }
+              },
+              {
+                "itemId": "clip2",
+                "evaluation": {
+                  "kind": "skippedNegative"
+                }
+              },
+              {
+                "itemId": "clip3",
+                "evaluation": {
+                  "kind": "broken",
+                  "reason": "Playback stalled"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "requestId": "clips",
+        "baseRevision": 1,
+        "idempotencyKey": "reply pause",
+        "answer": {
+          "kind": "rate",
+          "result": {
+            "kind": "earlyStop",
+            "feedback": "Pause here.",
+            "observations": [
+              {
+                "itemId": "clip1",
+                "evaluation": {
+                  "kind": "rated",
+                  "valueId": "clear"
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+]
