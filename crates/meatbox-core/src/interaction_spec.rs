@@ -26,6 +26,28 @@ pub struct ChoiceSpec {
     pub recommended_choice_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_up_choice_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison_manifest: Option<ComparisonManifest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonManifest {
+    pub pairs: Vec<ComparisonPair>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonPair {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_attachment_id: Option<AttachmentId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_attachment_id: Option<AttachmentId>,
+    pub is_exception: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +59,8 @@ pub struct Choice {
     pub attachment_ids: Vec<AttachmentId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub non_binding_estimate: Option<NonBindingEstimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_full_coverage: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +207,8 @@ pub struct BuildCheckSpec {
     pub checks: Vec<BuildCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_later_from_build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_link_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -24,7 +24,7 @@ pub fn canonical_json(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
-fn hash(value: &Value) -> ContentDigest {
+pub fn canonical_digest(value: &Value) -> ContentDigest {
     use std::fmt::Write;
     let mut digest = String::from("sha256:");
     for byte in Sha256::digest(canonical_json(value)) {
@@ -44,9 +44,18 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
         .evidence
         .attachments
         .iter()
-        .map(|a| json!({"id":a.id,"availability":a.availability}))
+        .map(|a| {
+            let mut item = json!({"id":a.id,"availability":a.availability});
+            if let Some(brief) = &a.web_brief {
+                item["webBrief"] = json!(brief);
+            }
+            if let Some(id) = &a.transcript_attachment_id {
+                item["transcriptAttachmentId"] = json!(id);
+            }
+            item
+        })
         .collect::<Vec<_>>();
-    Some(hash(&json!({
+    let mut content = json!({
         "workspaceId": r.identity.workspace_id,
         "projectId": r.identity.project_id,
         "conversationId": r.identity.conversation_id,
@@ -54,7 +63,15 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
         "presentation": presentation,
         "interaction": r.interaction,
         "evidence": evidence
-    })))
+    });
+    if let (InteractionSpec::Choice(spec), Some(count)) =
+        (&r.interaction, r.evidence.declared_item_count)
+    {
+        if spec.comparison_manifest.is_some() {
+            content["declaredItemCount"] = json!(count);
+        }
+    }
+    Some(canonical_digest(&content))
 }
 
 #[cfg(test)]
@@ -65,6 +82,6 @@ mod tests {
         let first = json!({"α":1,"a":{"x":2,"b":3}});
         let second = json!({"a":{"b":3,"x":2},"α":1});
         assert_eq!(canonical_json(&first), canonical_json(&second));
-        assert_eq!(hash(&first), hash(&second));
+        assert_eq!(canonical_digest(&first), canonical_digest(&second));
     }
 }

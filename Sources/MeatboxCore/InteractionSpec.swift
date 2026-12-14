@@ -62,6 +62,20 @@ public struct ChoiceSpec: Codable, Equatable, Sendable {
     public let optionalScopes: [String]
     public let recommendedChoiceId: String?
     public let wrapUpChoiceId: String?
+    public private(set) var comparisonManifest: ComparisonManifest?
+}
+
+public struct ComparisonManifest: Codable, Equatable, Sendable {
+    public let pairs: [ComparisonPair]
+}
+
+public struct ComparisonPair: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let beforeAttachmentId: AttachmentId?
+    public let afterAttachmentId: AttachmentId?
+    public let isException: Bool
+    public let exceptionSummary: String?
 }
 
 public struct Choice: Codable, Equatable, Sendable {
@@ -70,6 +84,7 @@ public struct Choice: Codable, Equatable, Sendable {
     public let effect: String
     public let attachmentIds: [AttachmentId]
     public let nonBindingEstimate: NonBindingEstimate?
+    public private(set) var requiresFullCoverage: Bool?
 }
 
 public struct NonBindingEstimate: Codable, Equatable, Sendable {
@@ -176,6 +191,7 @@ public struct BuildCheckSpec: Codable, Equatable, Sendable {
     public let requiredBuild: String
     public let checks: [BuildCheck]
     public let previousLaterFromBuild: String?
+    public private(set) var appLinkUrl: String?
 }
 
 public struct BuildCheck: Codable, Equatable, Sendable {
