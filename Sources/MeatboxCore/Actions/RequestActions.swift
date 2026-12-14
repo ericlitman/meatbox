@@ -161,16 +161,51 @@ public struct InboxActionController: Sendable {
               url.user == nil, url.password == nil else { return nil }
         switch url.scheme {
         case "https", "t3": return url.host() == nil ? nil : url
-        case "t3-thread": return isT3Thread(url) ? url : nil
+        case "t3-thread": return isT3Thread(link) ? url : nil
         default: return nil
         }
     }
 
-    private static func isT3Thread(_ url: URL) -> Bool {
-        guard url.host() == "v2",
-              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
-        else { return false }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        return parts.count == 3 && parts[0].isEmpty && !parts[1].isEmpty && !parts[2].isEmpty
+    private static func isT3Thread(_ link: String) -> Bool {
+        let prefix = "t3-thread://v2/"
+        guard link.hasPrefix(prefix) else { return false }
+        let ids = link.dropFirst(prefix.count)
+            .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        return ids.count == 2 && ids.allSatisfy(isCanonicalSegment)
+    }
+
+    private static func isCanonicalSegment(_ segment: Substring) -> Bool {
+        guard !["", ".", ".."].contains(segment) else { return false }
+        var bytes = segment.utf8
+        while let byte = bytes.popFirst() {
+            if isUnreserved(byte) {
+                continue
+            }
+            guard byte == UInt8(ascii: "%"),
+                  let high = bytes.popFirst().flatMap(upperHexValue),
+                  let low = bytes.popFirst().flatMap(upperHexValue)
+            else { return false }
+            let decoded = high << 4 | low
+            guard (0x21 ... 0x7E).contains(decoded), !isUnreserved(decoded) else { return false }
+        }
+        return true
+    }
+
+    private static func isUnreserved(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "A") ... UInt8(ascii: "Z"), UInt8(ascii: "a") ... UInt8(ascii: "z"),
+             UInt8(ascii: "0") ... UInt8(ascii: "9"):
+            true
+        default:
+            "-._~".utf8.contains(byte)
+        }
+    }
+
+    private static func upperHexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0") ... UInt8(ascii: "9"): byte - UInt8(ascii: "0")
+        case UInt8(ascii: "A") ... UInt8(ascii: "F"): byte - UInt8(ascii: "A") + 10
+        default: nil
+        }
     }
 }

@@ -63,19 +63,22 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             route.route.owner_consumer_id,
             actor.resolve_identity().unwrap()
         );
-        let mut event = EventEnvelope {
-            event_id: format!("event-{}", (step >> 2) % 4).parse().unwrap(),
-            owner_consumer_id: route.route.owner_consumer_id.clone(),
-            conversation_id: conversation.clone(),
-            delivery: DeliveryState::Saved,
-            supersedes_event_id: None,
-            payload: EventPayload::ClarificationQuestion(ClarificationQuestion {
-                request_id: request.clone(),
-                base_revision: 1,
-                text: "private question".into(),
-            }),
+        let mut event = AccountEvent {
+            account: account.clone(),
+            event: EventEnvelope {
+                event_id: format!("event-{}", (step >> 2) % 4).parse().unwrap(),
+                owner_consumer_id: route.route.owner_consumer_id.clone(),
+                conversation_id: conversation.clone(),
+                delivery: DeliveryState::Saved,
+                supersedes_event_id: None,
+                payload: EventPayload::ClarificationQuestion(ClarificationQuestion {
+                    request_id: request.clone(),
+                    base_revision: 1,
+                    text: "private question".into(),
+                }),
+            },
         };
-        let event_id = event.event_id.clone();
+        let event_id = event.event.event_id.clone();
         let key = (i, owner, version, event_id.clone());
         let first = !seen.contains(&key);
         if step & 16 != 0 {
@@ -105,16 +108,24 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
         assert_eq!(duplicate.disposition, DeliveryDisposition::Duplicate);
         let other = AccountStore::open(&root, accounts[1 - i].clone()).unwrap();
         assert_eq!(
-            other.acknowledge(&receipt, &mut event).unwrap(),
+            other.acknowledge(&receipt, &mut event).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let mut relabeled = AccountEvent {
+            account: accounts[1 - i].clone(),
+            event: event.event.clone(),
+        };
+        assert_eq!(
+            other.acknowledge(&receipt, &mut relabeled).unwrap(),
             AckEligibility::StaleOwner
         );
-        assert_eq!(event.delivery, DeliveryState::Saved);
+        assert_eq!(event.event.delivery, DeliveryState::Saved);
         if step & 2 == 0 {
             assert!(matches!(
                 store.acknowledge(&receipt, &mut event).unwrap(),
                 AckEligibility::Eligible(_)
             ));
-            assert_eq!(event.delivery, DeliveryState::Acknowledged);
+            assert_eq!(event.event.delivery, DeliveryState::Acknowledged);
             continue;
         }
 
@@ -139,14 +150,19 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             AckEligibility::StaleOwner
         );
         store.retarget(&mut event).unwrap();
-        assert_eq!(event.event_id, event_id);
-        assert_eq!(event.owner_consumer_id, next.resolve_identity().unwrap());
+        assert_eq!(event.event.event_id, event_id);
+        assert_eq!(
+            event.event.owner_consumer_id,
+            next.resolve_identity().unwrap()
+        );
         assert_eq!(
             store.acknowledge(&receipt, &mut event).unwrap(),
             AckEligibility::StaleOwner
         );
-        assert_eq!(event.delivery, DeliveryState::Saved);
-        assert!(actor.validate_consumer_ownership(&moved, &event).is_err());
+        assert_eq!(event.event.delivery, DeliveryState::Saved);
+        assert!(actor
+            .validate_consumer_ownership(&moved, &event.event)
+            .is_err());
         let redelivered = store
             .deliver(next.as_ref(), &moved, &request, &event, None, |_| {
                 executions += 1;
@@ -194,14 +210,17 @@ fn record(adapter: &dyn HarnessAdapter, account: &str, conversation: &str) -> Ro
         .into_record()
 }
 
-fn event(route: &RouteRecord, event_id: &str, payload: EventPayload) -> EventEnvelope {
-    EventEnvelope {
-        event_id: id(event_id),
-        owner_consumer_id: route.route.owner_consumer_id.clone(),
-        conversation_id: route.conversation_id.clone(),
-        delivery: DeliveryState::Saved,
-        supersedes_event_id: None,
-        payload,
+fn event(route: &RouteRecord, event_id: &str, payload: EventPayload) -> AccountEvent {
+    AccountEvent {
+        account: route.account_scope.clone(),
+        event: EventEnvelope {
+            event_id: id(event_id),
+            owner_consumer_id: route.route.owner_consumer_id.clone(),
+            conversation_id: route.conversation_id.clone(),
+            delivery: DeliveryState::Saved,
+            supersedes_event_id: None,
+            payload,
+        },
     }
 }
 
@@ -235,7 +254,7 @@ fn t3_identity_requires_environment_and_thread() {
     let left = t3("worker", Some("env-a"), webhook);
     let right = t3("worker", Some("env-b"), webhook);
     let route = record(&left, "acct", "shared");
-    let owned = event(&route, "e1", question("proof"));
+    let owned = event(&route, "e1", question("proof")).event;
     left.validate_consumer_ownership(&route, &owned).unwrap();
     assert_ne!(
         left.resolve_identity().unwrap(),
@@ -411,7 +430,7 @@ fn handoff_proceeds_during_send_and_strands_its_receipt() {
         store.acknowledge(&receipt, &mut wake).unwrap(),
         AckEligibility::StaleOwner
     );
-    assert_eq!(wake.delivery, DeliveryState::Saved);
+    assert_eq!(wake.event.delivery, DeliveryState::Saved);
     assert!(store
         .deliver(&owner, &route, &id("proof"), &wake, None, never)
         .is_err());
@@ -457,7 +476,7 @@ fn delivery_callback_can_use_the_store() {
                         None,
                         |_| Ok(()),
                     )?;
-                    Ok((ack, nested.disposition, earlier.delivery))
+                    Ok((ack, nested.disposition, earlier.event.delivery))
                 });
                 done.send(result).unwrap();
             });
@@ -517,7 +536,7 @@ fn stale_acknowledgements_are_refused_after_handoff() {
     assert_eq!(v3.route_version(), 3);
     assert_eq!(v3.route.owner_consumer_id, v1.route.owner_consumer_id);
     store.retarget(&mut moved).unwrap();
-    assert_eq!(moved.owner_consumer_id, v1.route.owner_consumer_id);
+    assert_eq!(moved.event.owner_consumer_id, v1.route.owner_consumer_id);
     for (receipt, event) in [
         (&unmoved_receipt, &mut unmoved),
         (&moved_receipt, &mut moved),
@@ -526,7 +545,7 @@ fn stale_acknowledgements_are_refused_after_handoff() {
             store.acknowledge(receipt, event).unwrap(),
             AckEligibility::StaleOwner
         );
-        assert_eq!(event.delivery, DeliveryState::Saved);
+        assert_eq!(event.event.delivery, DeliveryState::Saved);
     }
     let current = store
         .deliver(&first_owner, &v3, &request, &moved, None, sent(&mut sends))
@@ -543,7 +562,7 @@ fn stale_acknowledgements_are_refused_after_handoff() {
 #[test]
 fn clarification_reply_binds_to_its_question() {
     let route = record(&standalone("owner"), "acct", "c");
-    let asked = event(&route, "q1", question("proof"));
+    let asked = event(&route, "q1", question("proof")).event;
     let reply = event(
         &route,
         "r1",
@@ -551,27 +570,28 @@ fn clarification_reply_binds_to_its_question() {
             question_event_id: id("q1"),
             text: "reply".into(),
         }),
-    );
+    )
+    .event;
     let request = id("proof");
     let wake = WakeEnvelope::new(&id("acct"), &request, &reply, Some(&asked)).unwrap();
     assert_eq!(wake.event_kind, "clarificationReply");
     assert!(WakeEnvelope::new(&id("acct"), &request, &reply, None).is_err());
     assert!(WakeEnvelope::new(&id("acct"), &id("other"), &reply, Some(&asked)).is_err());
-    let other_request = event(&route, "q1", question("other"));
+    let other_request = event(&route, "q1", question("other")).event;
     assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&other_request)).is_err());
-    let other_question = event(&route, "q2", question("proof"));
+    let other_question = event(&route, "q2", question("proof")).event;
     assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&other_question)).is_err());
     let mut elsewhere = asked.clone();
     elsewhere.conversation_id = id("elsewhere");
     assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&elsewhere)).is_err());
-    let not_a_question = event(&route, "q1", reply.payload.clone());
+    let not_a_question = event(&route, "q1", reply.payload.clone()).event;
     assert!(WakeEnvelope::new(&id("acct"), &request, &reply, Some(&not_a_question)).is_err());
 }
 
 #[test]
 fn wake_names_its_account() {
     let route = record(&standalone("owner"), "-acct", "c");
-    let asked = event(&route, "q1", question("proof"));
+    let asked = event(&route, "q1", question("proof")).event;
     let wake = WakeEnvelope::new(&id("-acct"), &id("proof"), &asked, None).unwrap();
     assert_eq!(
         wake.next_command,
@@ -590,7 +610,7 @@ fn failed_sends_record_nothing_and_the_next_delivery_sends_again() {
     store.register(&route).unwrap();
     let request = id("proof");
     let mut sends = 0;
-    let retried = |store: &AccountStore, wake: &EventEnvelope, sends: &mut usize| {
+    let retried = |store: &AccountStore, wake: &AccountEvent, sends: &mut usize| {
         let receipt = store
             .deliver(&owner, &route, &request, wake, None, sent(sends))
             .unwrap();
@@ -669,10 +689,16 @@ fn retarget_after_restart_moves_only_pending_events() {
     let restarted = AccountStore::open(&root, id("acct")).unwrap();
     let current = restarted.route(&id("c")).unwrap().unwrap();
     restarted.retarget(&mut waiting).unwrap();
-    assert_eq!(waiting.owner_consumer_id, current.route.owner_consumer_id);
+    assert_eq!(
+        waiting.event.owner_consumer_id,
+        current.route.owner_consumer_id
+    );
     assert!(restarted.retarget(&mut handled).is_err());
-    assert_eq!(handled.owner_consumer_id, route.route.owner_consumer_id);
-    assert_eq!(handled.delivery, DeliveryState::Acknowledged);
+    assert_eq!(
+        handled.event.owner_consumer_id,
+        route.route.owner_consumer_id
+    );
+    assert_eq!(handled.event.delivery, DeliveryState::Acknowledged);
     let receipt = restarted
         .deliver(
             &standalone("new"),
@@ -711,5 +737,104 @@ fn duplicate_suppression_is_per_conversation() {
         assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
     }
     assert_eq!(sends, 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn harness_kind_and_transport_must_agree() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let webhook = "https://example.invalid/wake";
+    let adapter = t3("thread", Some("env"), webhook);
+    let current = record(&adapter, "acct", "c");
+    store.register(&current).unwrap();
+    let mut standalone_thread = current.clone();
+    standalone_thread.harness_kind = "standalone".into();
+    let mut t3_webhook = current.clone();
+    t3_webhook.route.transport = Transport::Webhook;
+    let mut linked_webhook = record(
+        &StandaloneHarnessAdapter::new(Some(id("owner")), None, Some(webhook.into())),
+        "acct",
+        "c",
+    );
+    linked_webhook.route.verified_conversation_link =
+        current.route.verified_conversation_link.clone();
+    let owned = event(&current, "e1", question("proof")).event;
+    assert_eq!(
+        adapter
+            .validate_consumer_ownership(&t3_webhook, &owned)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    for forged in [standalone_thread, t3_webhook, linked_webhook] {
+        assert_eq!(
+            forged.validate().unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let mut fresh = forged.clone();
+        fresh.conversation_id = id("other");
+        assert_eq!(
+            store.register(&fresh).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            store.handoff(&current, forged).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(store.route(&id("c")).unwrap() == Some(current));
+    assert!(store.route(&id("other")).unwrap().is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn store_operations_refuse_events_from_another_account() {
+    let root = temp_root();
+    let left = AccountStore::open(&root, id("left")).unwrap();
+    let right = AccountStore::open(&root, id("right")).unwrap();
+    let owner = standalone("owner");
+    let left_route = record(&owner, "left", "c");
+    let right_route = record(&owner, "right", "c");
+    left.register(&left_route).unwrap();
+    right.register(&right_route).unwrap();
+    let mut foreign = event(&right_route, "e1", question("proof"));
+    let original = foreign.clone();
+    assert_eq!(
+        left.deliver(&owner, &left_route, &id("proof"), &foreign, None, never)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        left.retarget(&mut foreign).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(foreign, original);
+
+    let mut sends = 0;
+    let mut local = event(&left_route, "e1", question("proof"));
+    assert_eq!(local.event, foreign.event);
+    let receipt = left
+        .deliver(
+            &owner,
+            &left_route,
+            &id("proof"),
+            &local,
+            None,
+            sent(&mut sends),
+        )
+        .unwrap();
+    assert_eq!(receipt.disposition, DeliveryDisposition::Delivered);
+    assert_eq!(
+        left.acknowledge(&receipt, &mut foreign).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(foreign, original);
+    assert!(matches!(
+        left.acknowledge(&receipt, &mut local).unwrap(),
+        AckEligibility::Eligible(_)
+    ));
+    assert_eq!(sends, 1);
     fs::remove_dir_all(root).unwrap();
 }

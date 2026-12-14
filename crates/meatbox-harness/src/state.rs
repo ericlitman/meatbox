@@ -16,6 +16,12 @@ use std::path::{Path, PathBuf};
 const ROUTES: &str = "routes.json";
 const T3_WEBHOOKS: &str = "t3-webhooks.json";
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountEvent {
+    pub account: AccountId,
+    pub event: EventEnvelope,
+}
+
 pub struct AccountStore {
     root: PathBuf,
     dir: PathBuf,
@@ -103,6 +109,13 @@ impl AccountStore {
             dir,
             account,
         })
+    }
+
+    fn owns(&self, fetched: &AccountEvent) -> io::Result<()> {
+        if fetched.account != self.account {
+            return Err(invalid("event account mismatch"));
+        }
+        Ok(())
     }
 
     fn lock(&self) -> io::Result<File> {
@@ -225,7 +238,9 @@ impl AccountStore {
         Ok(next)
     }
 
-    pub fn retarget(&self, event: &mut EventEnvelope) -> io::Result<()> {
+    pub fn retarget(&self, fetched: &mut AccountEvent) -> io::Result<()> {
+        self.owns(fetched)?;
+        let event = &mut fetched.event;
         let _lock = self.lock_conversation(&event.conversation_id)?;
         let current = self
             .route(&event.conversation_id)?
@@ -258,10 +273,12 @@ impl AccountStore {
         adapter: &dyn HarnessAdapter,
         record: &RouteRecord,
         request: &RequestId,
-        event: &EventEnvelope,
+        fetched: &AccountEvent,
         question: Option<&EventEnvelope>,
         send: impl FnOnce(&WakeEnvelope) -> io::Result<()>,
     ) -> io::Result<DeliveryReceipt> {
+        self.owns(fetched)?;
+        let event = &fetched.event;
         pending(event)?;
         adapter.validate_consumer_ownership(record, event)?;
         let wake = adapter.format_wake(&self.account, request, event, question)?;
@@ -301,8 +318,10 @@ impl AccountStore {
     pub fn acknowledge(
         &self,
         receipt: &DeliveryReceipt,
-        event: &mut EventEnvelope,
+        fetched: &mut AccountEvent,
     ) -> io::Result<AckEligibility> {
+        self.owns(fetched)?;
+        let event = &mut fetched.event;
         let ack = &receipt.acknowledgement;
         if receipt.account != self.account || event.owner_consumer_id != ack.owner_consumer_id {
             return Ok(AckEligibility::StaleOwner);

@@ -67,14 +67,27 @@ fn origin_and_branch_come_from_git() {
             Some("https://example.invalid/a#b;c.git"),
         ),
         (origin(r#""https://example.invalid/open.git"#), None),
-        (
-            origin("https::https://example.invalid/demo.git"),
-            Some("https::https://example.invalid/demo.git"),
-        ),
+        (origin("https::https://example.invalid/demo.git"), None),
         (
             origin("https::https://user:tok@example.invalid/demo.git"),
             None,
         ),
+        (
+            origin(r#""ext::sh -c \"git-upload-pack --token=secret\"""#),
+            None,
+        ),
+        (origin("fd::7"), None),
+        (origin("user:secret@example.invalid:team/demo.git"), None),
+        (origin("example.invalid:team@demo.git"), None),
+        (
+            origin("example.invalid:team/demo.git"),
+            Some("example.invalid:team/demo.git"),
+        ),
+        (
+            origin("git://example.invalid/team/demo.git"),
+            Some("git://example.invalid/team/demo.git"),
+        ),
+        (origin("file:///srv/demo.git"), None),
         (
             origin("https://example.invalid/team@demo.git"),
             Some("https://example.invalid/team@demo.git"),

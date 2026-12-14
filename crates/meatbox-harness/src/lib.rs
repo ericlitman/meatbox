@@ -57,6 +57,12 @@ impl RouteRecord {
         if self.route_version() == 0 || self.harness_kind.is_empty() {
             return Err(invalid("invalid route"));
         }
+        if (self.harness_kind == "t3") != (self.route.transport == Transport::T3Thread) {
+            return Err(invalid("harness kind does not match transport"));
+        }
+        if self.harness_kind == "standalone" && self.route.verified_conversation_link.is_some() {
+            return Err(invalid("standalone route cannot carry a thread link"));
+        }
         let requires_webhook = !matches!(
             self.route.transport,
             Transport::PollOnly | Transport::OutboundConsumer
@@ -146,28 +152,25 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn public_remote(remote: String) -> Option<String> {
-    let address = match remote.split_once("::") {
-        Some((helper, address))
-            if !helper.is_empty()
-                && helper
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)) =>
-        {
-            address
-        }
-        _ => &remote,
-    };
-    let public = match Url::parse(address) {
-        Ok(url) => url.password().is_none() && (url.username().is_empty() || url.scheme() == "ssh"),
-        Err(_) => {
-            !address.contains('@')
-                || (!address.contains("://")
-                    && address
-                        .split_once(':')
-                        .is_some_and(|(host, _)| host.contains('@') && !host.contains('/')))
-        }
-    };
-    public.then_some(remote)
+    if remote.contains("::") || remote.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = Url::parse(&remote).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http" | "ssh" | "git")
+            && url.password().is_none()
+            && (url.username().is_empty() || url.scheme() == "ssh")
+    });
+    let scp = !remote.contains("://")
+        && remote.split_once(':').is_some_and(|(host, _)| {
+            !host.contains('/')
+                && match host.split_once('@') {
+                    Some((user, host)) => {
+                        !user.is_empty() && !host.is_empty() && !host.contains('@')
+                    }
+                    None => !host.is_empty() && !remote.contains('@'),
+                }
+        });
+    (url || scp).then_some(remote)
 }
 
 impl HarnessContext {
@@ -234,6 +237,7 @@ pub trait HarnessAdapter {
         record: &RouteRecord,
         event: &EventEnvelope,
     ) -> io::Result<()> {
+        record.validate()?;
         if record.harness_kind != self.kind()
             || self.resolve_identity()? != record.route.owner_consumer_id
             || self.verify_deep_link() != record.route.verified_conversation_link

@@ -28,6 +28,15 @@ private func linked(_ link: String) throws -> DecisionRequest {
         "t3-thread://v2//thread",
         "t3-thread://user@v2/env/thread",
         "t3-thread://user:secret@v2/env/thread",
+        "t3-thread://v2:123/env/thread",
+        "t3-thread://v2/env/thread?extra=1",
+        "t3-thread://v2/env/thread#frag",
+        "t3-thread://v2/env/thread%3a",
+        "t3-thread://v2/env/%41",
+        "t3-thread://v2/env/%2E%2E",
+        "t3-thread://v2/env/..",
+        "t3-thread://v2/env/a%2",
+        "t3-thread://V2/env/thread",
     ] {
         #expect(try InboxActionController.openSource(for: linked(link)) == nil, "\(link)")
     }
