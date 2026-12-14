@@ -2,7 +2,7 @@ use super::*;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio::{sync::futures::Notified, task::JoinSet};
@@ -142,7 +142,8 @@ fn select(
             credential_project_grants g
             WHERE g.credential_id=a.credential_id AND g.project_id=e.project_id))
             AND (?3 IS NULL OR (e.event_id=?3 AND route_version=?4 AND webhook_url=?5))
-            AND e.event_id NOT IN (SELECT value FROM json_each(?6))
+            AND NOT EXISTS(SELECT 1 FROM json_each(?6) f
+            WHERE f.value->>0=e.event_id AND f.value->>1=c.route_version)
             ORDER BY next_retry_at,e.seq LIMIT 1",
             params![
                 account.account_id,
@@ -167,7 +168,7 @@ fn select(
         .optional()?)
 }
 
-type InFlight = HashMap<tokio::task::Id, String>;
+type InFlight = HashMap<tokio::task::Id, (String, u32)>;
 
 async fn next(db: &App, in_flight: &InFlight) -> Result<Option<Job>> {
     let skip = serde_json::to_string(&in_flight.values().collect::<Vec<_>>())?;
@@ -178,45 +179,57 @@ async fn next(db: &App, in_flight: &InFlight) -> Result<Option<Job>> {
         .await
 }
 
+fn attempt(
+    worker: App,
+    stopping: Arc<AtomicBool>,
+    client: Agent,
+    job: Job,
+) -> Result<Option<(Job, Option<String>)>> {
+    if stopping.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let current = worker.run(Access::Read, |conn, account| {
+        Ok((select(conn, account, Some(&job), "[]")?, true))
+    });
+    drop(worker);
+    let Some(job) = current? else {
+        return Ok(None);
+    };
+    let budget = match job.expires_at.map(until) {
+        Some(None) => return Ok(None),
+        Some(left) => left,
+        None => None,
+    };
+    if stopping.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let error = match client
+        .post(&job.url)
+        .header("content-type", "application/json")
+        .config()
+        .timeout_global(budget)
+        .build()
+        .send(job.event.as_bytes())
+    {
+        Ok(response) if response.status().is_success() => None,
+        Ok(response) => Some(response.status().to_string()),
+        Err(e) => Some(e.to_string()),
+    };
+    Ok(Some((job, error)))
+}
+
 async fn send(db: &App, agent: &Agent, job: Job) -> Result<()> {
     let worker = db.clone();
     let stopping = db.stopping.clone();
     let client = agent.clone();
-    let attempt = tokio::task::spawn_blocking(move || -> Result<Option<(Job, Option<String>)>> {
-        if stopping.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        let current = worker.run(Access::Read, |conn, account| {
-            Ok((select(conn, account, Some(&job), "[]")?, true))
-        });
-        drop(worker);
-        let Some(job) = current? else {
-            return Ok(None);
-        };
-        let budget = match job.expires_at.map(until) {
-            Some(None) => return Ok(None),
-            Some(left) => left,
-            None => None,
-        };
-        if stopping.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        let error = match client
-            .post(&job.url)
-            .header("content-type", "application/json")
-            .config()
-            .timeout_global(budget)
-            .build()
-            .send(job.event.as_bytes())
-        {
-            Ok(response) if response.status().is_success() => None,
-            Ok(response) => Some(response.status().to_string()),
-            Err(e) => Some(e.to_string()),
-        };
-        Ok(Some((job, error)))
-    })
-    .await
-    .map_err(|_| INTERNAL)??;
+    let (done, outcome) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("webhook".into())
+        .spawn(move || {
+            let _ = done.send(attempt(worker, stopping, client, job));
+        })
+        .map_err(|_| INTERNAL)?;
+    let attempt = outcome.await.map_err(|_| INTERNAL)??;
     let Some((job, error)) = attempt else {
         return Ok(());
     };
@@ -282,10 +295,10 @@ pub(super) async fn dispatch(db: App) {
         let delay = match next(&db, &in_flight).await {
             Ok(Some(job)) if job.due <= now() => {
                 failures = 0;
-                let event_id = job.event_id.clone();
+                let key = (job.event_id.clone(), job.version);
                 let (db, agent) = (db.clone(), agent.clone());
                 let task = sends.spawn(async move { send(&db, &agent, job).await });
-                in_flight.insert(task.id(), event_id);
+                in_flight.insert(task.id(), key);
                 continue;
             }
             Ok(job) => {

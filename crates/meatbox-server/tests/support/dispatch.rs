@@ -311,79 +311,180 @@ async fn attempt_without_expiry_waits_for_a_slow_receiver() {
     assert_eq!(delivery(&db, &hook.eid).await, "transportAccepted");
 }
 
+async fn reopen(dir: &std::path::Path) {
+    let start = std::time::Instant::now();
+    while Service::open(
+        dir.into(),
+        "https://inbox.example".into(),
+        false,
+        Webhooks::AllowPrivate,
+    )
+    .await
+    .is_err()
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn silent() -> (String, UnboundedReceiver<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (accepted, connected) = unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = vec![];
+        loop {
+            held.push(listener.accept().await.unwrap().0);
+            accepted.send(()).unwrap();
+        }
+    });
+    (url, connected)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_service_skips_a_queued_post_and_releases_its_directory() {
+    let Hooked {
+        inbox,
+        device,
+        mut posts,
+        eid,
+        ..
+    } = hooked().await;
+    let Inbox {
+        service,
+        owner,
+        dir,
+    } = inbox;
+    let db = service.db.clone();
+    write(
+        &db,
+        format!("UPDATE delivery_events SET next_retry_at=unixepoch()+3600 WHERE event_id='{eid}'"),
+    )
+    .await;
+    let job = queued(&db).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let serving = tokio::spawn(service.serve(listener));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    serving.abort();
+    assert!(serving.await.unwrap_err().is_cancelled());
+    send(&db, &agent(Webhooks::AllowPrivate), job)
+        .await
+        .unwrap();
+    assert!(posts.try_recv().is_err());
+    drop((db, owner, device));
+    reopen(dir.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalled_post_releases_the_directory() {
+    let Hooked { inbox, device, .. } = hooked().await;
+    let Inbox {
+        service,
+        owner,
+        dir,
+    } = inbox;
+    let db = service.db.clone();
+    let (stalled, mut connected) = silent().await;
+    write(
+        &db,
+        format!("UPDATE conversation_routes SET webhook_url='{stalled}'"),
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let serving = tokio::spawn(service.serve(listener));
+    tokio::time::timeout(Duration::from_secs(5), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    serving.abort();
+    assert!(serving.await.unwrap_err().is_cancelled());
+    drop((db, owner, device));
+    reopen(dir.path()).await;
+}
+
 #[test]
-fn stopped_service_skips_a_queued_post_and_releases_its_directory() {
+fn stalled_webhooks_do_not_block_sql() {
     tokio::runtime::Builder::new_multi_thread()
-        .max_blocking_threads(1)
+        .max_blocking_threads(2)
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            let Hooked {
-                inbox,
-                device,
-                mut posts,
-                ..
-            } = hooked().await;
-            let Inbox {
-                service,
-                owner,
-                dir,
-            } = inbox;
-            let db = service.db.clone();
-            let job = queued(&db).await;
-            let (release, held) = std::sync::mpsc::channel::<()>();
-            let (busy, occupied) = tokio::sync::oneshot::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                busy.send(()).unwrap();
-                held.recv().unwrap();
-            });
-            occupied.await.unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let serving = tokio::spawn(service.serve(listener));
-            let sender = db.clone();
-            let sending =
-                tokio::spawn(
-                    async move { send(&sender, &agent(Webhooks::AllowPrivate), job).await },
-                );
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            serving.abort();
-            assert!(serving.await.unwrap_err().is_cancelled());
-            release.send(()).unwrap();
-            blocker.await.unwrap();
-            sending.await.unwrap().unwrap();
-            assert!(posts.try_recv().is_err());
-            drop((db, owner, device));
-            let start = std::time::Instant::now();
-            while Service::open(
-                dir.path().into(),
-                "https://inbox.example".into(),
-                false,
-                Webhooks::AllowPrivate,
-            )
-            .await
-            .is_err()
-            {
-                assert!(start.elapsed() < Duration::from_secs(5));
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let hook = hooked().await;
+            let db = hook.inbox.service.db.clone();
+            for key in ["second", "third"] {
+                let mut input = command();
+                input["conversationId"] = json!("hooked");
+                input["idempotencyKey"] = json!(key);
+                let rid = hook.device.call("POST", "/requests", input, 200).await["requestId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let mut answer = submission(&rid);
+                answer["idempotencyKey"] = json!(key);
+                hook.inbox
+                    .owner
+                    .call("POST", &format!("/requests/{rid}/answer"), answer, 200)
+                    .await;
             }
+            let (stalled, mut connected) = silent().await;
+            write(
+                &db,
+                format!("UPDATE conversation_routes SET webhook_url='{stalled}'"),
+            )
+            .await;
+            let dispatcher = tokio::spawn(dispatch(db.clone()));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                for _ in 0..3 {
+                    connected.recv().await.unwrap();
+                }
+                hook.inbox
+                    .owner
+                    .call("GET", "/requests", Value::Null, 200)
+                    .await;
+            })
+            .await
+            .unwrap();
+            dispatcher.abort();
         })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rerouted_event_leaves_a_stalled_attempt() {
+    let mut hook = hooked().await;
+    let db = hook.inbox.service.db.clone();
+    let (stalled, mut connected) = silent().await;
+    write(
+        &db,
+        format!("UPDATE conversation_routes SET webhook_url='{stalled}'"),
+    )
+    .await;
+    let dispatcher = tokio::spawn(dispatch(db.clone()));
+    tokio::time::timeout(Duration::from_secs(5), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    hook.device
+        .call(
+            "PUT",
+            "/conversations/hooked/route",
+            json!({"transport":"webhook","webhookUrl":&hook.url}),
+            200,
+        )
+        .await;
+    let post = tokio::time::timeout(Duration::from_secs(5), hook.posts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(post["eventId"], json!(hook.eid));
+    dispatcher.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn silent_receiver_does_not_stall_other_destinations() {
     let mut hook = hooked().await;
     let db = hook.inbox.service.db.clone();
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let stalled = format!("http://{}/hook", silent.local_addr().unwrap());
-    let (accepted, mut connected) = unbounded_channel();
-    tokio::spawn(async move {
-        let mut held = vec![];
-        loop {
-            held.push(silent.accept().await.unwrap().0);
-            accepted.send(()).unwrap();
-        }
-    });
+    let (stalled, mut connected) = silent().await;
     write(
         &db,
         format!("UPDATE conversation_routes SET webhook_url='{stalled}'"),

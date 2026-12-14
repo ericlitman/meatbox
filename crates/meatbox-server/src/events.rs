@@ -177,6 +177,20 @@ fn wake(deadline: Instant, lease_expires: Option<i64>) -> Instant {
         .map_or(deadline, |at| deadline.min(at))
 }
 
+fn grant(conn: &Connection, items: &mut [Value], seconds: u64) -> Result<()> {
+    let until = lease_end(now_ms(), seconds)?;
+    for event in items {
+        let lease_id = id("lease")?;
+        conn.execute(
+            "UPDATE delivery_events SET lease_until=?,lease_id=? WHERE event_id=?",
+            params![until, lease_id, event["eventId"].as_str()],
+        )?;
+        event["leaseUntil"] = json!(lease_timestamp(until)?);
+        event["leaseId"] = json!(lease_id);
+    }
+    Ok(())
+}
+
 async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
     let readable = match filter.state.as_deref() {
         None | Some("pending" | "saved" | "transportAccepted") => true,
@@ -226,16 +240,7 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                     |r| r.get(0),
                 )?;
                 if lease {
-                    let until = lease_end(at, f.lease_seconds.unwrap_or(30))?;
-                    for event in &mut items {
-                        let lease_id = id("lease")?;
-                        conn.execute(
-                            "UPDATE delivery_events SET lease_until=?,lease_id=? WHERE event_id=?",
-                            params![until, lease_id, event["eventId"].as_str()],
-                        )?;
-                        event["leaseUntil"] = json!(lease_timestamp(until)?);
-                        event["leaseId"] = json!(lease_id);
-                    }
+                    grant(conn, &mut items, f.lease_seconds.unwrap_or(30))?;
                 }
                 let mut response = Json(json!({"events":items})).into_response();
                 response.extensions_mut().insert(Polled {

@@ -125,7 +125,7 @@ impl Database {
             tx.execute_batch(include_str!("../migrations/0002_inbox_and_delivery.sql"))?;
         }
         let blobs = dir.join("blobs");
-        std::fs::create_dir_all(blobs.join(".tmp"))?;
+        blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
         for entry in std::fs::read_dir(blobs.join(".tmp"))? {
             let path = entry?.path();

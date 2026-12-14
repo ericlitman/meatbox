@@ -109,7 +109,9 @@ CREATE TABLE drafts (
     base_revision INTEGER NOT NULL,
     branch_id TEXT NOT NULL,
     draft_version INTEGER NOT NULL,
+    edited_version INTEGER NOT NULL DEFAULT 0,
     draft_json TEXT CHECK(draft_json IS NULL OR json_type(draft_json)='object'),
+    CHECK(edited_version <= draft_version),
     PRIMARY KEY(account_id, request_id, base_revision, branch_id),
     FOREIGN KEY(request_id, base_revision) REFERENCES request_revisions
 );
@@ -123,7 +125,7 @@ CREATE VIRTUAL TABLE requests_fts USING fts5(
     title, summary, question, labels, outcome, tokenize='unicode61'
 );
 CREATE VIEW active_requests AS
-    SELECT r.*, v.request_json,
+    SELECT r.*, v.request_json, v.published,
         (SELECT delivery FROM delivery_events e WHERE e.request_id=r.request_id
          ORDER BY e.rowid DESC LIMIT 1) AS delivery_state
     FROM requests r JOIN request_revisions v

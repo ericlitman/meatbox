@@ -130,26 +130,35 @@ struct Base {
 
 struct Primary {
     version: i64,
+    edited: i64,
     draft: Option<Value>,
+}
+
+impl Primary {
+    fn stale(&self, expected: u64) -> bool {
+        i64::try_from(expected).map_or(true, |e| e < self.edited || e > self.version)
+    }
 }
 
 fn primary(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<Primary> {
     let row = conn
         .query_row(
-            "SELECT draft_version,draft_json FROM drafts WHERE account_id=? AND
+            "SELECT draft_version,edited_version,draft_json FROM drafts WHERE account_id=? AND
             request_id=? AND base_revision=? AND branch_id='main'",
             params![account.account_id, rid, base],
-            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?)),
         )
         .optional()?;
-    let Some((version, raw)) = row else {
+    let Some((version, edited, raw)) = row else {
         return Ok(Primary {
             version: 0,
+            edited: 0,
             draft: None,
         });
     };
     Ok(Primary {
         version,
+        edited,
         draft: raw.map(|raw| serde_json::from_str(&raw)).transpose()?,
     })
 }
@@ -158,6 +167,7 @@ fn remote(conn: &Connection, account: &Account, rid: &str, base: u32) -> Result<
     let Primary {
         version,
         draft: Some(draft),
+        ..
     } = primary(conn, account, rid, base)?
     else {
         return Ok(None);
@@ -212,10 +222,8 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
         }
         let stored = serde_json::to_string(&edit.draft)?;
         let current = primary(conn, account, &rid, base)?;
-        if let Some(existing) = current
-            .draft
-            .filter(|_| i64::try_from(edit.expected_version) != Ok(current.version))
-        {
+        let stale = current.stale(edit.expected_version);
+        if let Some(existing) = current.draft.filter(|_| stale) {
             if existing == json!(edit.draft) {
                 let saved = remote(conn, account, &rid, base)?.ok_or(INTERNAL)?;
                 return Ok(Json(saved).into_response());
@@ -223,7 +231,8 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
             let edited = Sha256::digest(serde_json::to_vec(&edit)?);
             let branch = format!("conflict_{}", &hex::encode(edited)[..32]);
             let draft = if conn.execute(
-                "INSERT INTO drafts VALUES (?,?,?,?,1,?)
+                "INSERT INTO drafts(account_id,request_id,base_revision,branch_id,
+                draft_version,draft_json) VALUES (?,?,?,?,1,?)
                 ON CONFLICT(account_id,request_id,base_revision,branch_id) DO NOTHING",
                 params![account.account_id, rid, base, branch, stored],
             )? == 1
@@ -243,9 +252,11 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
                 .into_response());
         }
         conn.execute(
-            "INSERT INTO drafts VALUES (?,?,?,'main',?,?)
+            "INSERT INTO drafts(account_id,request_id,base_revision,branch_id,
+            draft_version,edited_version,draft_json) VALUES (?1,?2,?3,'main',?4,?4,?5)
             ON CONFLICT(account_id,request_id,base_revision,branch_id) DO UPDATE SET
-            draft_json=excluded.draft_json,draft_version=excluded.draft_version",
+            draft_json=excluded.draft_json,draft_version=excluded.draft_version,
+            edited_version=excluded.edited_version",
             params![account.account_id, rid, base, current.version + 1, stored],
         )?;
         Ok(Json(log_draft(conn, account, &rid, base)?).into_response())
@@ -287,12 +298,22 @@ async fn delete_draft(
         let revision = base.base_revision;
         let current = primary(conn, account, &rid, revision)?;
         let changed = if branch != "main" {
-            conn.execute(
+            let removed = conn.execute(
                 "DELETE FROM drafts WHERE account_id=? AND request_id=? AND
                 base_revision=? AND branch_id=?",
                 params![account.account_id, rid, revision, branch],
-            )? != 0
-        } else if i64::try_from(base.expected_version.ok_or(INVALID)?) != Ok(current.version) {
+            )? != 0;
+            if removed
+                && conn.execute(
+                    "UPDATE drafts SET draft_version=draft_version+1 WHERE account_id=? AND
+                    request_id=? AND base_revision=? AND branch_id='main'",
+                    params![account.account_id, rid, revision],
+                )? != 1
+            {
+                return Err(INTERNAL);
+            }
+            removed
+        } else if current.stale(base.expected_version.ok_or(INVALID)?) {
             let empty = without_time(&json!(cleared(account, &rid, revision)?));
             if let Some(draft) = current.draft.filter(|draft| without_time(draft) != empty) {
                 let branches = remote(conn, account, &rid, revision)?.ok_or(INTERNAL)?
@@ -308,8 +329,8 @@ async fn delete_draft(
             false
         } else if current.draft.is_some() {
             conn.execute(
-                "UPDATE drafts SET draft_json=?,draft_version=? WHERE account_id=? AND
-                request_id=? AND base_revision=? AND branch_id='main'",
+                "UPDATE drafts SET draft_json=?1,draft_version=?2,edited_version=?2
+                WHERE account_id=?3 AND request_id=?4 AND base_revision=?5 AND branch_id='main'",
                 params![
                     serde_json::to_string(&cleared(account, &rid, revision)?)?,
                     current.version + 1,

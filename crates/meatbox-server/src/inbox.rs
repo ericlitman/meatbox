@@ -48,6 +48,10 @@ impl Credential {
         }
     }
 
+    pub fn sees_unpublished(&self, publisher_id: &str) -> bool {
+        self.credential_id == publisher_id || self.require_owner().is_ok()
+    }
+
     fn publisher(&self, r: &DecisionRequest) -> Result<()> {
         if self.credential_id != r.authority.publisher_id.as_str() {
             return Err(FORBIDDEN);
@@ -115,17 +119,20 @@ pub(super) fn load(
     caller: &Credential,
     rid: &str,
 ) -> Result<DecisionRequest> {
-    let raw: String = conn
+    let (raw, published, publisher_id): (String, bool, String) = conn
         .query_row(
-            "SELECT request_json FROM active_requests WHERE account_id=? AND
-            request_id=?",
+            "SELECT request_json,published,publisher_id FROM active_requests
+            WHERE account_id=? AND request_id=?",
             params![account.account_id, rid],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or(MISSING)?;
     let request: DecisionRequest = serde_json::from_str(&raw)?;
     caller.project(request.identity.project_id.as_str())?;
+    if !published && !caller.sees_unpublished(&publisher_id) {
+        return Err(MISSING);
+    }
     Ok(request)
 }
 
@@ -252,7 +259,7 @@ fn published_state(kind: &Value) -> RequestState {
 fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest> {
     let display = raw["presentation"]["projectDisplay"].clone();
     raw["presentation"] = input["presentation"].clone();
-    if raw["presentation"].is_object() && raw["presentation"]["projectDisplay"].is_null() {
+    if raw["presentation"].is_object() {
         raw["presentation"]["projectDisplay"] = display;
     }
     raw["interaction"] = input["interaction"].clone();
@@ -536,12 +543,15 @@ async fn detail(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
 
 async fn revisions(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        load(conn, account, caller, &rid)?;
+        let r = load(conn, account, caller, &rid)?;
         let revisions = sync::values(
             conn,
-            "SELECT request_json FROM request_revisions WHERE request_id=? ORDER BY
-            revision",
-            [rid],
+            "SELECT request_json FROM request_revisions WHERE request_id=?1 AND
+            (?2 OR published) ORDER BY revision",
+            params![
+                rid,
+                caller.sees_unpublished(r.authority.publisher_id.as_str())
+            ],
         )?;
         Ok(Json(json!({"revisions":revisions})).into_response())
     })
@@ -550,12 +560,16 @@ async fn revisions(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
 
 async fn revision(auth: Auth, Path((rid, rev)): Path<(String, u32)>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        load(conn, account, caller, &rid)?;
+        let r = load(conn, account, caller, &rid)?;
         let raw: String = conn
             .query_row(
-                "SELECT request_json FROM request_revisions WHERE request_id=? AND
-            revision=?",
-                params![rid, rev],
+                "SELECT request_json FROM request_revisions WHERE request_id=?1 AND
+            (?2 OR published) AND revision=?3",
+                params![
+                    rid,
+                    caller.sees_unpublished(r.authority.publisher_id.as_str()),
+                    rev
+                ],
                 |r| r.get(0),
             )
             .optional()?
@@ -856,10 +870,25 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
             base_revision: rev,
             text: text(&input["text"])?.into(),
         };
+        let anchors: Vec<core::AttachmentId> = input
+            .get("anchors")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|_| INVALID)?
+            .unwrap_or_default();
+        let attachments = &r.evidence.attachments;
+        let known = attachments
+            .iter()
+            .filter(|a| anchors.contains(&a.id))
+            .count();
+        if !anchors.is_empty() && (r.blind() || known != anchors.len()) {
+            return Err(INVALID);
+        }
         let eid = id("evt")?;
         let mut payload = json!(core::EventPayload::ClarificationQuestion(question.clone()));
-        if let Some(anchors) = input.get("anchors") {
-            payload["anchors"] = anchors.clone()
+        if !anchors.is_empty() {
+            payload["anchors"] = json!(anchors);
         }
         events::insert(conn, &r, &eid, &payload, None)?;
         conn.execute(
@@ -968,12 +997,15 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
             WHERE account_id=?1 AND (?2 OR project_id IN (SELECT value FROM
             json_each(?3)))
             AND requests_fts MATCH coalesce(nullif(?4,''),'\"\"')))
-            AND ?4 IS NOT '' ORDER BY updated_at_ns DESC",
+            AND ?4 IS NOT '' AND (?5 OR published OR publisher_id=?6)
+            ORDER BY updated_at_ns DESC",
             params![
                 account.account_id,
                 caller.grants.allow_all_projects,
                 serde_json::to_string(&caller.grants.allowed_project_ids)?,
-                query
+                query,
+                caller.require_owner().is_ok(),
+                caller.credential_id
             ],
         )?;
         let at = clock()?;

@@ -5,6 +5,7 @@ use meatbox_core::{Availability, ContentDigest, DecisionRequest};
 use std::{
     fs,
     io::{ErrorKind, Seek, SeekFrom},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -26,6 +27,13 @@ impl Account {
             .join(".tmp")
             .join(format!("{upload}.{attempt}.part")))
     }
+}
+
+pub(super) fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
 }
 
 pub(super) fn sync_dirs(from: &std::path::Path, root: &std::path::Path) -> std::io::Result<()> {
@@ -104,13 +112,14 @@ fn pending(
     account: &Account,
     caller: &Credential,
     upload: &str,
+    at: i64,
 ) -> Result<Pending> {
     let (hex, size, project, expires): (String, i64, String, i64) = conn
         .query_row(
             "SELECT sha256_hex,byte_size,project_id,expires_at FROM staged_uploads
             WHERE account_id=? AND credential_id=? AND upload_id=? AND
             status='pending' AND expires_at>?",
-            params![account.account_id, caller.credential_id, upload, now()],
+            params![account.account_id, caller.credential_id, upload, at],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
@@ -130,20 +139,20 @@ async fn still_pending(auth: &Auth, upload: &str) -> Result<Pending> {
         .clone()
         .transaction(Access::Read, move |conn, account| {
             let caller = credentials::authenticate(conn, account, &headers)?;
-            Ok((pending(conn, account, &caller, &upload)?, true))
+            Ok((pending(conn, account, &caller, &upload, now())?, true))
         })
         .await
 }
 
-async fn extend(auth: &Auth, upload: &str) -> Result<i64> {
+async fn extend(auth: &Auth, upload: &str, arrived: i64) -> Result<i64> {
     let headers = auth.headers.clone();
     let upload = upload.to_owned();
     auth.db
         .clone()
         .transaction(Access::Write, move |conn, account| {
             let caller = credentials::authenticate(conn, account, &headers)?;
-            pending(conn, account, &caller, &upload)?;
-            let expires = now() + UPLOAD_IDLE_SECONDS;
+            pending(conn, account, &caller, &upload, arrived)?;
+            let expires = arrived + UPLOAD_IDLE_SECONDS;
             conn.execute(
                 "UPDATE staged_uploads SET expires_at=? WHERE upload_id=?",
                 params![expires, upload],
@@ -172,6 +181,7 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
+            .mode(0o600)
             .open(&path)
             .map(|file| (file, PartFile(path)))
     })
@@ -183,28 +193,30 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     let mut remaining = size;
     loop {
         tokio::select! {
+            biased;
             chunk = bytes.next() => {
                 let Some(chunk) = chunk else {
                     break;
                 };
+                let arrived = now();
                 let chunk = chunk.map_err(|_| INVALID)?;
                 remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "upload_too_large",
                 ))?;
                 hash.update(&chunk);
-                file.write_all(&chunk).await?;
-                if now() + UPLOAD_IDLE_SECONDS > expires {
-                    expires = extend(&auth, &upload).await?;
+                if arrived + UPLOAD_IDLE_SECONDS > expires {
+                    expires = extend(&auth, &upload, arrived).await?;
                     deadline = idle_deadline(expires)?;
                 }
+                file.write_all(&chunk).await?;
             }
-            () = tokio::time::sleep_until(deadline) => return Err(MISSING),
             () = &mut changed => {
                 changed.set(db.changed.notified());
                 changed.as_mut().enable();
                 still_pending(&auth, &upload).await?;
             }
+            () = tokio::time::sleep_until(deadline) => return Err(MISSING),
         }
     }
     if remaining != 0 || hex::encode(hash.finalize()) != hex {
@@ -216,10 +228,10 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     file.flush().await?;
     file.sync_all().await?;
     auth.run(move |conn, account, caller| {
-        pending(conn, account, caller, &upload)?;
+        pending(conn, account, caller, &upload, now())?;
         let path = account.blob(&hex);
         let shard = path.parent().ok_or(INTERNAL)?;
-        fs::create_dir_all(shard)?;
+        private_dir(shard)?;
         fs::rename(&part.0, &path)?;
         sync_dirs(shard, account.blobs.parent().ok_or(INTERNAL)?)?;
         conn.execute(
@@ -419,16 +431,21 @@ fn range(set: &str, size: u64) -> Option<(u64, u64)> {
     let (start, end) = set.split_once('-')?;
     let last = size.checked_sub(1)?;
     if start.is_empty() {
-        let suffix: u64 = end.parse().ok()?;
+        let suffix = position(end)?;
         return (suffix > 0).then_some((size.saturating_sub(suffix), last));
     }
-    let first = start.parse().ok()?;
+    let first = position(start)?;
     let last = if end.is_empty() {
         last
     } else {
-        last.min(end.parse().ok()?)
+        last.min(position(end)?)
     };
     (first <= last).then_some((first, last))
+}
+
+fn position(digits: &str) -> Option<u64> {
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().unwrap_or(u64::MAX))
 }
 
 fn visible_size(

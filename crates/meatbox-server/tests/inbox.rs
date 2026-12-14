@@ -1148,7 +1148,7 @@ async fn publish_grant_and_route_handoff() {
             "POST",
             &format!("/requests/{rerouted}/publish"),
             json!({"revision":1}),
-            403,
+            404,
         )
         .await;
 }
@@ -2560,6 +2560,10 @@ async fn multiple_byte_ranges_return_the_whole_blob() {
         ("bytes=3-4", 206, "de"),
         ("bytes=10-", 416, ""),
         ("bytes=4-3", 416, ""),
+        ("bytes=0-99999999999999999999999", 206, content),
+        ("bytes=-99999999999999999999999", 206, content),
+        ("bytes=99999999999999999999999-", 416, ""),
+        ("bytes=+1-2", 416, ""),
     ] {
         let (code, data) = owner
             .send(
@@ -2682,4 +2686,294 @@ async fn active_uploads_extend_their_idle_deadline() {
         number(inbox.dir.path(), "SELECT count(*) FROM staged_uploads").await,
         1
     );
+}
+
+async fn staged(author: &Client, key: &str) -> String {
+    let mut input = command();
+    input["mode"] = json!("staged");
+    input["idempotencyKey"] = json!(key);
+    input["presentation"]["title"] = json!("Stagedword");
+    author.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn titled(client: &Client, query: &str) -> Value {
+    client.call("GET", query, Value::Null, 200).await["requests"].clone()
+}
+
+#[tokio::test]
+async fn staged_requests_stay_private_to_peers() {
+    let inbox = Inbox::open().await;
+    let (author, _) = inbox.credential("publisher").await;
+    let (peer, _) = inbox.credential("publisher").await;
+    let rid = staged(&author, "staged").await;
+    let detail = format!("/requests/{rid}");
+    let revisions = format!("/requests/{rid}/revisions");
+    let first = format!("/requests/{rid}/revisions/1");
+    for path in [&detail, &revisions, &first] {
+        peer.call("GET", path, Value::Null, 404).await;
+        author.call("GET", path, Value::Null, 200).await;
+        inbox.owner.call("GET", path, Value::Null, 200).await;
+    }
+    for query in ["/requests", "/search?q=Stagedword"] {
+        assert_eq!(titled(&peer, query).await, json!([]), "{query}");
+        assert_eq!(titled(&author, query).await[0]["requestId"], rid, "{query}");
+        assert_eq!(
+            titled(&inbox.owner, query).await[0]["requestId"],
+            rid,
+            "{query}"
+        );
+    }
+    let request = author.call("GET", &detail, Value::Null, 200).await["request"].clone();
+    author
+        .call(
+            "POST",
+            &revisions,
+            json!({"requestId":rid,"baseRevision":1,
+                "replacement":revised(&request, "Choose a shade")}),
+            200,
+        )
+        .await;
+    author
+        .call(
+            "POST",
+            &format!("/requests/{rid}/publish"),
+            json!({"revision":2}),
+            200,
+        )
+        .await;
+    let visible = peer.call("GET", &revisions, Value::Null, 200).await["revisions"].clone();
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["revision"]["revision"], 2);
+    peer.call("GET", &first, Value::Null, 404).await;
+    peer.call("GET", &format!("{revisions}/2"), Value::Null, 200)
+        .await;
+    let all = author.call("GET", &revisions, Value::Null, 200).await["revisions"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn blob_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(owner.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let blobs = inbox.dir.path().join("blobs");
+    let hex = &digest()[7..];
+    let account = blobs.join(account_id(owner).await);
+    let shard = account.join(&hex[..2]);
+    for path in [
+        blobs.clone(),
+        blobs.join(".tmp"),
+        account.clone(),
+        shard.clone(),
+        shard.join(hex),
+    ] {
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{} {mode:o}", path.display());
+    }
+}
+
+#[tokio::test]
+async fn create_ignores_caller_project_display() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let baseline = owner.call("POST", "/requests", command(), 200).await["request"]["presentation"]
+        ["projectDisplay"]
+        .clone();
+    assert!(baseline.is_string());
+    let mut input = command();
+    input["idempotencyKey"] = json!("elsewhere");
+    input["presentation"]["projectDisplay"] = json!("Elsewhere");
+    let receipt = owner.call("POST", "/requests", input, 200).await;
+    assert_eq!(
+        receipt["request"]["presentation"]["projectDisplay"],
+        baseline
+    );
+    let rid = receipt["requestId"].as_str().unwrap();
+    for (path, pointer) in [
+        (
+            format!("/requests/{rid}"),
+            "/request/presentation/projectDisplay",
+        ),
+        (
+            format!("/requests/{rid}/revisions/1"),
+            "/request/presentation/projectDisplay",
+        ),
+        (
+            format!("/requests/{rid}/revisions"),
+            "/revisions/0/presentation/projectDisplay",
+        ),
+    ] {
+        let data = owner.call("GET", &path, Value::Null, 200).await;
+        assert_eq!(data.pointer(pointer), Some(&baseline), "{path}");
+    }
+}
+
+fn blind_rank() -> Value {
+    let item = |id: &str| {
+        json!({"id":id,"mediaType":"text/plain","accessibleDescription":id,"blindSafe":true,
+            "availability":{"kind":"present","byteSize":3,"digest":digest()}})
+    };
+    let variant =
+        |id: &str| json!({"id":id,"displayLabel":id,"attachmentId":id,"attachmentDigest":digest()});
+    let mut input = command();
+    input["idempotencyKey"] = json!("blind");
+    input["evidence"]["attachments"] = json!([item("left"), item("right")]);
+    input["interaction"] = json!({"kind":"rank","sourceRevision":1,"blind":true,
+        "completion":"all","allowNoPreference":false,"permittedExceptions":[],
+        "sets":[{"id":"pair","variants":[variant("left"),variant("right")]}]});
+    input
+}
+
+#[tokio::test]
+async fn clarification_anchors_are_checked() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(owner.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let mut input = command();
+    input["evidence"]["attachments"] = attachments();
+    let rid = owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let blind = owner.call("POST", "/requests", blind_rank(), 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let question = |anchors: Value| json!({"baseRevision":1,"text":"Which?","anchors":anchors});
+    ask(owner, &rid, question(json!(["nope"])), "unknown", 400).await;
+    ask(owner, &rid, question(json!(["item", "item"])), "twice", 400).await;
+    ask(owner, &blind, question(json!(["left"])), "blind", 400).await;
+    let asked = ask(owner, &rid, question(json!(["item"])), "valid", 200).await;
+    assert_eq!(asked["event"]["payload"]["anchors"], json!(["item"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chunk_before_expiry_extends_the_upload() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await["uploadId"].as_str().unwrap().to_owned();
+    let offset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis();
+    tokio::time::sleep(Duration::from_millis(u64::from((1050 - offset) % 1000))).await;
+    inbox
+        .sql("UPDATE staged_uploads SET expires_at=unixepoch()+1")
+        .await;
+    let database = inbox.dir.path().join("meatbox.sqlite3");
+    let (locked, held) = tokio::sync::oneshot::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(database).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        locked.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    held.await.unwrap();
+    let status = owner
+        .raw("PUT", &format!("/uploads/{upload}"), Body::from("abc"))
+        .await
+        .0;
+    holder.await.unwrap();
+    assert_eq!(status, 204);
+}
+
+#[tokio::test]
+async fn pull_lease_starts_after_the_read() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await;
+    let before = time::OffsetDateTime::now_utc();
+    let leased = owner
+        .call("POST", "/events/pull", json!({"leaseSeconds":1}), 200)
+        .await["events"]
+        .clone();
+    let until = time::OffsetDateTime::parse(
+        leased[0]["leaseUntil"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert!(until >= before + time::Duration::seconds(1) - time::Duration::milliseconds(1));
+    let again = owner
+        .call("POST", "/events/pull", json!({"leaseSeconds":1}), 200)
+        .await["events"]
+        .clone();
+    assert_eq!(again, json!([]));
+}
+
+#[tokio::test]
+async fn deleted_conflict_branch_orders_and_does_not_conflict() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let account = account_id(owner).await;
+    let rid = owner.create().await;
+    let path = format!("/requests/{rid}/drafts");
+    let read = format!("{path}?baseRevision=1");
+    owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "main")),
+            200,
+        )
+        .await;
+    let branch = owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "branch")),
+            409,
+        )
+        .await["savedConflictBranchId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cursor = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
+    let remove = format!("{path}?baseRevision=1&branchId={branch}");
+    owner.call("DELETE", &remove, Value::Null, 204).await;
+    let after = owner.call("GET", &read, Value::Null, 200).await;
+    assert_eq!(after["draftVersion"], 2);
+    assert_eq!(after["conflictBranches"], json!([]));
+    let page = owner
+        .call("GET", &format!("/sync?cursor={cursor}"), Value::Null, 200)
+        .await;
+    assert_eq!(page["changes"][0]["draft"]["draftVersion"], 2, "{page}");
+    owner.call("DELETE", &remove, Value::Null, 204).await;
+    assert_eq!(
+        owner.call("GET", &read, Value::Null, 200).await["draftVersion"],
+        2
+    );
+    let saved = owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(1, draft_doc(&account, &rid, "offline")),
+            200,
+        )
+        .await;
+    assert_eq!(saved["draftVersion"], 3);
+    owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(1, draft_doc(&account, &rid, "stale")),
+            409,
+        )
+        .await;
 }
