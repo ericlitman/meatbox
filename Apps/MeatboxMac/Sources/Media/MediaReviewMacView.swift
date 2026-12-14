@@ -122,7 +122,8 @@ struct ReviewSample: View {
                 content = text
                 return
             }
-            let playback = try await MediaPlayerController.playback(sample, store: store)
+            let playback = try await MediaPlayerController.playback(sample, store: store,
+                                                                    refresh: attempt > 0)
             try Task.checkCancellation()
             let restoring = MediaPlaybackState(playheadMs: session.document.playheadMs(for: item),
                                                rate: Float(rate))

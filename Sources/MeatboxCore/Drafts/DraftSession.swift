@@ -33,6 +33,7 @@ public final class DraftSession {
     public func flush() async {
         if !pending.isEmpty {
             save()
+            guard pending.isEmpty else { return }
         }
         do {
             try await sync.sync(document.requestId, revision: document.baseRevision)

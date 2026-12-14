@@ -121,3 +121,17 @@ private struct Fixture {
     await session.flush()
     #expect(peer.calls.withLock { $0 } == 1)
 }
+
+@MainActor @Test func failedLocalSaveDuringFlushIsNotReportedAsSaved() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    let path = fixture.account.draft(fixture.request.identity.requestId,
+                                     revision: fixture.request.revision.revision)
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    session.update { $0.generalNote = "first" }
+    await session.flush()
+    #expect(session.status == "Couldn’t save progress.")
+    #expect(session.document.generalNote == "first")
+}

@@ -3,14 +3,17 @@ import os
 
 public final class PlaybackLease: Sendable {
     public let url: URL
+    private let path: String
 
     init(_ url: URL) {
+        let path = AccountDirectory.canonicalPath(url)
         self.url = url
-        AttachmentStore.leases.withLock { $0[url.path, default: 0] += 1 }
+        self.path = path
+        AttachmentStore.leases.withLock { $0[path, default: 0] += 1 }
     }
 
     deinit {
-        AttachmentStore.leases.withLock { [path = url.path] leases in
+        AttachmentStore.leases.withLock { [path] leases in
             leases[path] = leases[path].flatMap { $0 > 1 ? $0 - 1 : nil }
         }
     }
@@ -25,10 +28,10 @@ struct TransferKey: Hashable {
 final class Transfer: Sendable {
     private struct State {
         var members: Set<UUID> = []
-        var waiting: [UUID: CheckedContinuation<URL, any Error>] = [:]
+        var waiting: [UUID: CheckedContinuation<PlaybackLease, any Error>] = [:]
         var cancelled: Set<UUID> = []
         var observers: [UUID: @Sendable (Int64) -> Void] = [:]
-        var result: Result<URL, any Error>?
+        var result: Result<PlaybackLease, any Error>?
         var task: Task<Void, Never>?
         var abandoned = false
         var received: Int64 = 0
@@ -46,7 +49,7 @@ final class Transfer: Sendable {
         _ key: TransferKey,
         waiter: UUID,
         progress: @escaping @Sendable (Int64) -> Void,
-        work: @escaping @Sendable (Transfer) async throws -> URL
+        work: @escaping @Sendable (Transfer) async throws -> PlaybackLease
     ) -> Transfer {
         let (transfer, received) = registry.withLock { entries in
             let previous = entries[key]
@@ -69,10 +72,10 @@ final class Transfer: Sendable {
         registry.withLock { $0.keys.filter { $0.account == account.key } }
     }
 
-    func wait(_ waiter: UUID) async throws -> URL {
+    func wait(_ waiter: UUID) async throws -> PlaybackLease {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let outcome = state.withLock { current -> Result<URL, any Error>? in
+                let outcome = state.withLock { current -> Result<PlaybackLease, any Error>? in
                     if current.cancelled.remove(waiter) != nil {
                         return .failure(CancellationError())
                     }
@@ -115,11 +118,11 @@ final class Transfer: Sendable {
 
     private func start(
         after previous: Task<Void, Never>?,
-        _ work: @escaping @Sendable (Transfer) async throws -> URL
+        _ work: @escaping @Sendable (Transfer) async throws -> PlaybackLease
     ) {
         let task = Task {
             await previous?.value
-            let result: Result<URL, any Error>
+            let result: Result<PlaybackLease, any Error>
             do {
                 result = try await .success(work(self))
             } catch {
@@ -133,7 +136,10 @@ final class Transfer: Sendable {
     private func leave(_ waiter: UUID) {
         let (continuation, task) = state.withLock { current in
             guard current.members.remove(waiter) != nil else {
-                return (CheckedContinuation<URL, any Error>?.none, Task<Void, Never>?.none)
+                return (
+                    CheckedContinuation<PlaybackLease, any Error>?.none,
+                    Task<Void, Never>?.none
+                )
             }
             current.observers[waiter] = nil
             let continuation = current.waiting.removeValue(forKey: waiter)
@@ -148,7 +154,7 @@ final class Transfer: Sendable {
         task?.cancel()
     }
 
-    private func finish(_ result: Result<URL, any Error>) {
+    private func finish(_ result: Result<PlaybackLease, any Error>) {
         let waiting = state.withLock { current in
             current.result = result
             current.members.removeAll()

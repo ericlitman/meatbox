@@ -185,7 +185,10 @@ struct BlindStudyView: View {
             }
         }
         if engine.preference != nil || !engine.picks.isEmpty {
-            Button("Undo last pick") { change(engine) { $0.undoLastPick() } }
+            Button("Undo last pick") {
+                let (shown, preference) = (engine.picks, engine.preference)
+                change(engine) { $0.undoLastPick(showing: shown, preference) }
+            }
         }
     }
 }

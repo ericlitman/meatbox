@@ -183,11 +183,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
                                                         now: Date())
                 guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
                 if move.seq > destination.sequence {
-                    let next = try Destination(
-                        url: EndpointMigration.normalized(url),
-                        sequence: move.seq,
-                        publicKeyEd25519: destination.publicKeyEd25519
-                    )
+                    let next = try Destination(url: EndpointMigration.normalized(url),
+                                               sequence: move.seq,
+                                               publicKeyEd25519: destination.publicKeyEd25519)
                     try account.write(next, to: account.endpointFile(for: token))
                     destination = next
                 }

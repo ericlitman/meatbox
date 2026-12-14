@@ -211,3 +211,21 @@ private struct Offline: DraftTransport {
         #expect((spec.testFlightLink != nil) == valid, "\(link)")
     }
 }
+
+@Test func removingShownScreenshotKeepsPeerReplacement() throws {
+    let request = try buildRequest()
+    var engine = DeviceCheckEngine(spec: build("12.4"), document: blank(request))
+    engine.observe("12.4")
+    let (shown, replacement) = try (
+        PresentMedia(digest: ContentDigest("sha256:" + String(repeating: "a", count: 64)),
+                     byteSize: MediaCount(milliseconds: 3)),
+        PresentMedia(digest: ContentDigest("sha256:" + String(repeating: "b", count: 64)),
+                     byteSize: MediaCount(milliseconds: 3))
+    )
+    engine.screenshot(shown, for: "map", on: "12.4")
+    engine.screenshot(replacement, for: "map", on: "12.4")
+    engine.removeScreenshot(shown.digest, for: "map", on: "12.4")
+    #expect(engine.result(for: "map").screenshot?.digest == replacement.digest)
+    engine.removeScreenshot(replacement.digest, for: "map", on: "12.4")
+    #expect(engine.result(for: "map").screenshot == nil)
+}

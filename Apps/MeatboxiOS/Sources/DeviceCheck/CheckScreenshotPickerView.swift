@@ -32,8 +32,8 @@ struct CheckScreenshotPickerView: View {
                     Text("Screenshot available on the original device")
                 }
                 Button("Remove screenshot", role: .destructive) {
-                    let (build, check) = (engine.observedBuild, check)
-                    session.check(spec) { $0.screenshot(nil, for: check, on: build) }
+                    let (build, check, digest) = (engine.observedBuild, check, shot.digest)
+                    session.check(spec) { $0.removeScreenshot(digest, for: check, on: build) }
                     selection = nil
                     message = nil
                 }.disabled(uploading)
@@ -75,6 +75,7 @@ struct CheckScreenshotPickerView: View {
                     $0.uploaded(id, digest: digest, build: build, check: check)
                 }
                 message = nil
+                await session.flush()
             } catch {
                 message = "Couldn’t upload. The screenshot is still saved here."
             }

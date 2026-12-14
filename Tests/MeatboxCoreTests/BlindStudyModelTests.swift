@@ -31,6 +31,10 @@ private extension BlindStudyEngine {
     mutating func pickNext(_ id: String) {
         pick(id, as: nextPlace ?? 0)
     }
+
+    mutating func undoShownPick() {
+        undoLastPick(showing: picks, preference)
+    }
 }
 
 private func blank(_ request: DecisionRequest) -> DraftDocument {
@@ -61,7 +65,7 @@ private func study(
         let expected = [ids[0]] + Array(ids.dropFirst(2)) + [ids[1]]
         try context.assert(engine.preference == .ordered(Ordering(variantIds: expected)))
         try context.assert(engine.answer() != nil && engine.nextPlace == nil)
-        engine.undoLastPick()
+        engine.undoShownPick()
         try context.assert(engine.answer() == nil && engine.picks.count == count - 2)
     }
 }
@@ -90,7 +94,7 @@ private func study(
                 engine.broken(reason: "Missing ending")
 
             case 5:
-                engine.undoLastPick()
+                engine.undoShownPick()
                 _ = model.popLast()
 
             case 6:
@@ -230,7 +234,7 @@ private struct StudyPeer: DraftTransport {
     document.items = [real]
     var engine = try study(study(items), request, document)
     engine.pickNext(items[1].id)
-    engine.undoLastPick()
+    engine.undoShownPick()
     engine.noPreference()
     #expect(engine.preference == .noPreference)
     #expect(engine.document.items.first == real && engine.document.items.count == 2)
@@ -333,4 +337,17 @@ private func editing(
         try AnswerSubmission.checked(.rank(answer), for: missing)
     }
     #expect(try AnswerSubmission.checked(.rank(answer), for: complete).answer == .rank(answer))
+}
+
+@Test func undoOfShownFavoriteKeepsUnseenPeerPick() throws {
+    let request = try rankRequest()
+    let items = try variants(request, count: 3)
+    var shown = try study(study(items), request)
+    shown.pickNext(items[0].id)
+    var latest = shown
+    latest.pickNext(items[1].id)
+    latest.undoLastPick(showing: shown.picks, shown.preference)
+    #expect(latest.picks == [items[0].id, items[1].id])
+    latest.undoShownPick()
+    #expect(latest.picks == [items[0].id])
 }

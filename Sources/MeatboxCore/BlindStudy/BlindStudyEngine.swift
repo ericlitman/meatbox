@@ -107,7 +107,8 @@ public struct BlindStudyEngine: Equatable, Sendable {
         write { $0.exception = .broken(BrokenItem(reason: reason)) }
     }
 
-    public mutating func undoLastPick() {
+    public mutating func undoLastPick(showing shown: [String], _ shownPreference: Preference?) {
+        guard picks == shown, preference == shownPreference else { return }
         write { entry in
             if entry.exception != nil {
                 entry.exception = nil

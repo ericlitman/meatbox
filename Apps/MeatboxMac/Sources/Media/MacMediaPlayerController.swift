@@ -27,7 +27,11 @@ class MediaPlayerController {
         return time.isNumeric ? time.convertScale(1000, method: .default).value : state.playheadMs
     }
 
-    static func playback(_ sample: Sample, store: AttachmentStore) async throws -> Playback {
+    static func playback(
+        _ sample: Sample,
+        store: AttachmentStore,
+        refresh: Bool
+    ) async throws -> Playback {
         let mime = BlindMetadataSanitizer.mimeType(sample.mediaType)
         guard sample.blind else {
             let file = try await store.file(for: sample.media)
@@ -40,7 +44,8 @@ class MediaPlayerController {
             try await BlindPlaybackSanitizer.sanitize(source: $0, mimeType: mime, to: $1)
         }
         let lease = try await store.playable(sample.media, variant: "blind",
-                                             pathExtension: video ? "mov" : "caf", make: make)
+                                             pathExtension: video ? "mov" : "caf",
+                                             refresh: refresh, make: make)
         let type = video ? "video/quicktime" : "audio/x-caf"
         let asset = AVURLAsset(url: lease.url, options: [AVURLAssetOverrideMIMETypeKey: type])
         guard try await asset.load(.isPlayable) else { throw InboxError.invalidMedia }

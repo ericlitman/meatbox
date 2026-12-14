@@ -32,7 +32,7 @@ public final class AccountDirectory: Sendable {
         }
     }
 
-    private static func canonicalPath(_ url: URL) -> String {
+    static func canonicalPath(_ url: URL) -> String {
         var existing = url.standardizedFileURL
         var missing: [String] = []
         while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {

@@ -94,6 +94,15 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         }
     }
 
+    public mutating func removeScreenshot(
+        _ digest: ContentDigest,
+        for id: String,
+        on build: String
+    ) {
+        guard result(for: id, build: build).screenshot?.digest == digest else { return }
+        screenshot(nil, for: id, on: build)
+    }
+
     public mutating func uploaded(
         _ attachment: AttachmentId,
         digest: ContentDigest,

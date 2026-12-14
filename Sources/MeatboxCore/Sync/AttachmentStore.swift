@@ -31,10 +31,20 @@ public actor AttachmentStore {
         progress: @escaping @Sendable (Int64) -> Void,
         read: (URL) throws -> Value
     ) async throws -> Value {
+        let lease = try await leased(media, progress: progress)
+        return try withExtendedLifetime(lease) {
+            try account.access { try read(lease.url) }
+        }
+    }
+
+    private func leased(
+        _ media: PresentMedia,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> PlaybackLease {
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
         let blob = account.blob(media.digest)
         let hit = try account.access {
-            try Self.cached(blob, media: media) ? read(blob) : nil
+            try Self.cached(blob, media: media) ? PlaybackLease(blob) : nil
         }
         if let hit {
             return hit
@@ -47,25 +57,30 @@ public actor AttachmentStore {
         let transfer = Transfer.join(key, waiter: waiter, progress: progress) {
             try await fetch.run($0)
         }
-        let file = try await transfer.wait(waiter)
-        return try account.access { try read(file) }
+        return try await transfer.wait(waiter)
     }
 
     public func playable(
         _ media: PresentMedia,
         variant: String,
         pathExtension: String,
+        refresh: Bool = false,
         make: @Sendable (URL, URL) async throws -> Void
     ) async throws -> PlaybackLease {
         guard [variant, pathExtension].allSatisfy({ $0.wholeMatch(of: /[a-zA-Z0-9]+/) != nil })
         else { throw InboxError.invalidMedia }
-        let source = try await file(for: media)
-        let reading = PlaybackLease(source)
         let folder = account.directory.appending(path: "playback")
         let name = "\(media.digest.stringValue.suffix(64))-\(variant)"
         let lease = PlaybackLease(folder.appending(component: name)
             .appendingPathExtension(pathExtension))
-        if try account.access({ try Self.touch(lease.url) }) {
+        let reused = try account.access { () throws -> Bool in
+            let stale = refresh && Self.leaseCount(lease.url) == 1
+            if stale, FileManager.default.fileExists(atPath: lease.url.path) {
+                try FileManager.default.removeItem(at: lease.url)
+            }
+            return try Self.touch(lease.url)
+        }
+        if reused {
             return lease
         }
         let scratch = PlaybackLease(folder.appending(component: UUID().uuidString)
@@ -75,20 +90,35 @@ public actor AttachmentStore {
                 try FileManager.default.createDirectory(at: folder,
                                                         withIntermediateDirectories: true)
             }
-            try await make(reading.url, scratch.url)
+            try await convert(media, into: scratch.url, make: make)
             try account.access {
                 if FileManager.default.fileExists(atPath: lease.url.path) {
                     try FileManager.default.removeItem(at: scratch.url)
                 } else {
                     try FileManager.default.moveItem(at: scratch.url, to: lease.url)
                 }
-                try Self.evict(account, limit: byteLimit)
+                guard try Self.evict(account, limit: byteLimit) else {
+                    if Self.leaseCount(lease.url) == 1 {
+                        try FileManager.default.removeItem(at: lease.url)
+                    }
+                    throw InboxError.invalidMedia
+                }
             }
         } catch {
             try? FileManager.default.removeItem(at: scratch.url)
             throw error
         }
         return lease
+    }
+
+    private func convert(
+        _ media: PresentMedia,
+        into scratch: URL,
+        make: @Sendable (URL, URL) async throws -> Void
+    ) async throws {
+        let reading = try await leased(media, progress: { _ in })
+        try await make(reading.url, scratch)
+        withExtendedLifetime(reading) {}
     }
 
     static func partialFile(_ account: AccountDirectory, _ key: TransferKey) -> URL {
@@ -109,8 +139,13 @@ public actor AttachmentStore {
         return true
     }
 
+    private static func leaseCount(_ file: URL) -> Int {
+        let path = AccountDirectory.canonicalPath(file)
+        return leases.withLock { $0[path] ?? 0 }
+    }
+
     private static func leased(_ file: URL) -> Bool {
-        leases.withLock { $0[file.path] != nil }
+        leaseCount(file) > 0
     }
 
     private static func touch(_ file: URL) throws -> Bool {
@@ -119,20 +154,71 @@ public actor AttachmentStore {
         return true
     }
 
+    private static func evict(
+        _ account: AccountDirectory,
+        limit: UInt64,
+        keeping kept: URL? = nil
+    ) throws -> Bool {
+        let reserved = Dictionary(
+            Transfer.active(in: account).map {
+                (AccountDirectory.canonicalPath(partialFile(account, $0)), $0.byteSize)
+            },
+            uniquingKeysWith: max
+        )
+        let protected = Set(leases.withLock { Array($0.keys) } + Array(reserved.keys)
+            + [kept.map(AccountDirectory.canonicalPath)].compactMap(\.self))
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        var entries: [(url: URL, values: URLResourceValues)] = []
+        for name in ["blobs", "partial", "playback"] {
+            let folder = account.directory.appending(path: name)
+            let files: [URL]
+            do {
+                files = try FileManager.default.contentsOfDirectory(
+                    at: folder, includingPropertiesForKeys: keys
+                )
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            }
+            for file in files {
+                try entries.append((folder.appending(component: file.lastPathComponent),
+                                    file.resourceValues(forKeys: Set(keys))))
+            }
+        }
+        let sized = entries.map { entry in
+            let bytes = UInt64(entry.values.fileSize ?? 0)
+            return (entry, max(bytes, reserved[AccountDirectory.canonicalPath(entry.url)] ?? bytes))
+        }
+        var total = sized.reduce(0) { $0 + $1.1 }
+        let oldest = sized.sorted {
+            ($0.0.values.contentModificationDate ?? .distantPast)
+                < ($1.0.values.contentModificationDate ?? .distantPast)
+        }
+        for (entry, bytes) in oldest where total > limit {
+            guard !protected.contains(AccountDirectory.canonicalPath(entry.url)) else { continue }
+            try FileManager.default.removeItem(at: entry.url)
+            total -= bytes
+        }
+        return total <= limit
+    }
+}
+
+extension AttachmentStore {
     private struct Fetch: Sendable {
         let media: PresentMedia
         let account: AccountDirectory
         let transport: HTTPInboxTransport
         let byteLimit: UInt64
 
-        func run(_ transfer: Transfer) async throws -> URL {
+        func run(_ transfer: Transfer) async throws -> PlaybackLease {
             let size = media.byteSize.value
             let blob = account.blob(media.digest)
             let partial = partialFile(account, transfer.key)
-            let handle = try account.access { () throws -> FileHandle? in
-                if try cached(blob, media: media) {
-                    return nil
-                }
+            if let hit = try account.access({
+                try cached(blob, media: media) ? PlaybackLease(blob) : nil
+            }) {
+                return hit
+            }
+            let handle = try account.access { () throws -> FileHandle in
                 try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: partial.path) {
@@ -144,7 +230,6 @@ public actor AttachmentStore {
                 }
                 return try FileHandle(forWritingTo: partial)
             }
-            guard let handle else { return blob }
             defer { try? handle.close() }
             var offset = try handle.seekToEnd()
             if offset > size {
@@ -158,24 +243,26 @@ public actor AttachmentStore {
                 try account.access { try handle.truncate(atOffset: 0) }
                 throw InboxError.invalidMedia
             }
-            try account.access {
-                try FileManager.default.createDirectory(at: blob.deletingLastPathComponent(),
-                                                        withIntermediateDirectories: true)
-                if FileManager.default.fileExists(atPath: blob.path) {
-                    try FileManager.default.removeItem(at: partial)
-                } else {
-                    try FileManager.default.moveItem(at: partial, to: blob)
-                }
-                try FileManager.default.setAttributes([.modificationDate: Date()],
-                                                      ofItemAtPath: blob.path)
-                guard try evict(account, limit: byteLimit, keeping: blob) else {
-                    if !leased(blob) {
-                        try FileManager.default.removeItem(at: blob)
-                    }
-                    throw InboxError.invalidMedia
-                }
+            return try account.access { try install(partial, as: blob) }
+        }
+
+        private func install(_ partial: URL, as blob: URL) throws -> PlaybackLease {
+            try FileManager.default.createDirectory(at: blob.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: blob.path) {
+                try FileManager.default.removeItem(at: partial)
+            } else {
+                try FileManager.default.moveItem(at: partial, to: blob)
             }
-            return blob
+            try FileManager.default.setAttributes([.modificationDate: Date()],
+                                                  ofItemAtPath: blob.path)
+            guard try evict(account, limit: byteLimit, keeping: blob) else {
+                if !leased(blob) {
+                    try FileManager.default.removeItem(at: blob)
+                }
+                throw InboxError.invalidMedia
+            }
+            return PlaybackLease(blob)
         }
 
         private func receive(
@@ -209,52 +296,6 @@ public actor AttachmentStore {
             try Task.checkCancellation()
             guard position == size else { throw URLError(.networkConnectionLost) }
         }
-    }
-
-    @discardableResult
-    private static func evict(
-        _ account: AccountDirectory,
-        limit: UInt64,
-        keeping kept: URL? = nil
-    ) throws -> Bool {
-        let reserved = Dictionary(
-            Transfer.active(in: account).map { (partialFile(account, $0).path, $0.byteSize) },
-            uniquingKeysWith: max
-        )
-        let protected = Set(leases.withLock { Array($0.keys) } + Array(reserved.keys)
-            + [kept?.path].compactMap(\.self))
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        var entries: [(url: URL, values: URLResourceValues)] = []
-        for name in ["blobs", "partial", "playback"] {
-            let folder = account.directory.appending(path: name)
-            let files: [URL]
-            do {
-                files = try FileManager.default.contentsOfDirectory(
-                    at: folder, includingPropertiesForKeys: keys
-                )
-            } catch CocoaError.fileReadNoSuchFile {
-                continue
-            }
-            for file in files {
-                try entries.append((folder.appending(component: file.lastPathComponent),
-                                    file.resourceValues(forKeys: Set(keys))))
-            }
-        }
-        let sized = entries.map { entry in
-            let bytes = UInt64(entry.values.fileSize ?? 0)
-            return (entry, max(bytes, reserved[entry.url.path] ?? bytes))
-        }
-        var total = sized.reduce(0) { $0 + $1.1 }
-        let oldest = sized.sorted {
-            ($0.0.values.contentModificationDate ?? .distantPast)
-                < ($1.0.values.contentModificationDate ?? .distantPast)
-        }
-        for (entry, bytes) in oldest where total > limit {
-            guard !protected.contains(entry.url.path) else { continue }
-            try FileManager.default.removeItem(at: entry.url)
-            total -= bytes
-        }
-        return total <= limit
     }
 }
 
