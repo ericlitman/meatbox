@@ -1,7 +1,7 @@
 import AppKit
 import MeatboxCore
 import SwiftUI
-import WebKit
+@preconcurrency import WebKit
 
 struct MacIsolatedWebBriefView: View {
     let policy: WebBriefPolicy

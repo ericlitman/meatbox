@@ -88,8 +88,15 @@ private struct ExactSum: Comparable {
     }
 
     var text: String {
-        let value = digits.reversed().map(String.init).joined()
+        var trimmed = digits
+        while trimmed.count > max(1, scale + 1), trimmed.last == 0 {
+            trimmed.removeLast()
+        }
+        while trimmed.count <= scale {
+            trimmed.append(0)
+        }
+        let value = trimmed.reversed().map(String.init).joined()
         guard scale != 0 else { return value }
-        return value.dropLast(scale) + "." + value.suffix(scale)
+        return "\(value.dropLast(scale)).\(value.suffix(scale))"
     }
 }
