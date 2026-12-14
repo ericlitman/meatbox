@@ -14,13 +14,18 @@
 			productRefGroup = B00000000000000000000003;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (B00000000000000000000064, B000000000000000000000C8);
+			targets = (B00000000000000000000064, B000000000000000000000C8, B0000000000000000000012C);
 		};
 		B00000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
 				B00000000000000000000065,
 				B000000000000000000000C9,
+				B0000000000000000000012D,
+				B0000000000000000000012E,
+				B00000000000000000000139,
+				B0000000000000000000013A,
+				B0000000000000000000013B,
 				B00000000000000000000004,
 				B00000000000000000000003,
 			);
@@ -28,7 +33,7 @@
 		};
 		B00000000000000000000003 = {
 			isa = PBXGroup;
-			children = (B00000000000000000000066, B000000000000000000000CA);
+			children = (B00000000000000000000066, B000000000000000000000CA, B0000000000000000000012F);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -141,10 +146,10 @@
 		B000000000000000000000C8 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B000000000000000000000D2;
-			buildPhases = (B000000000000000000000CB, B000000000000000000000CC);
+			buildPhases = (B000000000000000000000CB, B000000000000000000000CC, B00000000000000000000138);
 			buildRules = ();
-			dependencies = ();
-			fileSystemSynchronizedGroups = (B000000000000000000000C9);
+			dependencies = (B00000000000000000000136);
+			fileSystemSynchronizedGroups = (B000000000000000000000C9, B0000000000000000000012E);
 			name = MeatboxiOS;
 			packageProductDependencies = (B000000000000000000000CD);
 			productName = MeatboxiOS;
@@ -167,7 +172,7 @@
 		B000000000000000000000CB = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (B0000000000000000000013C, B0000000000000000000013D, B0000000000000000000013E);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B000000000000000000000CC = {
@@ -214,6 +219,145 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
+		};
+		B0000000000000000000012C = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000132;
+			buildPhases = (B00000000000000000000130, B00000000000000000000131);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B0000000000000000000012D, B0000000000000000000012E);
+			name = MeatboxWidgets;
+			productName = MeatboxWidgets;
+			productReference = B0000000000000000000012F;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B0000000000000000000012D = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = MeatboxWidgetsSources;
+			path = MeatboxWidgets/Sources;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000012E = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = MeatboxWidgetsShared;
+			path = MeatboxWidgets/Shared;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000012F = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+			path = MeatboxWidgets.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		B00000000000000000000130 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000131 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000132 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B00000000000000000000133, B00000000000000000000134);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00000000000000000000133 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MeatboxWidgets/MeatboxWidgets.entitlements;
+				INFOPLIST_FILE = MeatboxWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]" = "$(MEATBOX_BUNDLE_PREFIX).ios.widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B00000000000000000000134 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MeatboxWidgets/MeatboxWidgets.entitlements;
+				INFOPLIST_FILE = MeatboxWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]" = "$(MEATBOX_BUNDLE_PREFIX).ios.widgets";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B00000000000000000000135 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B00000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = B0000000000000000000012C;
+			remoteInfo = MeatboxWidgets;
+		};
+		B00000000000000000000136 = {
+			isa = PBXTargetDependency;
+			target = B0000000000000000000012C;
+			targetProxy = B00000000000000000000135;
+		};
+		B00000000000000000000137 = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000012F;
+			settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		B00000000000000000000138 = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (B00000000000000000000137);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000139 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = MeatboxMac/Sources/Media/MacMediaPlayerController.swift;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000013C = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000139;
+		};
+		B0000000000000000000013A = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = MeatboxMac/Sources/Media/MediaReviewMacView.swift;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000013D = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000013A;
+		};
+		B0000000000000000000013B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = MeatboxMac/Sources/BlindStudy/BlindStudyMacView.swift;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000013E = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000013B;
 		};
 	};
 	rootObject = B00000000000000000000001;
