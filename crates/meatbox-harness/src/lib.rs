@@ -64,7 +64,11 @@ impl RouteRecord {
             return Err(invalid("webhook target does not match transport"));
         }
         if self.route.transport == Transport::T3Thread
-            && self.route.verified_conversation_link.is_none()
+            && !self
+                .route
+                .verified_conversation_link
+                .as_deref()
+                .is_some_and(t3::is_thread_link)
         {
             return Err(invalid("T3 route requires a verified thread link"));
         }
@@ -147,24 +151,78 @@ fn repository(path: &Path) -> (Option<String>, Option<String>) {
         .map(|dir| git.join(dir.trim()))
         .unwrap_or(git);
     let config = read_to_string(common.join("config")).unwrap_or_default();
-    let remote = config
-        .lines()
-        .map(str::trim)
-        .skip_while(|line| *line != r#"[remote "origin"]"#)
-        .skip(1)
-        .take_while(|line| !line.starts_with('['))
-        .filter_map(|line| line.split_once('='))
-        .find(|(key, _)| key.trim() == "url")
-        .and_then(|(_, value)| config_value(value))
-        .filter(|url| !url.contains("://") || !url.contains('@'));
-    (branch, remote)
+    (
+        branch,
+        origin_url(&config).filter(|url| !embeds_credentials(url)),
+    )
 }
 
-fn config_value(raw: &str) -> Option<String> {
+fn embeds_credentials(remote: &str) -> bool {
+    Url::parse(remote).is_ok_and(|url| {
+        url.password().is_some_and(|p| !p.is_empty())
+            || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty())
+    })
+}
+
+fn origin_url(config: &str) -> Option<String> {
+    let mut lines = config.lines();
+    let mut in_origin = false;
+    while let Some(line) = lines.next() {
+        let mut entry = line.trim_start();
+        if let Some(header) = entry.strip_prefix('[') {
+            let (origin, rest) = section(header)?;
+            in_origin = origin;
+            entry = rest.trim_start();
+        }
+        if entry.is_empty() || entry.starts_with(['#', ';']) {
+            continue;
+        }
+        let key_end = entry
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(entry.len());
+        let (key, rest) = entry.split_at(key_end);
+        let Some(raw) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = config_value(raw, &mut lines)?;
+        if in_origin && key.eq_ignore_ascii_case("url") {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn section(header: &str) -> Option<(bool, &str)> {
+    let name_end = header.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.')))?;
+    let (name, rest) = header.split_at(name_end);
+    if let Some(rest) = rest.strip_prefix(']') {
+        return Some((name.eq_ignore_ascii_case("remote.origin"), rest));
+    }
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let quoted = rest.trim_start_matches([' ', '\t']).strip_prefix('"')?;
+    let mut subsection = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => {
+                let rest = quoted[i + 1..].strip_prefix(']')?;
+                let origin = name.eq_ignore_ascii_case("remote") && subsection == "origin";
+                return Some((origin, rest));
+            }
+            '\\' => subsection.push(chars.next()?.1),
+            c => subsection.push(c),
+        }
+    }
+    None
+}
+
+fn config_value<'a>(first: &'a str, lines: &mut impl Iterator<Item = &'a str>) -> Option<String> {
     let mut value = String::new();
     let mut kept = 0;
     let mut quoted = false;
-    let mut chars = raw.chars();
+    let mut chars = first.chars();
     while let Some(c) = chars.next() {
         let literal = match c {
             '"' => {
@@ -172,17 +230,21 @@ fn config_value(raw: &str) -> Option<String> {
                 continue;
             }
             '#' | ';' if !quoted => break,
-            '\\' => match chars.next()? {
-                '\\' => '\\',
-                '"' => '"',
-                'n' => '\n',
-                't' => '\t',
-                'b' => '\u{8}',
-                _ => return None,
+            '\\' => match chars.next() {
+                None => {
+                    chars = lines.next()?.chars();
+                    continue;
+                }
+                Some('\\') => '\\',
+                Some('"') => '"',
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('b') => '\u{8}',
+                Some(_) => return None,
             },
             c if c.is_whitespace() && !quoted => {
                 if !value.is_empty() {
-                    value.push(c);
+                    value.push(' ');
                 }
                 continue;
             }

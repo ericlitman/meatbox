@@ -1,8 +1,10 @@
 use crate::invalid;
 use meatbox_core::{
-    ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload, RequestId,
+    AttemptId, ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload,
+    RequestId,
 };
 use serde::Serialize;
+use std::fmt;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
@@ -92,6 +94,30 @@ pub enum SendError {
     PreSend(io::Error),
     Uncertain(io::Error),
 }
+
+/// Carried by the `io::Error` that `deliver` returns while a send's outcome is unknown. Pass
+/// `attempt_id` to `reconcile_interrupted`.
+#[derive(Debug)]
+pub struct UncertainAttempt {
+    pub attempt_id: AttemptId,
+    pub(crate) cause: Option<io::Error>,
+}
+
+impl fmt::Display for UncertainAttempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "delivery outcome uncertain; reconcile attempt {}",
+            self.attempt_id.as_str()
+        )?;
+        match &self.cause {
+            Some(cause) => write!(f, ": {cause}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for UncertainAttempt {}
 
 #[derive(Debug, PartialEq)]
 pub enum ReconcileResolution {

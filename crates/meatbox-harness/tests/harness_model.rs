@@ -1,7 +1,7 @@
 use meatbox_core::*;
 use meatbox_harness::*;
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::Command;
@@ -95,16 +95,17 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
             })
             .unwrap();
         assert_eq!(duplicate.disposition, DeliveryDisposition::Duplicate);
-        let AckEligibility::Eligible(ack) = store.ack_eligibility(&receipt).unwrap() else {
-            panic!("owner cannot acknowledge delivered event");
-        };
         let other = AccountStore::open(&root, accounts[1 - i].clone()).unwrap();
         assert_eq!(
-            other.ack_eligibility(&receipt).unwrap(),
+            other.acknowledge(&receipt, &mut event).unwrap(),
             AckEligibility::StaleOwner
         );
+        assert_eq!(event.delivery, DeliveryState::Saved);
         if step & 2 == 0 {
-            event.acknowledge(&ack).unwrap();
+            assert!(matches!(
+                store.acknowledge(&receipt, &mut event).unwrap(),
+                AckEligibility::Eligible(_)
+            ));
             assert_eq!(event.delivery, DeliveryState::Acknowledged);
             continue;
         }
@@ -125,16 +126,20 @@ fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
                 "stale delivery"
             ))
             .is_err());
+        assert_eq!(
+            store.acknowledge(&receipt, &mut event).unwrap(),
+            AckEligibility::StaleOwner
+        );
         handoff.retarget(&mut event).unwrap();
         store.complete_handoff(&handoff.handoff_id).unwrap();
         assert!(store.pending_handoffs().unwrap().is_empty());
         assert_eq!(event.event_id, event_id);
         assert_eq!(event.owner_consumer_id, next.resolve_identity().unwrap());
-        assert!(event.acknowledge(&ack).is_err());
         assert_eq!(
-            store.ack_eligibility(&receipt).unwrap(),
+            store.acknowledge(&receipt, &mut event).unwrap(),
             AckEligibility::StaleOwner
         );
+        assert_eq!(event.delivery, DeliveryState::Saved);
         assert!(actor
             .validate_consumer_ownership(&handoff.current, &event)
             .is_err());
@@ -203,6 +208,15 @@ fn never(_: &WakeEnvelope) -> Result<(), SendError> {
     panic!("replayed side effect")
 }
 
+fn attempt(error: io::Error) -> AttemptId {
+    error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<UncertainAttempt>())
+        .expect("uncertain delivery")
+        .attempt_id
+        .clone()
+}
+
 #[test]
 fn t3_identity_requires_environment_and_thread() {
     let webhook = "https://example.invalid/wake";
@@ -224,6 +238,70 @@ fn t3_identity_requires_environment_and_thread() {
     let mut unlinked = route.clone();
     unlinked.route.verified_conversation_link = None;
     assert!(unlinked.validate().is_err());
+    for link in [
+        "",
+        "t3-thread://v2/env-a",
+        "t3-thread://v1/env-a/worker",
+        "t3-thread://v2//worker",
+        "t3-thread://v2/env-a/work/er",
+        "t3-thread://v2/env-a/..",
+        "t3-thread://v2/env-a/%2e%2e",
+        "t3-thread://v2/env-a/%77orker",
+        "t3-thread://v2/env-a/worker%",
+        "t3-thread://v2/env-a/wor ker",
+    ] {
+        let mut malformed = route.clone();
+        malformed.route.verified_conversation_link = Some(link.into());
+        assert!(malformed.validate().is_err(), "{link}");
+    }
+    let encoded = record(&t3("a/b%c", Some("env-a"), webhook), "acct", "shared");
+    assert_eq!(
+        encoded.route.verified_conversation_link.as_deref(),
+        Some("t3-thread://v2/env-a/a%2Fb%25c")
+    );
+    encoded.validate().unwrap();
+}
+
+#[test]
+fn t3_webhook_binding_spans_accounts_and_rotations() {
+    let root = temp_root();
+    let left = AccountStore::open(&root, id("left")).unwrap();
+    let right = AccountStore::open(&root, id("right")).unwrap();
+    let webhook = "https://example.invalid/wake";
+    let first = t3("first", Some("env"), webhook);
+    let current = record(&first, "left", "one");
+    left.register(&current).unwrap();
+    let intruder = t3("second", Some("env"), webhook);
+    assert_eq!(
+        right
+            .register(&record(&intruder, "right", "two"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    let rotated = t3("first", Some("env"), "https://example.invalid/rotated");
+    let handoff = left
+        .handoff(&current, record(&rotated, "left", "one"))
+        .unwrap();
+    left.complete_handoff(&handoff.handoff_id).unwrap();
+    for (store, account) in [(&left, "left"), (&right, "right")] {
+        assert_eq!(
+            store
+                .register(&record(&intruder, account, "three"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+    }
+    assert_eq!(
+        left.handoff(&handoff.current, record(&intruder, "left", "one"))
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    right.register(&record(&first, "right", "two")).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -310,6 +388,137 @@ fn handoff_waits_for_in_flight_delivery() {
 }
 
 #[test]
+fn delivery_callback_can_register_another_conversation() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let owner = standalone("owner");
+    let route = record(&owner, "acct", "first");
+    store.register(&route).unwrap();
+    let wake = event(&route, "e1", question("proof"));
+    let other = record(&owner, "acct", "second");
+    store
+        .deliver(&owner, &route, &id("proof"), &wake, None, |_| {
+            let (root, other) = (root.clone(), other.clone());
+            let (done, finished) = mpsc::channel();
+            thread::spawn(move || {
+                let result = AccountStore::open(&root, id("acct")).and_then(|s| s.register(&other));
+                done.send(result).unwrap();
+            });
+            finished
+                .recv_timeout(Duration::from_secs(5))
+                .expect("register deadlocked behind delivery")
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.route(&id("second")).unwrap() == Some(other));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn handoff_requires_completing_the_pending_one() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let first = record(&standalone("a"), "acct", "c");
+    store.register(&first).unwrap();
+    let moved = store
+        .handoff(&first, record(&standalone("b"), "acct", "c"))
+        .unwrap();
+    let third = record(&standalone("c"), "acct", "c");
+    assert_eq!(
+        store
+            .handoff(&moved.current, third.clone())
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::ResourceBusy
+    );
+    assert_eq!(store.pending_handoffs().unwrap().len(), 1);
+    store.complete_handoff(&moved.handoff_id).unwrap();
+    let last = store.handoff(&moved.current, third).unwrap();
+    assert_eq!(last.current.route_version(), 3);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn acknowledgement_requires_current_route_without_pending_handoff() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let owner = standalone("old");
+    let route = record(&owner, "acct", "c");
+    store.register(&route).unwrap();
+    let mut wake = event(&route, "e1", question("proof"));
+    let mut sends = 0;
+    let receipt = store
+        .deliver(&owner, &route, &id("proof"), &wake, None, sent(&mut sends))
+        .unwrap();
+    let handoff = store
+        .handoff(&route, record(&standalone("new"), "acct", "c"))
+        .unwrap();
+    assert_eq!(
+        store.acknowledge(&receipt, &mut wake).unwrap(),
+        AckEligibility::StaleOwner
+    );
+    assert_eq!(wake.delivery, DeliveryState::Saved);
+    handoff.retarget(&mut wake).unwrap();
+    store.complete_handoff(&handoff.handoff_id).unwrap();
+    assert_eq!(
+        store.acknowledge(&receipt, &mut wake).unwrap(),
+        AckEligibility::StaleOwner
+    );
+    assert_eq!(wake.delivery, DeliveryState::Saved);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reconciliation_binds_to_account_and_attempt() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let owner = standalone("owner");
+    let route = record(&owner, "acct", "c");
+    store.register(&route).unwrap();
+    let request = id("proof");
+    let wake = event(&route, "e1", question("proof"));
+    let timed_out = || {
+        attempt(
+            store
+                .deliver(&owner, &route, &request, &wake, None, |_| {
+                    Err(SendError::Uncertain(io::Error::other("timed out")))
+                })
+                .unwrap_err(),
+        )
+    };
+    let blocked = || {
+        attempt(
+            store
+                .deliver(&owner, &route, &request, &wake, None, never)
+                .unwrap_err(),
+        )
+    };
+    let reconcile = |record: &RouteRecord, attempt: &AttemptId, resolution| {
+        store.reconcile_interrupted(&owner, record, &wake, attempt, resolution)
+    };
+
+    let first = timed_out();
+    let foreign = record(&owner, "other", "c");
+    assert!(reconcile(&foreign, &first, ReconcileResolution::ConfirmedNotDelivered).is_err());
+    assert!(reconcile(&foreign, &first, ReconcileResolution::ConfirmedDelivered).is_err());
+    assert_eq!(blocked(), first);
+    reconcile(&route, &first, ReconcileResolution::ConfirmedNotDelivered).unwrap();
+
+    let second = timed_out();
+    assert_ne!(first, second);
+    assert!(reconcile(&route, &first, ReconcileResolution::ConfirmedNotDelivered).is_err());
+    assert_eq!(blocked(), second);
+    reconcile(&route, &second, ReconcileResolution::ConfirmedDelivered).unwrap();
+    let receipt = store
+        .deliver(&owner, &route, &request, &wake, None, never)
+        .unwrap();
+    assert_eq!(receipt.disposition, DeliveryDisposition::Duplicate);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn clarification_reply_binds_to_its_question() {
     let route = record(&standalone("owner"), "acct", "c");
     let asked = event(&route, "q1", question("proof"));
@@ -346,20 +555,28 @@ fn uncertain_sends_block_replay_until_reconciled() {
     store.register(&route).unwrap();
     let request = id("proof");
     let mut sends = 0;
-    let reconcile = |wake: &EventEnvelope, resolution| {
-        store.reconcile_interrupted(&owner, &route, wake, resolution)
+    let reconcile = |wake: &EventEnvelope, attempt: &AttemptId, resolution| {
+        store.reconcile_interrupted(&owner, &route, wake, attempt, resolution)
     };
 
     let failed_hook = event(&route, "hook", question("proof"));
-    store
-        .deliver(&owner, &route, &request, &failed_hook, None, |wake| {
-            wake.exec(Command::new("sh").args(["-c", "cat >/dev/null; exit 3"]))
-        })
-        .unwrap_err();
-    store
+    let hook_attempt = attempt(
+        store
+            .deliver(&owner, &route, &request, &failed_hook, None, |wake| {
+                wake.exec(Command::new("sh").args(["-c", "cat >/dev/null; exit 3"]))
+            })
+            .unwrap_err(),
+    );
+    let replay = store
         .deliver(&owner, &route, &request, &failed_hook, None, never)
         .unwrap_err();
-    reconcile(&failed_hook, ReconcileResolution::ConfirmedNotDelivered).unwrap();
+    assert_eq!(attempt(replay), hook_attempt);
+    reconcile(
+        &failed_hook,
+        &hook_attempt,
+        ReconcileResolution::ConfirmedNotDelivered,
+    )
+    .unwrap();
     let receipt = store
         .deliver(
             &owner,
@@ -379,7 +596,12 @@ fn uncertain_sends_block_replay_until_reconciled() {
             wake.exec(&mut Command::new("/nonexistent/meatbox-hook"))
         })
         .unwrap_err();
-    assert!(reconcile(&unspawned, ReconcileResolution::ConfirmedDelivered).is_err());
+    assert!(reconcile(
+        &unspawned,
+        &id("none"),
+        ReconcileResolution::ConfirmedDelivered
+    )
+    .is_err());
     let receipt = store
         .deliver(&owner, &route, &request, &unspawned, None, sent(&mut sends))
         .unwrap();
@@ -394,19 +616,32 @@ fn uncertain_sends_block_replay_until_reconciled() {
     }))
     .unwrap_err();
     let reopened = AccountStore::open(&root, id("acct")).unwrap();
-    reopened
-        .deliver(&owner, &route, &request, &crashed, None, never)
-        .unwrap_err();
-    reconcile(&crashed, ReconcileResolution::ConfirmedDelivered).unwrap();
+    let crash_attempt = attempt(
+        reopened
+            .deliver(&owner, &route, &request, &crashed, None, never)
+            .unwrap_err(),
+    );
+    reconcile(
+        &crashed,
+        &crash_attempt,
+        ReconcileResolution::ConfirmedDelivered,
+    )
+    .unwrap();
     let receipt = reopened
         .deliver(&owner, &route, &request, &crashed, None, never)
         .unwrap();
     assert_eq!(receipt.disposition, DeliveryDisposition::Duplicate);
+    let mut acknowledged = crashed.clone();
     assert!(matches!(
-        reopened.ack_eligibility(&receipt).unwrap(),
+        reopened.acknowledge(&receipt, &mut acknowledged).unwrap(),
         AckEligibility::Eligible(_)
     ));
-    assert!(reconcile(&crashed, ReconcileResolution::ConfirmedNotDelivered).is_err());
+    assert!(reconcile(
+        &crashed,
+        &crash_attempt,
+        ReconcileResolution::ConfirmedNotDelivered
+    )
+    .is_err());
     fs::remove_dir_all(root).unwrap();
 }
 

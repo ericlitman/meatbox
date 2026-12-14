@@ -58,6 +58,38 @@ fn segment(value: &str) -> Option<String> {
     Some(encoded)
 }
 
+pub(crate) fn is_thread_link(link: &str) -> bool {
+    link.strip_prefix("t3-thread://v2/")
+        .and_then(|ids| ids.split_once('/'))
+        .is_some_and(|(environment, thread)| canonical(environment) && canonical(thread))
+}
+
+fn canonical(encoded: &str) -> bool {
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(byte) = encoded
+                .get(i + 1..i + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            else {
+                return false;
+            };
+            decoded.push(byte);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .and_then(|value| segment(&value))
+        .as_deref()
+        == Some(encoded)
+}
+
 impl HarnessAdapter for T3HarnessAdapter {
     fn kind(&self) -> &str {
         "t3"
