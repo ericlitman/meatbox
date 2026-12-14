@@ -1,64 +1,240 @@
-use meatbox_core::{APP_NAME, SCHEMA_VERSION};
-use std::{
-    io::{self, BufRead, BufReader, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    time::Duration,
-};
+mod credentials;
+mod db;
+pub mod endpoint;
+mod pairing;
+mod projects;
 
-pub fn parse_bind_addr(address: &str) -> Result<SocketAddr, &'static str> {
+use axum::{
+    extract::{FromRequestParts, Path, State},
+    http::{
+        header::{CACHE_CONTROL, VARY},
+        request::Parts,
+        HeaderMap, HeaderValue, Method, StatusCode,
+    },
+    response::{IntoResponse, Response},
+    routing::{delete, get, patch, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use credentials::{Credential, Grants};
+use db::{Account, Database};
+use meatbox_core::{APP_NAME, SCHEMA_VERSION};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+pub fn parse_bind_addr(address: &str) -> std::result::Result<SocketAddr, &'static str> {
     address
         .parse::<SocketAddr>()
         .ok()
         .filter(|addr| addr.port() != 0)
-        .ok_or("expected an IP address and port from 1 to 65535")
+        .ok_or("Invalid --bind: expected an IP address and port from 1 to 65535")
 }
 
 pub fn describe_startup(addr: SocketAddr) -> String {
     format!("{APP_NAME} schema {SCHEMA_VERSION} at http://{addr}")
 }
 
-pub fn serve(listener: &TcpListener) -> io::Result<()> {
-    let endpoint = format!("http://{}", listener.local_addr()?);
-    for stream in listener.incoming().flatten() {
-        let _ = respond(stream, &endpoint);
+#[derive(Debug)]
+struct Error(StatusCode, &'static str);
+type Result<T> = std::result::Result<T, Error>;
+const INVALID: Error = Error(StatusCode::BAD_REQUEST, "invalid_request");
+const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, "forbidden");
+const MISSING: Error = Error(StatusCode::NOT_FOUND, "not_found");
+const INTERNAL: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"code":self.1}))).into_response()
     }
-    Ok(())
 }
 
-fn respond(mut stream: TcpStream, endpoint: &str) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut lines = BufReader::new(&stream).lines();
-    let request_line = lines.next().transpose()?.unwrap_or_default();
-    for line in lines {
-        if line?.is_empty() {
-            break;
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+            return Error(StatusCode::CONFLICT, "conflict");
         }
+        eprintln!("SQLite: {error}");
+        INTERNAL
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        INTERNAL
+    }
+}
+
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| INTERNAL)?;
+    Ok(bytes)
+}
+
+fn id(prefix: &str) -> Result<String> {
+    Ok(format!("{prefix}_{}", B64.encode(random::<16>()?)))
+}
+
+fn timestamp(seconds: i64) -> Result<String> {
+    OffsetDateTime::from_unix_timestamp(seconds)
+        .map_err(|_| INVALID)?
+        .format(&Rfc3339)
+        .map_err(|_| INVALID)
+}
+
+fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+fn expires_at(start: i64, ttl: u64) -> Result<i64> {
+    let end = start
+        .checked_add(ttl.try_into().map_err(|_| INVALID)?)
+        .ok_or(INVALID)?;
+    if end == start || timestamp(end).is_err() {
+        return Err(INVALID);
+    }
+    Ok(end)
+}
+
+type App = Arc<Database>;
+pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
+
+pub struct Service {
+    db: App,
+    pub bootstrap_token: Option<String>,
+}
+
+impl Service {
+    pub async fn open(
+        dir: PathBuf,
+        public_url: String,
+        bootstrap: bool,
+    ) -> std::result::Result<Self, ServiceError> {
+        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap)).await?
     }
 
-    let mut request = request_line.split_whitespace();
-    let (status, body) = match (request.next(), request.next()) {
-        (Some("GET"), Some("/health")) => (
-            "200 OK",
-            format!(
-                r#"{{"app":"{APP_NAME}","schemaVersion":{SCHEMA_VERSION},"endpoint":"{endpoint}"}}"#
-            ),
-        ),
-        (Some("GET"), _) => ("404 Not Found", String::new()),
-        _ => ("405 Method Not Allowed", String::new()),
-    };
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nAllow: GET\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route("/health", get(health))
+            .route("/v1/session", get(credentials::session))
+            .route("/v1/config", get(projects::config))
+            .route("/v1/pair/offers", post(pairing::offer))
+            .route(
+                "/v1/credentials",
+                get(credentials::list).post(credentials::create),
+            )
+            .route("/v1/credentials/{id}/revoke", post(credentials::revoke))
+            .route("/v1/endpoint-migration", post(endpoint::migrate))
+            .route("/v1/projects", get(projects::list).post(projects::create))
+            .route("/v1/projects/{id}", patch(projects::rename))
+            .route("/v1/projects/{id}/aliases", post(projects::alias))
+            .route(
+                "/v1/projects/{id}/aliases/{alias_id}",
+                delete(projects::delete_alias),
+            )
+            .route("/v1/projects/{id}/bindings", post(projects::bind))
+            .route(
+                "/v1/projects/{id}/bindings/{binding_id}",
+                delete(projects::delete_binding),
+            )
+            .merge(pairing::routes(self.db.clone()))
+            .with_state(self.db.clone())
+    }
+
+    pub async fn serve(
+        self,
+        listener: tokio::net::TcpListener,
+    ) -> std::result::Result<(), ServiceError> {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let (stopping, stopped) = tokio::sync::oneshot::channel();
+        let server = axum::serve(
+            listener,
+            self.router()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = term.recv() => (),
+                _ = tokio::signal::ctrl_c() => (),
+            }
+            let _ = stopping.send(());
+        });
+        let drain = async {
+            let _ = stopped.await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        };
+        tokio::select! {
+            result = server.into_future() => result?,
+            () = drain => (),
+        }
+        tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
+        Ok(())
+    }
+}
+
+async fn health(State(db): State<App>) -> Json<Value> {
+    Json(json!({"app":APP_NAME, "schemaVersion":SCHEMA_VERSION,
+                "endpoint":db.account.public_url, "status":"ok"}))
+}
+
+struct Auth {
+    db: App,
+    headers: HeaderMap,
+    origin: endpoint::Origin,
+    write: bool,
+}
+
+impl FromRequestParts<App> for Auth {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, db: &App) -> Result<Self> {
+        if parts
+            .headers
+            .get("x-meatbox-schema-version")
+            .and_then(|h| h.to_str().ok())
+            != Some("1")
+        {
+            return Err(Error(
+                StatusCode::UPGRADE_REQUIRED,
+                "unsupported_schema_version",
+            ));
+        }
+        Ok(Self {
+            db: db.clone(),
+            headers: parts.headers.clone(),
+            origin: endpoint::Origin::of(parts),
+            write: !matches!(parts.method, Method::GET | Method::HEAD),
+        })
+    }
+}
+
+impl Auth {
+    async fn run<F>(self, action: F) -> Result<Response>
+    where
+        F: FnOnce(&Connection, &Account, &Credential) -> Result<Response> + Send + 'static,
+    {
+        self.db
+            .transaction(self.write, move |conn, account| {
+                let credential = credentials::authenticate(conn, account, &self.headers)?;
+                let result = action(conn, account, &credential);
+                let commit = result.is_ok();
+                let mut response = result.unwrap_or_else(IntoResponse::into_response);
+                let headers = response.headers_mut();
+                headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                headers.insert(VARY, HeaderValue::from_static("Authorization"));
+                account.add_headers(conn, &self.origin, &mut response)?;
+                Ok((response, commit))
+            })
+            .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use io::Read;
-    use std::thread;
 
     #[test]
     fn bind_addresses() {
@@ -84,30 +260,36 @@ mod tests {
         );
     }
 
-    #[test]
-    fn requests() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        thread::spawn(move || serve(&listener));
+    #[tokio::test]
+    async fn requests() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::Request,
+        };
+        use tower::ServiceExt;
 
-        for (request, status, body) in [
-            (
-                "GET /health",
-                "200 OK",
-                format!(r#"{{"app":"Meatbox","schemaVersion":1,"endpoint":"http://{addr}"}}"#),
-            ),
-            ("GET /missing", "404 Not Found", String::new()),
-            ("POST /health", "405 Method Not Allowed", String::new()),
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://{}", meatbox_core::DEFAULT_BIND_ADDR);
+        let service = Service::open(dir.path().into(), url.clone(), false)
+            .await
+            .unwrap();
+        let health = json!({"app":"Meatbox","schemaVersion":1,"endpoint":url,"status":"ok"});
+        for (method, path, status, body) in [
+            ("GET", "/health", 200, health.to_string()),
+            ("GET", "/missing", 404, String::new()),
+            ("POST", "/health", 405, String::new()),
         ] {
-            let mut stream = TcpStream::connect(addr).unwrap();
-            write!(stream, "{request} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
-            let mut response = String::new();
-            stream.read_to_string(&mut response).unwrap();
-            assert!(
-                response.starts_with(&format!("HTTP/1.1 {status}\r\n")),
-                "{request}: {response}"
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let response = service.router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+                body
             );
-            assert!(response.ends_with(&format!("\r\n\r\n{body}")), "{request}");
         }
     }
 }
