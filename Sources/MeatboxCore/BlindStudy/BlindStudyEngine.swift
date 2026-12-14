@@ -65,14 +65,7 @@ public struct BlindStudyEngine: Equatable, Sendable {
         if let exception = entry.exception {
             return spec.permits(exception) ? exception : nil
         }
-        let ids = set.variants.map(\.id)
-        var order = entry.picks
-        guard order.count == ids.count - 1, order.validSubset(of: ids), available(set),
-              let remaining = ids.first(where: { !order.contains($0) }) else { return nil }
-        order.append(remaining)
-        if ids.count > 2 {
-            order.append(order.remove(at: 1))
-        }
+        guard available(set), let order = set.ordered(entry.picks) else { return nil }
         return .ordered(Ordering(variantIds: order))
     }
 
@@ -138,6 +131,18 @@ public struct BlindStudyEngine: Equatable, Sendable {
 }
 
 extension RankSet {
+    func ordered(_ picks: [String]) -> [String]? {
+        let ids = variants.map(\.id)
+        var order = picks
+        guard order.count == ids.count - 1, order.validSubset(of: ids),
+              let remaining = ids.first(where: { !order.contains($0) }) else { return nil }
+        order.append(remaining)
+        if ids.count > 2 {
+            order.append(order.remove(at: 1))
+        }
+        return order
+    }
+
     var draftDigest: ContentDigest {
         let lines = variants.map { $0.id + "\t" + $0.attachmentDigest.stringValue + "\n" }
         return ContentDigest(hashing: "meatbox.rankset.v1\n" + id + "\n" + lines.joined())

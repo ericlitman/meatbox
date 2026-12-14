@@ -4,13 +4,22 @@ import MeatboxCore
 
 @MainActor
 final class MacNotificationController: NotificationController {
-    init?(transport: any PushInboxTransport, deviceId: DeviceId, environment: PushEnvironment) {
+    #if DEBUG
+        private static let environment = PushEnvironment.sandbox
+    #else
+        private static let environment = PushEnvironment.production
+    #endif
+
+    init?(
+        transport: any PushInboxTransport, deviceId: DeviceId,
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
+    ) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         let client = AppleNotificationCenter(UNUserNotificationCenter.current()) {
             NSApplication.shared.registerForRemoteNotifications()
         }
         super.init(transport: transport, center: client, deviceId: deviceId,
-                   platform: .macos, environment: environment)
+                   platform: .macos, environment: Self.environment, transportFor: transportFor)
         NotificationCenter.default.addObserver(
             self, selector: #selector(foreground(_:)),
             name: NSApplication.didBecomeActiveNotification,

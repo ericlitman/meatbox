@@ -34,12 +34,50 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         }
         openInbox()
         updateAttention()
+        followRoutes()
         updates = Task {
             await workspace.start()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await workspace.refresh()
             }
+        }
+    }
+
+    func application(
+        _: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { await workspace.notifications?.didRegister(deviceToken) }
+    }
+
+    func application(
+        _: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
+    ) {
+        workspace.notifications?.registrationFailed(error)
+    }
+
+    private func followRoutes() {
+        withObservationTracking {
+            _ = workspace.notifications?.route
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if let route = self.workspace.notifications?.consumeRoute() {
+                    await self.follow(route)
+                }
+                self.followRoutes()
+            }
+        }
+    }
+
+    private func follow(_ route: NotificationRoute) async {
+        switch route {
+        case let .review(id, _), let .receipt(id):
+            await workspace.refresh()
+            open(id)
+        case let .unavailable(reason):
+            workspace.message = reason.explanation
+            openInbox()
         }
     }
 

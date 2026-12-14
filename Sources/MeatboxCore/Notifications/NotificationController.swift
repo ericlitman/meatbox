@@ -151,6 +151,11 @@ open class NotificationController: NSObject {
         }
     }
 
+    public func consumeRoute() -> NotificationRoute? {
+        defer { route = nil }
+        return route
+    }
+
     public func readerDismissed() async {
         await setActiveReview(nil)
     }

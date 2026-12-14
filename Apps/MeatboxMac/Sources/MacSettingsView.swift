@@ -74,6 +74,9 @@ struct MacSettingsView: View {
                     Text(problem).foregroundStyle(.red)
                 }
             }.disabled(workspace.switching || workspace.preview)
+            if let notifications = workspace.notifications {
+                MacNotificationSettingsView(controller: notifications)
+            }
             Section("Local Service") { helperControls }
             Section("Access") {
                 Toggle("Hide camera surround", isOn: $hidden)

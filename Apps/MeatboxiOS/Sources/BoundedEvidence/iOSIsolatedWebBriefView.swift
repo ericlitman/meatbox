@@ -220,3 +220,55 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         view.propose(proposal)
     }
 }
+
+struct IOSBriefEvidence: View {
+    let request: DecisionRequest
+    let item: Attachment
+    let files: AttachmentStore
+    let askBack: () -> Void
+    @State private var policy: WebBriefPolicy?
+    @State private var failed = false
+    @State private var context: WebBridgeProposal?
+    @State private var handoff: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(item.label ?? item.accessibleDescription).font(.headline)
+            if let context {
+                Label(context.summary, systemImage: "scope")
+            }
+            if let handoff {
+                Label(handoff, systemImage: "laptopcomputer")
+            }
+            if let policy {
+                IOSIsolatedWebBriefView(policy: policy, accept: { context = $0 }, askBack: askBack,
+                                        continueOnMac: continueOnMac)
+            } else if failed {
+                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: item.id) {
+            guard case let .present(content) = item.availability else {
+                failed = true
+                return
+            }
+            do {
+                let html = try await files.data(for: content)
+                policy = try WebBriefPolicy(request: request, attachmentId: item.id, html: html)
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    private func continueOnMac() {
+        do {
+            UIPasteboard.general.url = try InboxActionController.copyLink(for: request)
+            handoff = "Link copied. Open it on your Mac."
+        } catch {
+            handoff = "Couldn’t create a link for this request."
+        }
+    }
+}

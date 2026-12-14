@@ -101,10 +101,6 @@ final class ReaderDraft {
         value("response").wrappedValue
     }
 
-    var feedback: String {
-        value("feedback").wrappedValue
-    }
-
     private var choiceAnswer: AnswerPayload? {
         if let choice = document.selectedChoiceId {
             return .choose(
@@ -116,157 +112,14 @@ final class ReaderDraft {
         return .choose(nil, custom: response, scopes: document.scopeExtensions)
     }
 
-    func answer() throws -> AnswerPayload? {
+    func answer() -> AnswerPayload? {
         switch request.interaction {
         case .choice: return choiceAnswer
         case .response:
             guard !response.isBlank else { return nil }
             return .respond(response, wrapUp: flag("wrapUp").wrappedValue)
-        case .subset:
-            return try .subset(decodeFields([
-                "selectedItemIds": JSONValue(encoding: document.scopeExtensions),
-                "permittedAction": .string("recheck"),
-            ]))
-        case let .rank(spec): return try ranking(spec)
-        case let .rate(spec): return try ratings(spec)
-        case let .buildCheck(spec): return try checks(spec)
-        case .artifact, .permission, .unknown: return nil
+        default: return nil
         }
-    }
-
-    func tie(_ set: RankSet) -> Binding<Bool> {
-        let field = flag("tie:\(set.id)")
-        return Binding(get: { field.wrappedValue }, set: { enabled in
-            field.wrappedValue = enabled
-            if enabled {
-                self.flag("broken:\(set.id)").wrappedValue = false
-            }
-        })
-    }
-
-    func broken(_ set: RankSet) -> Binding<Bool> {
-        let field = flag("broken:\(set.id)")
-        return Binding(get: { field.wrappedValue }, set: { enabled in
-            field.wrappedValue = enabled
-            if enabled {
-                self.flag("tie:\(set.id)").wrappedValue = false
-                self.value("rank:\(set.id)").wrappedValue = ""
-            }
-        })
-    }
-
-    func picks(_ set: RankSet) -> [String] {
-        let text = value("rank:\(set.id)").wrappedValue
-        return (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
-    }
-
-    func pick(_ item: StudyItem?, in set: RankSet) {
-        var ids = picks(set)
-        if let item {
-            ids.append(item.id)
-        } else if !ids.isEmpty {
-            ids.removeLast()
-        }
-        do {
-            let order = try JSONValue(encoding: ids).canonicalJSON()
-            value("rank:\(set.id)").wrappedValue = order
-            flag("broken:\(set.id)").wrappedValue = false
-        } catch { issue = "Couldn’t save the ranking." }
-    }
-
-    func order(_ set: RankSet) -> [String] {
-        set.completed(picks(set))
-    }
-}
-
-extension ReaderDraft {
-    private func ranking(_ spec: RankSpec) throws -> AnswerPayload? {
-        var rows: [JSONValue] = []
-        for set in spec.sets {
-            let preference: JSONValue
-            if flag("tie:\(set.id)").wrappedValue {
-                preference = .object(["kind": .string("noPreference")])
-            } else if flag("broken:\(set.id)").wrappedValue {
-                let reason = value("reason:\(set.id)").wrappedValue
-                guard !reason.isBlank else { return nil }
-                preference = .object(["kind": .string("broken"), "reason": .string(reason)])
-            } else {
-                let ids = order(set)
-                guard ids.count == set.variants.count else { continue }
-                preference = try .object([
-                    "kind": .string("ordered"), "variantIds": JSONValue(encoding: ids),
-                ])
-            }
-            rows.append(.object(["setId": .string(set.id), "preference": preference]))
-        }
-        return try study("rank", rows: rows, total: spec.sets.count, partial: false)
-    }
-
-    func rating(_ item: StudyItem) -> Binding<String> {
-        value("rating:\(item.id)", digest: item.attachmentDigest)
-    }
-
-    private func ratings(_ spec: RateSpec) throws -> AnswerPayload? {
-        var rows: [JSONValue] = []
-        for item in spec.items {
-            let choice = rating(item).wrappedValue
-            guard !choice.isEmpty else { continue }
-            let evaluation: JSONValue
-            switch choice {
-            case "skip": evaluation = .object(["kind": .string("skippedNegative")])
-            case "broken":
-                let reason = value("reason:\(item.id)", digest: item.attachmentDigest).wrappedValue
-                guard !reason.isBlank else { return nil }
-                evaluation = .object(["kind": .string("broken"), "reason": .string(reason)])
-            default:
-                guard let score = StudyRating.score(choice) else { return nil }
-                evaluation = .object(["kind": .string("rated"), "valueId": .string(score)])
-            }
-            rows.append(.object(["itemId": .string(item.id), "evaluation": evaluation]))
-        }
-        let partial = spec.completion == .allowEarlyStop
-        return try study("rate", rows: rows, total: spec.items.count, partial: partial)
-    }
-
-    private func study(
-        _ kind: String, rows: [JSONValue], total: Int, partial: Bool
-    ) throws -> AnswerPayload? {
-        let result: JSONValue
-        if flag("earlyStop").wrappedValue {
-            guard !feedback.isBlank else { return nil }
-            result = .object([
-                "kind": .string("earlyStop"), "observations": .array(rows),
-                "feedback": .string(feedback),
-            ])
-        } else {
-            guard rows.count == total || partial else { return nil }
-            result = .object([
-                "kind": .string("complete"), kind == "rate" ? "ratings" : "rankings": .array(rows),
-            ])
-        }
-        return try decodeFields(["kind": .string(kind), "result": result])
-    }
-
-    private func checks(_ spec: BuildCheckSpec) throws -> AnswerPayload? {
-        let build = value("observedBuild").wrappedValue
-        let disposition = value("disposition").wrappedValue
-        guard !build.isBlank, !disposition.isEmpty else { return nil }
-        var rows: [JSONValue] = []
-        for check in spec.checks {
-            let status = value("check:\(check.id)").wrappedValue
-            if disposition == "approved", status != "pass" {
-                return nil
-            }
-            rows.append(.object([
-                "id": .string(check.id), "result": .string(status.isEmpty ? "untouched" : status),
-                "note": .string(value("note:\(check.id)").wrappedValue),
-                "attachmentIds": .array([]),
-            ]))
-        }
-        return try .buildCheck(decodeFields([
-            "observedBuild": .string(build), "checks": .array(rows),
-            "disposition": .string(disposition),
-        ]))
     }
 }
 

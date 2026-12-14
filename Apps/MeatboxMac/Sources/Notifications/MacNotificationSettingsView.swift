@@ -5,7 +5,7 @@ struct MacNotificationSettingsView: View {
     let controller: MacNotificationController
 
     var body: some View {
-        Form {
+        Section("Notifications") {
             Toggle("Decision notifications", isOn: Binding(
                 get: { controller.state.enabled },
                 set: { enabled in Task { await controller.setEnabled(enabled) } }
@@ -29,6 +29,5 @@ struct MacNotificationSettingsView: View {
                 LabeledContent("Observed on this device", value: observed.formatted())
             }
         }
-        .formStyle(.grouped)
     }
 }

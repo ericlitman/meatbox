@@ -1,10 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-#if os(macOS)
-    typealias BlindStudyMacView = BlindStudyView
-#endif
-
 struct BlindStudyView: View {
     let request: DecisionRequest
     let store: AttachmentStore

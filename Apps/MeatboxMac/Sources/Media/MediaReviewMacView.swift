@@ -256,10 +256,6 @@ struct ReviewSample: View {
     }
 }
 
-#if os(macOS)
-    typealias MediaReviewMacView = MediaReviewView
-#endif
-
 struct MediaReviewView: View {
     let request: DecisionRequest
     let store: AttachmentStore

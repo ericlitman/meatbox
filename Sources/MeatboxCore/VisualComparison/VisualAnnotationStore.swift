@@ -227,3 +227,12 @@ public struct VisualAnnotationStore: Sendable {
         return spec.accepts(answer, evidence: evidence) ? answer : nil
     }
 }
+
+public extension DecisionRequest {
+    var reviewsVisually: Bool {
+        guard case let .choice(spec) = interaction else { return false }
+        let images = evidence.attachments.filter { $0.mediaType.hasPrefix("image/") }.map(\.id)
+        return spec.comparisonManifest != nil
+            || spec.choices.contains { $0.attachmentIds.contains(where: images.contains) }
+    }
+}

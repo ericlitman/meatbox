@@ -64,3 +64,15 @@ public enum NotificationRouteResolver {
         }
     }
 }
+
+public extension NotificationRoute.Reason {
+    var explanation: String {
+        switch self {
+        case .wrongAccount: "This notification belongs to another account."
+        case .refreshFailed: "Couldn’t refresh this decision. Try again when online."
+        case .cancelled: "This decision was cancelled or handled elsewhere."
+        case .expired: "This decision expired."
+        case .noLongerActive: "This decision is no longer active."
+        }
+    }
+}

@@ -8,12 +8,12 @@ public final class DraftSession {
     @ObservationIgnored private var saved: DraftDocument
     @ObservationIgnored private var pending: [(inout DraftDocument) -> Void] = []
     private let store: DraftFileStore
-    private let sync: DraftSyncCoordinator
+    private let sync: DraftSyncCoordinator?
 
     public init(
         request: DecisionRequest,
         store: DraftFileStore,
-        sync: DraftSyncCoordinator
+        sync: DraftSyncCoordinator?
     ) throws {
         guard request.authority.recipientId == store.account.accountId else {
             throw InboxError.wrongAccount
@@ -45,7 +45,7 @@ public final class DraftSession {
             guard pending.isEmpty else { return }
         }
         do {
-            try await sync.sync(document.requestId, revision: document.baseRevision)
+            try await sync?.sync(document.requestId, revision: document.baseRevision)
             if pending.isEmpty {
                 status = nil
             }

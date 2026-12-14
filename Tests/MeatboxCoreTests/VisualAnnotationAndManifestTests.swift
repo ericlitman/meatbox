@@ -354,3 +354,23 @@ private func review(
                                at: now.date))
     #expect(!store.accepts(open, at: deadline.date))
 }
+
+@Test func visualReviewNeedsAnImageChoiceOrAManifest() throws {
+    let picture = try image("shot")
+    let evidence = Evidence(declaredItemCount: 1, attachments: [picture])
+    let pair = ComparisonPair(id: "home", name: "Home", beforeAttachmentId: picture.id,
+                                  afterAttachmentId: nil, isException: false,
+                                  exceptionSummary: nil)
+    #expect(try request(spec([choice("a", [picture.id])]), evidence).reviewsVisually)
+    #expect(try request(spec([choice("a", [])], pairs: [pair]), evidence).reviewsVisually)
+    #expect(try !request(spec([choice("a", [])]), evidence).reviewsVisually)
+    #expect(try !baseRequest().reviewsVisually)
+}
+
+@Test func installedDeviceIdStaysStable() throws {
+    let suite = "meatbox.tests.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let first = try DeviceId.installed(preferences)
+    #expect(try DeviceId.installed(preferences) == first)
+}

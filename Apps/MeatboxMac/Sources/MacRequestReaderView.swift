@@ -22,6 +22,12 @@ struct MacReaderDestination: View {
                 ContentUnavailableView("Request unavailable", systemImage: "tray")
             }
         }
+        .task(id: surface.selection) {
+            await surface.workspace.notifications?.setActiveReview(surface.selection)
+        }
+        .onDisappear {
+            Task { await surface.workspace.notifications?.readerDismissed() }
+        }
         .onChange(of: request, initial: true) { _, next in
             failure = nil
             guard let next, let store = surface.workspace.store else {
@@ -37,6 +43,7 @@ struct MacReaderDestination: View {
 
 struct MacRequestReaderView: View {
     let editor: MacEditor
+    @State private var asking = false
     private var request: DecisionRequest {
         editor.request
     }
@@ -72,14 +79,20 @@ struct MacRequestReaderView: View {
                         }
                         MacReceiptView(editor: editor)
                         ForEach(request.supplementary, id: \.id) { item in
-                            MacEvidenceView(item: item, workspace: workspace,
-                                            blind: request.blinded)
+                            if item.webBrief != nil, let media = workspace.media {
+                                MacBriefEvidence(request: request, item: item, media: media)
+                                    .containerRelativeFrame(.vertical)
+                            } else {
+                                MacEvidenceView(item: item, workspace: workspace,
+                                                blind: request.blinded)
+                            }
                         }
-                        choiceEvidence
-                        let kind = InteractionKind(request.interaction)
-                        interaction.disabled(
-                            !editor.writable && ![.rank, .rate, .buildCheck].contains(kind)
-                        )
+                        if editor.embedsSubmission {
+                            embedded
+                        } else {
+                            choiceEvidence
+                            interaction.disabled(!editor.writable)
+                        }
                         clarifications
                     }
                 }
@@ -90,7 +103,7 @@ struct MacRequestReaderView: View {
                 Label(problem, systemImage: "exclamationmark.triangle").padding(10)
             }
             Divider()
-            MacActionBar(editor: editor)
+            MacActionBar(editor: editor, asking: $asking)
         }
         .onChange(of: editor.writable, initial: true) {
             let presenter = DecisionActionPresenter(request)
@@ -136,6 +149,9 @@ struct MacRequestReaderView: View {
                 let verb = expiry.instant <= .now ? "Expired" : "Expires"
                 Label("\(verb) \(expiry.local)", systemImage: "clock").monospacedDigit()
             }
+            if let disclosure = PermissionReviewModel.directionDisclosure(for: request) {
+                Label(disclosure, systemImage: "info.circle")
+            }
         }
     }
 
@@ -149,63 +165,78 @@ struct MacRequestReaderView: View {
             if let summary = spec.sourceSummary {
                 Text(summary)
             }
-        case let .permission(spec): MacPermissionTerms(spec: spec)
-        case let .subset(spec): MacSubsetView(editor: editor, spec: spec)
-        case let .rank(spec): MacRankingView(editor: editor, spec: spec)
-        case let .rate(spec): MacRatingView(editor: editor, spec: spec)
-        case let .buildCheck(spec): MacBuildView(editor: editor, spec: spec)
-        case .unknown: EmptyView()
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private var embedded: some View {
+        switch request.interaction {
+        case .choice:
+            if let media = workspace.media {
+                ComparisonReview(request: request, attachments: media, writable: editor.writable,
+                                 onSend: { editor.submit(.choice($0)) },
+                                 onAskBack: { asking = true })
+            }
+        case .permission: permission.containerRelativeFrame(.vertical)
+        case let .subset(spec):
+            SubsetSelectionMacView(spec: spec, selected: editor.subset,
+                                   recheck: { editor.submit(.subset($0)) })
+                .disabled(!editor.writable)
+                .containerRelativeFrame(.vertical)
+        default:
+            if let session = editor.review.session, let media = workspace.media {
+                study(session, media: media).containerRelativeFrame(.vertical)
+            } else {
+                Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    @ViewBuilder private func study(_ session: DraftSession, media: AttachmentStore) -> some View {
+        switch request.interaction {
+        case .rank:
+            BlindStudyView(request: request, store: media, session: session,
+                           submit: { editor.submit($0) })
+        case .rate:
+            MediaReviewView(request: request, store: media, session: session,
+                            submit: { editor.submit($0) })
+        default: DeviceCheckMacView(request: request, session: session, store: media)
+        }
+    }
+
+    @ViewBuilder private var permission: some View {
+        if let review = try? PermissionReviewModel(request) {
+            let store = editor.store
+            PermissionReviewMacView(
+                context: PermissionContext(review: review,
+                                           account: store.engine.drafts.account.accountId,
+                                           online: store.freshness == .live && editor.ownsLease,
+                                           revoked: false),
+                actions: InboxActionController(engine: store.engine),
+                refresh: { try await store.refresh() }
+            )
+        } else if request.revision.state == .open {
+            Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
         }
     }
 
     @ViewBuilder private var choiceEvidence: some View {
         if case let .choice(spec) = request.interaction {
-            let pairs = spec.comparisonManifest?.pairs ?? []
             ForEach(spec.choices.indices, id: \.self) { index in
                 let choice = spec.choices[index]
                 if !choice.attachmentIds.isEmpty {
                     Text(choice.label).font(.headline)
                     ForEach(choice.attachmentIds.indices, id: \.self) { row in
-                        let id = choice.attachmentIds[row]
-                        if let paired = pairs.firstIndex(where: {
-                            $0.beforeAttachmentId == id || $0.afterAttachmentId == id
-                        }) {
-                            let side = pairs[paired].beforeAttachmentId == id ? "Before" : "After"
-                            Text("\(pairTitle(pairs[paired], at: paired)) · \(side)")
+                        if let item = request.viewable(choice.attachmentIds[row]) {
+                            MacEvidenceView(item: item, workspace: workspace,
+                                            blind: request.blinded)
                         } else {
-                            evidence(id)
+                            Label("Missing evidence", systemImage: "exclamationmark.triangle")
                         }
                     }
                 }
             }
-            comparisonPairs(pairs)
         }
-    }
-
-    private func comparisonPairs(_ pairs: [ComparisonPair]) -> some View {
-        ForEach(pairs.indices, id: \.self) { index in
-            let pair = pairs[index]
-            Text(pairTitle(pair, at: index)).font(.headline)
-            if pair.isException, let summary = pair.exceptionSummary {
-                Text(summary)
-            }
-            Text("Before").font(.caption).foregroundStyle(.secondary)
-            evidence(pair.beforeAttachmentId)
-            Text("After").font(.caption).foregroundStyle(.secondary)
-            evidence(pair.afterAttachmentId)
-        }
-    }
-
-    @ViewBuilder private func evidence(_ id: AttachmentId?) -> some View {
-        if let item = request.viewable(id) {
-            MacEvidenceView(item: item, workspace: workspace, blind: request.blinded)
-        } else {
-            Label("Missing evidence", systemImage: "exclamationmark.triangle")
-        }
-    }
-
-    private func pairTitle(_ pair: ComparisonPair, at index: Int) -> String {
-        pair.name.isEmpty ? "Pair \(index + 1)" : "Pair \(index + 1) · \(pair.name)"
     }
 
     private var clarifications: some View {
@@ -254,18 +285,17 @@ private struct MacReceiptView: View {
         }
         let prior = editor.review.previous
         let inputs = editor.review.previousInputs
-        let labels = SpecLabels(editor.request)
         if prior != nil || !inputs.isEmpty {
             DisclosureGroup("Draft from revision \(editor.request.revision.revision - 1)") {
                 if let prior {
-                    DraftSummary(draft: prior, labels: editor.review.previousLabels)
+                    DraftSummary(draft: prior, request: editor.request)
                 }
                 ForEach(inputs.indices, id: \.self) { Text(inputs[$0]).textSelection(.enabled) }
             }
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in
             DisclosureGroup("Conflicting draft · \(branch.draft.updatedAt.local)") {
-                DraftSummary(draft: branch.draft, labels: labels)
+                DraftSummary(draft: branch.draft, request: editor.request)
                 Button("Use This Draft") { editor.adopt(branch) }
                     .disabled(!editor.writable)
             }
@@ -315,37 +345,10 @@ private struct MacReceiptView: View {
 
 private struct DraftSummary: View {
     let draft: DraftDocument
-    let labels: SpecLabels
+    let request: DecisionRequest
 
     var body: some View {
-        if let text = draft.generalNote {
-            Text(text).textSelection(.enabled)
-        }
-        if let choice = draft.selectedChoiceId.flatMap(labels.choice) {
-            Text(choice).textSelection(.enabled)
-        }
-        if let question = draft.askBackDraft {
-            Text(question).textSelection(.enabled)
-        }
-        ForEach(draft.scopeExtensions, id: \.self) { scope in
-            Label(scope, systemImage: "plus.circle").textSelection(.enabled)
-        }
-        ForEach(draft.items.indices, id: \.self) { index in
-            let item = draft.items[index]
-            VStack(alignment: .leading, spacing: 4) {
-                Text(labels.item(item, position: index)).fontWeight(.medium)
-                ForEach(details(item), id: \.self) { Text($0).textSelection(.enabled) }
-            }
-        }
-    }
-
-    private func details(_ item: ItemDraft) -> [String] {
-        let playhead = item.playheadMs.map {
-            Duration.milliseconds(Int64(clamping: $0.value))
-                .formatted(.time(pattern: .minuteSecond))
-        }
-        let count = item.pins.count
-        let pins = count == 0 ? nil : "\(count) \(count == 1 ? "pin" : "pins")"
-        return [item.note, item.ratingDraft.map(labels.score), playhead, pins].compactMap(\.self)
+        let lines = request.recoveryLines(draft)
+        ForEach(lines.indices, id: \.self) { Text(lines[$0]).textSelection(.enabled) }
     }
 }

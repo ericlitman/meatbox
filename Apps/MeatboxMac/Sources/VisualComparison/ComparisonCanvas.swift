@@ -72,7 +72,8 @@ struct ComparisonCanvas: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { location in
-                    guard review.annotating, let source = review.activeSource(frame),
+                    guard review.editable, review.annotating,
+                          let source = review.activeSource(frame),
                           let point = mapper.viewportToSource(.init(x: location.x, y: location.y))
                     else { return }
                     review.annotations.placePin(on: source, at: point)
@@ -118,6 +119,7 @@ struct ComparisonCanvas: View {
                 .accessibilityLabel("Pin \(pin.number)")
                 .accessibilityActions { pinActions(pin, mapper) }
                 .contextMenu { pinActions(pin, mapper) }
+                .disabled(!review.editable)
                 .position(x: position.horizontal, y: position.vertical)
         }
     }
@@ -176,14 +178,19 @@ struct FrameNotes: View {
     let source: VisualSource
 
     var body: some View {
-        noteButton("Candidate note", target: .candidate(source))
-        ForEach(review.annotations.pins(for: source), id: \.number) { pin in
-            HStack {
-                noteButton("Pin \(pin.number) note", target: .pin(pin.number))
-                Button("Remove", role: .destructive) { review.annotations.removePin(pin.number) }
+        Group {
+            noteButton("Candidate note", target: .candidate(source))
+            ForEach(review.annotations.pins(for: source), id: \.number) { pin in
+                HStack {
+                    noteButton("Pin \(pin.number) note", target: .pin(pin.number))
+                    Button("Remove", role: .destructive) {
+                        review.annotations.removePin(pin.number)
+                    }
                     .accessibilityLabel("Remove pin \(pin.number)")
+                }
             }
         }
+        .disabled(!review.editable)
     }
 
     private func noteButton(_ title: String, target: VisualAnnotationStore.Editor) -> some View {

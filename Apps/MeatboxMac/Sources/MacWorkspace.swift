@@ -23,6 +23,8 @@ final class MacWorkspace {
     private(set) var current: SavedAccount?
     private(set) var store: InboxStore?
     private(set) var media: AttachmentStore?
+    private(set) var notifications: MacNotificationController?
+    @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
     let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
@@ -85,6 +87,7 @@ final class MacWorkspace {
             }
             guard self.store === store else { return }
             do { try reloadReviews() } catch { report(error) }
+            await notifications?.reconcile(store.cache, freshness: store.freshness)
         } else if !preview {
             let status = try? await MeatboxRuntime.fetchHealth()
             guard store == nil, !switching else { return }
@@ -164,12 +167,35 @@ final class MacWorkspace {
         current = account
         store = sessions.inbox
         media = attachments
+        notifications = try sessions.transport.flatMap { transport in
+            try MacNotificationController(
+                transport: transport, deviceId: .installed(),
+                transportFor: { [weak self] in self?.pushTransport(for: $0) }
+            )
+        }
         coordinator?.openQueuedLinks()
+    }
+
+    private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
+        if let cached = pushTransports[id] {
+            return cached
+        }
+        guard let saved = accounts.first(where: { $0.id == id }),
+              let transport = try? HTTPInboxTransport(
+                  endpoint: saved.endpoint, account: AccountDirectory(root: root, accountId: id),
+                  publicKeyEd25519: saved.key, credentials: credentials
+              ) else { return nil }
+        pushTransports[id] = transport
+        return transport
     }
 
     func revoke() async throws {
         guard let current, !switching else { return }
+        await notifications?.disconnect()
         try reset()
+        if let transport = pushTransports.removeValue(forKey: current.id) {
+            await transport.stop()
+        }
         try sessions.revoke(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
@@ -195,6 +221,7 @@ final class MacWorkspace {
         reviews.removeAll()
         current = nil
         media = nil
+        notifications = nil
         store = nil
         health = nil
         message = nil

@@ -1,8 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-typealias VisualComparisoniOSView = ComparisonReview
-
 struct PlatformComparison: View {
     let review: VisualReview
     @GestureState private var holding = false

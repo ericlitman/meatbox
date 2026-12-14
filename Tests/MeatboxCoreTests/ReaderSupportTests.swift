@@ -55,91 +55,6 @@ import Testing
     }
 }
 
-func note(_ key: String, _ digest: ContentDigest, _ text: String) -> ItemDraft {
-    ItemDraft(itemId: key, attachmentDigest: digest, note: text, pins: [], viewport: nil,
-              playheadMs: nil, ratingDraft: nil)
-}
-
-@Test func rateRecoveryMatchesItemAndDigest() throws {
-    let request = try mixedRequests()[6]
-    guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
-    let (first, replaced, broken) = (spec.items[0], spec.items[1], spec.items[2])
-    let whole = request.revision.contentDigest
-    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.items = [
-        note("rating:\(first.id)", first.attachmentDigest, "#\(spec.scale[0].id)"),
-        note("rating:\(replaced.id)", first.attachmentDigest, "#\(spec.scale[1].id)"),
-        note("rating:\(broken.id)", broken.attachmentDigest, "broken"),
-        note("reason:\(broken.id)", broken.attachmentDigest, "Clipped audio"),
-        note("earlyStop", whole, "yes"),
-        note("feedback", whole, "Too quiet overall"),
-    ]
-    #expect(request.recoveryLines(saved) == [
-        "Sample 1 · \(spec.scale[0].label)",
-        "Sample 3 · Broken · Clipped audio",
-        "Stopped early · Too quiet overall",
-    ])
-}
-
-@Test func rankRecoveryShowsPositionsOnlyForTheSameRevision() throws {
-    let request = try mixedRequests()[5]
-    guard case let .rank(spec) = request.interaction else { throw ContractError.invalid("rank") }
-    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
-    let whole = request.revision.contentDigest
-    let (ordered, broken) = (spec.sets[0], spec.sets[1])
-    let order = try JSONValue(encoding: ordered.variants.reversed().map(\.id)).canonicalJSON()
-    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.items = [
-        note("rank:\(ordered.id)", whole, order),
-        note("broken:\(broken.id)", whole, "yes"),
-        note("reason:\(broken.id)", whole, "Silent clip"),
-        note("feedback", whole, "Stopped at set 2"),
-    ]
-    let samples = ordered.variants.indices.reversed().map { "Sample \($0 + 1)" }
-    #expect(request.recoveryLines(saved) == [
-        "Set 1 · \(samples.joined(separator: ", "))",
-        "Set 2 · Broken · Silent clip",
-        "Feedback · Stopped at set 2",
-    ])
-    #expect(newer.recoveryLines(saved) == [
-        "Previous set 1 · Ranked in revision 1",
-        "Previous set 2 · Broken · Silent clip",
-        "Feedback · Stopped at set 2",
-    ])
-    let open = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
-    #expect(open.recoveryLines(saved) == [
-        "Previous set \(ordered.id) · "
-            + ordered.variants.reversed().map(\.id).joined(separator: ", "),
-        "Previous set \(broken.id) · Broken · Silent clip",
-        "Feedback · Stopped at set 2",
-    ])
-    saved.items = [
-        note("tie:\(ordered.id)", whole, "yes"),
-        note("broken:removed", whole, "yes"),
-        note("reason:removed", whole, "Old clip"),
-    ]
-    #expect(request.recoveryLines(saved) == ["Set 1 · No preference"])
-    #expect(newer.recoveryLines(saved) == [
-        "Previous set 1 · No preference", "Previous set 2 · Broken · Old clip",
-    ])
-}
-
-@Test func rankRecoveryCompletesTheAutomaticallyPlacedSample() throws {
-    let request = try mixedRequests()[5]
-    guard case let .rank(spec) = request.interaction else { throw ContractError.invalid("rank") }
-    let variants = spec.sets[0].variants + spec.sets[1].variants.prefix(1)
-    let set = try JSONValue.object([
-        "id": .string(spec.sets[0].id),
-        "variants": JSONValue(encoding: variants),
-    ])
-    let widened = try altered(request, field: "interaction", key: "sets", value: .array([set]))
-    let whole = request.revision.contentDigest
-    let picks = try JSONValue(encoding: [variants[0].id, variants[2].id]).canonicalJSON()
-    var saved = DraftDocument(request: widened, updatedAt: request.revision.updatedAt)
-    saved.items = [note("rank:\(spec.sets[0].id)", whole, picks)]
-    #expect(widened.recoveryLines(saved) == ["Set 1 · Sample 1, Sample 2, Sample 3"])
-}
-
 @Test func olderRecoveryNamesSavedIdsInsteadOfCurrentLabels() throws {
     let requests = try mixedRequests()
     let (choice, subset, check) = (requests[0], requests[4], requests[7])
@@ -156,29 +71,86 @@ func note(_ key: String, _ digest: ContentDigest, _ text: String) -> ItemDraft {
     var scoped = DraftDocument(request: subset, updatedAt: subset.revision.updatedAt)
     scoped.scopeExtensions = [items.items[0].id]
     #expect(try newer(subset).recoveryLines(scoped) == ["Recheck · \(items.items[0].id)"])
-    let whole = check.revision.contentDigest
     let id = checks.checks[0].id
-    var tested = DraftDocument(request: check, updatedAt: check.revision.updatedAt)
-    tested.items = [note("check:\(id)", whole, "fail"), note("note:\(id)", whole, "Crashes")]
-    #expect(check.recoveryLines(tested) == ["\(checks.checks[0].label) · Fail · Crashes"])
-    #expect(try newer(check).recoveryLines(tested) == ["\(id) · Fail · Crashes"])
+    var engine = DeviceCheckEngine(spec: checks, document: blank(check))
+    engine.observe("12.4")
+    engine.mark(id, .fail, on: "12.4")
+    engine.note("Crashes", for: id, on: "12.4")
+    engine.mark(id, .later, on: "12.3")
+    engine.observe("12.4")
+    let tested = engine.document
+    #expect(check.recoveryLines(tested) == [
+        "Build tested · 12.4", "\(checks.checks[0].label) · Fail · Crashes",
+    ])
+    #expect(try newer(check).recoveryLines(tested) == [
+        "Build tested · 12.4", "\(id) · Fail · Crashes",
+    ])
 }
 
-@Test func rateRecoveryKeepsUnlistedAndOlderScores() throws {
+private func blank(_ request: DecisionRequest) -> DraftDocument {
+    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+}
+
+@Test func rateRecoveryReadsMediaReviewProgress() throws {
     let request = try mixedRequests()[6]
     guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
     let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
-    let (first, second) = (spec.items[0], spec.items[1])
-    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.items = [
-        note("rating:\(first.id)", first.attachmentDigest, "#\(spec.scale[0].id)"),
-        note("rating:\(second.id)", second.attachmentDigest, "#retired"),
-    ]
+    var engine = MediaReviewEngine(spec: spec, document: blank(request))
+    engine.rate(spec.items[0], value: spec.scale[0])
+    engine.evaluate(spec.items[2], as: .broken("Clipped audio"))
+    engine.setFeedback("Too quiet overall")
+    var saved = engine.document
+    saved.addNote("Hiss", at: PlayheadAnchor(item: spec.items[0], playheadMs: 1200))
     #expect(request.recoveryLines(saved) == [
-        "Sample 1 · \(spec.scale[0].label)", "Sample 2 · Score · retired",
+        "Feedback · Too quiet overall", "Sample 1 · \(spec.scale[0].label) · 1 note",
+        "Sample 3 · Broken · Clipped audio",
     ])
     #expect(newer.recoveryLines(saved) == [
-        "Sample 1 · Score · \(spec.scale[0].id)", "Sample 2 · Score · retired",
+        "Feedback · Too quiet overall", "Sample 1 · Score · \(spec.scale[0].id) · 1 note",
+        "Sample 3 · Broken · Clipped audio",
+    ])
+}
+
+@Test func rankRecoveryReadsBlindStudyProgress() throws {
+    let request = try mixedRequests()[5]
+    guard case let .rank(spec) = request.interaction else { throw ContractError.invalid("rank") }
+    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
+    var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence,
+                                      document: blank(request))
+    let (ordered, tied) = (spec.sets[0], spec.sets[1])
+    engine.pick(ordered.variants[1].id, as: 1)
+    engine.go(to: 1)
+    engine.noPreference()
+    engine.setFeedback("Stopped at set 2")
+    let saved = engine.document
+    #expect(request.recoveryLines(saved) == [
+        "Feedback · Stopped at set 2", "Set 1 · Sample 2, Sample 1", "Set 2 · No preference",
+    ])
+    #expect(newer.recoveryLines(saved) == [
+        "Feedback · Stopped at set 2", "Previous set 1 · Ranked in revision 1",
+        "Previous set 2 · No preference",
+    ])
+    let open = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
+    #expect(open.recoveryLines(saved) == [
+        "Feedback · Stopped at set 2", "Previous set \(ordered.id) · \(ordered.variants[1].id)",
+        "Previous set \(tied.id) · No preference",
+    ])
+}
+
+@Test func recoveredStoreDraftsKeepEngineProgress() throws {
+    let request = try mixedRequests()[6]
+    guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    var engine = MediaReviewEngine(spec: spec, document: blank(request))
+    engine.evaluate(spec.items[1], as: .skippedNegative)
+    try store.edit(engine.document)
+    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
+    let recovered = try store.recovered(request.identity.requestId, below: 2, saved: nil)
+    #expect(recovered.map { newer.recoveryLines($0.draft) } == [
+        ["Sample 2 · Skipped as negative"],
     ])
 }
 
@@ -192,30 +164,6 @@ func note(_ key: String, _ digest: ContentDigest, _ text: String) -> ItemDraft {
     saved.scopeExtensions = [item.id, "removed"]
     #expect(request.recoveryLines(saved) == [
         "Recheck · \(item.paths.joined(separator: ", "))", "Recheck · removed",
-    ])
-}
-
-@Test func recoverySummarizesWithoutRawKeys() throws {
-    let request = try mixedRequests()[7]
-    guard case let .buildCheck(spec) = request.interaction else {
-        throw ContractError.invalid("build check")
-    }
-    let whole = request.revision.contentDigest
-    let check = spec.checks[0]
-    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.generalNote = "Private"
-    saved.askBackDraft = "Which build?"
-    saved.items = [
-        note("observedBuild", whole, "42"),
-        note("check:\(check.id)", whole, "fail"),
-        note("note:\(check.id)", whole, "Crashes on launch"),
-        note("disposition", whole, "needsChanges"),
-        note(DraftDocument.askBackAnchors, whole, "[]"),
-    ]
-    let lines = request.recoveryLines(saved)
-    #expect(lines == [
-        "Note · Private", "Question · Which build?", "Build tested · 42",
-        "\(check.label) · Fail · Crashes on launch", "Verdict · Needs changes",
     ])
 }
 

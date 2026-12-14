@@ -3,8 +3,7 @@ import SwiftUI
 
 struct MacActionBar: View {
     let editor: MacEditor
-    @State private var asking = false
-    @State private var authorizing = false
+    @Binding var asking: Bool
     private var request: DecisionRequest {
         editor.request
     }
@@ -34,11 +33,6 @@ struct MacActionBar: View {
         }
         .padding(12)
         .sheet(isPresented: $asking) { AskBackView(editor: editor) }
-        .sheet(isPresented: $authorizing) {
-            if case let .permission(spec) = request.interaction {
-                authorization(spec)
-            }
-        }
     }
 
     @ViewBuilder private var actions: some View {
@@ -84,10 +78,7 @@ struct MacActionBar: View {
             } else {
                 Button("Ask Back") { asking = true }
             }
-            if case .permission = request.interaction {
-                Button("Decline") { confirm(false) }.disabled(!live)
-                Button("Review…") { authorizing = true }.disabled(!live)
-            } else {
+            if !editor.embedsSubmission {
                 let title = DecisionActionPresenter(
                     request,
                     choice: editor.review.document.selectedChoiceId
@@ -110,8 +101,13 @@ struct MacActionBar: View {
     }
 
     private var correctable: Bool {
-        request.revision.state == .answered && !editor.expired && !editor.review.busy
-            && InteractionKind(request.interaction) != .permission
+        guard request.revision.state == .answered, !editor.expired, !editor.review.busy
+        else { return false }
+        switch request.interaction {
+        case .choice: return !editor.visual
+        case .response, .subset: return true
+        default: return false
+        }
     }
 
     private var ready: Bool {
@@ -126,37 +122,6 @@ struct MacActionBar: View {
                 .isEmpty == false
         default: return true
         }
-    }
-
-    private var live: Bool {
-        editor.store.freshness == .live && editor.store.cache.journal.isEmpty && editor.writable
-    }
-
-    private func confirm(_ approve: Bool) {
-        guard live else { return }
-        authorizing = false
-        editor.perform { try await $0.confirmPermission(for: request, approveOnce: approve) }
-    }
-
-    private func authorization(_ spec: PermissionSpec) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Authorize once").font(.title2.bold())
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    MacPermissionTerms(spec: spec)
-                    if let expiry = request.revision.expiresAt {
-                        Text("Expires \(expiry.local)")
-                    }
-                }
-            }
-            HStack {
-                Button("Cancel") { authorizing = false }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Authorize \(spec.vendor) up to \(spec.totalCap.display)") {
-                    confirm(true)
-                }.disabled(!live)
-            }
-        }.padding(24).frame(width: 480, height: 520)
     }
 }
 
