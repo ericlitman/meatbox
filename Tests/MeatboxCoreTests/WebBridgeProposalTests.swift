@@ -123,6 +123,7 @@ private func brief(
         "text/html ; charset=utf-8": "text/html; charset=utf-8",
         "TEXT/HTML;Charset=\"windows-1252\"": "text/html; charset=windows-1252",
         "text/html; charset=windows-1252": "text/html; charset=windows-1252",
+        "text/html; charset=\"windows\\-1252\"": "text/html; charset=windows-1252",
         "text/html; level=\"1;2\"": "text/html",
         " text/html": "text/html",
         "text/html": "text/html",
@@ -135,6 +136,7 @@ private func brief(
     let rejected = [
         "text/html; charset=\"utf-8;x=y\"", "text/html; charset=utf-8; charset=utf-8",
         "text/html; charset=", "text/html; charset=\"\"", "text/html; charset=\"utf 8\"",
+        "text/html; charset=\"utf\\ 8\"",
         "text/html; charset=\"utf-8\r\nX: y\"", "text/html; charset=\"utf-8",
         "text/html; charset", "text/htmlx", "text/plain; charset=utf-8",
     ]

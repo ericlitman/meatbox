@@ -33,9 +33,10 @@ impl LedgerPath {
 }
 impl Drop for LedgerPath {
     fn drop(&mut self) {
+        let lock = self.open().execution_lock_path(&"cleanup".parse().unwrap());
         let metadata = std::fs::metadata(&self.0).unwrap();
         let prefix = format!(".mbx-{:016x}-{:016x}-", metadata.dev(), metadata.ino());
-        for entry in std::fs::read_dir(std::env::temp_dir()).unwrap() {
+        for entry in std::fs::read_dir(lock.parent().unwrap()).unwrap() {
             let entry = entry.unwrap();
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
                 std::fs::remove_file(entry.path()).unwrap();
@@ -831,6 +832,45 @@ fn expiry_while_waiting_on_ledger_lock_refuses_grant() {
     });
     let receipt = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
     assert_eq!(receipt.state, State::Refused(Rejected::Expired));
+    check_history(&vendor, 0);
+}
+
+#[test]
+fn expiry_while_persisting_charge_key_skips_charge() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let readings = AtomicUsize::new(0);
+    let crossed = AtomicBool::new(false);
+    let persisting = Barrier::new(2);
+    let locked = Barrier::new(2);
+    let holder = std::fs::File::open(&path.0).unwrap();
+    let clock = || {
+        if readings.fetch_add(1, Ordering::SeqCst) == 1 {
+            persisting.wait();
+            locked.wait();
+        }
+        if crossed.load(Ordering::SeqCst) {
+            batch.expires_at
+        } else {
+            now()
+        }
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, clock));
+        persisting.wait();
+        holder.lock().unwrap();
+        locked.wait();
+        thread::sleep(Duration::from_millis(100));
+        crossed.store(true, Ordering::SeqCst);
+        holder.unlock().unwrap();
+        assert_eq!(worker.join().unwrap().unwrap().state, State::Failed);
+    });
+    let receipt = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+    assert_eq!(receipt.state, State::Failed);
+    assert!(receipt.last_key.is_some());
     check_history(&vendor, 0);
 }
 

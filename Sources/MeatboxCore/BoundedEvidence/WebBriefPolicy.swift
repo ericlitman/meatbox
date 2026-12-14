@@ -95,6 +95,7 @@ public struct WebBriefPolicy: Hashable, Sendable {
         let token = try Regex(tokenPattern)
         let parameter = try Regex(#"[ \t]*;[ \t]*(?:("# + tokenPattern + #")=("# + tokenPattern
             + #"|"(?:[^"\\]|\\[\s\S])*")[ \t]*)?"#).matchingSemantics(.unicodeScalar)
+        let quotedPair = try Regex(#"\\([\s\S])"#).matchingSemantics(.unicodeScalar)
         let essenceEnd = mediaType.firstIndex(of: ";") ?? mediaType.endIndex
         guard mediaType[..<essenceEnd].trimmingCharacters(in: .whitespaces)
             .lowercased() == "text/html"
@@ -109,7 +110,9 @@ public struct WebBriefPolicy: Hashable, Sendable {
             guard let name = match.output[1].substring, name.lowercased() == "charset",
                   let raw = match.output[2].substring
             else { continue }
-            let value = raw.hasPrefix("\"") ? raw.dropFirst().dropLast() : raw
+            let value = raw.hasPrefix("\"")
+                ? raw.dropFirst().dropLast().replacing(quotedPair) { $0.output[1].substring ?? "" }
+                : raw
             guard charset == nil, value.wholeMatch(of: token) != nil else {
                 throw InboxError.invalidMedia
             }

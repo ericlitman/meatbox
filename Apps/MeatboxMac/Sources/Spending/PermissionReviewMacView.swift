@@ -20,7 +20,7 @@ struct PermissionReviewMacView: View {
                 if let message = phase.message {
                     Text(verbatim: message)
                 }
-                if phase == .uncertain || phase == .checking {
+                if phase.canCheckAgain || phase == .checking {
                     Button("Check again") { checkAgain() }
                         .disabled(phase == .checking)
                 } else {
@@ -91,7 +91,7 @@ struct PermissionReviewMacView: View {
     }
 
     private func checkAgain() {
-        guard phase == .uncertain else { return }
+        guard phase.canCheckAgain else { return }
         phase = .checking
         submission = Task {
             let refreshed = await (try? refresh()) != nil

@@ -154,11 +154,11 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
 
 @Test func expiryOnlyClosesPhasesThatAcceptDecisions() {
     let phases: [PermissionReviewPhase] = [
-        .open, .submitting, .notSent, .uncertain, .checking, .expired, .done("Declined"),
+        .open, .submitting, .notSent, .uncertain, .stale, .checking, .expired, .done("Declined"),
     ]
     let expired = phases.map { $0.expiring() }
     #expect(expired == [
-        .expired, .submitting, .expired, .uncertain, .checking, .expired, .done("Declined"),
+        .expired, .submitting, .expired, .uncertain, .stale, .checking, .expired, .done("Declined"),
     ])
 }
 
@@ -197,6 +197,8 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
         (InboxError.rejected(422, "invalid_answer"), .done("Not accepted")),
         (InboxError.conflict("expired", 1, nil), .expired),
         (InboxError.conflict("already_answered", 1, nil), .done("Already answered")),
+        (InboxError.conflict("stale_revision", 1, nil), .stale),
+        (InboxError.rejected(409, "stale_revision"), .stale),
         (InboxError.rejected(500, "http_error"), .uncertain),
         (InboxError.rejected(401, "unauthorized"), .uncertain),
         (InboxError.rejected(429, "rate_limited"), .uncertain),
@@ -207,6 +209,20 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
         #expect(PermissionReviewPhase.submitted(.failure(error), deadline: deadline, now: before)
             == phase)
     }
+}
+
+@Test func staleRevisionKeepsCheckAgain() {
+    let deadline = Date(timeIntervalSince1970: 1000)
+    let before = deadline.addingTimeInterval(-1)
+    let stale = PermissionReviewPhase.submitted(
+        .failure(InboxError.conflict("stale_revision", 1, nil)), deadline: deadline, now: before
+    )
+    #expect(stale == .stale)
+    #expect(stale.canCheckAgain)
+    #expect(!stale.acceptsDecision)
+    #expect(stale.message == "Request updated. Refresh to review.")
+    #expect(PermissionReviewPhase.checking.checked(refreshed: true, deadline: deadline, now: before)
+        == .open)
 }
 
 @Test func batchUnitsMayShareOneInput() throws {

@@ -70,6 +70,7 @@ public enum PermissionReviewPhase: Equatable, Sendable {
     case submitting
     case notSent
     case uncertain
+    case stale
     case checking
     case expired
     case done(String)
@@ -78,11 +79,16 @@ public enum PermissionReviewPhase: Equatable, Sendable {
         self == .open || self == .notSent
     }
 
+    public var canCheckAgain: Bool {
+        self == .uncertain || self == .stale
+    }
+
     public var message: String? {
         switch self {
         case .open, .submitting: nil
         case .notSent: "Not sent. Try again."
         case .uncertain, .checking: "Could not confirm the result."
+        case .stale: "Request updated. Refresh to review."
         case .expired: "Permission expired"
         case let .done(outcome): outcome
         }
@@ -124,6 +130,7 @@ public enum PermissionReviewPhase: Equatable, Sendable {
         case nil: .uncertain
         case "expired": .expired
         case "already_answered": .done("Already answered")
+        case "stale_revision": .stale
         default: .done("Not accepted")
         }
     }

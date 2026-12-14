@@ -210,6 +210,8 @@ impl GrantLedger {
     }
 }
 
+const EXECUTION_LOCK_DIRECTORY: &str = "/tmp";
+
 pub struct SpendingExecutor {
     pub ledger: GrantLedger,
 }
@@ -229,7 +231,7 @@ impl SpendingExecutor {
     }
 
     pub fn execution_lock_path(&self, id: &EventId) -> PathBuf {
-        std::env::temp_dir().join(format!(
+        Path::new(EXECUTION_LOCK_DIRECTORY).join(format!(
             ".mbx-{:016x}-{:016x}-{}.lock",
             self.ledger.device,
             self.ledger.inode,
@@ -327,15 +329,20 @@ impl SpendingExecutor {
                 break;
             }
             let key = canonical_digest(&json!([grant.event_id, index, receipt.batch_digest]));
+            let expired = || now() >= batch.expires_at;
             let mut retries = 0;
             loop {
-                if now() >= batch.expires_at {
+                if expired() {
                     receipt.state = State::Failed;
                     break;
                 }
                 if receipt.last_key.as_ref() != Some(&key) {
                     receipt.last_key = Some(key.clone());
                     self.ledger.persist(&receipt)?;
+                    if expired() {
+                        receipt.state = State::Failed;
+                        break;
+                    }
                 }
                 match vendor.charge(&key, &quote) {
                     Charge::Paid => receipt.paid += 1,
