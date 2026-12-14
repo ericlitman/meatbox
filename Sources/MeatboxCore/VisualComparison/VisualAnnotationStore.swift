@@ -1,0 +1,229 @@
+import Foundation
+
+public struct VisualSource: Hashable, Sendable {
+    public let candidateId: String
+    public let attachmentId: AttachmentId
+    public let digest: ContentDigest
+
+    func matches(_ pin: AnchoredPin) -> Bool {
+        candidateId.utf8.elementsEqual(pin.candidateId.utf8)
+            && attachmentId == pin.attachmentId && digest == pin.attachmentDigest
+    }
+
+    func matches(_ note: CandidateNote) -> Bool {
+        candidateId.utf8.elementsEqual(note.candidateId.utf8) && digest == note.attachmentDigest
+    }
+}
+
+public struct VisualAnnotationStore: Sendable {
+    public enum Editor: Hashable, Sendable {
+        case candidate(VisualSource)
+        case pin(UInt32)
+    }
+
+    public let spec: ChoiceSpec
+    public let evidence: Evidence
+    public var manifest: ComparisonManifestEngine?
+    public private(set) var viewedCandidateId: String?
+    public private(set) var selectedChoiceId: String?
+    public private(set) var customResponse = ""
+    public private(set) var pins: [AnchoredPin] = []
+    public private(set) var candidateNotes: [CandidateNote] = []
+    public private(set) var scopes: [String] = []
+    public private(set) var editor: Editor?
+    private var nextNumber: UInt32 = 1
+    private let accountId: AccountId
+    private let requestId: RequestId
+    private let revision: UInt32
+
+    public init?(request: DecisionRequest) {
+        guard case let .choice(spec) = request.interaction else { return nil }
+        self.spec = spec
+        evidence = request.evidence
+        accountId = request.authority.recipientId
+        requestId = request.identity.requestId
+        revision = request.revision.revision
+        manifest = spec.comparisonManifest.map {
+            ComparisonManifestEngine(manifest: $0, evidence: request.evidence)
+        }
+        viewedCandidateId = spec.choices.first?.id
+    }
+
+    public func reviews(_ request: DecisionRequest) -> Bool {
+        guard case let .choice(spec) = request.interaction else { return false }
+        return drafts(for: request) && revision == request.revision.revision && self.spec == spec
+            && evidence == request.evidence
+    }
+
+    public func accepts(_ request: DecisionRequest, at now: Date) -> Bool {
+        request.revision.state == .open && reviews(request)
+            && ContractCompatibility.checkWriteSupport(request).isEmpty
+            && request.revision.expiresAt.map { now < $0.date } != false
+    }
+
+    private func drafts(for request: DecisionRequest) -> Bool {
+        accountId == request.authority.recipientId && requestId == request.identity.requestId
+    }
+
+    public mutating func revise(_ request: DecisionRequest) {
+        guard var revised = Self(request: request) else { return }
+        if drafts(for: request) {
+            revised.pins = pins
+            revised.candidateNotes = candidateNotes
+            revised.nextNumber = nextNumber
+        }
+        self = revised
+    }
+
+    public func source(candidateId: String, attachmentId: AttachmentId) -> VisualSource? {
+        guard spec.candidate(candidateId)?.attachmentIds.contains(attachmentId) == true,
+              let digest = evidence.digest(for: attachmentId) else { return nil }
+        return VisualSource(candidateId: candidateId, attachmentId: attachmentId, digest: digest)
+    }
+
+    public func isStale(_ pin: AnchoredPin) -> Bool {
+        source(candidateId: pin.candidateId, attachmentId: pin.attachmentId)?.digest
+            != pin.attachmentDigest
+    }
+
+    public func isStale(_ note: CandidateNote) -> Bool {
+        spec.candidate(note.candidateId)?.attachmentIds.contains {
+            evidence.digest(for: $0) == note.attachmentDigest
+        } != true
+    }
+
+    public func pins(for source: VisualSource) -> [AnchoredPin] {
+        pins.filter { source.matches($0) }
+    }
+
+    public mutating func inspect(_ id: String) {
+        guard spec.candidate(id) != nil else { return }
+        endNoteEdit()
+        viewedCandidateId = id
+    }
+
+    public func canSelect(_ id: String) -> Bool {
+        guard let choice = spec.candidate(id) else { return false }
+        let count = evidence.declaredItemCount.map(Int.init)
+        if manifest == nil, let count, count != spec.choices.count {
+            return false
+        }
+        return choice.requiresFullCoverage != true || manifest?.coverageStatus == .complete
+    }
+
+    public var selectedChoice: Choice? {
+        selectedChoiceId.flatMap(spec.candidate)
+    }
+
+    public func isSelected(_ id: String) -> Bool {
+        selectedChoiceId?.utf8.elementsEqual(id.utf8) == true
+    }
+
+    public mutating func select(_ id: String) {
+        guard canSelect(id) else { return }
+        selectedChoiceId = id
+        customResponse = ""
+    }
+
+    public mutating func setCustomResponse(_ text: String) {
+        guard spec.allowCustomResponse else { return }
+        customResponse = text
+        if text.hasText {
+            selectedChoiceId = nil
+        }
+    }
+
+    public func includesScope(_ scope: String) -> Bool {
+        scopes.contains { $0.utf8.elementsEqual(scope.utf8) }
+    }
+
+    public mutating func setScope(_ scope: String, enabled: Bool) {
+        guard [scope].validSubset(of: spec.optionalScopes) else { return }
+        scopes.removeAll { $0.utf8.elementsEqual(scope.utf8) }
+        if enabled {
+            scopes.append(scope)
+        }
+    }
+
+    public mutating func placePin(on image: VisualSource, at point: NormalizedPoint) {
+        endNoteEdit()
+        guard source(candidateId: image.candidateId, attachmentId: image.attachmentId) == image,
+              nextNumber < UInt32.max else { return }
+        pins.append(AnchoredPin(number: nextNumber, candidateId: image.candidateId,
+                                attachmentId: image.attachmentId, attachmentDigest: image.digest,
+                                point: point, frameMs: nil, note: nil))
+        nextNumber += 1
+    }
+
+    public mutating func movePin(_ number: UInt32, to point: NormalizedPoint) {
+        endNoteEdit()
+        guard let pin = pins.first(where: { $0.number == number }) else { return }
+        update(pin, point: point, note: pin.note)
+    }
+
+    public mutating func removePin(_ number: UInt32) {
+        endNoteEdit()
+        pins.removeAll { $0.number == number }
+    }
+
+    private mutating func update(_ pin: AnchoredPin, point: NormalizedPoint, note: String?) {
+        guard !isStale(pin), let index = pins.firstIndex(of: pin) else { return }
+        pins[index] = AnchoredPin(number: pin.number, candidateId: pin.candidateId,
+                                  attachmentId: pin.attachmentId,
+                                  attachmentDigest: pin.attachmentDigest, point: point,
+                                  frameMs: pin.frameMs, note: note)
+    }
+
+    public mutating func beginNoteEdit(for target: Editor) {
+        switch target {
+        case let .candidate(image):
+            guard source(candidateId: image.candidateId, attachmentId: image.attachmentId) == image
+            else { return }
+        case let .pin(number):
+            guard let pin = pins.first(where: { $0.number == number }), !isStale(pin)
+            else { return }
+        }
+        editor = target
+    }
+
+    public mutating func endNoteEdit() {
+        editor = nil
+    }
+
+    public func text(for target: Editor) -> String {
+        switch target {
+        case let .candidate(image): candidateNotes.first { image.matches($0) }?.text ?? ""
+        case let .pin(number): pins.first { $0.number == number }?.note ?? ""
+        }
+    }
+
+    public mutating func setNote(_ text: String) {
+        switch editor {
+        case let .candidate(image):
+            candidateNotes.removeAll { image.matches($0) }
+            if text.hasText {
+                candidateNotes.append(CandidateNote(candidateId: image.candidateId,
+                                                    attachmentDigest: image.digest, text: text))
+            }
+        case let .pin(number):
+            guard let pin = pins.first(where: { $0.number == number }) else { return }
+            update(pin, point: pin.point, note: text.hasText ? text : nil)
+        case nil: break
+        }
+    }
+
+    public func answer() -> ChoiceAnswer? {
+        if let selectedChoiceId, !canSelect(selectedChoiceId) {
+            return nil
+        }
+        let activePins = pins.filter { !isStale($0) }
+        let notes = candidateNotes.filter { !isStale($0) }
+        let flags = manifest?.flaggedPairIds ?? []
+        let custom = selectedChoiceId == nil ? customResponse : nil
+        let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, customResponse: custom,
+                                  scopes: scopes, pins: activePins.isEmpty ? nil : activePins,
+                                  candidateNotes: notes.isEmpty ? nil : notes,
+                                  flaggedPairIds: flags.isEmpty ? nil : flags)
+        return spec.accepts(answer, evidence: evidence) ? answer : nil
+    }
+}

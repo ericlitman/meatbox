@@ -61,7 +61,7 @@ extension Evidence {
 }
 
 extension ChoiceSpec {
-    func candidate(_ id: String) -> Choice? {
+    public func candidate(_ id: String) -> Choice? {
         choices.first { $0.id.utf8.elementsEqual(id.utf8) }
     }
 
