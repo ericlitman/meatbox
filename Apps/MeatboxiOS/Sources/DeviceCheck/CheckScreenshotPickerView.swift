@@ -3,30 +3,37 @@ import PhotosUI
 import SwiftUI
 
 struct CheckScreenshotPickerView: View {
-    @Binding var engine: DeviceCheckEngine
+    let spec: BuildCheckSpec
     let check: String
+    let session: DraftSession
     let store: DraftFileStore
     let transport: HTTPInboxTransport
     @State private var selection: PhotosPickerItem?
     @State private var message: String?
     @State private var uploading = false
 
+    private var engine: DeviceCheckEngine {
+        DeviceCheckEngine(spec: spec, document: session.document)
+    }
+
     var body: some View {
         let result = engine.result(for: check)
         VStack(alignment: .leading) {
-            if let digest = result.screenshot {
-                if let data = try? store.screenshot(digest), let image = UIImage(data: data) {
+            if let shot = result.screenshot {
+                if let data = try? store.screenshot(shot.digest), let image = UIImage(data: data) {
                     Image(uiImage: image)
                         .resizable().scaledToFit()
                         .accessibilityLabel("Screenshot")
                     if result.attachmentId == nil {
-                        Button("Upload screenshot") { upload(digest) }.disabled(uploading)
+                        Button("Upload screenshot") { upload(shot.digest) }
+                            .disabled(uploading)
                     }
                 } else {
                     Text("Screenshot available on the original device")
                 }
                 Button("Remove screenshot", role: .destructive) {
-                    engine.screenshot(nil, for: check)
+                    let check = check
+                    session.check(spec) { $0.screenshot(nil, for: check) }
                     selection = nil
                     message = nil
                 }.disabled(uploading)
@@ -39,14 +46,18 @@ struct CheckScreenshotPickerView: View {
         }
         .task(id: selection) {
             guard let selection else { return }
-            let build = engine.observedBuild
+            let (build, check) = (engine.observedBuild, check)
             do {
                 guard let data = try await selection.loadTransferable(type: Data.self),
                       let bytes = UIImage(data: data)?.pngData()
                 else { throw InboxError.invalidMedia }
                 try Task.checkCancellation()
-                guard build == engine.observedBuild else { return }
-                try engine.screenshot(store.saveScreenshot(bytes), for: check)
+                let shot = try store.saveScreenshot(bytes)
+                session.check(spec) { engine in
+                    if engine.observedBuild == build {
+                        engine.screenshot(shot, for: check)
+                    }
+                }
                 message = nil
             } catch {
                 if !Task.isCancelled {
@@ -58,13 +69,15 @@ struct CheckScreenshotPickerView: View {
     }
 
     private func upload(_ digest: ContentDigest) {
-        let build = engine.observedBuild
+        let (build, check) = (engine.observedBuild, check)
         uploading = true
         Task {
             defer { uploading = false }
             do {
                 let id = try await transport.uploadScreenshot(digest, from: store)
-                engine.uploaded(id, digest: digest, build: build, check: check)
+                session.check(spec) {
+                    $0.uploaded(id, digest: digest, build: build, check: check)
+                }
                 message = nil
             } catch {
                 message = "Couldn’t upload. The screenshot is still saved here."

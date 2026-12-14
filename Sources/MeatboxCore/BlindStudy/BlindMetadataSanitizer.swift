@@ -23,42 +23,6 @@ public enum BlindMetadataSanitizer {
     public static func mimeType(_ raw: String) -> String {
         raw.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-
-    public static func fileExtension(for type: String) -> String? {
-        switch mimeType(type) {
-        case "audio/mp4", "audio/m4a", "audio/x-m4a": "m4a"
-        case "audio/mpeg", "audio/mp3": "mp3"
-        case "audio/wav", "audio/wave", "audio/x-wav": "wav"
-        case "audio/aac", "audio/x-aac": "aac"
-        case "audio/flac", "audio/x-flac": "flac"
-        case "audio/aiff", "audio/x-aiff": "aiff"
-        case "video/mp4": "mp4"
-        case "video/quicktime": "mov"
-        case "video/x-m4v": "m4v"
-        default: nil
-        }
-    }
-
-    public static func playbackFile(
-        _ source: URL,
-        media: PresentMedia,
-        extension suffix: String,
-        blind: Bool
-    ) throws -> URL {
-        guard suffix.wholeMatch(of: /[a-zA-Z0-9]+/) != nil else { throw InboxError.invalidMedia }
-        let folder = source.deletingLastPathComponent().deletingLastPathComponent()
-            .appending(component: "playback")
-        let target = folder.appending(component: UUID().uuidString)
-            .appendingPathExtension(suffix.lowercased())
-        try AttachmentStore.verify(source, media: media)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if blind {
-            try EmbeddedMetadata.strip(source, to: target, format: suffix.lowercased())
-        } else {
-            try FileManager.default.linkItem(at: source, to: target)
-        }
-        return target
-    }
 }
 
 public extension StudyItem {

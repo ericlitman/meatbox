@@ -1,0 +1,123 @@
+import Foundation
+@testable import MeatboxCore
+import os
+import Testing
+
+private struct Offline: DraftTransport {
+    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
+private final class Peer: DraftTransport {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let entered: AsyncStream<Void>.Continuation
+    let release: AsyncStream<Void>
+    let gated: Bool
+    let peerNote: String?
+
+    init(gated: Bool = false, peerNote: String? = nil) {
+        (_, entered) = AsyncStream.makeStream(of: Void.self)
+        (release, _) = AsyncStream.makeStream(of: Void.self)
+        self.gated = gated
+        self.peerNote = peerNote
+    }
+
+    init(entered: AsyncStream<Void>.Continuation, release: AsyncStream<Void>) {
+        self.entered = entered
+        self.release = release
+        gated = true
+        peerNote = nil
+    }
+
+    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft {
+        let call = calls.withLock { count in
+            count += 1
+            return count
+        }
+        if gated, call == 1 {
+            entered.yield()
+            for await _ in release {
+                break
+            }
+        }
+        var merged = draft.synced
+        if let peerNote {
+            merged.askBackDraft = peerNote
+        }
+        return RemoteDraft(draftVersion: expectedVersion + 1, draft: merged, conflictBranches: [])
+    }
+}
+
+private struct Fixture {
+    let request: DecisionRequest
+    let root = testDirectory()
+    let account: AccountDirectory
+    let store: DraftFileStore
+
+    init() throws {
+        request = try #require(mixedRequests().first)
+        account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+        store = DraftFileStore(account: account)
+    }
+
+    func stored() throws -> LocalDraftRecord {
+        try #require(try store.load(request.identity.requestId,
+                                    revision: request.revision.revision))
+    }
+}
+
+@MainActor @Test func failedSaveKeepsEditForNextSave() throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    let path = fixture.account.draft(fixture.request.identity.requestId,
+                                     revision: fixture.request.revision.revision)
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    session.update { $0.generalNote = "first" }
+    #expect(session.status == "Couldn’t save progress.")
+    #expect(session.document.generalNote == "first")
+    try FileManager.default.removeItem(at: path)
+    session.update { $0.askBackDraft = "second" }
+    #expect(session.status == nil)
+    let stored = try fixture.stored().draft
+    #expect(stored.generalNote == "first" && stored.askBackDraft == "second")
+}
+
+@MainActor @Test func syncFinishingDuringEditLosesNothing() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let (entered, enter) = AsyncStream.makeStream(of: Void.self)
+    let (release, open) = AsyncStream.makeStream(of: Void.self)
+    let peer = Peer(entered: enter, release: release)
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: peer)
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    session.update { $0.generalNote = "first" }
+    let flushing = Task { await session.flush() }
+    for await _ in entered {
+        break
+    }
+    session.update { $0.askBackDraft = "second" }
+    open.yield()
+    await flushing.value
+    let stored = try fixture.stored()
+    for document in [session.document, stored.draft] {
+        #expect(document.generalNote == "first" && document.askBackDraft == "second")
+    }
+    #expect(!stored.unsynced && peer.calls.withLock { $0 } == 2)
+}
+
+@MainActor @Test func peerValueIsNeverWrittenBackAsLocalEdit() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let peer = Peer(peerNote: "peer")
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: peer)
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: sync)
+    session.update { $0.generalNote = "mine" }
+    await session.flush()
+    #expect(session.document.askBackDraft == "peer" && session.document.generalNote == "mine")
+    #expect(try !fixture.stored().unsynced)
+    await session.flush()
+    #expect(peer.calls.withLock { $0 } == 1)
+}

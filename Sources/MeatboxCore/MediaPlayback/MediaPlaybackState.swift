@@ -46,4 +46,37 @@ public struct PlayheadAnchor: Equatable, Sendable {
     public let attachmentDigest: ContentDigest
     public let playheadMs: MediaCount?
     public let point: NormalizedPoint?
+
+    public init(item: StudyItem, playheadMs: Int64? = nil, point: NormalizedPoint? = nil) {
+        itemId = item.id
+        attachmentDigest = item.attachmentDigest
+        self.playheadMs = playheadMs.map(MediaCount.init(milliseconds:))
+        self.point = point
+    }
+}
+
+public struct Sample: Equatable, Sendable {
+    public let attachmentId: AttachmentId
+    public let media: PresentMedia
+    public let mediaType: String
+    public let peaks: [UInt8]?
+    public let transcript: PresentMedia?
+    public let blind: Bool
+}
+
+public extension DecisionRequest {
+    func sample(for item: StudyItem) -> Sample? {
+        let blind = blinded
+        guard let attachment = item.attachment(in: evidence, blind: blind),
+              case let .present(media) = attachment.availability else { return nil }
+        let text = attachment.transcriptAttachmentId.flatMap { id in
+            evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
+        }
+        var transcript: PresentMedia?
+        if case let .present(source) = text?.availability {
+            transcript = source
+        }
+        return Sample(attachmentId: attachment.id, media: media, mediaType: attachment.mediaType,
+                      peaks: attachment.peaks, transcript: transcript, blind: blind)
+    }
 }

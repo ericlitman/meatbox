@@ -78,7 +78,7 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
 			name = MeatboxMac;
-			packageProductDependencies = (B00000000000000000000069);
+			packageProductDependencies = (B00000000000000000000069, B00000000000000000000140);
 			productName = MeatboxMac;
 			productReference = B00000000000000000000066;
 			productType = "com.apple.product-type.application";
@@ -105,7 +105,7 @@
 		B00000000000000000000068 = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (B0000000000000000000006A);
+			files = (B0000000000000000000006A, B00000000000000000000141);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B00000000000000000000069 = {
@@ -151,7 +151,7 @@
 			dependencies = (B00000000000000000000136);
 			fileSystemSynchronizedGroups = (B000000000000000000000C9, B0000000000000000000012E);
 			name = MeatboxiOS;
-			packageProductDependencies = (B000000000000000000000CD);
+			packageProductDependencies = (B000000000000000000000CD, B00000000000000000000142);
 			productName = MeatboxiOS;
 			productReference = B000000000000000000000CA;
 			productType = "com.apple.product-type.application";
@@ -178,7 +178,7 @@
 		B000000000000000000000CC = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (B000000000000000000000CE);
+			files = (B000000000000000000000CE, B00000000000000000000143);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B000000000000000000000CD = {
@@ -358,6 +358,24 @@
 		B0000000000000000000013E = {
 			isa = PBXBuildFile;
 			fileRef = B0000000000000000000013B;
+		};
+		B00000000000000000000140 = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00000000000000000000005;
+			productName = MeatboxMedia;
+		};
+		B00000000000000000000141 = {
+			isa = PBXBuildFile;
+			productRef = B00000000000000000000140;
+		};
+		B00000000000000000000142 = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00000000000000000000005;
+			productName = MeatboxMedia;
+		};
+		B00000000000000000000143 = {
+			isa = PBXBuildFile;
+			productRef = B00000000000000000000142;
 		};
 	};
 	rootObject = B00000000000000000000001;

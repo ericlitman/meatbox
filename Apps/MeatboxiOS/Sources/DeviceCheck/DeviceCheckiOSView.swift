@@ -2,25 +2,45 @@ import ActivityKit
 import MeatboxCore
 import SwiftUI
 
+extension DraftSession {
+    func check(_ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void) {
+        update { document in
+            var engine = DeviceCheckEngine(spec: spec, document: document)
+            edit(&engine)
+            document = engine.document
+        }
+    }
+}
+
 struct DeviceCheckiOSView: View {
     let request: DecisionRequest
-    let draft: ReviewDraft
+    let session: DraftSession
+    let store: DraftFileStore
     let transport: HTTPInboxTransport
     let submit: (AnswerPayload) async throws -> Void
-    @State var engine: DeviceCheckEngine
     @State private var pinned = false
     @State private var sending = false
     @State private var message: String?
     @Environment(\.scenePhase) private var phase
 
     private var snapshot: DeviceCheckActivitySnapshot? {
-        DeviceCheckActivitySnapshot(request: request, engine: engine)
+        DeviceCheckActivitySnapshot(request: request, document: session.document)
     }
 
     var body: some View {
-        Form {
-            Section("Required build \(engine.spec.requiredBuild)") {
-                if let url = engine.spec.testFlightLink {
+        if case let .buildCheck(spec) = request.interaction {
+            form(DeviceCheckEngine(spec: spec, document: session.document))
+        }
+    }
+
+    private func form(_ engine: DeviceCheckEngine) -> some View {
+        let spec = engine.spec
+        let observed = Binding(get: { engine.observedBuild }, set: { build in
+            session.check(spec) { $0.observe(build) }
+        })
+        return Form {
+            Section("Required build \(spec.requiredBuild)") {
+                if let url = spec.testFlightLink {
                     Link("Open in TestFlight", destination: url)
                 }
                 if let snapshot, ActivityAuthorizationInfo().areActivitiesEnabled {
@@ -28,93 +48,96 @@ struct DeviceCheckiOSView: View {
                         toggle(snapshot)
                     }
                 }
-                TextField("Observed build", text: Binding(get: { engine.observedBuild },
-                                                          set: { engine.observe($0) }))
+                TextField("Observed build", text: observed)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 ForEach(engine.previousLater, id: \.self) { build in
                     Text("Unresolved checks from build \(build)")
                 }
             }
-            ForEach(engine.spec.checks, id: \.id) { check in
-                section(check)
+            ForEach(spec.checks, id: \.id) { check in
+                section(check, engine)
                     .disabled(engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Section {
-                send("Approve build", .approved)
-                send("Request changes", .needsChanges)
-                send("Reject build", .rejected)
-                send("Submit as later", .later)
-                if let message {
+                send("Approve build", engine.answer(.approved))
+                send("Request changes", engine.answer(.needsChanges))
+                send("Reject build", engine.answer(.rejected))
+                send("Submit as later", engine.answer(.later))
+                if let message = message ?? session.status {
                     Text(message).foregroundStyle(.red)
                 }
             }
         }
         .disabled(sending)
-        .modifier(ReviewPersistence(draft: draft, value: $engine.progress))
         .task(id: snapshot) { await reconcile() }
         .onChange(of: phase) { _, phase in
-            if phase == .active {
-                Task { await reconcile() }
+            switch phase {
+            case .active: Task { await reconcile() }
+            case .background: Task { await session.flush() }
+            default: break
             }
         }
     }
 
-    private func section(_ check: BuildCheck) -> some View {
-        Section(check.label) {
-            let result = Binding(get: { engine.result(for: check.id).status },
-                                 set: { engine.mark(check.id, $0) })
-            Picker("Result", selection: result) {
+    private func section(_ check: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
+        let (spec, id) = (engine.spec, check.id)
+        return Section(check.label) {
+            let status = Binding(get: { engine.result(for: id).status }, set: { status in
+                session.check(spec) { $0.mark(id, status) }
+            })
+            let note = Binding(get: { engine.result(for: id).note }, set: { text in
+                session.check(spec) { $0.note(text, for: id) }
+            })
+            Picker("Result", selection: status) {
                 Text("Untouched").tag(CheckStatus.untouched)
                 Text("Pass").tag(CheckStatus.pass)
                 Text("Fail").tag(CheckStatus.fail)
                 Text("Later").tag(CheckStatus.later)
             }
-            TextField("Note", text: Binding(get: { engine.result(for: check.id).note },
-                                            set: { engine.note($0, for: check.id) }),
-                      axis: .vertical)
-            CheckScreenshotPickerView(engine: $engine, check: check.id, store: draft.store,
+            TextField("Note", text: note, axis: .vertical)
+            CheckScreenshotPickerView(spec: spec, check: id, session: session, store: store,
                                       transport: transport)
                 .id(engine.observedBuild)
         }
     }
 
-    private func send(_ label: String, _ disposition: Disposition) -> some View {
-        Button(label) {
-            guard let answer = engine.answer(disposition), snapshot != nil else { return }
+    private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
+        let payload = answer.map(AnswerPayload.buildCheck)
+        let accepted = payload.map {
+            InboxActionController.issues(for: $0, request: request).isEmpty
+        } ?? false
+        return Button(label) {
+            guard let payload, accepted else { return }
             sending = true
             Task {
                 defer { sending = false }
+                await session.flush()
                 do {
-                    try await submit(.buildCheck(answer))
-                    await DeviceCheckActivityController.end(request)
-                    pinned = false
+                    try await submit(payload)
+                    await DeviceCheckActivityController.reconcile(request, snapshot: nil)
+                    pinned = DeviceCheckActivityController.pinned(request)
                 } catch { message = "Couldn’t submit the check." }
             }
-        }.disabled(engine.answer(disposition) == nil || snapshot == nil)
+        }.disabled(!accepted)
     }
 
     private func toggle(_ current: DeviceCheckActivitySnapshot) {
         if pinned {
             Task {
-                await DeviceCheckActivityController.end(request)
-                pinned = false
+                await DeviceCheckActivityController.reconcile(request, snapshot: nil)
+                pinned = DeviceCheckActivityController.pinned(request)
             }
         } else {
             do {
                 try DeviceCheckActivityController.pin(current)
-                pinned = true
+                pinned = DeviceCheckActivityController.pinned(request)
             } catch { message = "Live Activity unavailable." }
         }
     }
 
     private func reconcile() async {
-        guard let snapshot else {
-            await DeviceCheckActivityController.end(request)
-            pinned = false
-            return
-        }
-        await DeviceCheckActivityController.update(snapshot)
-        pinned = DeviceCheckActivityController.pinned(snapshot)
+        await DeviceCheckActivityController.reconcile(request, snapshot: snapshot)
+        pinned = DeviceCheckActivityController.pinned(request)
     }
 }

@@ -1,12 +1,18 @@
-import CryptoKit
 import MeatboxCore
 import SwiftUI
 
 struct DeviceCheckMacView: View {
-    let engine: DeviceCheckEngine
-    let transport: HTTPInboxTransport
+    let request: DecisionRequest
+    let session: DraftSession
+    let store: AttachmentStore
 
     var body: some View {
+        if case let .buildCheck(spec) = request.interaction {
+            checks(DeviceCheckEngine(spec: spec, document: session.document))
+        }
+    }
+
+    private func checks(_ engine: DeviceCheckEngine) -> some View {
         List {
             Section("Required build \(engine.spec.requiredBuild)") {
                 Label("Hand off to iPhone", systemImage: "iphone")
@@ -24,9 +30,9 @@ struct DeviceCheckMacView: View {
                     if !result.note.isEmpty {
                         Text(result.note).textSelection(.enabled)
                     }
-                    if let digest = result.screenshot {
+                    if let screenshot = result.screenshot {
                         if result.attachmentId != nil {
-                            CheckImage(digest: digest, transport: transport).id(digest)
+                            CheckImage(media: screenshot, store: store).id(screenshot.digest)
                         } else {
                             Text("Screenshot pending upload on iPhone")
                         }
@@ -38,8 +44,8 @@ struct DeviceCheckMacView: View {
 }
 
 private struct CheckImage: View {
-    let digest: ContentDigest
-    let transport: HTTPInboxTransport
+    let media: PresentMedia
+    let store: AttachmentStore
     @State private var image: NSImage?
 
     var body: some View {
@@ -49,12 +55,9 @@ private struct CheckImage: View {
             } else {
                 Text("Screenshot unavailable")
             }
-        }.task(id: digest) {
-            guard let file = try? await transport.download(digest) else { return }
-            defer { try? FileManager.default.removeItem(at: file) }
-            guard let bytes = try? Data(contentsOf: file) else { return }
-            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-            guard "sha256:" + hash == digest.stringValue else { return }
+        }.task(id: media) {
+            guard let file = try? await store.file(for: media),
+                  let bytes = try? Data(contentsOf: file) else { return }
             image = NSImage(data: bytes)
         }
     }

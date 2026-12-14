@@ -19,15 +19,18 @@ private func build(_ number: String) -> BuildCheckSpec {
     ], previousLaterFromBuild: nil, appLinkUrl: "https://testflight.apple.com/join/example")
 }
 
+private func blank(_ request: DecisionRequest) -> DraftDocument {
+    DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+}
+
 @Test func buildTransitions() throws {
     let request = try buildRequest()
     let spec = build("12.4")
     let actions = Gen.array(Gen.int(in: 0 ... 10), minLength: 16, maxLength: 48)
     try checkProperty(actions, seed: 23) { context, commands in
-        var engine = try DeviceCheckEngine(spec: spec)
+        var engine = DeviceCheckEngine(spec: spec, document: blank(request))
         engine.observe("12.4")
         var expected = [CheckStatus.untouched, .untouched]
-        var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
         for action in commands {
             switch action {
             case 0 ... 7:
@@ -36,8 +39,7 @@ private func build(_ number: String) -> BuildCheckSpec {
                 expected[index] = status
                 engine.mark(spec.checks[index].id, status)
             case 8:
-                try draft.setReview(engine.progress)
-                engine = try DeviceCheckEngine(spec: spec, draft: draft.synced)
+                engine = DeviceCheckEngine(spec: spec, document: engine.document.synced)
             case 9:
                 engine.observe("12.3")
                 engine.mark("launch", .pass)
@@ -59,29 +61,30 @@ private func build(_ number: String) -> BuildCheckSpec {
     let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
     let store = DraftFileStore(account: account)
     let bytes = Data("synthetic screenshot".utf8)
-    let digest = try store.saveScreenshot(bytes)
-    var engine = try DeviceCheckEngine(spec: build("12.4"))
+    let shot = try store.saveScreenshot(bytes)
+    var engine = DeviceCheckEngine(spec: build("12.4"), document: blank(request))
     engine.observe("12.4")
     engine.mark("launch", .pass)
     engine.mark("map", .later)
-    engine.screenshot(digest, for: "map")
+    engine.note("Tiles missing", for: "map")
+    engine.screenshot(shot, for: "map")
     #expect(engine.answer(.later) == nil)
-    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    try draft.setReview(engine.progress)
-    try store.edit(draft)
+    try store.edit(engine.document)
     let reopened = DraftFileStore(account: account)
-    let record = try #require(try reopened.load(draft.requestId, revision: draft.baseRevision))
-    let old = try DeviceCheckEngine(spec: build("12.4"), draft: record.draft)
-    #expect(try reopened.screenshot(#require(old.result(for: "map").screenshot)) == bytes)
-    var new = try DeviceCheckEngine(spec: build("12.5"), draft: record.draft)
+    let record = try #require(try reopened.load(request.identity.requestId,
+                                                revision: request.revision.revision))
+    let old = DeviceCheckEngine(spec: build("12.4"), document: record.draft)
+    #expect(try reopened.screenshot(#require(old.result(for: "map").screenshot).digest) == bytes)
+    #expect(old.result(for: "map").note == "Tiles missing")
+    var new = DeviceCheckEngine(spec: build("12.5"), document: record.draft)
     new.observe("12.5")
     #expect(new.result(for: "launch").status == .untouched)
-    #expect(new.resultsByBuild["12.4"]?["launch"]?.status == .pass)
+    #expect(new.result(for: "launch", build: "12.4").status == .pass)
     #expect(new.previousLater == ["12.4"])
     new.mark("launch", .pass)
     new.mark("map", .pass)
-    new.screenshot(digest, for: "map")
-    try new.uploaded(AttachmentId("old"), digest: digest, build: "12.4", check: "map")
+    new.screenshot(shot, for: "map")
+    try new.uploaded(AttachmentId("old"), digest: shot.digest, build: "12.4", check: "map")
     #expect(new.answer(.approved) == nil)
     new.screenshot(nil, for: "map")
     #expect(new.answer(.approved)?.checks.last?.attachmentIds == [])
@@ -89,11 +92,9 @@ private func build(_ number: String) -> BuildCheckSpec {
 
 @Test func activityReturnLinkResolvesForItsAccount() throws {
     let request = try buildRequest()
-    guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
-    let engine = try DeviceCheckEngine(spec: spec)
     let now = request.revision.updatedAt.date
-    let snapshot = try #require(DeviceCheckActivitySnapshot(request: request, engine: engine,
-                                                            now: now))
+    let snapshot = try #require(DeviceCheckActivitySnapshot(request: request,
+                                                            document: blank(request), now: now))
     let url = try #require(snapshot.returnURL)
     let account = request.authority.recipientId
     #expect(try InboxActionController.resolve(url, account: account)
@@ -103,63 +104,62 @@ private func build(_ number: String) -> BuildCheckSpec {
     }
 }
 
-private struct Offline: DraftTransport {
-    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
-        throw URLError(.notConnectedToInternet)
-    }
-}
-
-@Test func peerScreenshotReplacementDropsStaleReceipt() throws {
-    let request = try buildRequest()
-    let root = testDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let store = DraftFileStore(account: AccountDirectory(root: root,
-                                                         accountId: request.authority.recipientId))
-    let document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    let draft = ReviewDraft(document: document, store: store,
-                            sync: DraftSyncCoordinator(store: store, transport: Offline()))
-    let old = try ContentDigest("sha256:" + String(repeating: "a", count: 64))
-    let new = try ContentDigest("sha256:" + String(repeating: "c", count: 64))
-    var base = try DeviceCheckEngine(spec: build("12.4"))
-    base.observe("12.4")
-    base.screenshot(old, for: "map")
-    var peer = base
-    peer.screenshot(new, for: "map")
-    var mine = base
-    try mine.uploaded(AttachmentId("shot-a"), digest: old, build: "12.4", check: "map")
-    _ = try draft.save(peer.progress, from: base.progress)
-    let merged = try draft.save(mine.progress, from: base.progress)
-    let stored = try #require(try draft.latest(DeviceCheckEngine.Progress.self))
-    for progress in [merged, stored] {
-        let observation = progress.resultsByBuild["12.4"]?["map"]
-        #expect(observation?.screenshot == new && observation?.attachmentId == nil)
-    }
-}
-
 @Test func terminalRequestsCannotRemainPinned() throws {
     let request = try buildRequest()
     guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
-    var engine = try DeviceCheckEngine(spec: spec)
+    var engine = DeviceCheckEngine(spec: spec, document: blank(request))
     engine.observe(spec.requiredBuild)
     engine.mark(spec.checks[0].id, .later)
     let now = request.revision.updatedAt.date
-    let snapshot = DeviceCheckActivitySnapshot(request: request, engine: engine, now: now)
+    let snapshot = DeviceCheckActivitySnapshot(request: request, document: engine.document,
+                                               now: now)
     #expect(snapshot?.checked == 0)
     for state in [RequestState.answered, .cancelled, .expired, .superseded, .handledElsewhere] {
         let terminal = request.updating(state)
-        #expect(DeviceCheckActivitySnapshot(request: terminal, engine: engine, now: now) == nil)
+        #expect(DeviceCheckActivitySnapshot(request: terminal, document: engine.document,
+                                            now: now) == nil)
     }
 }
 
 @Test func screenshotReceiptFollowsCapturedBuild() throws {
-    var engine = try DeviceCheckEngine(spec: build("12.4"))
+    let request = try buildRequest()
+    var engine = DeviceCheckEngine(spec: build("12.4"), document: blank(request))
     engine.observe("12.4")
     let digest = try ContentDigest("sha256:" + String(repeating: "b", count: 64))
-    engine.screenshot(digest, for: "map")
+    engine.screenshot(PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 3)),
+                      for: "map")
     engine.observe("12.5")
     try engine.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
-    #expect(try engine.resultsByBuild["12.4"]?["map"]?.attachmentId == AttachmentId("shot"))
+    #expect(try engine.result(for: "map", build: "12.4").attachmentId == AttachmentId("shot"))
     #expect(engine.result(for: "map").attachmentId == nil)
+    #expect(engine.document.items.count == 1)
+}
+
+@Test func submitIssuesMatchController() throws {
+    let requests = try mixedRequests()
+    let request = try buildRequest()
+    guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
+    var engine = DeviceCheckEngine(spec: spec, document: blank(request))
+    engine.observe(spec.requiredBuild)
+    for check in spec.checks {
+        engine.mark(check.id, .pass)
+    }
+    let answer = try #require(engine.answer(.approved))
+    let expired = InboxActionController.issues(for: .buildCheck(answer), request: request)
+    #expect(expired.map(\.code) == ["expired"])
+    let rate = try #require(requests.first { InteractionKind($0.interaction) == .rate })
+    guard case let .rate(rating) = rate.interaction else { throw InboxError.invalidMedia }
+    var review = MediaReviewEngine(spec: rating, document: blank(rate))
+    for item in rating.items {
+        review.rate(item, value: rating.scale[0])
+    }
+    let rated = try #require(review.answer())
+    #expect(InboxActionController.issues(for: .rate(rated), request: rate).isEmpty)
+    let permission = try #require(requests.first {
+        InteractionKind($0.interaction) == .permission
+    })
+    #expect(InboxActionController.issues(for: .rate(rated), request: permission)
+        .map(\.code) == ["live_confirmation"])
 }
 
 @Test func appLinkRejectsUnencodedCharacters() {

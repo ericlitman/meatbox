@@ -1,8 +1,13 @@
 import AVFoundation
 import MeatboxCore
+import MeatboxMedia
 import MediaPlayer
 import SwiftUI
-import UniformTypeIdentifiers
+
+struct Playback {
+    let asset: AVURLAsset
+    let lease: PlaybackLease?
+}
 
 @Observable @MainActor
 class MediaPlayerController {
@@ -11,7 +16,7 @@ class MediaPlayerController {
     var title = ""
     var failure = false
     private var clock: Any?
-    private var playback: URL?
+    private var lease: PlaybackLease?
     private var observers: [NSObjectProtocol] = []
     #if os(iOS)
         let session = IOSAudioSessionCoordinator()
@@ -22,41 +27,36 @@ class MediaPlayerController {
         return time.isNumeric ? time.convertScale(1000, method: .default).value : state.playheadMs
     }
 
-    static func asset(
-        file: URL,
-        media: PresentMedia,
-        type: String,
-        blind: Bool
-    ) async throws -> AVURLAsset {
-        let mime = BlindMetadataSanitizer.mimeType(type)
-        guard let suffix = BlindMetadataSanitizer.fileExtension(for: mime)
-            ?? UTType(mimeType: mime)?.preferredFilenameExtension
-        else { throw InboxError.invalidMedia }
-        let local = try await Task.detached {
-            try BlindMetadataSanitizer.playbackFile(file, media: media, extension: suffix,
-                                                    blind: blind)
-        }.value
-        do {
-            try Task.checkCancellation()
-            let asset = AVURLAsset(url: local, options: [AVURLAssetOverrideMIMETypeKey: mime])
-            guard try await asset.load(.isPlayable) else { throw InboxError.invalidMedia }
-            return asset
-        } catch {
-            try? FileManager.default.removeItem(at: local)
-            throw error
+    static func playback(_ sample: Sample, store: AttachmentStore) async throws -> Playback {
+        let mime = BlindMetadataSanitizer.mimeType(sample.mediaType)
+        guard sample.blind else {
+            let file = try await store.file(for: sample.media)
+            return Playback(asset: AVURLAsset(url: file,
+                                              options: [AVURLAssetOverrideMIMETypeKey: mime]),
+                            lease: nil)
         }
+        let video = mime.hasPrefix("video/")
+        let make: @Sendable (URL, URL) async throws -> Void = {
+            try await BlindPlaybackSanitizer.sanitize(source: $0, mimeType: mime, to: $1)
+        }
+        let lease = try await store.playable(sample.media, variant: "blind",
+                                             pathExtension: video ? "mov" : "caf", make: make)
+        let type = video ? "video/quicktime" : "audio/x-caf"
+        let asset = AVURLAsset(url: lease.url, options: [AVURLAssetOverrideMIMETypeKey: type])
+        guard try await asset.load(.isPlayable) else { throw InboxError.invalidMedia }
+        return Playback(asset: asset, lease: lease)
     }
 
     func load(
-        _ asset: AVURLAsset,
+        _ playback: Playback,
         title: String,
         blind: Bool,
         restoring state: MediaPlaybackState
     ) async throws {
         stop()
-        playback = asset.url
-        let duration = try await asset.load(.duration)
+        let duration = try await playback.asset.load(.duration)
         try Task.checkCancellation()
+        lease = playback.lease
         self.state = state
         self.state.pause()
         self.title = title
@@ -64,7 +64,7 @@ class MediaPlayerController {
         if duration.isNumeric {
             self.state.durationMs = duration.convertScale(1000, method: .default).value
         }
-        let item = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: playback.asset)
         prepare(item, blind: blind)
         player.replaceCurrentItem(with: item)
         rate(state.selectedRate)
@@ -152,10 +152,7 @@ class MediaPlayerController {
             session.stop()
         #endif
         player.replaceCurrentItem(with: nil)
-        if let playback {
-            try? FileManager.default.removeItem(at: playback)
-        }
-        playback = nil
+        lease = nil
     }
 
     func skip(forward: Bool) {

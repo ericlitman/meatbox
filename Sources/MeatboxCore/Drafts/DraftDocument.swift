@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct DraftDocument: Codable, Equatable, Sendable {
@@ -34,6 +35,36 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         items.first { $0.itemId.utf8.elementsEqual(id.utf8) && !$0.isStale(against: digest) }
     }
 
+    public mutating func upsert(_ item: ItemDraft) {
+        if let index = items.firstIndex(where: {
+            $0.itemId.utf8.elementsEqual(item.itemId.utf8)
+                && $0.attachmentDigest == item.attachmentDigest
+        }) {
+            items[index] = item
+        } else {
+            items.append(item)
+        }
+    }
+
+    func payload<T: Decodable>(_: T.Type, item id: String, digest: ContentDigest) -> T? {
+        guard let text = item(id, digest: digest)?.ratingDraft else { return nil }
+        return try? JSONDecoder().decode(T.self, from: Data(text.utf8))
+    }
+
+    mutating func edit(
+        _ id: String,
+        digest: ContentDigest,
+        _ change: (inout ItemDraft.Fields) -> Void
+    ) {
+        let current = item(id, digest: digest)
+        var fields = ItemDraft.Fields(note: current?.note, playheadMs: current?.playheadMs,
+                                      ratingDraft: current?.ratingDraft)
+        change(&fields)
+        upsert(ItemDraft(itemId: id, attachmentDigest: digest, note: fields.note,
+                         pins: current?.pins ?? [], viewport: current?.viewport,
+                         playheadMs: fields.playheadMs, ratingDraft: fields.ratingDraft))
+    }
+
     func matches(_ other: Self) -> Bool {
         accountId == other.accountId && requestId == other.requestId
             && baseRevision == other.baseRevision
@@ -58,6 +89,19 @@ public struct DraftDocument: Codable, Equatable, Sendable {
 }
 
 extension ItemDraft {
+    struct Fields {
+        var note: String?
+        var playheadMs: MediaCount?
+        var ratingDraft: String?
+
+        mutating func encode(_ value: some Encodable) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            ratingDraft = (try? encoder.encode(value))
+                .flatMap { String(bytes: $0, encoding: .utf8) } ?? ratingDraft
+        }
+    }
+
     func viewing(_ viewport: NormalizedPoint?) -> Self {
         Self(itemId: itemId, attachmentDigest: attachmentDigest, note: note,
              pins: pins, viewport: viewport, playheadMs: playheadMs, ratingDraft: ratingDraft)
@@ -119,5 +163,11 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
         } else if sent?.synced == remote.draft {
             draftVersion = remote.draftVersion
         }
+    }
+}
+
+extension ContentDigest {
+    init(hashing text: String) {
+        stringValue = "sha256:" + SHA256.hash(data: Data(text.utf8)).hex
     }
 }

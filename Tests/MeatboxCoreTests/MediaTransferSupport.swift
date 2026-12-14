@@ -1,0 +1,224 @@
+import Foundation
+@testable import MeatboxCore
+import Network
+import os
+import Testing
+
+enum BlobReply: Sendable {
+    case whole
+    case interruptedOnce
+    case empty
+    case parked
+    case ignoresRange
+}
+
+final class UploadServer: Sendable {
+    private let listener: NWListener
+    private let held = OSAllocatedUnfairLock(initialState: [NWConnection]())
+    private let parked = OSAllocatedUnfairLock(initialState: [NWConnection]())
+    let moved = OSAllocatedUnfairLock(initialState: "")
+    let ranges = OSAllocatedUnfairLock(initialState: [String]())
+    let closed = OSAllocatedUnfairLock(initialState: 0)
+
+    init(hang: Bool = false, blob: BlobReply = .whole) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let (held, parked, moved, ranges, closed) = (held, parked, moved, ranges, closed)
+        let mode = OSAllocatedUnfairLock(initialState: blob)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            if hang {
+                held.withLock { $0.append(connection) }
+                return
+            }
+            let blobs = Blobs(mode: mode, parked: parked, closed: closed)
+            Self.read(connection, pending: Data(), moved: moved, ranges: ranges, blobs: blobs)
+        }
+    }
+
+    deinit {
+        listener.cancel()
+        held.withLock { $0.forEach { $0.cancel() } }
+        parked.withLock { $0.forEach { $0.cancel() } }
+    }
+
+    func release() {
+        let waiting = parked.withLock { current in
+            defer { current.removeAll() }
+            return current
+        }
+        for connection in waiting {
+            connection.send(content: Data("def".utf8), completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+        }
+    }
+
+    private struct Blobs: Sendable {
+        let mode: OSAllocatedUnfairLock<BlobReply>
+        let parked: OSAllocatedUnfairLock<[NWConnection]>
+        let closed: OSAllocatedUnfairLock<Int>
+    }
+
+    private static func reply(_ connection: NWConnection, _ head: String, _ body: String) {
+        let text = "\(head)\r\nContent-Length: \(body.utf8.count)\r\n"
+            + "X-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n\r\n\(body)"
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private static func partly(_ connection: NWConnection, then: @escaping @Sendable () -> Void) {
+        let text = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"
+            + "Content-Type: application/octet-stream\r\n"
+            + "X-Meatbox-Account-Id: synthetic\r\n\r\nabc"
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in then() })
+    }
+
+    private static func watch(_ connection: NWConnection, closed: OSAllocatedUnfairLock<Int>) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, done, error in
+            if done || error != nil {
+                closed.withLock { $0 += 1 }
+            }
+        }
+    }
+
+    private static func blob(
+        _ connection: NWConnection,
+        _ request: String,
+        _ blobs: Blobs
+    ) -> String {
+        let header = request.lowercased().firstMatch(of: /\r\nrange: ([^\r]*)/).map { String($0.1) }
+        let mode = blobs.mode.withLock { current in
+            defer { current = current == .interruptedOnce ? .whole : current }
+            return current
+        }
+        guard let header, mode != .ignoresRange else {
+            switch mode {
+            case .whole, .ignoresRange: reply(connection, "HTTP/1.1 200 OK", "abcdef")
+            case .empty: reply(connection, "HTTP/1.1 200 OK", "")
+            case .interruptedOnce:
+                partly(connection) {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                        connection.cancel()
+                    }
+                }
+            case .parked:
+                blobs.parked.withLock { $0.append(connection) }
+                partly(connection) { watch(connection, closed: blobs.closed) }
+            }
+            return header ?? ""
+        }
+        guard let start = header.wholeMatch(of: /bytes=([0-5])-/).flatMap({ Int($0.1) }) else {
+            reply(connection, "HTTP/1.1 416 Range Not Satisfiable", "")
+            return header
+        }
+        reply(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-5/6",
+              String("abcdef".dropFirst(start)))
+        return header
+    }
+
+    private static func read(
+        _ connection: NWConnection,
+        pending: Data,
+        moved: OSAllocatedUnfairLock<String>,
+        ranges: OSAllocatedUnfairLock<[String]>,
+        blobs: Blobs
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+            guard let data else { return }
+            let bytes = pending + data
+            let text = String(data: bytes, encoding: .utf8)
+            let isGet = text?.hasPrefix("GET /v1/blobs/") == true
+            if let request = text, isGet, request.contains("\r\n\r\n") {
+                let header = blob(connection, request, blobs)
+                ranges.withLock { $0.append(header) }
+                return
+            }
+            guard let request = text,
+                  let end = request.range(of: "\r\n\r\n"),
+                  let length = request.lowercased().firstMatch(of: /content-length: (\d+)/),
+                  request[end.upperBound...].utf8.count == Int(length.1)
+            else {
+                return read(connection, pending: bytes, moved: moved, ranges: ranges, blobs: blobs)
+            }
+            let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
+            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/shot ")
+            let range = request.contains("bytes 3-5/6")
+            let payload = Data(request[end.upperBound...].utf8)
+            let fields = try? JSONDecoder().decode([String: JSONValue].self, from: payload)
+            let header = moved.withLock { $0 }
+            if start, fields?["mediaType"] == .string("image/png") {
+                let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
+                reply(connection, "HTTP/1.1 200 OK" + head, #"{"uploadId":"shot","offset":3}"#)
+            } else if upload, range, request.hasSuffix("def") {
+                reply(connection, "HTTP/1.1 200 OK", #"{"attachmentId":"saved"}"#)
+            } else {
+                reply(connection, "HTTP/1.1 200 OK", "{}")
+            }
+        }
+    }
+
+    func start() async throws -> URL {
+        let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(with: Result { try #require(listener.port) })
+                case let .failed(error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+        return try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+    }
+}
+
+struct UploadClient {
+    let transport: HTTPInboxTransport
+    let account: AccountDirectory
+    let credentials = InMemoryCredentialStore()
+    let store: DraftFileStore
+    let digest: ContentDigest
+    let media: PresentMedia
+
+    init(_ endpoint: URL, root: URL, key: Data = Data(repeating: 1, count: 32)) throws {
+        account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+        credentials.setToken("synthetic", for: account.accountId)
+        transport = try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                           publicKeyEd25519: key.base64URL,
+                                           credentials: credentials)
+        store = DraftFileStore(account: account)
+        media = try store.saveScreenshot(Data("abcdef".utf8))
+        digest = media.digest
+    }
+
+    func attachments(limit: UInt64 = 1024) throws -> AttachmentStore {
+        try AttachmentStore(transport: transport, byteLimit: limit)
+    }
+
+    func partial(_ text: String, size: UInt64 = 6) throws -> URL {
+        let file = account.directory.appending(path: "partial")
+            .appending(component: "\(digest.stringValue.suffix(64))-\(size)")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+}
+
+func progressStream() -> (AsyncStream<Int64>, @Sendable (Int64) -> Void) {
+    let (stream, continuation) = AsyncStream.makeStream(of: Int64.self)
+    return (stream, { continuation.yield($0) })
+}
+
+func reach(_ stream: AsyncStream<Int64>, _ count: Int64) async {
+    for await value in stream where value >= count {
+        return
+    }
+}

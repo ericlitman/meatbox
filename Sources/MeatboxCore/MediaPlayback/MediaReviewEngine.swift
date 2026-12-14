@@ -1,6 +1,6 @@
 import Foundation
 
-public struct MediaReviewEngine: Codable, Equatable, Sendable {
+public struct MediaReviewEngine: Equatable, Sendable {
     public enum Verdict: Codable, Equatable, Sendable {
         case unrated
         case rated(Score)
@@ -17,46 +17,23 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
         }
     }
 
-    private struct Key: Codable, Hashable {
-        let id: String
-        let digest: ContentDigest
+    public let spec: RateSpec
+    public private(set) var document: DraftDocument
+
+    public init(spec: RateSpec, document: DraftDocument) {
+        self.spec = spec
+        self.document = document
     }
 
-    private struct Review: Codable, Equatable {
-        var verdict = Verdict.unrated
-        var playheadMs: Int64 = 0
-        var notes: [MediaItemNote] = []
-
-        func merged(base: Self, theirs: Self) -> Self {
-            Self(verdict: merge(verdict, base: base.verdict, theirs: theirs.verdict),
-                 playheadMs: merge(playheadMs, base: base.playheadMs, theirs: theirs.playheadMs),
-                 notes: notes.merged(base: base.notes, theirs: theirs.notes))
-        }
-    }
-
-    private var reviews: [Key: Review] = [:]
-    public var selectedRate: Float = 1
-    public var feedback = ""
-
-    public init() {}
-
-    public init(draft: DraftDocument) throws {
-        self = try draft.review(Self.self) ?? Self()
-    }
-
-    private func key(_ item: StudyItem) -> Key {
-        Key(id: item.id, digest: item.attachmentDigest)
-    }
-
-    public func changed(_ item: StudyItem) -> Bool {
-        reviews.keys.contains { $0.id == item.id && $0.digest != item.attachmentDigest }
+    public var feedback: String {
+        document.generalNote ?? ""
     }
 
     public func verdict(for item: StudyItem) -> Verdict {
-        reviews[key(item)]?.verdict ?? .unrated
+        document.review(of: item).verdict ?? .unrated
     }
 
-    public mutating func evaluate(_ item: StudyItem, as verdict: Verdict, spec: RateSpec) {
+    public mutating func evaluate(_ item: StudyItem, as verdict: Verdict) {
         guard spec.items.contains(item) else { return }
         if let evaluation = verdict.evaluation() {
             switch evaluation {
@@ -69,45 +46,18 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
                       item.reason.hasText else { return }
             }
         }
-        reviews[key(item), default: Review()].verdict = verdict
+        document.reviewing(item) { $0.verdict = verdict == .unrated ? nil : verdict }
     }
 
-    public mutating func rate(_ item: StudyItem, value: ScaleValue, spec: RateSpec) {
-        evaluate(item, as: .rated(Score(valueId: value.id)), spec: spec)
+    public mutating func rate(_ item: StudyItem, value: ScaleValue) {
+        evaluate(item, as: .rated(Score(valueId: value.id)))
     }
 
-    public func restore(_ item: StudyItem) -> MediaPlaybackState {
-        MediaPlaybackState(playheadMs: reviews[key(item)]?.playheadMs ?? 0, rate: selectedRate)
+    public mutating func setFeedback(_ text: String) {
+        document.generalNote = text.isEmpty ? nil : text
     }
 
-    public mutating func remember(_ state: MediaPlaybackState, for item: StudyItem) {
-        selectedRate = state.selectedRate
-        reviews[key(item), default: Review()].playheadMs = state.playheadMs
-    }
-
-    public func capturePlayheadAnchor(
-        for item: StudyItem,
-        playheadMs: Int64? = nil,
-        point: NormalizedPoint? = nil
-    ) -> PlayheadAnchor {
-        PlayheadAnchor(itemId: item.id, attachmentDigest: item.attachmentDigest,
-                       playheadMs: playheadMs.map(MediaCount.init(milliseconds:)), point: point)
-    }
-
-    public mutating func addNote(_ text: String, at anchor: PlayheadAnchor) {
-        guard text.hasText else { return }
-        let note = MediaItemNote(itemId: anchor.itemId, attachmentDigest: anchor.attachmentDigest,
-                                 playheadMs: anchor.playheadMs, point: anchor.point, text: text)
-        let key = Key(id: note.itemId, digest: note.attachmentDigest)
-        reviews[key, default: Review()].notes.append(note)
-    }
-
-    public func notes(for items: [StudyItem]) -> [MediaItemNote] {
-        var seen = Set<Key>()
-        return items.flatMap { seen.insert(key($0)).inserted ? reviews[key($0)]?.notes ?? [] : [] }
-    }
-
-    public func answer(for spec: RateSpec, earlyStop feedback: String? = nil) -> RateAnswer? {
+    public func answer(earlyStop feedback: String? = nil) -> RateAnswer? {
         let ratings = spec.items.compactMap { item in
             verdict(for: item).evaluation().map { Rating(itemId: item.id, evaluation: $0) }
         }
@@ -117,19 +67,60 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
             .complete(Ratings(ratings: ratings))
         }
         guard spec.accepts(result) else { return nil }
-        return RateAnswer(result: result, itemNotes: notes(for: spec.items))
+        return RateAnswer(result: result, itemNotes: document.notes(for: spec.items))
     }
 }
 
-extension MediaReviewEngine: ReviewProgress {
-    public func merged(base: Self, theirs: Self) -> Self {
-        var result = self
-        result.reviews = reviews.merged(base: base.reviews, theirs: theirs.reviews) {
-            $0.merged(base: $1 ?? Review(), theirs: $2)
+struct ItemReview: Codable, Equatable {
+    var verdict: MediaReviewEngine.Verdict?
+    var notes: [MediaItemNote] = []
+}
+
+public extension DraftDocument {
+    func notes(for items: [StudyItem]) -> [MediaItemNote] {
+        var seen: [StudyItem] = []
+        return items.flatMap { item -> [MediaItemNote] in
+            guard !seen.contains(where: {
+                $0.id.utf8.elementsEqual(item.id.utf8)
+                    && $0.attachmentDigest == item.attachmentDigest
+            }) else { return [] }
+            seen.append(item)
+            return review(of: item).notes
         }
-        result.selectedRate = merge(selectedRate, base: base.selectedRate,
-                                    theirs: theirs.selectedRate)
-        result.feedback = merge(feedback, base: base.feedback, theirs: theirs.feedback)
-        return result
+    }
+
+    func playheadMs(for item: StudyItem) -> Int64 {
+        self.item(item.id, digest: item.attachmentDigest)?.playheadMs.map { Int64($0.value) } ?? 0
+    }
+
+    mutating func addNote(_ text: String, at anchor: PlayheadAnchor) {
+        guard text.hasText else { return }
+        let note = MediaItemNote(itemId: anchor.itemId, attachmentDigest: anchor.attachmentDigest,
+                                 playheadMs: anchor.playheadMs, point: anchor.point, text: text)
+        edit(anchor.itemId, digest: anchor.attachmentDigest) { fields in
+            var review = fields.ratingDraft.flatMap {
+                try? JSONDecoder().decode(ItemReview.self, from: Data($0.utf8))
+            } ?? ItemReview()
+            review.notes.append(note)
+            fields.encode(review)
+        }
+    }
+
+    mutating func remember(playheadMs: Int64, for item: StudyItem) {
+        edit(item.id, digest: item.attachmentDigest) {
+            $0.playheadMs = MediaCount(milliseconds: playheadMs)
+        }
+    }
+}
+
+extension DraftDocument {
+    func review(of item: StudyItem) -> ItemReview {
+        payload(ItemReview.self, item: item.id, digest: item.attachmentDigest) ?? ItemReview()
+    }
+
+    mutating func reviewing(_ item: StudyItem, _ change: (inout ItemReview) -> Void) {
+        var review = review(of: item)
+        change(&review)
+        edit(item.id, digest: item.attachmentDigest) { $0.encode(review) }
     }
 }

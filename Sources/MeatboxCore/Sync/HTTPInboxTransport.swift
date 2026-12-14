@@ -1,7 +1,15 @@
 import CryptoKit
 import Foundation
+import os
 
-final class TransferDelegate: NSObject, URLSessionTaskDelegate {
+final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
+    private let received = OSAllocatedUnfairLock(initialState: Int64(0))
+    private let progress: @Sendable (Int64) -> Void
+
+    init(progress: @escaping @Sendable (Int64) -> Void = { _ in }) {
+        self.progress = progress
+    }
+
     func urlSession(
         _: URLSession,
         task _: URLSessionTask,
@@ -11,6 +19,26 @@ final class TransferDelegate: NSObject, URLSessionTaskDelegate {
     ) {
         completionHandler(nil)
     }
+
+    func urlSession(
+        _: URLSession,
+        downloadTask _: URLSessionDownloadTask,
+        didWriteData _: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite _: Int64
+    ) {
+        let count = received.withLock {
+            $0 = max($0, totalBytesWritten)
+            return $0
+        }
+        progress(count)
+    }
+
+    func urlSession(
+        _: URLSession,
+        downloadTask _: URLSessionDownloadTask,
+        didFinishDownloadingTo _: URL
+    ) {}
 }
 
 private struct FailureBody: Decodable {
@@ -26,19 +54,16 @@ private struct Destination: Codable {
 }
 
 private extension HTTPURLResponse {
-    func servedLength(from start: UInt64?) throws -> UInt64? {
-        guard let start else {
-            guard statusCode == 200 else { throw InboxError.rejected(statusCode, "blob") }
-            return nil
-        }
+    func delivers(_ range: ClosedRange<UInt64>?, to file: URL) throws -> Bool {
+        guard let range else { return statusCode == 200 }
+        let prefix = "bytes \(range.lowerBound)-\(range.upperBound)/"
         guard statusCode == 206, let served = value(forHTTPHeaderField: "Content-Range"),
-              let parts = served.wholeMatch(of: /bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)/),
-              UInt64(parts.1) == start, let last = UInt64(parts.2), last >= start,
-              parts.3 == "*" || UInt64(parts.3).map({ $0 > last }) == true
-        else { throw InboxError.rejected(statusCode, "blob") }
-        let (length, overflow) = (last - start).addingReportingOverflow(1)
-        guard !overflow else { throw InboxError.invalidMedia }
-        return length
+              served.hasPrefix(prefix) else { return false }
+        let total = served.dropFirst(prefix.count)
+        guard total == "*" || UInt64(total).map({ $0 > range.upperBound }) == true
+        else { return false }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        return size.map(UInt64.init) == range.upperBound - range.lowerBound + 1
     }
 }
 
@@ -291,36 +316,62 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         ])
         _ = try await send(call, accepting: [200, 204])
     }
+
+    public func download(
+        _ digest: ContentDigest,
+        range: ClosedRange<UInt64>? = nil,
+        progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> URL {
+        var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
+        if let range {
+            call.setValue(
+                "bytes=\(range.lowerBound)-\(range.upperBound)",
+                forHTTPHeaderField: "Range"
+            )
+        }
+        let delegate = TransferDelegate(progress: progress)
+        let origin = destination
+        let (url, response) = try await session.download(for: call, delegate: delegate)
+        do {
+            let http = try verified(response, for: call, sentTo: origin)
+            guard try http.delivers(range, to: url) else {
+                throw InboxError.rejected(http.statusCode, "blob")
+            }
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
 }
 
 extension HTTPInboxTransport {
-    func stream(
-        _ digest: ContentDigest,
-        from start: UInt64?,
-        limit: UInt64,
-        progress: @escaping @Sendable (Int64) -> Void,
-        write: @escaping @Sendable (Data) throws -> Void
-    ) async throws -> (written: UInt64, declared: UInt64?) {
+    func blob(_ digest: ContentDigest, from offset: UInt64) async throws -> BlobBody {
         var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
-        call.setValue(start.map { "bytes=\($0)-" }, forHTTPHeaderField: "Range")
+        if offset > 0 {
+            call.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+        }
         let origin = destination
-        let receiver = BlobReceiver(write: write, progress: progress)
+        let (events, continuation) = AsyncThrowingStream.makeStream(of: BlobEvent.self)
         let task = session.dataTask(with: call)
-        task.delegate = receiver
-        return try await withTaskCancellationHandler {
-            let response = try await receiver.response(from: task)
-            do {
-                let declared = try verified(response, for: call, sentTo: origin)
-                    .servedLength(from: start)
-                guard declared.map({ $0 <= limit }) ?? true else { throw InboxError.invalidMedia }
-                receiver.decide(limit)
-                return try await (receiver.finished(), declared)
-            } catch {
-                receiver.decide(nil)
-                throw error
-            }
-        } onCancel: {
-            task.cancel()
+        task.delegate = BlobDelegate(continuation)
+        continuation.onTermination = { _ in task.cancel() }
+        task.resume()
+        var iterator = events.makeAsyncIterator()
+        guard case let .response(response)? = try await iterator.next() else {
+            throw CancellationError()
+        }
+        let http = try verified(response, for: call, sentTo: origin)
+        switch http.statusCode {
+        case 206:
+            return try BlobBody(start: offset, declaredLength: http.servedRange(from: offset),
+                                events: events)
+        case 200:
+            let length = http.expectedContentLength
+            return BlobBody(start: 0, declaredLength: length >= 0 ? UInt64(length) : nil,
+                            events: events)
+        default:
+            throw InboxError.rejected(http.statusCode, "blob")
         }
     }
 }

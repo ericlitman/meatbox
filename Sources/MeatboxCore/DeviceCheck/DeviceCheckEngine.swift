@@ -2,50 +2,57 @@ import CryptoKit
 import Foundation
 
 public struct DeviceCheckEngine: Equatable, Sendable {
-    public struct Observation: Codable, Equatable, Sendable {
+    public struct Observation: Equatable, Sendable {
         public fileprivate(set) var status = CheckStatus.untouched
         public fileprivate(set) var note = ""
-        public fileprivate(set) var screenshot: ContentDigest?
+        public fileprivate(set) var screenshot: PresentMedia?
         public fileprivate(set) var attachmentId: AttachmentId?
     }
 
-    public struct Progress: Codable, Equatable, Sendable {
-        public fileprivate(set) var resultsByBuild: [String: [String: Observation]] = [:]
-        fileprivate var observedBuild = ""
-        fileprivate var requiredBuild = ""
+    struct CheckEntry: Codable, Equatable {
+        let build: String
+        var status = CheckStatus.untouched
+        var screenshot: PresentMedia?
+        var attachmentId: AttachmentId?
     }
 
     public let spec: BuildCheckSpec
-    public var progress: Progress
-    public var observedBuild: String {
-        progress.observedBuild
-    }
+    public private(set) var document: DraftDocument
 
-    public var resultsByBuild: [String: [String: Observation]] {
-        progress.resultsByBuild
-    }
-
-    public init(spec: BuildCheckSpec, draft: DraftDocument? = nil) throws {
+    public init(spec: BuildCheckSpec, document: DraftDocument) {
         self.spec = spec
-        progress = try draft?.review(Progress.self) ?? Progress()
-        if !progress.requiredBuild.utf8.elementsEqual(spec.requiredBuild.utf8) {
-            progress.requiredBuild = spec.requiredBuild
-            progress.observedBuild = ""
-        }
+        self.document = document
+    }
+
+    public var observedBuild: String {
+        document.observedBuild
     }
 
     public mutating func observe(_ build: String) {
-        progress.observedBuild = build
+        document.observedBuild = build
     }
 
     public func result(for id: String) -> Observation {
-        resultsByBuild[observedBuild]?[id] ?? Observation()
+        result(for: id, build: observedBuild)
+    }
+
+    public func result(for id: String, build: String) -> Observation {
+        let key = Self.digest(build)
+        guard let entry = document.payload(CheckEntry.self, item: id, digest: key),
+              entry.build.utf8.elementsEqual(build.utf8) else { return Observation() }
+        return Observation(status: entry.status, note: document.item(id, digest: key)?.note ?? "",
+                           screenshot: entry.screenshot, attachmentId: entry.attachmentId)
     }
 
     public var previousLater: [String] {
-        var builds = Set(resultsByBuild.compactMap { build, checks in
-            build != spec.requiredBuild && checks.values.contains { $0.status == .later }
-                ? build : nil
+        let ids = spec.checks.map(\.id)
+        var builds = Set(document.items.compactMap { item -> String? in
+            guard ids.contains(where: { $0.utf8.elementsEqual(item.itemId.utf8) }),
+                  let entry = document.payload(CheckEntry.self, item: item.itemId,
+                                               digest: item.attachmentDigest),
+                  item.attachmentDigest == Self.digest(entry.build), entry.status == .later,
+                  !entry.build.utf8.elementsEqual(spec.requiredBuild.utf8) else { return nil }
+            return entry.build
         })
         if let previous = spec.previousLaterFromBuild {
             builds.insert(previous)
@@ -53,25 +60,37 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         return builds.sorted()
     }
 
-    private mutating func edit(_ id: String, change: (inout Observation) -> Void) {
-        guard observedBuild.hasText, spec.checks.contains(where: { $0.id == id }) else { return }
-        var current = result(for: id)
-        change(&current)
-        progress.resultsByBuild[observedBuild, default: [:]][id] = current
+    private static func digest(_ build: String) -> ContentDigest {
+        ContentDigest(hashing: "meatbox.build.v1\n" + build)
+    }
+
+    private mutating func edit(
+        _ id: String,
+        build: String,
+        change: (inout CheckEntry, inout String?) -> Void
+    ) {
+        guard build.hasText, spec.checks.contains(where: { $0.id == id }) else { return }
+        let key = Self.digest(build)
+        var entry = document.payload(CheckEntry.self, item: id, digest: key)
+            ?? CheckEntry(build: build)
+        document.edit(id, digest: key) { fields in
+            change(&entry, &fields.note)
+            fields.encode(entry)
+        }
     }
 
     public mutating func mark(_ id: String, _ status: CheckStatus) {
-        edit(id) { $0.status = status }
+        edit(id, build: observedBuild) { entry, _ in entry.status = status }
     }
 
     public mutating func note(_ text: String, for id: String) {
-        edit(id) { $0.note = text }
+        edit(id, build: observedBuild) { _, note in note = text.isEmpty ? nil : text }
     }
 
-    public mutating func screenshot(_ digest: ContentDigest?, for id: String) {
-        edit(id) {
-            $0.screenshot = digest
-            $0.attachmentId = nil
+    public mutating func screenshot(_ media: PresentMedia?, for id: String) {
+        edit(id, build: observedBuild) { entry, _ in
+            entry.screenshot = media
+            entry.attachmentId = nil
         }
     }
 
@@ -81,8 +100,8 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         build: String,
         check: String
     ) {
-        guard progress.resultsByBuild[build]?[check]?.screenshot == digest else { return }
-        progress.resultsByBuild[build]?[check]?.attachmentId = attachment
+        guard result(for: check, build: build).screenshot?.digest == digest else { return }
+        edit(check, build: build) { entry, _ in entry.attachmentId = attachment }
     }
 
     public func answer(_ disposition: Disposition) -> BuildAnswer? {
@@ -103,40 +122,15 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 }
 
-extension DeviceCheckEngine.Progress: ReviewProgress {
-    public func merged(base: Self, theirs: Self) -> Self {
-        var result = self
-        result.resultsByBuild = resultsByBuild.merged(
-            base: base.resultsByBuild,
-            theirs: theirs.resultsByBuild
-        ) { mine, original, other in
-            mine.merged(base: original ?? [:], theirs: other) {
-                $0.merged(base: $1 ?? DeviceCheckEngine.Observation(), theirs: $2)
-            }
-        }
-        result.observedBuild = merge(observedBuild, base: base.observedBuild,
-                                     theirs: theirs.observedBuild)
-        result.requiredBuild = merge(requiredBuild, base: base.requiredBuild,
-                                     theirs: theirs.requiredBuild)
-        return result
-    }
-}
-
-private extension DeviceCheckEngine.Observation {
-    func merged(base: Self, theirs: Self) -> Self {
-        var result = Self()
-        result.status = merge(status, base: base.status, theirs: theirs.status)
-        result.note = merge(note, base: base.note, theirs: theirs.note)
-        result.screenshot = merge(screenshot, base: base.screenshot, theirs: theirs.screenshot)
-        result.attachmentId = [self, theirs].first {
-            $0.screenshot == result.screenshot && $0.attachmentId != nil
-        }?.attachmentId
-        return result
+public extension DraftDocument {
+    var observedBuild: String {
+        get { selectedChoiceId ?? "" }
+        set { selectedChoiceId = newValue.isEmpty ? nil : newValue }
     }
 }
 
 public extension DraftFileStore {
-    func saveScreenshot(_ bytes: Data) throws -> ContentDigest {
+    func saveScreenshot(_ bytes: Data) throws -> PresentMedia {
         let digest = try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)
         try account.access {
             let folder = account.directory.appending(path: "screenshots")
@@ -144,7 +138,7 @@ public extension DraftFileStore {
             let file = folder.appending(component: String(digest.stringValue.suffix(64)))
             try bytes.write(to: file, options: .atomic)
         }
-        return digest
+        return PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: Int64(bytes.count)))
     }
 
     func screenshot(_ digest: ContentDigest) throws -> Data {

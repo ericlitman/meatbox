@@ -22,7 +22,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        Task { await DeviceCheckActivityController.endExpired() }
+        Task { await DeviceCheckActivityController.sweep() }
     }
 }
 

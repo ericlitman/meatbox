@@ -9,10 +9,11 @@ public struct DeviceCheckActivitySnapshot: Equatable, Sendable {
     public let expiresAt: Date?
     public let returnURL: URL?
 
-    public init?(request: DecisionRequest, engine: DeviceCheckEngine, now: Date = Date()) {
+    public init?(request: DecisionRequest, document: DraftDocument, now: Date = Date()) {
         guard request.revision.state == .open, case let .buildCheck(spec) = request.interaction,
-              spec == engine.spec, request.outcome == nil,
+              request.outcome == nil,
               request.revision.expiresAt.map({ $0.date > now }) ?? true else { return nil }
+        let engine = DeviceCheckEngine(spec: spec, document: document)
         requestId = request.identity.requestId
         accountId = request.authority.recipientId
         build = spec.requiredBuild

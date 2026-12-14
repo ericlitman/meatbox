@@ -5,168 +5,6 @@ import Network
 import os
 import Testing
 
-private enum BlobReply: Sendable {
-    case whole
-    case interruptedOnce
-    case empty
-}
-
-private final class UploadServer: Sendable {
-    private let listener: NWListener
-    private let held = OSAllocatedUnfairLock(initialState: [NWConnection]())
-    let moved = OSAllocatedUnfairLock(initialState: "")
-    let ranges = OSAllocatedUnfairLock(initialState: [String]())
-
-    init(hang: Bool = false, blob: BlobReply = .whole) throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        listener = try NWListener(using: parameters)
-        let (held, moved, ranges) = (held, moved, ranges)
-        let mode = OSAllocatedUnfairLock(initialState: blob)
-        listener.newConnectionHandler = { connection in
-            connection.start(queue: .global())
-            if hang {
-                held.withLock { $0.append(connection) }
-                return
-            }
-            Self.read(connection, pending: Data(), moved: moved, ranges: ranges, mode: mode)
-        }
-    }
-
-    deinit {
-        listener.cancel()
-        held.withLock { $0.forEach { $0.cancel() } }
-    }
-
-    private static func reply(_ connection: NWConnection, _ head: String, _ body: String) {
-        let text = "\(head)\r\nContent-Length: \(body.utf8.count)\r\n"
-            + "X-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n\r\n\(body)"
-        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in
-            connection.cancel()
-        })
-    }
-
-    private static func blob(
-        _ connection: NWConnection,
-        _ request: String,
-        mode: OSAllocatedUnfairLock<BlobReply>
-    ) -> String {
-        let header = request.lowercased().firstMatch(of: /\r\nrange: ([^\r]*)/).map { String($0.1) }
-        guard let header else {
-            switch mode.withLock({ current in
-                defer { current = current == .interruptedOnce ? .whole : current }
-                return current
-            }) {
-            case .whole: reply(connection, "HTTP/1.1 200 OK", "abcdef")
-            case .empty: reply(connection, "HTTP/1.1 200 OK", "")
-            case .interruptedOnce:
-                let text = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"
-                    + "Content-Type: application/octet-stream\r\n"
-                    + "X-Meatbox-Account-Id: synthetic\r\n\r\nabc"
-                connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
-                        connection.cancel()
-                    }
-                })
-            }
-            return ""
-        }
-        guard let start = header.wholeMatch(of: /bytes=([0-5])-/).flatMap({ Int($0.1) }) else {
-            reply(connection, "HTTP/1.1 416 Range Not Satisfiable", "")
-            return header
-        }
-        reply(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-5/6",
-              String("abcdef".dropFirst(start)))
-        return header
-    }
-
-    private static func read(
-        _ connection: NWConnection,
-        pending: Data,
-        moved: OSAllocatedUnfairLock<String>,
-        ranges: OSAllocatedUnfairLock<[String]>,
-        mode: OSAllocatedUnfairLock<BlobReply>
-    ) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-            guard let data else { return }
-            let bytes = pending + data
-            let text = String(data: bytes, encoding: .utf8)
-            let isGet = text?.hasPrefix("GET /v1/blobs/") == true
-            if let request = text, isGet, request.contains("\r\n\r\n") {
-                let header = blob(connection, request, mode: mode)
-                ranges.withLock { $0.append(header) }
-                return
-            }
-            guard let request = text,
-                  let end = request.range(of: "\r\n\r\n"),
-                  let length = request.lowercased().firstMatch(of: /content-length: (\d+)/),
-                  request[end.upperBound...].utf8.count == Int(length.1)
-            else {
-                return read(connection, pending: bytes, moved: moved, ranges: ranges, mode: mode)
-            }
-            let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
-            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/shot ")
-            let range = request.contains("bytes 3-5/6")
-            let payload = Data(request[end.upperBound...].utf8)
-            let fields = try? JSONDecoder().decode([String: JSONValue].self, from: payload)
-            let header = moved.withLock { $0 }
-            if start, fields?["mediaType"] == .string("image/png") {
-                let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
-                reply(connection, "HTTP/1.1 200 OK" + head, #"{"uploadId":"shot","offset":3}"#)
-            } else if upload, range, request.hasSuffix("def") {
-                reply(connection, "HTTP/1.1 200 OK", #"{"attachmentId":"saved"}"#)
-            } else {
-                reply(connection, "HTTP/1.1 200 OK", "{}")
-            }
-        }
-    }
-
-    func start() async throws -> URL {
-        let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
-            listener.stateUpdateHandler = { [listener] state in
-                switch state {
-                case .ready:
-                    listener.stateUpdateHandler = nil
-                    continuation.resume(with: Result { try #require(listener.port) })
-                case let .failed(error):
-                    listener.stateUpdateHandler = nil
-                    continuation.resume(throwing: error)
-                default: break
-                }
-            }
-            listener.start(queue: .global())
-        }
-        return try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
-    }
-}
-
-private struct UploadClient {
-    let transport: HTTPInboxTransport
-    let account: AccountDirectory
-    let credentials = InMemoryCredentialStore()
-    let store: DraftFileStore
-    let digest: ContentDigest
-    let media: PresentMedia
-
-    init(_ endpoint: URL, root: URL, key: Data = Data(repeating: 1, count: 32)) throws {
-        account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
-        credentials.setToken("synthetic", for: account.accountId)
-        transport = try HTTPInboxTransport(endpoint: endpoint, account: account,
-                                           publicKeyEd25519: key.base64URL,
-                                           credentials: credentials)
-        store = DraftFileStore(account: account)
-        digest = try store.saveScreenshot(Data("abcdef".utf8))
-        media = PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 6))
-    }
-
-    func partial(_ text: String) throws {
-        let folder = account.directory.appending(path: "partial")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: folder.appending(component: String(digest.stringValue
-                .suffix(64))))
-    }
-}
-
 @Test func screenshotTransferResumesFromServerOffset() async throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -175,12 +13,6 @@ private struct UploadClient {
     let client = try await UploadClient(server.start(), root: root)
     let result = try await client.transport.uploadScreenshot(client.digest, from: client.store)
     #expect(result.stringValue == "saved")
-    for partial in ["abc", "abcdefgh"] {
-        try client.partial(partial)
-        let resumed = try await client.transport.resumeDownload(client.media) { _ in }
-        #expect(try Data(contentsOf: resumed) == Data("abcdef".utf8), "\(partial)")
-    }
-    #expect(server.ranges.withLock { $0 } == ["bytes=3-", ""])
 }
 
 @Test func attachmentStoreResumesPartialMedia() async throws {
@@ -189,11 +21,14 @@ private struct UploadClient {
     let server = try UploadServer()
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
-    try client.partial("abc")
-    let store = try AttachmentStore(transport: client.transport, byteLimit: 1024)
-    let file = try await store.file(for: client.media)
-    #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
-    #expect(server.ranges.withLock { $0 } == ["bytes=3-"])
+    let store = try client.attachments()
+    for partial in ["abc", "abcdefgh"] {
+        _ = try client.partial(partial)
+        let file = try await store.file(for: client.media)
+        #expect(try Data(contentsOf: file) == Data("abcdef".utf8), "\(partial)")
+        try FileManager.default.removeItem(at: file)
+    }
+    #expect(server.ranges.withLock { $0 } == ["bytes=3-", ""])
 }
 
 @Test func interruptedDownloadResumesFromReceivedBytes() async throws {
@@ -202,12 +37,12 @@ private struct UploadClient {
     let server = try UploadServer(blob: .interruptedOnce)
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
-    let interrupted = try? await client.transport.resumeDownload(client.media) { _ in }
+    let store = try client.attachments()
+    let interrupted = try? await store.file(for: client.media)
     #expect(interrupted == nil)
-    let partial = client.account.directory.appending(path: "partial")
-        .appending(component: String(client.digest.stringValue.suffix(64)))
+    let partial = try client.partial("abc")
     #expect(try Data(contentsOf: partial) == Data("abc".utf8))
-    let resumed = try await client.transport.resumeDownload(client.media) { _ in }
+    let resumed = try await store.file(for: client.media)
     #expect(try Data(contentsOf: resumed) == Data("abcdef".utf8))
     #expect(server.ranges.withLock { $0 } == ["", "bytes=3-"])
 }
@@ -218,26 +53,163 @@ private struct UploadClient {
     let server = try UploadServer(blob: .empty)
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments()
     await #expect(throws: InboxError.invalidMedia) {
-        try await client.transport.resumeDownload(client.media) { _ in }
+        try await store.file(for: client.media)
     }
     #expect(server.ranges.withLock { $0 } == [""])
 }
 
-@Test func concurrentMissesShareOneDownload() async throws {
+@Test func twoStoresShareOneDownload() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .parked)
+    defer { withExtendedLifetime(server) {} }
+    let endpoint = try await server.start()
+    let (first, second) = try (
+        UploadClient(endpoint, root: root),
+        UploadClient(endpoint, root: root)
+    )
+    let (stores, media) = try ([first.attachments(), second.attachments()], first.media)
+    let (seen, report) = progressStream()
+    let (joined, joining) = progressStream()
+    async let one = stores[0].file(for: media, progress: report)
+    await reach(seen, 3)
+    async let two = stores[1].file(for: media, progress: joining)
+    await reach(joined, 3)
+    server.release()
+    for file in try await [one, two] {
+        #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    }
+    #expect(server.ranges.withLock { $0 } == [""])
+}
+
+@Test func cancellingOnlyWaiterCancelsRequestAndKeepsPartial() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .parked)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments()
+    let (seen, report) = progressStream()
+    let waiter = Task { try await store.file(for: client.media, progress: report) }
+    await reach(seen, 3)
+    waiter.cancel()
+    await #expect(throws: CancellationError.self) { try await waiter.value }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while server.closed.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(server.closed.withLock { $0 } == 1)
+    let partial = client.account.directory.appending(path: "partial")
+        .appending(component: "\(client.digest.stringValue.suffix(64))-6")
+    #expect(try Data(contentsOf: partial) == Data("abc".utf8))
+}
+
+@Test func waiterCancelledBeforeJoiningReturnsAtOnce() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .parked)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments()
+    let waiter = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await store.file(for: client.media)
+    }
+    let elapsed = await ContinuousClock().measure { _ = await waiter.result }
+    #expect(elapsed < .seconds(5))
+    await #expect(throws: CancellationError.self) { try await waiter.value }
+}
+
+@Test func cancellingOneOfTwoWaitersLetsOtherFinish() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .parked)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments()
+    let (first, reportFirst) = progressStream()
+    let (second, reportSecond) = progressStream()
+    let leaving = Task { try await store.file(for: client.media, progress: reportFirst) }
+    let staying = Task { try await store.file(for: client.media, progress: reportSecond) }
+    await reach(first, 3)
+    await reach(second, 3)
+    leaving.cancel()
+    await #expect(throws: CancellationError.self) { try await leaving.value }
+    server.release()
+    #expect(try await Data(contentsOf: staying.value) == Data("abcdef".utf8))
+    #expect(server.ranges.withLock { $0 } == [""])
+}
+
+@Test func declaredSizesUseSeparatePartials() async throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let server = try UploadServer()
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
-    let store = try AttachmentStore(transport: client.transport, byteLimit: 1024)
-    async let first = store.file(for: client.media)
-    async let second = store.file(for: client.media)
-    let files = try await [first, second]
-    for file in files {
-        #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    let store = try client.attachments()
+    let wrong = PresentMedia(digest: client.digest, byteSize: MediaCount(milliseconds: 5))
+    await #expect(throws: InboxError.invalidMedia) { try await store.file(for: wrong) }
+    let file = try await store.file(for: client.media)
+    await #expect(throws: InboxError.invalidMedia) { try await store.file(for: wrong) }
+    #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    let partials = try FileManager.default.contentsOfDirectory(
+        atPath: client.account.directory.appending(path: "partial").path
+    )
+    #expect(partials == ["\(client.digest.stringValue.suffix(64))-5"])
+    #expect(server.ranges.withLock { $0 } == ["", ""])
+}
+
+@Test func fullResponseToRangeRequestRestarts() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .ignoresRange)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    _ = try client.partial("abX")
+    let file = try await client.attachments().file(for: client.media)
+    #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    #expect(server.ranges.withLock { $0 } == ["bytes=3-"])
+}
+
+@Test func abandonedPartialCountsAgainstBudget() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let stale = try client.partial("abandoned bytes", size: 15)
+    try FileManager.default.setAttributes([.modificationDate: Date.distantPast],
+                                          ofItemAtPath: stale.path)
+    let file = try await client.attachments(limit: 16).file(for: client.media)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+}
+
+@Test func leasedPlaybackSurvivesEviction() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments(limit: 16)
+    let copy: @Sendable (URL, URL) async throws -> Void = {
+        try FileManager.default.copyItem(at: $0, to: $1)
     }
-    #expect(server.ranges.withLock { $0 } == [""])
+    var leased: PlaybackLease? = try await store.playable(client.media, variant: "first",
+                                                          pathExtension: "bin", make: copy)
+    let kept = try #require(leased?.url)
+    try FileManager.default.setAttributes([.modificationDate: Date.distantPast],
+                                          ofItemAtPath: kept.path)
+    _ = try await store.playable(client.media, variant: "second", pathExtension: "bin",
+                                 make: copy)
+    #expect(try Data(contentsOf: kept) == Data("abcdef".utf8))
+    leased = nil
+    _ = try await store.playable(client.media, variant: "third", pathExtension: "bin",
+                                 make: copy)
+    #expect(!FileManager.default.fileExists(atPath: kept.path))
+    withExtendedLifetime(leased) {}
 }
 
 @Test func screenshotUploadFollowsSignedEndpointMove() async throws {
