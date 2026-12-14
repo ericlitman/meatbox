@@ -99,7 +99,7 @@ public struct UnknownInteraction: Codable, Equatable, Sendable {
 
 public typealias UnknownAnswer = UnknownInteraction
 
-public struct UnsupportedEnvelope: Equatable, Sendable {
+public struct UnsupportedEnvelope: Codable, Equatable, Sendable {
     public let schemaVersion: UInt32
     public let raw: JSONValue
     public var requestId: String? {
@@ -120,6 +120,17 @@ public struct UnsupportedEnvelope: Equatable, Sendable {
 }
 
 private struct Version: Decodable { let schemaVersion: UInt32 }
+
+public extension UnsupportedEnvelope {
+    init(from decoder: Decoder) throws {
+        try self.init(schemaVersion: Version(from: decoder).schemaVersion,
+                      raw: JSONValue(from: decoder))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try raw.encode(to: encoder)
+    }
+}
 
 public enum VersionedEnvelope<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
     case supported(Value)

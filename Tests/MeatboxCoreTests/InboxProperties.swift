@@ -1,0 +1,184 @@
+import Foundation
+@testable import MeatboxCore
+import TearPBT
+import Testing
+
+func altered(
+    _ request: DecisionRequest,
+    field: String,
+    value: JSONValue
+) throws -> DecisionRequest {
+    guard case var .object(raw) = try JSONValue(encoding: request) else {
+        throw ContractError.invalid("request")
+    }
+    raw[field] = value
+    return try JSONDecoder().decode(DecisionRequest.self, from: JSONEncoder().encode(raw))
+}
+
+func altered(
+    _ request: DecisionRequest,
+    field: String,
+    key: String,
+    value: JSONValue
+) throws -> DecisionRequest {
+    guard case var .object(fields)? = try JSONValue(encoding: request)[field] else {
+        throw ContractError.invalid(field)
+    }
+    fields[key] = value
+    return try altered(request, field: field, value: .object(fields))
+}
+
+private func labelled(_ request: DecisionRequest, label: String) throws -> DecisionRequest {
+    guard case var .object(evidence) = try JSONValue(encoding: request.evidence),
+          case var .array(items) = evidence["attachments"], case var .object(first) = items[0]
+    else { throw ContractError.invalid("attachment") }
+    first["label"] = .string(label)
+    items[0] = .object(first)
+    evidence["attachments"] = .array(items)
+    return try altered(request, field: "evidence", value: .object(evidence))
+}
+
+@Test func mixedInboxOrdering() throws {
+    let requests = try mixedRequests()
+    let now = try Timestamp("2026-06-10T12:00:00Z").date
+    let account = requests[0].authority.recipientId
+    try checkProperty(Gen.int(in: 0 ... 9999), seed: 15) { context, seed in
+        let index = seed % requests.count
+        var rows = requests
+        rows[0] = rows[0].updating(.waitingForReply)
+        rows[1] = rows[1].updating(.handledElsewhere)
+        let muted = rows[index].identity.projectId
+        var cache = InboxCache()
+        cache.muted = [muted]
+        try cache.reset(snapshot(rows), account: account)
+        let original = InboxOrdering.project(cache, freshness: .live, now: now)
+        let count = rows.filter { $0.revision.state == .open && $0.identity.projectId != muted }
+            .count
+        try context.assert(original.globalActionableCount == .live(count))
+        try context.assert(original[.waiting].map(\.waiting) == [.reply])
+        try context.assert(original[.outcomes].map(\.group) == [.history])
+        rows.swapAt(index, seed / rows.count % rows.count)
+        try cache.reset(snapshot(rows), account: account)
+        let reordered = InboxOrdering.project(cache, freshness: .live, now: now)
+        try context.assert(original == reordered)
+        var filter = InboxFilter()
+        filter.project = rows[index].identity.projectId
+        filter.kind = InteractionKind(rows[index].interaction)
+        let filtered = InboxOrdering.project(cache, freshness: .stale, filter: filter, now: now)
+        try context.assert(filtered.rows.map(\.id) == [rows[index].identity.requestId])
+        try context.assert(filtered.globalActionableCount == .stale(lastKnown: count))
+        var buffer = HitTargetStabilityBuffer()
+        buffer.update(original.rows, holding: false)
+        buffer.update(filtered.rows, holding: true)
+        try context.assert(buffer.rows == original.rows && buffer.updateCount == rows.count - 1)
+        buffer.applyUpdates()
+        try context.assert(buffer.rows == filtered.rows)
+    }
+}
+
+@Test func blindedSearchAndAskBack() async throws {
+    let requests = try mixedRequests()
+    try await checkPropertyAsync(Gen.int(in: 1 ... 9999), seed: 16, maxRuns: 16) { context, seed in
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let label = "unreleased-\(seed)"
+        let hidden = try labelled(requests[6], label: label)
+        let visible = try labelled(requests[2], label: label)
+        let account = AccountDirectory(root: root, accountId: hidden.authority.recipientId)
+        let server = ReplayTransport(snapshot([hidden, visible]))
+        let engine = try SyncEngine(account: account, transport: server)
+        try await engine.synchronize()
+        var privateDraft = DraftDocument(request: hidden, updatedAt: hidden.revision.updatedAt)
+        privateDraft.generalNote = label
+        try engine.drafts.edit(privateDraft)
+        try engine.drafts.receive(RemoteDraft(draftVersion: 1, draft: privateDraft,
+                                              conflictBranches: []))
+        let unsynced = try await MainActor.run {
+            let inbox = InboxStore(engine: engine)
+            let surface = UUID()
+            inbox.editHere(hidden.identity.requestId, surface: surface)
+            try inbox.edit(privateDraft, viewport: DraftViewport(), surface: surface)
+            return inbox.unsynced
+        }
+        try context.assert(unsynced.isEmpty)
+        let actions = InboxActionController(engine: engine)
+        let question = AskBackComposerModel(text: "Which scale?")
+        try await actions.askBack(question, for: hidden)
+        let cache = try await engine.current().0
+        let data = try cache.journal[0].body()
+        try context.assert(data.range(of: Data(label.utf8)) == nil)
+        var filter = InboxFilter()
+        filter.search = label.uppercased()
+        let projection = InboxOrdering.project(cache, freshness: .live, filter: filter)
+        try context.assert(projection.rows.map(\.id) == [visible.identity.requestId])
+        let anchors = hidden.evidence.attachments.map(\.id)
+        let preview = try? AskBackComposerModel(text: "?", anchors: anchors).preview(for: hidden)
+        try context.assert(preview == nil)
+    }
+}
+
+@Test func offlineGrantSafety() async throws {
+    let original = try mixedRequests()[3]
+    try await checkPropertyAsync(Gen.int(in: 1 ... 9999), seed: 17, maxRuns: 12) { context, seed in
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard case var .object(revision) = try JSONValue(encoding: original.revision) else {
+            throw ContractError.invalid("revision")
+        }
+        revision["expiresAt"] = .string("2099-01-01T00:00:00Z")
+        let request = try altered(original, field: "revision", value: .object(revision))
+        let server = ReplayTransport(snapshot([request]))
+        let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+        let engine = try SyncEngine(account: account, transport: server)
+        try await engine.synchronize()
+        let actions = InboxActionController(engine: engine)
+        do {
+            try await actions.answer(
+                .permission(PermissionAnswer(decision: .decline)),
+                for: request
+            )
+            throw ContractError.invalid("expected rejection")
+        } catch InboxError.invalidAction {}
+        do {
+            try await actions.confirmPermission(for: request, approveOnce: seed.isMultiple(of: 2))
+            throw ContractError.invalid("expected rejection")
+        } catch URLError.networkConnectionLost {}
+        let restarted = try SyncEngine(account: account, transport: server)
+        try await restarted.synchronize()
+        let sends = await server.sends
+        let cache = try await restarted.current().0
+        try context.assert(sends.count == 1 && cache.journal.isEmpty)
+        try context.assert(cache.conflicts[request.identity.requestId] == "confirmation_required")
+        await server.reject("stale_revision", replacement: snapshot([request], cursor: 2))
+        let live = InboxActionController(engine: restarted)
+        do {
+            try await live.confirmPermission(for: request, approveOnce: true)
+            throw ContractError.invalid("expected rejection")
+        } catch InboxError.conflict {}
+        let freshness = try await restarted.current().1
+        try context.assert(freshness != .live)
+    }
+}
+
+@Test func queuedAnswerToFutureSchemaIsNotSent() async throws {
+    let request = try altered(mixedRequests()[1], field: "identity", key: "requestId",
+                              value: .string("record"))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]), drops: 0)
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let future = try SyncChange(seq: 2, request: unsupportedRequest(), deliveryState: nil,
+                                draft: nil)
+    await server.compact(snapshot([request]), pages: [
+        SyncPage(cursor: 2, hasMore: false, configVersion: 1, changes: [future]),
+    ])
+    let actions = InboxActionController(engine: engine)
+    await server.onNextChanges { try await actions.answer(.respond("late"), for: request) }
+    try await engine.synchronize()
+    let cache = try await engine.current().0
+    let sends = await server.sends
+    #expect(sends.isEmpty && cache.journal.isEmpty && cache.cursor == 2)
+    #expect(cache.conflicts[request.identity.requestId] == "unsupported_schema")
+}

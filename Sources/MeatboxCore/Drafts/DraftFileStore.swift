@@ -1,0 +1,121 @@
+import Foundation
+
+public final class DraftFileStore: Sendable {
+    let account: AccountDirectory
+
+    public init(account: AccountDirectory) {
+        self.account = account
+    }
+
+    public func load(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
+        let url = account.draft(id, revision: revision)
+        return try account.access {
+            let record = try account.load(LocalDraftRecord.self, at: url)
+            if let draft = record?.draft {
+                guard draft.accountId == account.accountId, draft.requestId == id,
+                      draft.baseRevision == revision else { throw InboxError.wrongAccount }
+            }
+            return record
+        }
+    }
+
+    @discardableResult
+    public func edit(
+        _ draft: DraftDocument,
+        viewport: DraftViewport? = nil
+    ) throws -> LocalDraftRecord {
+        try update(draft) { record in
+            if record.draft.synced != draft.synced {
+                record.unsynced = true
+            }
+            record.draft = draft
+            if let viewport {
+                record.viewport = viewport
+            }
+        }
+    }
+
+    func close() {
+        account.invalidate {}
+    }
+
+    func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
+        guard sent?.matches(remote.draft) != false,
+              remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })
+        else { throw InboxError.wrongAccount }
+        try update(remote.draft) { $0.reconcile(remote, sent: sent) }
+    }
+
+    @discardableResult
+    private func update(
+        _ draft: DraftDocument,
+        _ change: (inout LocalDraftRecord) -> Void
+    ) throws -> LocalDraftRecord {
+        guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
+        let url = account.draft(draft.requestId, revision: draft.baseRevision)
+        return try account.access {
+            var record = try account.load(LocalDraftRecord.self, at: url)
+                ?? LocalDraftRecord(draft: draft)
+            guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
+            change(&record)
+            try account.write(record, to: url)
+            return record
+        }
+    }
+}
+
+public protocol DraftTransport: Sendable {
+    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft
+}
+
+public actor DraftSyncCoordinator {
+    private let store: DraftFileStore
+    private let transport: any DraftTransport
+    private var sending: [URL: Task<Void, Error>] = [:]
+
+    public init(store: DraftFileStore, transport: any DraftTransport) {
+        self.store = store
+        self.transport = transport
+    }
+
+    public func sync(_ id: RequestId, revision: UInt32) async throws {
+        let key = store.account.draft(id, revision: revision)
+        while let active = sending[key] {
+            try await active.value
+        }
+        let task = Task {
+            defer { sending[key] = nil }
+            try await upload(id, revision: revision)
+        }
+        sending[key] = task
+        try await task.value
+    }
+
+    private func upload(_ id: RequestId, revision: UInt32) async throws {
+        var previous: DraftDocument?
+        while let record = try store.load(id, revision: revision), record.unsynced {
+            guard record.draft != previous else { return }
+            let sent = record.draft
+            previous = sent
+            let remote: RemoteDraft
+            do {
+                remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
+            } catch let conflict as DraftConflict {
+                var branches = conflict.conflictBranches
+                let saved = DraftBranch(
+                    branchId: conflict.savedConflictBranchId,
+                    draft: sent.synced
+                )
+                if !branches.contains(saved) {
+                    branches.append(saved)
+                }
+                remote = RemoteDraft(
+                    draftVersion: conflict.currentVersion,
+                    draft: conflict.currentDraft,
+                    conflictBranches: branches
+                )
+            }
+            try store.receive(remote, sent: sent)
+        }
+    }
+}
