@@ -20,6 +20,7 @@ private struct BriefContent: View {
     let unwind: () -> Void
     @State private var pending: WebBridgeProposal?
     @State private var failed = false
+    @FocusState private var previewFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -36,11 +37,18 @@ private struct BriefContent: View {
                         Button("Dismiss") { self.pending = nil }
                     }
                 }
+                .focusable()
+                .focused($previewFocused)
+                .onAppear { previewFocused = true }
+                .onKeyPress(.escape) {
+                    self.pending = nil
+                    return .handled
+                }
             }
             if failed {
                 Text("Brief unavailable")
             } else {
-                BriefWebView(policy: policy, previewing: pending != nil, propose: { proposal in
+                BriefWebView(policy: policy, propose: { proposal in
                     switch proposal {
                     case .focus: accept(proposal)
                     case .pinLabel: pending = proposal
@@ -59,7 +67,6 @@ private struct BriefContent: View {
 
 private struct BriefWebView: NSViewRepresentable {
     let policy: WebBriefPolicy
-    let previewing: Bool
     let propose: (WebBridgeProposal) -> Void
     let failure: () -> Void
     let escape: () -> Void
@@ -117,8 +124,7 @@ private struct BriefWebView: NSViewRepresentable {
                 guard let self, event.keyCode == 53, let webView, let window = webView.window,
                       event.window === window,
                       (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
-                      view.previewing
-                      || (window.firstResponder as? NSView)?.isDescendant(of: webView) == true
+                      (window.firstResponder as? NSView)?.isDescendant(of: webView) == true
                 else { return event }
                 if !event.isARepeat {
                     view.escape()

@@ -28,6 +28,7 @@ private func subset(
     let empty = try SubsetCalculationEngine(spec, selected: [], now: time)
     #expect(empty.projected == "52.99")
     #expect(!empty.isStale && !empty.reachesTarget)
+    #expect(empty.answer == SubsetAnswer(selectedItemIds: [], permittedAction: .recheck))
     let result = try SubsetCalculationEngine(spec, selected: ["0", "1"],
                                              now: time.addingTimeInterval(3600))
     #expect(result.rawSelectedGainSum == "35.30")
@@ -39,9 +40,28 @@ private func subset(
     #expect(throws: ContractError.self) {
         try SubsetCalculationEngine(spec, selected: ["stale"], now: time)
     }
-    #expect(throws: ContractError.self) {
-        try SubsetCalculationEngine(subset(["-0.01"]), selected: [], now: time)
-    }
+}
+
+@Test func signedMeasurements() throws {
+    let spec = try subset(["-1.5", "0.25", "-0.75"], baseline: "-2", target: "-3.5")
+    let time = spec.measurementTime.date
+    let all = try SubsetCalculationEngine(spec, selected: ["0", "1", "2"], now: time)
+    #expect(all.rawSelectedGainSum == "-2.00")
+    #expect(all.gain == "-2.00")
+    #expect(all.projected == "-4.00")
+    #expect(!all.reachesTarget)
+    let loss = try SubsetCalculationEngine(spec, selected: ["0"], now: time)
+    #expect(loss.projected == "-3.5")
+    #expect(loss.reachesTarget)
+    let gain = try SubsetCalculationEngine(spec, selected: ["1"], now: time)
+    #expect(gain.projected == "-1.75")
+    #expect(gain.reachesTarget)
+    let capped = try subset(["40", "-10"], baseline: "0", target: "30")
+    let bounded = try SubsetCalculationEngine(capped, selected: ["0", "1"], now: time)
+    #expect(bounded.gain == "30")
+    #expect(bounded.projected == "30")
+    #expect(try SubsetCalculationEngine(capped, selected: ["0"], now: time).gain == "35.11")
+    #expect(try SubsetCalculationEngine(capped, selected: ["1"], now: time).projected == "-10")
 }
 
 @Test func arbitraryScales() throws {

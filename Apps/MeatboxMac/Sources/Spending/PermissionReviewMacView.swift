@@ -4,10 +4,12 @@ import SwiftUI
 struct PermissionReviewMacView: View {
     let context: PermissionContext
     let actions: InboxActionController
+    let refresh: () async throws -> Void
     @State private var session: PermissionReviewSession?
     @State private var submission: Task<Void, Never>?
     @State private var result: String?
     @State private var notice: String?
+    @State private var unconfirmed = false
 
     var body: some View {
         ScrollView {
@@ -23,12 +25,17 @@ struct PermissionReviewMacView: View {
                 if let notice {
                     Text(verbatim: notice)
                 }
-                Button("Decline", role: .destructive) { submit(nil) }
-                Button {
-                    session = PermissionReviewSession(reviewing: context)
-                } label: {
-                    Text("Review spending authorization…")
-                        .fixedSize(horizontal: false, vertical: true)
+                if unconfirmed {
+                    Text("Could not confirm the result.")
+                    Button("Check again") { checkAgain() }
+                } else {
+                    Button("Decline", role: .destructive) { submit(nil) }
+                    Button {
+                        session = PermissionReviewSession(reviewing: context)
+                    } label: {
+                        Text("Review spending authorization…")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,14 +56,16 @@ struct PermissionReviewMacView: View {
             closeReview()
             result = nil
             notice = nil
+            unconfirmed = false
         }
         .onDisappear { closeReview() }
         .task(id: context) {
-            let remaining = context.deadline.timeIntervalSinceNow
-            if remaining > 0 {
-                try? await Task.sleep(for: .seconds(remaining))
+            var remaining = context.deadline.timeIntervalSinceNow
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(max(0.05, remaining)))
+                guard !Task.isCancelled else { return }
+                remaining = context.deadline.timeIntervalSinceNow
             }
-            guard !Task.isCancelled else { return }
             closeReview()
             if result == nil {
                 result = "Permission expired"
@@ -75,18 +84,30 @@ struct PermissionReviewMacView: View {
         submission = Task {
             var outcome: String?
             var unsent = false
+            var lost = false
             do {
                 outcome = try await send(review)
             } catch InboxError.invalidAction, InboxError.preflight {
                 unsent = true
             } catch {
-                outcome = "Could not confirm the result. Refresh before reviewing again."
+                lost = true
             }
             guard !Task.isCancelled else { return }
             submission = nil
             closeReview()
             result = outcome ?? result
+            unconfirmed = lost
             notice = unsent ? "Not sent. Try again." : nil
+        }
+    }
+
+    private func checkAgain() {
+        guard submission == nil else { return }
+        submission = Task {
+            let refreshed = await (try? refresh()) != nil
+            guard !Task.isCancelled else { return }
+            submission = nil
+            unconfirmed = !refreshed
         }
     }
 

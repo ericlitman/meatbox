@@ -41,7 +41,6 @@ struct SubsetSelectioniOSView: View {
                         Label("Measurements may have changed", systemImage: "clock")
                     }
                     Button("Recheck selection") { recheck(result.answer) }
-                        .disabled(selected.isEmpty)
                 } else {
                     Text("Invalid measurements or selection")
                 }

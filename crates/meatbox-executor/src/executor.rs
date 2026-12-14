@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Seek, Write},
-    path::Path,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -23,6 +23,7 @@ pub enum Rejected {
     AlreadyConsumed,
     Ledger,
     NotUnknown,
+    InProgress,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +41,7 @@ pub struct ExecutionReceipt {
     pub batch_digest: ContentDigest,
     pub vendor: String,
     pub total_cap: MoneyAmount,
-    pub per_item_cap: MoneyAmount,
+    pub per_item_cap: Option<MoneyAmount>,
     pub quantity: u32,
     pub paid: u32,
     pub last_key: Option<ContentDigest>,
@@ -147,17 +148,27 @@ impl GrantLedger {
     }
 
     fn truncate_torn_tail(file: &mut File) -> io::Result<()> {
-        let mut contents = Vec::new();
-        file.rewind()?;
-        file.read_to_end(&mut contents)?;
-        let end = contents
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1);
-        if end < contents.len() {
-            file.set_len(end as u64)?;
+        let mut end = file.seek(SeekFrom::End(0))?;
+        let mut last = [0];
+        if end == 0 || {
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            last == [b'\n']
+        } {
+            return Ok(());
         }
-        Ok(())
+        let mut chunk = [0; 4096];
+        while end > 0 {
+            let start = end.saturating_sub(chunk.len() as u64);
+            let part = &mut chunk[..(end - start) as usize];
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(part)?;
+            if let Some(newline) = part.iter().rposition(|&b| b == b'\n') {
+                return file.set_len(start + newline as u64 + 1);
+            }
+            end = start;
+        }
+        file.set_len(0)
     }
 
     fn append(file: &mut File, receipt: &ExecutionReceipt) -> Result<(), Rejected> {
@@ -180,20 +191,42 @@ impl GrantLedger {
 
 pub struct SpendingExecutor {
     pub ledger: GrantLedger,
+    path: PathBuf,
 }
 
 impl SpendingExecutor {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             ledger: GrantLedger::open(path)?,
+            path: path.to_path_buf(),
         })
+    }
+
+    fn execution_lock_path(&self, id: &EventId) -> PathBuf {
+        let digest = canonical_digest(&json!(id));
+        let mut name = self.path.clone().into_os_string();
+        name.push(format!(
+            ".exec.{}.lock",
+            digest.as_str().trim_start_matches("sha256:")
+        ));
+        name.into()
+    }
+
+    fn execution_lock(&self, id: &EventId) -> Result<File, Rejected> {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.execution_lock_path(id))
+            .map_err(|_| Rejected::Ledger)
     }
 
     fn reserve(
         &self,
         grant: &Grant,
         batch: &ExecutorBatchManifest,
-        now: &impl Fn() -> Timestamp,
+        vendor: &str,
+        time: Timestamp,
     ) -> Result<ExecutionReceipt, Rejected> {
         self.ledger.transaction(|file| {
             batch.validate()?;
@@ -212,12 +245,15 @@ impl SpendingExecutor {
                 }
             }
             let authorized = verification.and_then(|()| {
-                if now() >= batch.expires_at {
+                if time >= batch.expires_at {
                     Err(Rejected::Expired)
                 } else {
                     Ok(())
                 }
             });
+            if authorized.is_ok() && vendor != batch.vendor {
+                return Err(Rejected::Mismatch);
+            }
             let receipt = ExecutionReceipt {
                 grant_event_id: grant.event_id.clone(),
                 batch_digest: digest,
@@ -242,10 +278,9 @@ impl SpendingExecutor {
         vendor: &impl FakeVendor,
         now: impl Fn() -> Timestamp,
     ) -> Result<ExecutionReceipt, Rejected> {
-        if vendor.vendor_name() != batch.vendor {
-            return Err(Rejected::Mismatch);
-        }
-        let mut receipt = self.reserve(grant, batch, &now)?;
+        let mut receipt = self.reserve(grant, batch, vendor.vendor_name(), now())?;
+        let lock = self.execution_lock(&grant.event_id)?;
+        lock.lock().map_err(|_| Rejected::Ledger)?;
         let mut spent = Amount::default();
         for (index, input) in batch.immutable_inputs.iter().enumerate() {
             let quote = vendor.quote(index);
@@ -289,6 +324,11 @@ impl SpendingExecutor {
         id: &EventId,
         vendor: &impl FakeVendor,
     ) -> Result<ExecutionReceipt, Rejected> {
+        let lock = self.execution_lock(id)?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => Rejected::InProgress,
+            std::fs::TryLockError::Error(_) => Rejected::Ledger,
+        })?;
         let mut receipt = self
             .ledger
             .receipt(id)?
@@ -359,6 +399,10 @@ impl Amount {
             item.add(cost.amount);
             self.add(cost.amount);
         }
-        item.within(batch.per_item_cap.amount) && self.within(batch.total_cap.amount)
+        batch
+            .per_item_cap
+            .as_ref()
+            .is_none_or(|cap| item.within(cap.amount))
+            && self.within(batch.total_cap.amount)
     }
 }

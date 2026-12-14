@@ -66,7 +66,8 @@ public struct WebBriefPolicy: Hashable, Sendable {
         validator = WebBridgeProposalValidator(
             allowedFocusIds: metadata.allowedFocusIds,
             attachmentIds: attachments.compactMap {
-                guard case .present = $0.availability else { return nil }
+                guard case .present = $0.availability, !request.blinded || $0.blindSafe
+                else { return nil }
                 return $0.id
             }
         )

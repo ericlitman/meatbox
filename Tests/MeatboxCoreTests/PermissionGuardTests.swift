@@ -50,6 +50,20 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
     #expect(throws: InboxError.self) { try PermissionReviewModel(unsealed) }
 }
 
+@Test func caplessBatchDigestMatchesExecutor() throws {
+    let row = try fixture("permission-verified-batch.json", as: [FixtureRow].self)[0]
+    guard case let .supported(verified) = row.request else {
+        throw ContractError.invalid("permission")
+    }
+    let capless = try altered(verified, field: "interaction", key: "perItemCap", value: .null)
+    guard case let .permission(spec) = capless.interaction,
+          let expiry = capless.revision.expiresAt
+    else { throw ContractError.invalid("permission") }
+    #expect(spec.perItemCap == nil)
+    #expect(try PermissionReviewModel.batchDigest(capless, spec, expiry).stringValue
+        == "sha256:72711f518811e42004c265c3ff632a33468dd74d32e655130b7628d1ffcb804b")
+}
+
 @Test func confirmationInvalidation() async throws {
     let request = try permissionRequest()
     let live = try liveContext(request)

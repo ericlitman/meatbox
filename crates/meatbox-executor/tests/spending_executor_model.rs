@@ -14,11 +14,13 @@ struct LedgerPath(PathBuf);
 impl LedgerPath {
     fn new() -> Self {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
-        Self(std::env::temp_dir().join(format!(
-            "meatbox-{}-{}.wal",
+        let directory = std::env::temp_dir().join(format!(
+            "meatbox-{}-{}",
             std::process::id(),
             NUMBER.fetch_add(1, Ordering::Relaxed)
-        )))
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        Self(directory.join("ledger.wal"))
     }
     fn open(&self) -> SpendingExecutor {
         SpendingExecutor::open(&self.0).unwrap()
@@ -26,7 +28,7 @@ impl LedgerPath {
 }
 impl Drop for LedgerPath {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.0).unwrap();
+        std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
     }
 }
 
@@ -48,7 +50,7 @@ fn batch() -> ExecutorBatchManifest {
         unit: "take".into(),
         quantity: 8,
         immutable_inputs: (0..8).map(|n| canonical_digest(&json!(n))).collect(),
-        per_item_cap: money("1.25"),
+        per_item_cap: Some(money("1.25")),
         total_cap: money("10.00"),
         fees_included: true,
         max_retries: 0,
@@ -460,17 +462,24 @@ fn reconcile_charge_interrupted_before_final_write() {
 }
 
 #[test]
-fn panicking_transaction_releases_file_lock() {
+fn caught_clock_panic_leaves_executor_usable() {
     let path = LedgerPath::new();
     let executor = path.open();
     let batch = batch();
+    let vendor = vendor(vec![]);
     let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        executor.execute(&approve(&batch), &batch, &vendor(vec![]), || {
+        executor.execute(&approve(&batch), &batch, &vendor, || {
             panic!("simulated crash")
         })
     }));
     assert!(crash.is_err());
     std::fs::File::open(&path.0).unwrap().try_lock().unwrap();
+    assert_eq!(executor.ledger.receipt(&approve(&batch).event_id), Ok(None));
+    let receipt = executor
+        .execute(&approve(&batch), &batch, &vendor, now)
+        .unwrap();
+    assert_eq!(receipt.state, State::Completed);
+    check_history(&vendor, 8);
 }
 
 #[test]
@@ -503,6 +512,7 @@ fn charges_and_reconciliation_bound_to_authorized_vendor() {
         path.open().execute(&grant, &batch, &other, now),
         Err(Rejected::Mismatch)
     );
+    assert_eq!(path.open().ledger.receipt(&grant.event_id), Ok(None));
     check_history(&other, 0);
     let studio = vendor(vec![Charge::LostResponse]);
     let lost = path.open().execute(&grant, &batch, &studio, now).unwrap();
@@ -554,4 +564,169 @@ fn torn_append_keeps_durable_receipts() {
         path.open().ledger.receipt(&grant.event_id),
         Err(Rejected::Ledger)
     );
+}
+
+#[test]
+fn vendor_tampered_manifest_leaves_refused_receipt() {
+    let path = LedgerPath::new();
+    let original = batch();
+    let mut grant = approve(&original);
+    let mut tampered = original.clone();
+    tampered.vendor = "Elsewhere".into();
+    let studio = vendor(vec![]);
+    let mut elsewhere = vendor(vec![]);
+    elsewhere.name = "Elsewhere".into();
+    for (id, adapter) in [
+        ("studio-adapter", &studio),
+        ("elsewhere-adapter", &elsewhere),
+    ] {
+        grant.event_id = id.parse().unwrap();
+        assert_eq!(
+            path.open().execute(&grant, &tampered, adapter, now),
+            Err(Rejected::Mismatch)
+        );
+        let receipt = path.open().ledger.receipt(&grant.event_id).unwrap();
+        assert_eq!(receipt.unwrap().state, State::Refused(Rejected::Mismatch));
+    }
+    check_history(&studio, 0);
+    check_history(&elsewhere, 0);
+}
+
+#[test]
+fn reconcile_refuses_while_worker_retries() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let mut batch = batch();
+    batch.max_retries = 1;
+    let grant = approve(&batch);
+    let vendor = PausedVendor {
+        inner: &vendor(vec![Charge::TransientError]),
+        entered: Barrier::new(2),
+        release: Barrier::new(2),
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, now));
+        vendor.entered.wait();
+        let pending = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+        let attempts = [
+            executor.reconcile(&grant.event_id, vendor.inner),
+            path.open().reconcile(&grant.event_id, vendor.inner),
+        ];
+        let untouched = executor.ledger.receipt(&grant.event_id).unwrap();
+        vendor.release.wait();
+        let receipt = worker.join().unwrap().unwrap();
+        assert_eq!(pending.state, State::Reserved);
+        assert!(pending.last_key.is_some());
+        assert_eq!(
+            attempts,
+            [Err(Rejected::InProgress), Err(Rejected::InProgress)]
+        );
+        assert_eq!(untouched, Some(pending));
+        assert_eq!((receipt.paid, receipt.state), (8, State::Completed));
+    });
+    assert_eq!(
+        executor.reconcile(&grant.event_id, vendor.inner),
+        Err(Rejected::NotUnknown)
+    );
+    let history = vendor.inner.history.lock().unwrap();
+    assert_eq!((history.calls, history.paid.len()), (9, 8));
+}
+
+#[test]
+fn torn_tail_longer_than_scan_chunk_is_truncated() {
+    use std::io::Write;
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![Charge::LostResponse]);
+    path.open().execute(&grant, &batch, &vendor, now).unwrap();
+    let intact = std::fs::read(&path.0).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path.0)
+        .unwrap();
+    file.write_all(&[b'x'; 10_000]).unwrap();
+    let settled = path.open().reconcile(&grant.event_id, &vendor).unwrap();
+    assert_eq!((settled.paid, settled.state), (1, State::Failed));
+    let after = std::fs::read(&path.0).unwrap();
+    assert!(after.starts_with(&intact));
+    assert_eq!(
+        after[intact.len()..]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count(),
+        1
+    );
+    assert_eq!(after.last(), Some(&b'\n'));
+    assert_eq!(
+        path.open().ledger.receipt(&grant.event_id),
+        Ok(Some(settled))
+    );
+}
+
+#[test]
+fn torn_first_record_is_discarded() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    std::fs::write(&path.0, b"{\"grant_event_id\":\"gra").unwrap();
+    let receipt = path
+        .open()
+        .execute(&grant, &batch, &vendor(vec![]), now)
+        .unwrap();
+    assert_eq!(receipt.state, State::Completed);
+    let contents = std::fs::read(&path.0).unwrap();
+    assert!(contents.starts_with(b"{\"grant_event_id\":\"grant\""));
+}
+
+const CAPLESS_BATCH_DIGEST: &str =
+    "sha256:72711f518811e42004c265c3ff632a33468dd74d32e655130b7628d1ffcb804b";
+
+#[test]
+fn capless_manifest_digest_matches_permission_review() {
+    let filename = format!(
+        "{}/../../fixtures/synthetic/contract/v1/permission-verified-batch.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let rows: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(filename).unwrap()).unwrap();
+    let request = &rows[0]["request"];
+    let mut manifest = request["interaction"].clone();
+    let fields = manifest.as_object_mut().unwrap();
+    fields.remove("batchDigest");
+    fields.remove("kind");
+    fields.remove("perItemCap");
+    fields.insert("projectId".into(), request["identity"]["projectId"].clone());
+    fields.insert("expiresAt".into(), request["revision"]["expiresAt"].clone());
+    let manifest: ExecutorBatchManifest = serde_json::from_value(manifest).unwrap();
+    assert_eq!(manifest.per_item_cap, None);
+    assert!(json!(manifest).get("perItemCap").is_none());
+    assert_eq!(manifest.batch_digest().as_str(), CAPLESS_BATCH_DIGEST);
+}
+
+#[test]
+fn per_item_cap_is_optional_and_enforced_when_present() {
+    let mut capless = batch();
+    capless.per_item_cap = None;
+    capless.total_cap = money("10.00");
+    let path = LedgerPath::new();
+    let vendor = vendor(vec![]);
+    let receipt = path
+        .open()
+        .execute(&approve(&capless), &capless, &vendor, now)
+        .unwrap();
+    assert_eq!((receipt.paid, receipt.state), (8, State::Completed));
+    assert_eq!(receipt.per_item_cap, None);
+    check_history(&vendor, 8);
+    let mut capped = batch();
+    capped.per_item_cap = Some(money("1.24"));
+    capped.total_cap = money("9.92");
+    let path = LedgerPath::new();
+    let vendor = self::vendor(vec![]);
+    let receipt = path
+        .open()
+        .execute(&approve(&capped), &capped, &vendor, now)
+        .unwrap();
+    assert_eq!(receipt.state, State::Failed);
+    check_history(&vendor, 0);
 }

@@ -6,7 +6,7 @@ import Testing
 
 private func brief(
     _ html: Data, desktop: Bool = false, replacement: Data? = nil, base: Int = 0,
-    blindSafe: Bool = false
+    blindSafe: Bool = false, photos: [String: Bool] = [:]
 ) throws -> WebBriefPolicy {
     let digest = "sha256:" + SHA256.hash(data: html).hex
     let attachment: JSONValue = .object([
@@ -21,8 +21,18 @@ private func brief(
             "minimumWidthPt": .number(600), "mobileSummary": .string("Chart summary"),
         ]),
     ])
+    let others: [JSONValue] = photos.sorted { $0.key < $1.key }.map { id, safe in
+        .object([
+            "id": .string(id), "mediaType": .string("image/png"),
+            "accessibleDescription": .string("Synthetic photo"), "blindSafe": .bool(safe),
+            "availability": .object([
+                "kind": .string("present"), "digest": .string(digest),
+                "byteSize": .number(Decimal(html.count)),
+            ]),
+        ])
+    }
     let request = try altered(mixedRequests()[base], field: "evidence", key: "attachments",
-                              value: .array([attachment]))
+                              value: .array([attachment] + others))
     return try WebBriefPolicy(
         request: request,
         attachmentId: AttachmentId("brief"),
@@ -54,6 +64,20 @@ private func brief(
     let html = Data("<h1>Report</h1>".utf8)
     #expect(throws: InboxError.invalidMedia) { try brief(html, base: 5) }
     #expect(throws: Never.self) { try brief(html, base: 5, blindSafe: true) }
+}
+
+@Test func blindedPinsOnlyTargetBlindSafeAttachments() throws {
+    let html = Data("<h1>Report</h1>".utf8)
+    let photos = ["safe": true, "unsafe": false]
+    let blinded = try brief(html, base: 5, blindSafe: true, photos: photos).validator
+    let open = try brief(html, photos: photos).validator
+    let point: [String: Any] = ["x": 0.5, "y": 0.5]
+    for (id, allowed) in [("brief", true), ("safe", true), ("unsafe", false)] {
+        let pin: [String: Any] = ["kind": "proposePinLabel", "attachmentId": id,
+                                  "point": point, "label": "Peak"]
+        #expect((blinded.validate(pin) != nil) == allowed)
+        #expect(open.validate(pin) != nil)
+    }
 }
 
 @Test func contextOnly() throws {

@@ -16,7 +16,8 @@ pub struct ExecutorBatchManifest {
     pub unit: String,
     pub quantity: u32,
     pub immutable_inputs: Vec<ContentDigest>,
-    pub per_item_cap: MoneyAmount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_item_cap: Option<MoneyAmount>,
     pub total_cap: MoneyAmount,
     pub fees_included: bool,
     pub max_retries: u32,
@@ -40,17 +41,21 @@ impl ExecutorBatchManifest {
             &self.refusal_outcome,
         ];
         let total = self.total_cap.amount;
-        let item = self.per_item_cap.amount;
-        let product = i128::from(item.unscaled()) * i128::from(self.quantity);
-        let left = format!("{}{}", total.unscaled(), "0".repeat(item.scale().into()));
-        let right = format!("{}{}", product, "0".repeat(total.scale().into()));
+        let item_cap_fits = self.per_item_cap.as_ref().is_none_or(|cap| {
+            let item = cap.amount;
+            let product = i128::from(item.unscaled()) * i128::from(self.quantity);
+            let left = format!("{}{}", total.unscaled(), "0".repeat(item.scale().into()));
+            let right = format!("{}{}", product, "0".repeat(total.scale().into()));
+            self.total_cap.currency == cap.currency
+                && product >= 0
+                && (total.unscaled() == 0
+                    || (product != 0 && (left.len(), left) <= (right.len(), right)))
+        });
         if required.iter().any(|s| s.trim().is_empty())
             || self.quantity == 0
             || self.immutable_inputs.len() != self.quantity as usize
-            || self.total_cap.currency != self.per_item_cap.currency
             || total.unscaled() < 0
-            || product < 0
-            || (total.unscaled() > 0 && (product == 0 || (left.len(), left) > (right.len(), right)))
+            || !item_cap_fits
         {
             return Err(Rejected::InvalidManifest);
         }
