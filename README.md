@@ -47,7 +47,7 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
 xcrun simctl list devices available
 UDID="your-simulator-identifier"
 xcrun simctl boot "$UDID"
-open -a Simulator -CurrentDeviceUDID "$UDID"
+open -a Simulator --args -CurrentDeviceUDID "$UDID"
 xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/MeatboxiOS.app
 xcrun simctl launch "$UDID" com.meatbox.ios
 ```

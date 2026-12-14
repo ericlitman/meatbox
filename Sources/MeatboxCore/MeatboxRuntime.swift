@@ -9,7 +9,7 @@ public enum MeatboxRuntime {
         guard let parts = URLComponents(string: address, encodingInvalidCharacters: false),
               parts.scheme == "http" || parts.scheme == "https",
               let host = parts.host, !host.isEmpty,
-              let port = parts.port, (1 ... 65535).contains(port),
+              parts.port.map({ (1 ... 65535).contains($0) }) ?? true,
               parts.user == nil, parts.password == nil,
               parts.path.isEmpty || parts.path == "/",
               parts.query == nil, parts.fragment == nil
