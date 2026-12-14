@@ -33,12 +33,15 @@ actor ReplayTransport: InboxTransport {
     private var expired = false
     private var conflict: String?
     private var beforeChanges: (@Sendable () async throws -> Void)?
+    private var beforeSubmit: (@Sendable () async throws -> Void)?
+    private let drops: Int
     private(set) var cursors: [UInt64] = []
     private(set) var sends: [PendingSubmission] = []
     private(set) var snapshots = 0
     private(set) var configs = 0
 
-    init(_ initial: SyncSnapshot, account: AccountId? = nil) {
+    init(_ initial: SyncSnapshot, account: AccountId? = nil, drops: Int = 1) {
+        self.drops = drops
         if case let .supported(first)? = initial.requests.first {
             accountId = account ?? first.authority.recipientId
         } else {
@@ -60,6 +63,10 @@ actor ReplayTransport: InboxTransport {
 
     func onNextChanges(_ hook: @escaping @Sendable () async throws -> Void) {
         beforeChanges = hook
+    }
+
+    func onNextSubmit(_ hook: @escaping @Sendable () async throws -> Void) {
+        beforeSubmit = hook
     }
 
     func snapshot() -> SyncSnapshot {
@@ -99,15 +106,23 @@ actor ReplayTransport: InboxTransport {
         return SyncPage(cursor: cursor, hasMore: false, configVersion: 1, changes: [])
     }
 
-    func submit(_ pending: PendingSubmission) throws -> SubmissionReceipt {
+    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
         sends.append(pending)
-        if sends.count == 1 {
+        if let hook = beforeSubmit {
+            beforeSubmit = nil
+            try await hook()
+        }
+        if sends.count <= drops {
             throw URLError(.networkConnectionLost)
         }
         guard case let .answer(value) = pending.operation else {
             throw ContractError.invalid("answer")
         }
-        guard case let .supported(request) = initial.requests[0] else {
+        let match = initial.requests.lazy.compactMap { versioned -> DecisionRequest? in
+            guard case let .supported(request) = versioned else { return nil }
+            return request.identity.requestId == pending.requestId ? request : nil
+        }.first
+        guard let request = match else {
             throw ContractError.invalid("request")
         }
         let answer = try AnswerRecord(
@@ -159,8 +174,10 @@ actor ReplayTransport: InboxTransport {
         let cursors = await server.cursors
         let count = await server.snapshots
         try context.assert(cursors == [1, 1, base, base + 2] && count == 2)
-        try context.assert(cache.cursor == base + 3 && cache.requests.count == 1)
-        try context.assert(cache.requests[row.identity.requestId]?.revision.state == .cancelled)
+        let revoked = row.identity.requestId.stringValue == "record"
+        try context.assert(cache.cursor == base + 3 && cache.requests.count == (revoked ? 0 : 1))
+        try context.assert(revoked
+            || cache.requests[row.identity.requestId]?.revision.state == .cancelled)
         try context.assert(cache.unsupported["record"]?.schemaVersion == 2)
         let configs = await server.configs
         try context.assert(configs == 1 && cache.configVersion == 3)
@@ -241,4 +258,139 @@ actor ReplayTransport: InboxTransport {
         try await attempt.value
         Issue.record("expected missing credential")
     } catch URLError.userAuthenticationRequired {}
+}
+
+private struct DraftRejecting: InboxTransport, DraftTransport {
+    let base: ReplayTransport
+    var accountId: AccountId? {
+        base.accountId
+    }
+
+    func snapshot() async -> SyncSnapshot {
+        await base.snapshot()
+    }
+
+    func changes(cursor: UInt64) async throws -> SyncPage {
+        try await base.changes(cursor: cursor)
+    }
+
+    func config(etag: String?) async throws -> (config: InboxConfig, etag: String)? {
+        try await base.config(etag: etag)
+    }
+
+    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
+        try await base.submit(pending)
+    }
+
+    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
+        throw InboxError.rejected(404, "not_found")
+    }
+}
+
+func permissionRequest() throws -> DecisionRequest {
+    let original = try mixedRequests()[3]
+    guard case var .object(revision) = try JSONValue(encoding: original.revision) else {
+        throw ContractError.invalid("revision")
+    }
+    revision["expiresAt"] = .string("2099-01-01T00:00:00Z")
+    return try altered(original, field: "revision", value: .object(revision))
+}
+
+@Test func draftRejectionKeepsInboxLive() async throws {
+    let request = try permissionRequest()
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]), drops: 0)
+    let engine = try SyncEngine(account: account, transport: DraftRejecting(base: server))
+    try engine.drafts.edit(DraftDocument(request: request, updatedAt: request.revision.updatedAt))
+    try await engine.synchronize()
+    let freshness = try await engine.current().1
+    #expect(freshness == .live)
+    try await InboxActionController(engine: engine).confirmPermission(for: request,
+                                                                      approveOnce: true)
+    let state = try await engine.current().0.requests[request.identity.requestId]?.revision.state
+    #expect(state == .answered)
+}
+
+@Test func futureSchemaDeltaRevokesWrites() async throws {
+    let request = try altered(mixedRequests()[1], field: "identity", key: "requestId",
+                              value: .string("record"))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]))
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let future = try SyncChange(seq: 2, request: unsupportedRequest(), deliveryState: nil,
+                                draft: nil)
+    await server.compact(snapshot([request]), pages: [
+        SyncPage(cursor: 2, hasMore: false, configVersion: 1, changes: [future]),
+    ])
+    try await engine.synchronize()
+    let cache = try await engine.current().0
+    #expect(cache.requests[request.identity.requestId] == nil)
+    let write: Void? = try? await InboxActionController(engine: engine)
+        .answer(.respond("late"), for: request)
+    #expect(write == nil)
+}
+
+@Test func secondEngineKeepsQueuedAnswer() async throws {
+    let request = try mixedRequests()[1]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]))
+    let first = try SyncEngine(account: account, transport: server)
+    try await first.synchronize()
+    let second = try SyncEngine(account: account, transport: server)
+    try await InboxActionController(engine: first).answer(.respond("queued"), for: request)
+    try await second.mute(ProjectId("quiet"), muted: true)
+    let saved = try await SyncEngine(account: account, transport: server).current().0
+    #expect(saved.journal.count == 1 && saved.muted.count == 1)
+}
+
+@Test func trustFailureIsReported() async throws {
+    let request = try mixedRequests()[0]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]))
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    await server.onNextChanges { throw URLError(.serverCertificateUntrusted) }
+    do {
+        try await engine.synchronizeWithBackoff()
+        Issue.record("expected trust failure")
+    } catch URLError.serverCertificateUntrusted {}
+}
+
+@Test func answerQueuedDuringConfirmationIsSent() async throws {
+    let permission = try permissionRequest()
+    let answerable = try mixedRequests()[1]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: permission.authority.recipientId)
+    let server = ReplayTransport(snapshot([permission, answerable]), drops: 0)
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let (entered, signal) = AsyncStream<Void>.makeStream()
+    await server.onNextSubmit {
+        signal.yield()
+        try await Task.sleep(for: .milliseconds(200))
+        throw InboxError.conflict("expired", permission.revision.revision, nil)
+    }
+    let actions = InboxActionController(engine: engine)
+    let confirmation = Task {
+        try await actions.confirmPermission(for: permission, approveOnce: true)
+    }
+    for await _ in entered {
+        break
+    }
+    try await actions.answer(.respond("queued"), for: answerable)
+    try await engine.synchronize()
+    let confirmed: Void? = try? await confirmation.value
+    let sends = await server.sends
+    let cache = try await engine.current().0
+    #expect(confirmed == nil && sends.count == 2 && cache.journal.isEmpty)
 }

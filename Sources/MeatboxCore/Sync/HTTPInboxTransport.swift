@@ -52,6 +52,20 @@ private struct Destination: Codable {
     let publicKeyEd25519: String?
 }
 
+private extension HTTPURLResponse {
+    func delivers(_ range: ClosedRange<UInt64>?, to file: URL) throws -> Bool {
+        guard let range else { return statusCode == 200 }
+        let prefix = "bytes \(range.lowerBound)-\(range.upperBound)/"
+        guard statusCode == 206, let served = value(forHTTPHeaderField: "Content-Range"),
+              served.hasPrefix(prefix) else { return false }
+        let total = served.dropFirst(prefix.count)
+        guard total == "*" || UInt64(total).map({ $0 > range.upperBound }) == true
+        else { return false }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        return size.map(UInt64.init) == range.upperBound - range.lowerBound + 1
+    }
+}
+
 extension RequestId {
     var isPathSegment: Bool {
         stringValue != "." && stringValue != ".."
@@ -66,6 +80,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     private let credentials: (any CredentialStore)?
+    private let token: String?
     private let key: Data?
     private var destination: Destination
     public private(set) var configVersion: UInt64?
@@ -76,6 +91,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     public init(endpoint: URL) throws {
         account = nil
         credentials = nil
+        token = nil
         key = nil
         destination = try Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
                                       publicKeyEd25519: nil)
@@ -90,6 +106,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     ) throws {
         self.account = account
         self.credentials = credentials
+        token = try account.access { try credentials.token(for: account.accountId) }
         key = try Data(base64URL: publicKeyEd25519)
         let file = account.directory.appending(component: "endpoint.json")
         let saved = try account.access { try account.load(Destination.self, at: file) }
@@ -119,8 +136,8 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if authenticated {
-            guard let account, let credentials,
-                  let token = try account.access({ try credentials.token(for: account.accountId) })
+            guard let account, let credentials, let token,
+                  try account.access({ try credentials.token(for: account.accountId) }) == token
             else { throw URLError(.userAuthenticationRequired) }
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("1", forHTTPHeaderField: "X-Meatbox-Schema-Version")
@@ -316,14 +333,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         let (url, response) = try await session.download(for: call, delegate: delegate)
         do {
             let http = try verified(response, for: call, sentTo: origin)
-            let served = http.value(forHTTPHeaderField: "Content-Range")
-            let accepted = if let range {
-                http.statusCode == 206
-                    && served?.hasPrefix("bytes \(range.lowerBound)-\(range.upperBound)/") == true
-            } else {
-                http.statusCode == 200
+            guard try http.delivers(range, to: url) else {
+                throw InboxError.rejected(http.statusCode, "blob")
             }
-            guard accepted else { throw InboxError.rejected(http.statusCode, "blob") }
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)

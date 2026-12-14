@@ -55,7 +55,7 @@ private struct NewerEditDuringUpload: DraftTransport {
         try context.assert(loaded?.draft == draft && loaded?.viewport == viewport)
         var peer = draft.synced
         peer.askBackDraft = nil
-        try reopened.receive(RemoteDraft(draftVersion: 5, draft: peer, conflictBranches: []))
+        try reopened.receive(RemoteDraft(draftVersion: 1, draft: peer, conflictBranches: []))
         let pulled = try reopened.load(id, revision: 1)
         try context.assert(pulled?.draft == draft && pulled?.draftVersion == 0)
         let coordinator = DraftSyncCoordinator(
@@ -149,4 +149,79 @@ private struct NewerEditDuringUpload: DraftTransport {
             throw ContractError.invalid("expected rejection")
         } catch InboxError.wrongAccount {}
     }
+}
+
+private struct FailingUpload: DraftTransport {
+    let started: AsyncStream<Void>.Continuation
+
+    func putDraft(_: DraftDocument, expectedVersion _: UInt64) async throws -> RemoteDraft {
+        started.yield()
+        try await Task.sleep(for: .milliseconds(200))
+        throw URLError(.networkConnectionLost)
+    }
+}
+
+@Test func competingUploadSeesFailure() async throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    try store.edit(DraftDocument(request: request, updatedAt: request.revision.updatedAt))
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let coordinator = DraftSyncCoordinator(store: store, transport: FailingUpload(started: signal))
+    let active = Task { try await coordinator.sync(id, revision: 1) }
+    for await _ in started {
+        break
+    }
+    let competing: Void? = try? await coordinator.sync(id, revision: 1)
+    let first: Void? = try? await active.value
+    #expect(competing == nil && first == nil)
+}
+
+@Test func lateUploadReplyKeepsNewerRemote() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    var local = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(local)
+    try store.receive(RemoteDraft(draftVersion: 1, draft: local, conflictBranches: []),
+                      sent: local)
+    local.generalNote = "local"
+    try store.edit(local)
+    var peer = local
+    peer.generalNote = "peer"
+    let branch = DraftBranch(branchId: "peer", draft: peer)
+    try store.receive(RemoteDraft(draftVersion: 2, draft: peer, conflictBranches: [branch]))
+    try store.receive(RemoteDraft(draftVersion: 1, draft: local, conflictBranches: []),
+                      sent: local)
+    let record = try store.load(id, revision: 1)
+    #expect(record?.unsynced == true && record?.draftVersion == 1)
+    #expect(record?.conflictBranches == [branch])
+}
+
+@Test func peerEditKeepsItemViewport() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    draft.items = try [ItemDraft(itemId: "review", attachmentDigest: request.revision.contentDigest,
+                                 note: nil, pins: [], viewport: NormalizedPoint(x: 0.5, y: 0.25),
+                                 playheadMs: nil, ratingDraft: nil)]
+    try store.edit(draft)
+    try store.receive(RemoteDraft(draftVersion: 1, draft: draft.synced, conflictBranches: []),
+                      sent: draft)
+    var peer = draft.synced
+    peer.generalNote = "peer"
+    try store.receive(RemoteDraft(draftVersion: 2, draft: peer, conflictBranches: []))
+    let record = try store.load(id, revision: 1)
+    #expect(record?.draft.generalNote == "peer")
+    #expect(record?.draft.items.first?.viewport == draft.items.first?.viewport)
 }

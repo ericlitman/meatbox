@@ -13,6 +13,7 @@ public actor SyncEngine {
     private var cache: InboxCache
     private var freshness: SyncFreshness
     private var syncing = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     public init(account: AccountDirectory, transport: any InboxTransport) throws {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
@@ -39,48 +40,59 @@ public actor SyncEngine {
         try account.access { (cache, freshness) }
     }
 
-    private func commit(_ next: InboxCache) throws {
-        try account.access { try account.write(next, to: file) }
-        cache = next
+    private func commit(_ change: (inout InboxCache) throws -> Void) throws {
+        try account.access {
+            var next = try account.load(InboxCache.self, at: file) ?? cache
+            try change(&next)
+            try account.write(next, to: file)
+            cache = next
+        }
+    }
+
+    private func release() {
+        syncing = false
+        for waiter in waiters {
+            waiter.resume()
+        }
+        waiters.removeAll()
     }
 
     public func mute(_ project: ProjectId, muted: Bool) throws {
-        var next = cache
-        if muted {
-            next.muted.insert(project)
-        } else {
-            next.muted.remove(project)
+        try commit { next in
+            if muted {
+                next.muted.insert(project)
+            } else {
+                next.muted.remove(project)
+            }
         }
-        try commit(next)
     }
 
     public func snooze(_ id: RequestId, until: Date?) throws {
-        var next = cache
-        next.snoozed[id] = until
-        try commit(next)
+        try commit { $0.snoozed[id] = until }
     }
 
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
-        guard cache.requests[pending.requestId] == request, pending.requestId.isPathSegment,
-              request.authority.recipientId == account.accountId,
-              !cache.journal.contains(where: { $0.requestId == pending.requestId })
-        else { throw InboxError.invalidAction("stale or pending") }
         guard !pending.isPermission else { throw InboxError.invalidAction("live confirmation") }
-        var next = cache
-        next.journal.append(pending)
-        next.conflicts[pending.requestId] = nil
-        try commit(next)
+        try commit { next in
+            guard next.requests[pending.requestId] == request, pending.requestId.isPathSegment,
+                  request.authority.recipientId == account.accountId,
+                  !next.journal.contains(where: { $0.requestId == pending.requestId })
+            else { throw InboxError.invalidAction("stale or pending") }
+            next.journal.append(pending)
+            next.conflicts[pending.requestId] = nil
+        }
     }
 
     func confirm(_ pending: PendingSubmission, request: DecisionRequest) async throws {
-        guard pending.isPermission, freshness == .live, !syncing,
-              cache.requests[pending.requestId] == request, cache.journal.isEmpty
+        guard pending.isPermission, freshness == .live, !syncing
         else { throw InboxError.invalidAction("live confirmation") }
         syncing = true
-        defer { syncing = false }
-        var next = cache
-        next.journal.append(pending)
-        try commit(next)
+        defer { release() }
+        try commit { next in
+            guard next.requests[pending.requestId] == request, next.journal.isEmpty
+            else { throw InboxError.invalidAction("live confirmation") }
+            next.journal.append(pending)
+        }
         do {
             if let rejection = try await submit(pending) {
                 throw rejection
@@ -96,15 +108,11 @@ public actor SyncEngine {
         do {
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
-            var next = cache
-            try next.accept(receipt, for: pending)
-            try commit(next)
+            try commit { try $0.accept(receipt, for: pending) }
             return nil
         } catch {
             guard let (code, winner) = Self.permanentRejection(error) else { throw error }
-            var next = cache
-            next.reject(pending, code: code, winner: winner)
-            try commit(next)
+            try commit { $0.reject(pending, code: code, winner: winner) }
             return error
         }
     }
@@ -121,18 +129,20 @@ public actor SyncEngine {
     }
 
     public func synchronize() async throws {
+        while syncing {
+            await withCheckedContinuation { waiters.append($0) }
+        }
         try account.access {}
-        guard !syncing else { return }
         syncing = true
-        defer { syncing = false }
+        defer { release() }
         do {
             repeat {
                 while let pending = cache.journal.first {
                     try Task.checkCancellation()
                     if pending.isPermission {
-                        var next = cache
-                        next.reject(pending, code: "confirmation_required", winner: nil)
-                        try commit(next)
+                        try commit {
+                            $0.reject(pending, code: "confirmation_required", winner: nil)
+                        }
                     } else {
                         _ = try await submit(pending)
                     }
@@ -141,8 +151,14 @@ public actor SyncEngine {
                 if let draftSync {
                     for request in cache.requests.values {
                         try Task.checkCancellation()
-                        try await draftSync.sync(request.identity.requestId,
-                                                 revision: request.revision.revision)
+                        do {
+                            try await draftSync.sync(request.identity.requestId,
+                                                     revision: request.revision.revision)
+                        } catch let error as CancellationError {
+                            throw error
+                        } catch {
+                            try Task.checkCancellation()
+                        }
                     }
                 }
             } while !cache.journal.isEmpty
@@ -163,7 +179,7 @@ public actor SyncEngine {
         for draft in snapshot.drafts {
             try drafts.receive(draft)
         }
-        try commit(next)
+        try commit { $0.adoptServerState(of: next) }
     }
 
     private func pull() async throws {
@@ -190,7 +206,7 @@ public actor SyncEngine {
             for draft in updates {
                 try drafts.receive(draft)
             }
-            try commit(next)
+            try commit { $0.adoptServerState(of: next) }
             if !page.hasMore {
                 return
             }
@@ -199,7 +215,12 @@ public actor SyncEngine {
 
     public func synchronizeWithBackoff() async throws {
         var delay: Duration = .seconds(1)
-        let reported: [URLError.Code] = [.cancelled, .userAuthenticationRequired]
+        let reported: [URLError.Code] = [
+            .cancelled, .userAuthenticationRequired, .serverCertificateUntrusted,
+            .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+            .serverCertificateHasUnknownRoot, .secureConnectionFailed,
+            .clientCertificateRejected, .clientCertificateRequired,
+        ]
         while true {
             try Task.checkCancellation()
             do {

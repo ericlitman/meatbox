@@ -12,6 +12,7 @@ public final class AccountDirectory: Sendable {
     public let accountId: AccountId
     public let directory: URL
     private let active: OSAllocatedUnfairLock<Bool>
+    private let livenessKey: String
     private static let liveness = OSAllocatedUnfairLock(
         initialState: [String: OSAllocatedUnfairLock<Bool>]()
     )
@@ -19,7 +20,8 @@ public final class AccountDirectory: Sendable {
     public init(root: URL, accountId: AccountId) {
         self.accountId = accountId
         directory = root.appending(path: "accounts").appending(component: Self.slug(accountId))
-        let key = directory.standardizedFileURL.path
+        let key = Self.canonicalPath(directory)
+        livenessKey = key
         active = Self.liveness.withLock { locks in
             if let shared = locks[key] {
                 return shared
@@ -28,6 +30,21 @@ public final class AccountDirectory: Sendable {
             locks[key] = created
             return created
         }
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        let path = missing.reduce(existing.resolvingSymlinksInPath()) {
+            $0.appending(component: $1)
+        }.path.precomposedStringWithCanonicalMapping
+        let values = try? existing.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return values?.volumeSupportsCaseSensitiveNames == true
+            ? path : path.folding(options: .caseInsensitive, locale: nil)
     }
 
     static func slug(_ id: some ContractString) -> String {
@@ -54,8 +71,7 @@ public final class AccountDirectory: Sendable {
         try active.withLockUnchecked { live in
             try flush()
             if live {
-                let key = directory.standardizedFileURL.path
-                Self.liveness.withLock { $0[key] = nil }
+                Self.liveness.withLock { $0[livenessKey] = nil }
             }
             live = false
         }

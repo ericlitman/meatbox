@@ -72,7 +72,7 @@ public actor DraftSyncCoordinator {
     private let store: DraftFileStore
     private let transport: any DraftTransport
     private var uploads: [URL: Task<Void, Error>] = [:]
-    private var sending: Set<URL> = []
+    private var sending: [URL: Task<Void, Error>] = [:]
 
     public init(store: DraftFileStore, transport: any DraftTransport) {
         self.store = store
@@ -96,8 +96,18 @@ public actor DraftSyncCoordinator {
 
     public func sync(_ id: RequestId, revision: UInt32) async throws {
         let key = store.account.draft(id, revision: revision)
-        guard sending.insert(key).inserted else { return }
-        defer { sending.remove(key) }
+        while let active = sending[key] {
+            try await active.value
+        }
+        let task = Task {
+            defer { sending[key] = nil }
+            try await upload(id, revision: revision)
+        }
+        sending[key] = task
+        try await task.value
+    }
+
+    private func upload(_ id: RequestId, revision: UInt32) async throws {
         var previous: DraftDocument?
         while let record = try store.load(id, revision: revision), record.unsynced {
             guard record.draft != previous else { return }

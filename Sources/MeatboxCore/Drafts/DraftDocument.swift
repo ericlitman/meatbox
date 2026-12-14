@@ -41,15 +41,26 @@ public struct DraftDocument: Codable, Equatable, Sendable {
 
     var synced: Self {
         var copy = self
-        copy.items = items.map(\.synced)
+        copy.items = items.map { $0.viewing(nil) }
+        return copy
+    }
+
+    func keepingViewports(of local: Self) -> Self {
+        var copy = self
+        copy.items = items.map { item in
+            item.viewing(local.items.first {
+                $0.itemId.utf8.elementsEqual(item.itemId.utf8)
+                    && $0.attachmentDigest == item.attachmentDigest
+            }?.viewport)
+        }
         return copy
     }
 }
 
 extension ItemDraft {
-    var synced: Self {
+    func viewing(_ viewport: NormalizedPoint?) -> Self {
         Self(itemId: itemId, attachmentDigest: attachmentDigest, note: note,
-             pins: pins, viewport: nil, playheadMs: playheadMs, ratingDraft: ratingDraft)
+             pins: pins, viewport: viewport, playheadMs: playheadMs, ratingDraft: ratingDraft)
     }
 }
 
@@ -85,6 +96,7 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
     public internal(set) var draftVersion: UInt64 = 0
     public internal(set) var conflictBranches: [DraftBranch] = []
     public internal(set) var unsynced = true
+    public internal(set) var observedRemoteVersion: UInt64 = 0
     public var viewport = DraftViewport()
 
     public var state: DraftState {
@@ -95,11 +107,12 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
     }
 
     mutating func reconcile(_ remote: RemoteDraft, sent: DraftDocument?) {
-        guard remote.draftVersion >= draftVersion else { return }
+        guard remote.draftVersion >= observedRemoteVersion else { return }
+        observedRemoteVersion = remote.draftVersion
         conflictBranches = remote.conflictBranches
         if !unsynced || draft == sent || draft.synced == remote.draft {
             if draft.synced != remote.draft {
-                draft = remote.draft
+                draft = remote.draft.keepingViewports(of: draft)
             }
             unsynced = false
             draftVersion = remote.draftVersion

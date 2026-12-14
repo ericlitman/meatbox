@@ -67,6 +67,7 @@ public struct InboxCache: Codable, Sendable {
         case let .unsupported(envelope):
             if let id = envelope.requestId {
                 unsupported[id] = envelope
+                requests = requests.filter { $0.key.stringValue != id }
             }
             return
         }
@@ -83,6 +84,15 @@ public struct InboxCache: Codable, Sendable {
         }
         requests[id] = request
         unsupported[id.stringValue] = nil
+    }
+
+    mutating func adoptServerState(of server: Self) {
+        cursor = server.cursor
+        configVersion = server.configVersion
+        projects = server.projects
+        requests = server.requests
+        unsupported = server.unsupported
+        deliveries = server.deliveries
     }
 
     private mutating func update(_ change: DeliveryUpdate) {

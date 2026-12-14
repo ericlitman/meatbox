@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 @testable import MeatboxCore
+import Network
+import os
 import TearPBT
 import Testing
 
@@ -68,5 +70,116 @@ import Testing
                                                publicKeyEd25519: key,
                                                credentials: InMemoryCredentialStore())
         #expect(await transport.endpoint.absoluteString == expected)
+    }
+}
+
+private final class StubServer: Sendable {
+    private let listener: NWListener
+    let received = OSAllocatedUnfairLock(initialState: [Data]())
+
+    init(responding response: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let received = received
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                received.withLock { $0.append(data ?? Data()) }
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
+        }
+    }
+
+    deinit {
+        listener.cancel()
+    }
+
+    func start() async throws -> URL {
+        let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(with: Result { try #require(listener.port) })
+                case let .failed(error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+        return try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+    }
+}
+
+private func pairedTransport(
+    _ endpoint: URL,
+    root: URL,
+    credentials: InMemoryCredentialStore
+) throws -> HTTPInboxTransport {
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    credentials.setToken("old-token", for: account.accountId)
+    return try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                  publicKeyEd25519: Data(repeating: 9, count: 32).base64URL,
+                                  credentials: credentials)
+}
+
+@Test func rotatedTokenIsNotSent() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try StubServer(responding: "HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n")
+    let credentials = InMemoryCredentialStore()
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: credentials)
+    try credentials.setToken("new-token", for: AccountId("synthetic"))
+    do {
+        _ = try await transport.snapshot()
+        Issue.record("expected rejection")
+    } catch URLError.userAuthenticationRequired {}
+    let received = server.received.withLock { $0 }
+    #expect(received.isEmpty)
+}
+
+@Test func aliasedRootsShareRevocation() throws {
+    let base = testDirectory()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let root = base.appending(component: "Root")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let link = base.appending(component: "link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+    let id = try AccountId("synthetic")
+    let primary = AccountDirectory(root: root, accountId: id)
+    let aliases = [link, base.appending(component: "ROOT")].map {
+        AccountDirectory(root: $0, accountId: id)
+    }
+    primary.invalidate {}
+    for alias in aliases {
+        #expect((try? alias.access { true }) == nil, "\(alias.directory.path)")
+    }
+}
+
+@Test func rangedDownloadChecksServedBytes() async throws {
+    let digest = try ContentDigest("sha256:" + String(repeating: "a", count: 64))
+    let responses = [("bytes 0-9/100", "abcd"), ("bytes 0-3/2", "abcd"), ("bytes 0-3/x", "abcd")]
+    for (served, body) in responses {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try StubServer(responding: """
+        HTTP/1.1 206 Partial Content\r
+        Content-Range: \(served)\r
+        Content-Length: \(body.utf8.count)\r
+        X-Meatbox-Account-Id: synthetic\r
+        \r
+        \(body)
+        """)
+        let transport = try await pairedTransport(server.start(), root: root,
+                                                  credentials: InMemoryCredentialStore())
+        let range: ClosedRange<UInt64> = served.hasPrefix("bytes 0-9") ? 0 ... 9 : 0 ... 3
+        let file = try? await transport.download(digest, range: range)
+        #expect(file == nil, "\(served)")
     }
 }
