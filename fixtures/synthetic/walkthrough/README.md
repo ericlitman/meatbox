@@ -13,7 +13,7 @@ Keep this shell open for the whole exercise. Stop on any unexpected error.
 
 ```sh
 umask 077
-run=$(mktemp -d "${TMPDIR:-/tmp}/meatbox.XXXXXXXX")
+run=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/meatbox.XXXXXXXX")" && pwd -P)
 data="$run/data"
 backup="$run/backup"
 restored="$run/restored"
@@ -23,6 +23,11 @@ unset MEATBOX_TOKEN MEATBOX_APNS_KEY_PATH
 meatbox serve --bind 127.0.0.1:17420 --data-dir "$data" --bootstrap-owner \
   --json-startup > "$run/startup.json" &
 pid=$!
+for _ in $(seq 1 50); do
+  curl -fsS "$MEATBOX_URL/health" >/dev/null 2>&1 && break
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.1
+done
 ```
 
 Wait for startup. Confirm that health reports schema 1 and the expected endpoint.
@@ -102,17 +107,26 @@ hosted instance. Wait for the original process to exit. Keep the publisher's sta
 ```sh
 kill -TERM "$pid"
 wait "$pid"
-mkdir -m 700 "$backup"
-(cd "$backup" && sqlite3 "$data/meatbox.sqlite3" '.backup meatbox.sqlite3')
-cp -Rp "$data/blobs" "$backup/"
-mkdir -m 700 "$restored"
-cp -p "$backup/meatbox.sqlite3" "$restored/"
-cp -Rp "$backup/blobs" "$restored/"
 pid=
-if test "$(sqlite3 "$restored/meatbox.sqlite3" 'PRAGMA integrity_check;')" = ok; then
-  meatbox serve --bind 127.0.0.1:17420 --data-dir "$restored" &
-  pid=$!
-fi
+mkdir -m 700 "$backup" &&
+  (cd -- "$backup" && sqlite3 "$data/meatbox.sqlite3" '.backup meatbox.sqlite3') &&
+  cp -Rp "$data/blobs" "$backup/" &&
+  mkdir -m 700 "$restored" &&
+  cp -p "$backup/meatbox.sqlite3" "$restored/" &&
+  cp -Rp "$backup/blobs" "$restored/" &&
+  test -s "$restored/meatbox.sqlite3" &&
+  check=$(sqlite3 "$restored/meatbox.sqlite3" 'PRAGMA integrity_check;') &&
+  printf '%s\n' "$check" &&
+  if test "$check" = ok; then
+    meatbox serve --bind 127.0.0.1:17420 --data-dir "$restored" &
+    pid=$!
+    for _ in $(seq 1 50); do
+      curl -fsS "$MEATBOX_URL/health" >/dev/null 2>&1 && break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    curl -fsS "$MEATBOX_URL/health" >/dev/null
+  fi
 ```
 
 Expect a new startup line. If SQLite reports anything other than `ok`, the service does not

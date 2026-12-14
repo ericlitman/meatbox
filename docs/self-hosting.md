@@ -124,8 +124,8 @@ meatbox pair create --kind owner_device --label reviewer
 ```
 
 Create a separate offer for each trusted device. The default owner offer grants full access
-and expires after five minutes. Share `pairingUri` privately. On Mac, choose
-**Settings / Pairing** then **Pair Account…**. On iPhone, open **Pair inbox** or **Settings**.
+and expires after five minutes. Share `pairingUri` privately. On Mac, open **Settings**,
+then under **Inbox** choose **Pair Account…**. On iPhone, open **Pair inbox** or **Settings**.
 Paste the link, choose **Inspect**, check the URL, account and access, then choose **Join**.
 For a CLI device, use `meatbox join -- "$PAIRING_URI"` with the offer in `PAIRING_URI`.
 Unset `MEATBOX_URL` and `MEATBOX_TOKEN` to use the saved profile.
@@ -134,9 +134,16 @@ Unset `MEATBOX_URL` and `MEATBOX_TOKEN` to use the saved profile.
 While either runs, other users on the host can read it with `ps`. Until it is redeemed or
 expires, an owner offer grants full access to whoever joins first. On a shared multi-user
 host, pair owner devices in the apps, or join from a single-user host or one that mounts
-`/proc` with `hidepid=2`. For an agent on a shared host, offer the least access it needs,
-such as `meatbox pair create --kind publisher -p walkthrough`. After each join, run
-`meatbox token list` from an owner session and revoke any credential you do not recognize.
+`/proc` with `hidepid=2`. For an agent on a shared host, create a project first (or choose an
+existing project) and offer only the access it needs, for example:
+
+```sh
+meatbox project create walkthrough --display-name Walkthrough
+meatbox pair create --kind publisher -p walkthrough
+```
+
+After each join, run `meatbox token list` from an owner session and revoke any credential
+you do not recognize.
 
 ## Optional delivery services
 
