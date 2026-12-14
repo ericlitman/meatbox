@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-media_review",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:1315b4be6ce45fbb00daa19ce808e2f2f738d2cb8c5f67f6ce6693295c816296"
+  },
+  "presentation": {
+    "question": "How easy is it to see each change in direction?",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "a",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35",
+          "byteSize": 238
+        }
+      },
+      {
+        "id": "b",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading. Dots mark the five readings.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b",
+          "byteSize": 449
+        }
+      }
+    ]
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "sourceRevision": 1,
+    "blind": true,
+    "completion": "all",
+    "permittedExceptions": [],
+    "kind": "rate",
+    "scale": [
+      {
+        "id": "revise",
+        "label": "Revise",
+        "meaning": "At least one turn is unclear."
+      },
+      {
+        "id": "keep",
+        "label": "Keep",
+        "meaning": "Every turn is clear."
+      }
+    ],
+    "allowNegativeSkip": false,
+    "items": [
+      {
+        "id": "a",
+        "displayLabel": "A",
+        "attachmentId": "a",
+        "attachmentDigest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35"
+      },
+      {
+        "id": "b",
+        "displayLabel": "B",
+        "attachmentId": "b",
+        "attachmentDigest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b"
+      }
+    ]
+  }
+}

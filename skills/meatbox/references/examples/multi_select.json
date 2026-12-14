@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-multi_select",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:3a61c45978ae558050effa3f5644dc1a6e8f3ba1be926208729149c41fa85a89"
+  },
+  "presentation": {
+    "question": "Which build folders should I measure again?",
+    "projectDisplay": "Chart kit",
+    "context": "The build needs 200 MiB free. Rechecking leaves every file in place."
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "subset",
+    "measurementTime": "2026-04-01T12:00:00Z",
+    "baseline": {
+      "value": "120",
+      "unit": "MiB"
+    },
+    "target": {
+      "value": "200",
+      "unit": "MiB"
+    },
+    "maximumGain": {
+      "value": "90",
+      "unit": "MiB"
+    },
+    "maximumIsUpperBound": true,
+    "permittedAction": "recheck",
+    "items": [
+      {
+        "id": "previews",
+        "paths": [
+          "build/previews"
+        ],
+        "estimatedGain": {
+          "value": "50",
+          "unit": "MiB"
+        },
+        "survives": "Original charts",
+        "recovery": "Rebuild from the source charts."
+      },
+      {
+        "id": "thumbnails",
+        "paths": [
+          "build/thumbnails"
+        ],
+        "estimatedGain": {
+          "value": "40",
+          "unit": "MiB"
+        },
+        "survives": "Full-size previews",
+        "recovery": "Rebuild from the source charts."
+      }
+    ]
+  }
+}

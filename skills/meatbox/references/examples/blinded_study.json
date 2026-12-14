@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-blinded_study",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:0df0658f8db3e4303f44b3d1d0e0e830c1d11388f31985da65ea1ebc4b2a1199"
+  },
+  "presentation": {
+    "question": "Rank the charts by how quickly you can find the peak.",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "a",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35",
+          "byteSize": 238
+        }
+      },
+      {
+        "id": "b",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading. Dots mark the five readings.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b",
+          "byteSize": 449
+        }
+      }
+    ]
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "sourceRevision": 1,
+    "blind": true,
+    "completion": "all",
+    "permittedExceptions": [],
+    "kind": "rank",
+    "allowNoPreference": true,
+    "sets": [
+      {
+        "id": "peak",
+        "variants": [
+          {
+            "id": "a",
+            "displayLabel": "A",
+            "attachmentId": "a",
+            "attachmentDigest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35"
+          },
+          {
+            "id": "b",
+            "displayLabel": "B",
+            "attachmentId": "b",
+            "attachmentDigest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b"
+          }
+        ]
+      }
+    ]
+  }
+}

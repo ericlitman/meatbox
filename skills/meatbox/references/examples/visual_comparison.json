@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-visual_comparison",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:c26c46204f5f06de82b059934d667e6866116e2f4faf422e4d15a3c6c09d0ae0"
+  },
+  "presentation": {
+    "question": "Which chart makes the five readings easier to count?",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "a",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35",
+          "byteSize": 238
+        }
+      },
+      {
+        "id": "b",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading. Dots mark the five readings.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b",
+          "byteSize": 449
+        }
+      }
+    ]
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "line",
+        "label": "Line",
+        "effect": "Use the plain line in the report.",
+        "attachmentIds": [
+          "a"
+        ]
+      },
+      {
+        "id": "dots",
+        "label": "Line with dots",
+        "effect": "Mark each reading in the report.",
+        "attachmentIds": [
+          "b"
+        ]
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": []
+  }
+}

@@ -1,0 +1,245 @@
+import AppKit
+import MeatboxCore
+import Observation
+
+struct SavedAccount: Codable, Identifiable {
+    let id: AccountId
+    let name: String
+    let endpoint: URL
+    let key: String
+}
+
+@MainActor @Observable
+final class MacWorkspace {
+    private let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
+    @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
+    @ObservationIgnored private lazy var sessions = AccountSessionManager(
+        root: root, credentials: credentials
+    )
+    weak var coordinator: MacAppCoordinator?
+    let helper = MacServiceHelperController()
+    let shortcut = GlobalShortcutController()
+    private(set) var accounts: [SavedAccount] = []
+    private(set) var current: SavedAccount?
+    private(set) var store: InboxStore?
+    private(set) var media: AttachmentStore?
+    private(set) var health: MeatboxRuntime.LocalHealth?
+    let preview = CommandLine.arguments.contains("--demo-fixtures")
+    private(set) var unsupported: [UnsupportedEnvelope] = []
+    private(set) var switching = false
+    private(set) var manualRefreshes = 0
+    var message: String?
+    var pairingLink = ""
+    private var reviews: [RequestId: MacReview] = [:]
+    private var requested: SavedAccount?
+
+    var connection: String {
+        guard let store else { return health == nil ? "Unavailable" : "Connected" }
+        switch store.freshness {
+        case .unavailable: return "Unavailable"
+        case .stale: return "Offline"
+        case .live: return "Connected"
+        }
+    }
+
+    func start() async {
+        do {
+            if preview {
+                let path = CommandLine.arguments.drop { $0 != "--demo-fixtures" }.dropFirst()
+                    .first ?? ""
+                let source = try PreviewInbox(file: URL(fileURLWithPath: path))
+                unsupported = source.unsupported
+                if let id = source.accountId {
+                    let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+                    let directory = AccountDirectory(root: folder, accountId: id)
+                    store = try InboxStore(engine: SyncEngine(
+                        account: directory,
+                        transport: source
+                    ))
+                }
+            } else {
+                if let data = UserDefaults.standard.data(forKey: "accounts") {
+                    accounts = try JSONDecoder().decode([SavedAccount].self, from: data)
+                }
+                if let first = accounts.first {
+                    try await activate(first)
+                }
+            }
+        } catch { message = error.localizedDescription }
+        await refresh()
+    }
+
+    func refreshManually() async {
+        manualRefreshes += 1
+        await refresh()
+    }
+
+    func refresh() async {
+        guard !switching else { return }
+        if let store {
+            do {
+                try await store.refresh()
+            } catch {
+                guard self.store === store else { return }
+                report(error)
+            }
+            guard self.store === store else { return }
+            do { try reloadReviews() } catch { report(error) }
+        } else if !preview {
+            let status = try? await MeatboxRuntime.fetchHealth()
+            guard store == nil, !switching else { return }
+            health = status
+        }
+        coordinator?.updateAttention()
+    }
+
+    func reloadReviews() throws {
+        let requests = store?.cache.requests ?? [:]
+        reviews = reviews.filter { requests[$0.key] != nil }
+        var firstError: Error?
+        for review in reviews.values {
+            do {
+                try review.reload()
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    func review(_ request: DecisionRequest, in store: InboxStore) throws -> MacReview {
+        guard self.store === store else { throw CancellationError() }
+        let id = request.identity.requestId
+        if let review = reviews[id], review.matches(request, in: store) {
+            return review
+        }
+        let account = current.map { AccountDirectory(root: root, accountId: $0.id) }
+        let review = try MacReview(request: request, store: store, directory: account?.directory)
+        reviews[id] = review
+        return review
+    }
+
+    func join(_ pair: PairedAccount, endpoint: URL) throws {
+        guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
+        let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
+                                 endpoint: endpoint, key: pair.publicKeyEd25519)
+        if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
+            throw InboxError.wrongAccount
+        }
+        try HTTPInboxTransport.authorize(pair.token, at: endpoint, key: saved.key,
+                                         account: AccountDirectory(root: root, accountId: saved.id),
+                                         credentials: credentials)
+        try save([saved] + accounts.filter { $0.id != saved.id })
+        Task {
+            do { try await activate(saved) } catch { report(error) }
+            await refresh()
+        }
+    }
+
+    func activate(_ account: SavedAccount) async throws {
+        guard !preview else { throw InboxError.invalidAction("Preview cannot switch accounts.") }
+        requested = account
+        guard !switching else { return }
+        switching = true
+        defer { switching = false }
+        while let next = requested {
+            requested = nil
+            do {
+                try reset()
+                try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
+                try commit(next)
+            } catch {
+                guard requested != nil else { throw error }
+            }
+        }
+    }
+
+    private func commit(_ account: SavedAccount) throws {
+        let attachments = try sessions.transport.map {
+            try AttachmentStore(transport: $0, byteLimit: .max)
+        }
+        try save([account] + accounts.filter { $0.id != account.id })
+        current = account
+        store = sessions.inbox
+        media = attachments
+        coordinator?.openQueuedLinks()
+    }
+
+    func revoke() async throws {
+        guard let current, !switching else { return }
+        try reset()
+        try sessions.revoke(current.id)
+        try save(accounts.filter { $0.id != current.id })
+        if let next = accounts.first {
+            try await activate(next)
+        }
+        await refresh()
+    }
+
+    private func save(_ list: [SavedAccount]) throws {
+        try UserDefaults.standard.set(JSONEncoder().encode(list), forKey: "accounts")
+        accounts = list
+    }
+
+    private func report(_ error: any Error) {
+        if !(error is URLError) {
+            message = String(describing: error)
+        }
+    }
+
+    private func reset() throws {
+        try sessions.close()
+        coordinator?.resetSurfaces()
+        reviews.removeAll()
+        current = nil
+        media = nil
+        store = nil
+        health = nil
+        message = nil
+        coordinator?.updateAttention()
+    }
+}
+
+@MainActor @Observable
+final class MacServiceHelperController {
+    private var process: Process?
+    var running: Bool {
+        process != nil
+    }
+
+    var network = false
+    var problem: String?
+
+    func start() {
+        guard !running else { return }
+        let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            problem = "Embedded meatbox helper is not bundled in this build"
+            return
+        }
+        let task = Process()
+        task.executableURL = helper
+        task.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420"]
+        task.terminationHandler = { [weak self] task in
+            Task { @MainActor in
+                guard let self, self.process === task else { return }
+                self.process = nil
+                self.problem = "Service stopped. Check the helper and port 7420."
+            }
+        }
+        do {
+            try task.run()
+            process = task
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+
+    func stop() {
+        if let process, process.isRunning {
+            process.terminate()
+        }
+        process = nil
+    }
+}
