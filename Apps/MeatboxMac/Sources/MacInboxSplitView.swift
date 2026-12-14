@@ -153,6 +153,11 @@ struct MacQueueView: View {
             .rows.filter(filter.includes)
     }
 
+    private var unsupported: [UnsupportedEnvelope] {
+        surface.workspace.unsupported
+            + store.cache.unsupported.sorted { $0.key < $1.key }.map(\.value)
+    }
+
     private var projects: [ProjectId] {
         Set(store.cache.requests.values.map(\.identity.projectId)).sorted {
             $0.stringValue < $1.stringValue
@@ -176,7 +181,6 @@ struct MacQueueView: View {
                         }
                     }
                 }
-                let unsupported = surface.workspace.unsupported
                 ForEach(unsupported.indices, id: \.self) { index in
                     UnsupportedRow(envelope: unsupported[index])
                 }
@@ -193,7 +197,7 @@ struct MacQueueView: View {
             .onChange(of: filter) { buffer.update(rows, holding: false) }
             .onChange(of: criteria.wrappedValue) { buffer.update(rows, holding: false) }
             .overlay {
-                if buffer.rows.isEmpty, surface.workspace.unsupported.isEmpty {
+                if buffer.rows.isEmpty, unsupported.isEmpty {
                     ContentUnavailableView("No requests", systemImage: "tray")
                 }
             }
@@ -236,7 +240,11 @@ struct MacQueueView: View {
     }
 
     private func select(_ id: RequestId?) {
-        guard let id, let row = buffer.rows.first(where: { $0.id == id }) else { return }
+        guard let id else {
+            surface.select(nil)
+            return
+        }
+        guard let row = buffer.rows.first(where: { $0.id == id }) else { return }
         guard let request = try? store.request(for: row) else {
             stale = true
             return

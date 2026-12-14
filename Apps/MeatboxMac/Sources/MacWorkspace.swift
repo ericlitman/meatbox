@@ -24,9 +24,10 @@ final class MacWorkspace {
     private(set) var store: InboxStore?
     private(set) var media: AttachmentStore?
     private(set) var health: MeatboxRuntime.LocalHealth?
-    private(set) var preview = false
+    let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
+    private(set) var refreshes = 0
     var message: String?
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
@@ -42,10 +43,9 @@ final class MacWorkspace {
 
     func start() async {
         do {
-            let args = CommandLine.arguments
-            let option = args.firstIndex(of: "--demo-fixtures")
-            if let index = option, let path = args.dropFirst(index + 1).first {
-                preview = true
+            if preview {
+                let path = CommandLine.arguments.drop { $0 != "--demo-fixtures" }.dropFirst()
+                    .first ?? ""
                 let source = try PreviewInbox(file: URL(fileURLWithPath: path))
                 unsupported = source.unsupported
                 if let id = source.accountId {
@@ -70,6 +70,7 @@ final class MacWorkspace {
 
     func refresh() async {
         guard !switching else { return }
+        refreshes += 1
         if let store {
             do {
                 try await store.refresh()
@@ -104,6 +105,7 @@ final class MacWorkspace {
     }
 
     func join(_ pair: PairedAccount, endpoint: URL) async throws {
+        guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: endpoint, key: pair.publicKeyEd25519)
         if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
@@ -115,6 +117,7 @@ final class MacWorkspace {
     }
 
     func activate(_ account: SavedAccount) async throws {
+        guard !preview else { throw InboxError.invalidAction("Preview cannot switch accounts.") }
         guard !switching else { throw CancellationError() }
         switching = true
         defer { switching = false }
@@ -172,11 +175,13 @@ final class MacServiceHelperController {
     func start() {
         guard !running else { return }
         let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            problem = "Embedded meatbox helper is not bundled in this build"
+            return
+        }
         let task = Process()
-        let bundled = FileManager.default.isExecutableFile(atPath: helper.path)
-        task.executableURL = bundled ? helper : URL(fileURLWithPath: "/usr/bin/env")
-        let bind = network ? "0.0.0.0:7420" : "127.0.0.1:7420"
-        task.arguments = (bundled ? [] : ["meatbox"]) + ["serve", "--bind", bind]
+        task.executableURL = helper
+        task.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420"]
         task.terminationHandler = { [weak self] task in
             Task { @MainActor in
                 guard let self, self.process === task else { return }

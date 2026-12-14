@@ -22,7 +22,7 @@ struct MacRankingView: View {
                     Button("Rank \(order.wrappedValue.count + 1)") {
                         none.wrappedValue = false
                         order.wrappedValue.append(item.id)
-                    }
+                    }.disabled(!editor.writable)
                 }
             }
             HStack {
@@ -36,6 +36,13 @@ struct MacRankingView: View {
                         }
                     }))
                 }
+                if spec.permittedExceptions.contains("broken") {
+                    Toggle("Broken", isOn: editor.selections.broken.contains(group.id))
+                }
+            }.disabled(!editor.writable)
+            if editor.review.selections.broken.contains(group.id) {
+                TextField("Reason", text: editor.selections.reasons[group.id].text)
+                    .disabled(!editor.writable)
             }
         }
         if spec.completion == .allowEarlyStop {
@@ -54,22 +61,24 @@ struct MacRatingView: View {
             let evaluation = editor.selections.ratings[item.id]
             Divider()
             StudySample(editor: editor, item: item, index: index)
-            Picker("Rating", selection: evaluation) {
-                Text("Unrated").tag(MacSelections.RatingChoice?.none)
-                ForEach(spec.scale, id: \.id) { value in
-                    Text("\(value.label) · \(value.meaning)")
-                        .tag(MacSelections.RatingChoice.score(value.id))
+            Group {
+                Picker("Rating", selection: evaluation) {
+                    Text("Unrated").tag(MacSelections.RatingChoice?.none)
+                    ForEach(spec.scale, id: \.id) { value in
+                        Text("\(value.label) · \(value.meaning)")
+                            .tag(MacSelections.RatingChoice.score(value.id))
+                    }
+                    if spec.allowNegativeSkip {
+                        Text("Skip as negative").tag(MacSelections.RatingChoice.negative)
+                    }
+                    if spec.permittedExceptions.contains("broken") {
+                        Text("Broken").tag(MacSelections.RatingChoice.broken)
+                    }
                 }
-                if spec.allowNegativeSkip {
-                    Text("Skip as negative").tag(MacSelections.RatingChoice.negative)
+                if evaluation.wrappedValue == .broken {
+                    TextField("Reason", text: editor.selections.reasons[item.id].text)
                 }
-                if spec.permittedExceptions.contains("broken") {
-                    Text("Broken").tag(MacSelections.RatingChoice.broken)
-                }
-            }
-            if evaluation.wrappedValue == .broken {
-                TextField("Reason", text: editor.selections.reasons[item.id].text)
-            }
+            }.disabled(!editor.writable)
         }
         if spec.completion == .allowEarlyStop {
             EarlyStopView(editor: editor)
@@ -81,10 +90,12 @@ private struct EarlyStopView: View {
     let editor: MacEditor
 
     var body: some View {
-        Toggle("Stop early with feedback", isOn: editor.selections.stopEarly)
-        if editor.review.selections.stopEarly {
-            TextField("Feedback", text: editor.selections.feedback, axis: .vertical)
-        }
+        Group {
+            Toggle("Stop early with feedback", isOn: editor.selections.stopEarly)
+            if editor.review.selections.stopEarly {
+                TextField("Feedback", text: editor.selections.feedback, axis: .vertical)
+            }
+        }.disabled(!editor.writable)
     }
 }
 
@@ -100,7 +111,7 @@ private struct StudySample: View {
             $0.id == item.attachmentId
         }), case let .present(media) = attachment.availability,
         media.digest == item.attachmentDigest, !blind || attachment.blindSafe {
-            MacEvidenceView(item: attachment, media: editor.surface.workspace.media, blind: blind)
+            MacEvidenceView(item: attachment, workspace: editor.surface.workspace, blind: blind)
         } else {
             Label("Missing evidence", systemImage: "exclamationmark.triangle")
         }
@@ -109,7 +120,7 @@ private struct StudySample: View {
 
 struct MacEvidenceView: View {
     let item: Attachment
-    let media: AttachmentStore?
+    let workspace: MacWorkspace
     var blind = false
     @State private var file: URL?
     @State private var failure = false
@@ -132,18 +143,21 @@ struct MacEvidenceView: View {
             case let .present(content):
                 if let file {
                     evidence(file)
-                } else if failure || media == nil {
+                } else if failure || workspace.media == nil {
                     Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
+                    Button("Retry") { failure = false }
                 } else {
                     ProgressView().task(id: content.digest) { await load(content) }
                 }
             }
-        }.onDisappear { player?.pause() }
+        }
+        .onChange(of: workspace.refreshes) { failure = false }
+        .onDisappear { player?.pause() }
     }
 
     private func load(_ content: PresentMedia) async {
         do {
-            let location = try await media?.file(for: content)
+            let location = try await workspace.media?.file(for: content)
             try Task.checkCancellation()
             let type = item.mediaType
             if let location, type.hasPrefix("audio/") || type.hasPrefix("video/") {

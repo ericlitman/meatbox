@@ -4,6 +4,14 @@ import MeatboxCore
 struct MacSelections: Codable {
     enum RatingChoice: Codable, Hashable {
         case score(String), negative, broken
+
+        var label: String {
+            switch self {
+            case let .score(value): value
+            case .negative: "Skipped as negative"
+            case .broken: "Broken"
+            }
+        }
     }
 
     var custom = ""
@@ -11,6 +19,7 @@ struct MacSelections: Codable {
     var subset: Set<String> = []
     var orders: [String: [String]] = [:]
     var noPreference: Set<String> = []
+    var broken: Set<String> = []
     var ratings: [String: RatingChoice] = [:]
     var reasons: [String: String] = [:]
     var stopEarly = false
@@ -19,6 +28,7 @@ struct MacSelections: Codable {
     var checks: [String: CheckStatus] = [:]
     var notes: [String: String] = [:]
     var disposition: Disposition?
+    var correctionBase: EventId?
 
     func answer(for request: DecisionRequest, draft: DraftDocument) throws -> AnswerPayload {
         switch request.interaction {
@@ -29,7 +39,6 @@ struct MacSelections: Codable {
         case .response: return .respond(draft.generalNote ?? "", wrapUp: wrapUp)
         case let .subset(spec):
             let ids = spec.items.map(\.id).filter(subset.contains)
-            guard !ids.isEmpty else { throw InboxError.invalidAction("Select items to recheck.") }
             return try JSONValue.object([
                 "kind": .string("subset"), "permittedAction": .string("recheck"),
                 "selectedItemIds": .array(ids.map(JSONValue.string)),
@@ -44,7 +53,10 @@ struct MacSelections: Codable {
     private func ranking(_ spec: RankSpec) throws -> AnswerPayload {
         let values = spec.sets.compactMap { set -> JSONValue? in
             let preference: JSONValue
-            if noPreference.contains(set.id) {
+            if broken.contains(set.id) {
+                preference = .object(["kind": .string("broken"),
+                                      "reason": .string(reasons[set.id] ?? "")])
+            } else if noPreference.contains(set.id) {
                 preference = .object(["kind": .string("noPreference")])
             } else if let order = orders[set.id], order.count == set.variants.count {
                 preference = .object(["kind": .string("ordered"),
@@ -54,7 +66,8 @@ struct MacSelections: Codable {
             }
             return .object(["setId": .string(set.id), "preference": preference])
         }
-        return try study(.rank, field: "rankings", values: values, total: spec.sets.count)
+        return try study(.rank, field: "rankings", values: values,
+                         complete: values.count == spec.sets.count)
     }
 
     private func rating(_ spec: RateSpec) throws -> AnswerPayload {
@@ -68,16 +81,18 @@ struct MacSelections: Codable {
             }
             return .object(["itemId": .string(item.id), "evaluation": evaluation])
         }
-        return try study(.rate, field: "ratings", values: values, total: spec.items.count)
+        let partialAllowed = spec.completion == .allowEarlyStop
+        return try study(.rate, field: "ratings", values: values,
+                         complete: partialAllowed || values.count == spec.items.count)
     }
 
     private func study(
         _ kind: InteractionKind,
         field: String,
         values: [JSONValue],
-        total: Int
+        complete: Bool
     ) throws -> AnswerPayload {
-        guard stopEarly || values.count == total else {
+        guard stopEarly || complete else {
             throw InboxError.invalidAction("Finish the remaining items.")
         }
         let result: JSONValue = stopEarly
@@ -85,6 +100,17 @@ struct MacSelections: Codable {
                        "observations": .array(values)])
             : .object(["kind": .string("complete"), field: .array(values)])
         return try JSONValue.object(["kind": .string(kind.rawValue), "result": result]).decoded()
+    }
+
+    var summary: [String] {
+        func pairs(_ values: [String: String]) -> [String] {
+            values.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
+        }
+        let text = [custom, subset.sorted().joined(separator: ", "), feedback, observedBuild]
+        let studies = pairs(orders.mapValues { $0.joined(separator: ", ") })
+            + pairs(ratings.mapValues(\.label)) + pairs(reasons)
+        let checked = pairs(checks.mapValues(\.rawValue)) + pairs(notes)
+        return (text + studies + checked + [disposition?.rawValue ?? ""]).filter { !$0.isEmpty }
     }
 
     private func build(_ spec: BuildCheckSpec) throws -> AnswerPayload {

@@ -15,6 +15,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     )
     private var monitor: Any?
     private var updates: Task<Void, Never>?
+    private var links: [URL] = []
 
     func applicationDidFinishLaunching(_: Notification) {
         workspace.coordinator = self
@@ -35,6 +36,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         updateAttention()
         updates = Task {
             await workspace.start()
+            let pending = links
+            links = []
+            application(NSApp, open: pending)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await workspace.refresh()
@@ -63,12 +67,15 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     func application(_: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "meatbox" {
             if url.host == "pair" {
+                guard !workspace.preview else { continue }
                 workspace.pairingLink = url.absoluteString
                 settings()
             } else if let account = workspace.current {
                 if let id = try? InboxActionController.resolve(url, account: account.id) {
                     open(id)
                 }
+            } else {
+                links.append(url)
             }
         }
     }
@@ -182,17 +189,16 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         if event.isARepeat, !editing, [36, 49, 76].contains(event.keyCode) {
             return nil
         }
-        if event.keyCode == 36, event.modifierFlags.contains(.command) {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 36, modifiers == .command {
             if !event.isARepeat, !window.composing {
                 surface.submit?()
             }
             return nil
         }
-        let plain = event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
-        if plain, !editing, !event.isARepeat, let key = event.characters, let index = Int(key) {
-            if selectChoice(index, on: surface) {
-                return nil
-            }
+        let digit = modifiers.isEmpty ? event.characters.flatMap { Int($0) } : nil
+        if !editing, !event.isARepeat, let digit, selectChoice(digit, on: surface) {
+            return nil
         }
         guard event.keyCode == 53, !window.composing else { return event }
         return event.isARepeat ? nil : escape(event, on: surface)

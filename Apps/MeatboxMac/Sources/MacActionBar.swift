@@ -101,12 +101,17 @@ struct MacActionBar: View {
                 .help("Send answer (⌘↩)")
             }
         } else if correctable {
-            Button("Correct") { editor.review.correcting = true }
+            Button("Correct") {
+                do {
+                    try editor.review.correct(from: editor.surface.id)
+                } catch { editor.review.problem = error.localizedDescription }
+            }
         }
     }
 
     private var correctable: Bool {
-        request.revision.state == .answered && InteractionKind(request.interaction) != .permission
+        request.revision.state == .answered && !editor.expired
+            && InteractionKind(request.interaction) != .permission
     }
 
     private var ready: Bool {

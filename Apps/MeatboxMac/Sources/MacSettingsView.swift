@@ -50,12 +50,23 @@ struct MacSettingsView: View {
                 ConnectionStatus(workspace: workspace)
                 if let current = workspace.current {
                     Text(current.endpoint.absoluteString).textSelection(.enabled)
-                    Picker(
-                        "Account",
-                        selection: Binding(get: { current.id }, set: { switchAccount($0) })
-                    ) {
-                        ForEach(workspace.accounts) { Text($0.name).tag($0.id) }
+                }
+                if !workspace.accounts.isEmpty {
+                    Picker("Account", selection: Binding(
+                        get: { workspace.current?.id },
+                        set: { id in
+                            if let id {
+                                switchAccount(id)
+                            }
+                        }
+                    )) {
+                        if workspace.current == nil {
+                            Text("Choose").tag(AccountId?.none)
+                        }
+                        ForEach(workspace.accounts) { Text($0.name).tag(Optional($0.id)) }
                     }
+                }
+                if workspace.current != nil {
                     Button("Revoke on This Mac…", role: .destructive) { revoking = true }
                 }
                 Button("Pair Account…") { pairing = true }

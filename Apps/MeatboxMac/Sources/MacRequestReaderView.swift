@@ -74,10 +74,10 @@ struct MacRequestReaderView: View {
                         let kind = InteractionKind(request.interaction)
                         if kind != .rank, kind != .rate {
                             ForEach(request.evidence.attachments, id: \.id) { item in
-                                MacEvidenceView(item: item, media: workspace.media)
+                                MacEvidenceView(item: item, workspace: workspace)
                             }
                         }
-                        interaction.disabled(!editor.writable)
+                        interaction.disabled(!editor.writable && kind != .rank && kind != .rate)
                         clarifications
                     }
                 }
@@ -200,17 +200,20 @@ private struct MacReceiptView: View {
         if editor.store.unsynced.contains(editor.id) {
             Label("Draft on this Mac", systemImage: "icloud.slash").font(.caption)
         }
-        if let prior = editor.review.previous {
-            DisclosureGroup("Draft from revision \(prior.baseRevision)") {
-                if let text = prior.generalNote {
+        let prior = editor.review.previous
+        let inputs = editor.review.previousInputs
+        if prior != nil || !inputs.isEmpty {
+            DisclosureGroup("Draft from revision \(editor.request.revision.revision - 1)") {
+                if let text = prior?.generalNote {
                     Text(text).textSelection(.enabled)
                 }
-                if let choice = prior.selectedChoiceId {
+                if let choice = prior?.selectedChoiceId {
                     Text(choice).textSelection(.enabled)
                 }
-                if let question = prior.askBackDraft {
+                if let question = prior?.askBackDraft {
                     Text(question).textSelection(.enabled)
                 }
+                ForEach(inputs, id: \.self) { Text($0).textSelection(.enabled) }
             }
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in

@@ -161,11 +161,7 @@ final class CompactPanelController: ReviewWindowController {
             }
             let resume = open.first { $0.id == surface.selection }
             let target = resume ?? (open.count == 1 ? open.first : nil)
-            if let row = target, let request = try? store.request(for: row) {
-                guard request.compact else {
-                    surface.workspace.coordinator?.open(row.id)
-                    return
-                }
+            if let row = target, let request = try? store.request(for: row), request.compact {
                 surface.select(row.id)
             } else {
                 surface.select(nil)

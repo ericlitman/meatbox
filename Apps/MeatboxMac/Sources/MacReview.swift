@@ -12,6 +12,7 @@ final class MacReview {
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
+    private(set) var previousInputs: [String] = []
     var busy = false
     var problem: String?
     var correcting = false
@@ -23,19 +24,27 @@ final class MacReview {
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
         self.request = request
         self.store = store
-        let key = "\(request.identity.requestId.stringValue):\(request.revision.revision)"
-            + request.revision.contentDigest.stringValue
-        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        file = directory?.appending(component: "mac-\(hash).json")
-        document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-        if let file, FileManager.default.fileExists(atPath: file.path) {
-            selections = try JSONDecoder().decode(MacSelections.self, from: Data(contentsOf: file))
-        }
         let revision = request.revision.revision
+        file = Self.file(request.identity.requestId, revision: revision, in: directory)
+        document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        selections = try Self.selections(at: file) ?? MacSelections()
         if revision > 1 {
             previous = try store.engine.drafts.load(id, revision: revision - 1)?.draft
+            let prior = Self.file(id, revision: revision - 1, in: directory)
+            previousInputs = try Self.selections(at: prior)?.summary ?? []
         }
         try reload()
+    }
+
+    private static func file(_ id: RequestId, revision: UInt32, in directory: URL?) -> URL? {
+        let key = "\(id.stringValue):\(revision)"
+        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory?.appending(component: "mac-\(hash).json")
+    }
+
+    private static func selections(at file: URL?) throws -> MacSelections? {
+        guard let file, FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try JSONDecoder().decode(MacSelections.self, from: Data(contentsOf: file))
     }
 
     func reload() throws {
@@ -47,11 +56,53 @@ final class MacReview {
     }
 
     func save(_ draft: DraftDocument, from surface: UUID) throws {
-        var next = draft
+        let saved = try store.engine.drafts.load(id, revision: request.revision.revision)?.draft
+        var next = saved ?? document
+        apply(\.selectedChoiceId, from: draft, to: &next)
+        apply(\.items, from: draft, to: &next)
+        apply(\.generalNote, from: draft, to: &next)
+        apply(\.scopeExtensions, from: draft, to: &next)
+        apply(\.askBackDraft, from: draft, to: &next)
         let now = Date.now.ISO8601Format(.init(includingFractionalSeconds: true))
         next.updatedAt = try Timestamp(now)
         try store.edit(next, viewport: viewport, surface: surface)
         document = next
+    }
+
+    private func apply(
+        _ field: WritableKeyPath<DraftDocument, some Equatable>,
+        from draft: DraftDocument,
+        to next: inout DraftDocument
+    ) {
+        if draft[keyPath: field] != document[keyPath: field] {
+            next[keyPath: field] = draft[keyPath: field]
+        }
+    }
+
+    func correct(from surface: UUID) throws {
+        correcting = true
+        guard case let .answered(record) = request.outcome,
+              selections.correctionBase != record.eventId else { return }
+        var draft = document
+        var next = selections
+        next.correctionBase = record.eventId
+        switch record.submission.answer {
+        case let .choice(value):
+            draft.selectedChoiceId = value.selectedChoiceId
+            draft.scopeExtensions = value.scopes
+            next.custom = value.customResponse ?? ""
+        case let .response(value):
+            draft.generalNote = value.text
+            next.wrapUp = value.wrapUp
+        case let .subset(value):
+            next.subset = Set(value.selectedItemIds)
+        default:
+            break
+        }
+        if draft != document {
+            try save(draft, from: surface)
+        }
+        try save(next)
     }
 
     func save(_ next: MacSelections) throws {
@@ -92,9 +143,12 @@ struct MacEditor {
             && store.cache.requests[id] == request
     }
 
+    var expired: Bool {
+        request.revision.expiresAt.map { $0.instant <= Date() } == true
+    }
+
     var writable: Bool {
-        guard supported, ownsLease, !pending, !review.busy,
-              request.revision.expiresAt.map({ $0.instant > Date() }) != false else { return false }
+        guard supported, ownsLease, !pending, !review.busy, !expired else { return false }
         return request.revision.state == .open ||
             (review.correcting && request.revision.state == .answered &&
                 InteractionKind(request.interaction) != .permission)
