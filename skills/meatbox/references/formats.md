@@ -1,0 +1,84 @@
+# Schema 1
+
+The [examples](examples.md) are complete `DecisionRequest` records. Copy the relevant content
+into a new submission. Let the service assign identity, timestamps and authority. Omit absent
+optional fields. A question mark below marks an optional field and stays out of JSON.
+
+## Request creation
+
+`POST /v1/requests` takes `mode` (`publish` or `staged`), `idempotencyKey`, `presentation`,
+`evidence`, `interaction`, `project?`, `explicitProjectConfirmed?`, `conversationId?`,
+`standaloneOwnerId?`, `returnRoute?`, `expiresAt?` and `requiredFeatures?`.
+Use the same idempotency key for the same submission. Change it when the content changes.
+Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, returnRoute?}`.
+
+## Complete record
+
+| Field | Contents |
+| --- | --- |
+| schemaVersion | Integer 1 |
+| requiredFeatures? | Omit or use an empty array |
+| identity | requestId, workspaceId, projectId, conversationId |
+| revision | revision, state, receivedAt, updatedAt, expiresAt?, contentDigest, changeSummary?, invalidatedIds? |
+| presentation | question, projectDisplay, title?, summary?, lead?, context?, whatWaits?, provenance? |
+| evidence | attachments[], declaredItemCount? |
+| authority | recipientId, publisherId, kind, explicitProjectConfirmed |
+| returnRoute | routeRevision, ownerConsumerId, transport, verifiedConversationLink? |
+| interaction | kind and the fields below |
+| clarifications? | Array of {question, reply?}. Question has requestId, baseRevision, text. Reply has questionEventId, text. |
+| outcome? | Terminal kind. For answered, include eventId, answeredAt and submission. |
+
+IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
+and digests of the form `sha256:` followed by 64 lowercase hex digits. Revisions start at 1.
+Supply a change summary on later revisions. The core computes the canonical content digest.
+States are `staged`, `open`, `waitingForReply`, `reference`, `answered`, `cancelled`, `expired`,
+`superseded` and `handledElsewhere`. The last five are terminal.
+Transport is `t3Thread`, `webhook`, `outboundConsumer` or `pollOnly`.
+
+An attachment has `id`, `mediaType`, `accessibleDescription`, `blindSafe`, `availability`,
+`label?`, `asOf?`, `widthPx?`, `heightPx?` and `durationMs?`. Use
+`{"kind":"present","digest":…,"byteSize":…}` for supplied bytes or
+`{"kind":"missing","reason":…}` for an unavailable attachment. Only reference present media.
+Use unique IDs. Match each study item's digest to the uploaded bytes. For blind studies strip
+identifying metadata and labels from the bytes and description before setting `blindSafe`.
+
+## Interaction fields
+
+Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
+
+- **choice** requires `choices[]` (at least two), `allowCustomResponse`, `optionalScopes[]`.
+  Optional fields are `recommendedChoiceId` and `wrapUpChoiceId`. Each choice has `id`, `label`,
+  `effect`, `attachmentIds[]` and optional `nonBindingEstimate` with `priceRange?`,
+  `timeEstimate?` and `tradeoff?`.
+- **response** accepts `promptHint?`, `suggestedNextSteps?[]` and `allowWrapUp?`.
+- **artifact** takes `whatChanged`, `sourceSummary?`, informational authority and reference state.
+- **permission** requires `explicitGrant`, explicit project confirmation and an expiry. Include
+  `action`, `executorId`, `batchId`, `batchRevision`, `batchDigest`, `payer`, `vendor`, `unit`,
+  positive `quantity`, nonempty `immutableInputs[]`, `perItemCap?`, `totalCap`, `feesIncluded`,
+  `maxRetries` and `refusalOutcome`. Money uses a three-letter uppercase `currency` and a
+  nonnegative decimal string `amount`. Preserve the exact scale.
+- **subset** takes `measurementTime`, `baseline`, `target`, `maximumGain`, `maximumIsUpperBound`,
+  `sharedBlocksNote?`, `exclusions?[]`, `permittedAction` (`recheck`) and `items[]`. Items have
+  `id`, `paths[]`, `estimatedGain`, `survives`, `recovery`. Use a decimal string `value` and
+  matching `unit` for every quantity.
+- **rank** and **rate** share `sourceRevision`, `blind`, `completion` (`all` or `allowEarlyStop`)
+  and `permittedExceptions[]`. A study item has `id`, `displayLabel`, `attachmentId` and
+  `attachmentDigest`. Rank adds `allowNoPreference` and `sets[]` of `id` and `variants[]`
+  with at least two study items. Rate adds `allowNegativeSkip`, study `items[]` and
+  `scale[]` with at least two entries of `id`, `label` and `meaning`.
+- **buildCheck** takes `requiredBuild`, `checks[]` of `id` and `label`, and
+  `previousLaterFromBuild?`.
+
+## CLI forms
+
+```text
+meatbox example <kind>
+meatbox check --file <path|-> [-p <project>]
+meatbox reply <request-id> --event <question-event-id> <text>
+meatbox connect t3 [--webhook-url <url>] [--publish <id> --revision <n>] [--handoff <conversation-id>]
+meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...>] [--jsonl] [--lease-seconds <n>] [--once]
+```
+
+Use `--owner` to reuse a standalone consumer. Choose `--poll`, `--wait` or `--webhook-url`
+explicitly. Keep webhook URLs private. An unknown submission result needs reconciliation
+with the original key before resubmission.

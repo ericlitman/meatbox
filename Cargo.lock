@@ -847,6 +847,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "meatbox-harness"
+version = "0.1.0"
+dependencies = [
+ "meatbox-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tear-pbt",
+]
+
+[[package]]
 name = "meatbox-server"
 version = "0.1.0"
 dependencies = [

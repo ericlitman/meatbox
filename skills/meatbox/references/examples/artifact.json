@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-artifact",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "reference",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:c08d197e752a09d883468ce8f2061313acd2a88917b9be872d2fb06421ce5bbb"
+  },
+  "presentation": {
+    "question": "What changed in the exported chart?",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "b",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading. Dots mark the five readings.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:c977604decadd20775819a0dfcea6fa0cdec42a7412236b92ec398ef42038b8b",
+          "byteSize": 449
+        }
+      }
+    ]
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "informational",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "artifact",
+    "whatChanged": "Dots now mark all five readings."
+  }
+}
