@@ -15,6 +15,9 @@ public final class DraftSession {
         store: DraftFileStore,
         sync: DraftSyncCoordinator
     ) throws {
+        guard request.authority.recipientId == store.account.accountId else {
+            throw InboxError.wrongAccount
+        }
         let loaded = try store.load(request.identity.requestId, revision: request.revision.revision)
         let document = try loaded?.draft
             ?? DraftDocument(request: request, updatedAt: Timestamp.instant(Date()))
@@ -25,7 +28,13 @@ public final class DraftSession {
     }
 
     public func update(_ change: @escaping (inout DraftDocument) -> Void) {
-        change(&document)
+        var next = document
+        change(&next)
+        guard next.matches(document) else {
+            status = "Couldn’t save progress."
+            return
+        }
+        document = next
         pending.append(change)
         save()
     }

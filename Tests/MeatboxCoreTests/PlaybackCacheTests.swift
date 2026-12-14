@@ -154,3 +154,27 @@ import Testing
     #expect(try AttachmentStore.evict(client.account, limit: 0))
     #expect(!FileManager.default.fileExists(atPath: blob.path))
 }
+
+@Test func unreachableFetchKeepsCachedAttachments() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let offline = try #require(URL(string: "http://127.0.0.1:9"))
+    let client = try UploadClient(offline, root: root)
+    let cached = try client.leasedBlob("ghijkl").url
+    await #expect(throws: URLError.self) {
+        try await client.attachments(limit: 10).file(for: client.media)
+    }
+    #expect(try Data(contentsOf: cached) == Data("ghijkl".utf8))
+}
+
+@Test func textReadsHoldTheirLeaseUntilDecoded() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments(limit: 6)
+    let (seen, report) = progressStream()
+    #expect(try await store.text(for: client.media, progress: report) == "abcdef")
+    await reach(seen, 6)
+}

@@ -56,8 +56,7 @@ private struct CheckImage: View {
                 Text("Screenshot unavailable")
             }
         }.task(id: media) {
-            guard let file = try? await store.file(for: media),
-                  let bytes = try? Data(contentsOf: file) else { return }
+            guard let bytes = try? await store.data(for: media) else { return }
             image = NSImage(data: bytes)
         }
     }

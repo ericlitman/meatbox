@@ -5,6 +5,7 @@ import SwiftUI
 struct CheckScreenshotPickerView: View {
     let spec: BuildCheckSpec
     let check: String
+    let project: ProjectId
     let session: DraftSession
     let store: DraftFileStore
     let transport: HTTPInboxTransport
@@ -70,7 +71,7 @@ struct CheckScreenshotPickerView: View {
         Task {
             defer { uploading = false }
             do {
-                let id = try await transport.uploadScreenshot(digest, from: store)
+                let id = try await transport.uploadScreenshot(digest, project: project, from: store)
                 session.check(spec) {
                     $0.uploaded(id, digest: digest, build: build, check: check)
                 }

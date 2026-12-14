@@ -41,6 +41,10 @@ public struct MediaPlaybackState: Equatable, Sendable {
         seek(to: forward ? min(playheadMs, .max - 10000) + 10000 : playheadMs - 10000)
         moved = true
     }
+
+    public mutating func saved() {
+        moved = isPlaying
+    }
 }
 
 extension MediaCount {

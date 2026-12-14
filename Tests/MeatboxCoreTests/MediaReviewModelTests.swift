@@ -116,6 +116,19 @@ private func blank() throws -> DraftDocument {
     #expect(state.moved && state.playheadMs == 2000)
 }
 
+@Test func savedPausedPlayheadNeedsNewMovementBeforeSavingAgain() {
+    var state = MediaPlaybackState(playheadMs: 0)
+    state.play()
+    state.seek(to: 10000)
+    state.saved()
+    #expect(state.moved)
+    state.pause()
+    state.saved()
+    #expect(!state.moved)
+    state.scrub(to: 12000)
+    #expect(state.moved)
+}
+
 @Test func replacedTakesStaySeparate() throws {
     let spec = try rates()
     let item = spec.items[0]

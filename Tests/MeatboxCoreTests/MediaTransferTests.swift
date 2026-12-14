@@ -5,14 +5,14 @@ import Network
 import os
 import Testing
 
-@Test func screenshotTransferResumesFromServerOffset() async throws {
+@Test func screenshotUploadSpeaksServerUploadProtocol() async throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let server = try UploadServer()
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
-    let result = try await client.transport.uploadScreenshot(client.digest, from: client.store)
-    #expect(result.stringValue == "saved")
+    let result = try await client.upload()
+    #expect(result.stringValue == client.digest.stringValue)
 }
 
 @Test func attachmentStoreResumesPartialMedia() async throws {
@@ -321,8 +321,8 @@ import Testing
     let signature = try key.signature(for: Data("meatbox-endpoint-migration-v1\n".utf8) + body)
     server.moved.withLock { $0 = body.base64URL + "." + signature.base64URL }
     let client = try UploadClient(endpoint, root: root, key: key.publicKey.rawRepresentation)
-    let result = try await client.transport.uploadScreenshot(client.digest, from: client.store)
-    #expect(result.stringValue == "saved")
+    let result = try await client.upload()
+    #expect(result.stringValue == client.digest.stringValue)
     #expect(await client.transport.endpoint.absoluteString == move.toEndpoint)
 }
 
@@ -333,7 +333,7 @@ import Testing
     defer { withExtendedLifetime(server) {} }
     let client = try await UploadClient(server.start(), root: root)
     let upload = Task {
-        try await client.transport.uploadScreenshot(client.digest, from: client.store)
+        try await client.upload()
     }
     try await Task.sleep(for: .milliseconds(300))
     await client.transport.stop()

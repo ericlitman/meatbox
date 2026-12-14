@@ -168,20 +168,34 @@ final class UploadServer: Sendable {
                 return read(connection, pending: bytes, moved: moved, ranges: ranges, blobs: blobs)
             }
             let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
-            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/shot ")
-            let range = request.contains("bytes 3-5/6")
             let payload = Data(request[end.upperBound...].utf8)
-            let fields = try? JSONDecoder().decode([String: JSONValue].self, from: payload)
+            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/upl_shot ")
+                && !request.lowercased().contains("content-range")
+                && payload == Data("abcdef".utf8)
             let header = moved.withLock { $0 }
-            if start, fields?["mediaType"] == .string("image/png") {
+            if start, let digest = initDigest(payload) {
                 let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
-                reply(connection, "HTTP/1.1 200 OK" + head, #"{"uploadId":"shot","offset":3}"#)
-            } else if upload, range, request.hasSuffix("def") {
-                reply(connection, "HTTP/1.1 200 OK", #"{"attachmentId":"saved"}"#)
+                reply(connection, "HTTP/1.1 200 OK" + head, #"{"resolvedProjectId":"p1","uploads":"#
+                    + #"[{"digest":"\#(digest)","expiresAt":"2030-01-01T00:00:00Z","#
+                    + #""status":"uploadRequired","uploadId":"upl_shot"}]}"#)
+            } else if upload {
+                reply(connection, "HTTP/1.1 204 No Content", "")
             } else {
-                reply(connection, "HTTP/1.1 200 OK", "{}")
+                reply(connection, "HTTP/1.1 400 Bad Request", #"{"code":"invalid"}"#)
             }
         }
+    }
+
+    private static func initDigest(_ payload: Data) -> String? {
+        guard let fields = try? JSONDecoder().decode([String: JSONValue].self, from: payload),
+              fields["operationKind"] == .string("buildCheck"),
+              fields["project"] == .string("p1"),
+              case let .array(files)? = fields["files"], files.count == 1,
+              case let .object(file) = files[0],
+              file["byteSize"] == .number(6), file["mediaType"] == .string("image/png"),
+              case let .string(digest)? = file["digest"]
+        else { return nil }
+        return digest
     }
 
     func start() async throws -> URL {
@@ -220,6 +234,10 @@ struct UploadClient {
         store = DraftFileStore(account: account)
         media = try store.saveScreenshot(Data("abcdef".utf8))
         digest = media.digest
+    }
+
+    func upload() async throws -> AttachmentId {
+        try await transport.uploadScreenshot(digest, project: ProjectId("p1"), from: store)
     }
 
     func attachments(limit: UInt64 = 1024) throws -> AttachmentStore {

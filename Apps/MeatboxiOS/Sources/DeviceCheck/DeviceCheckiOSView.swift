@@ -97,8 +97,9 @@ struct DeviceCheckiOSView: View {
                 Text("Later").tag(CheckStatus.later)
             }
             TextField("Note", text: note, axis: .vertical)
-            CheckScreenshotPickerView(spec: spec, check: id, session: session, store: store,
-                                      transport: transport)
+            CheckScreenshotPickerView(spec: spec, check: id,
+                                      project: request.identity.projectId,
+                                      session: session, store: store, transport: transport)
                 .id(engine.observedBuild)
         }
     }

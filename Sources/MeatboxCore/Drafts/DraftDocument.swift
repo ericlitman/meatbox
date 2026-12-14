@@ -66,10 +66,16 @@ public struct DraftDocument: Codable, Equatable, Sendable {
     }
 
     public static let askBackAnchors = "askBack:anchors"
+    public static let askBackAnchorDigest = ContentDigest(hashing: "meatbox.askback.anchors.v1")
+
+    private static func isAskBackAnchors(_ item: ItemDraft) -> Bool {
+        item.itemId.utf8.elementsEqual(askBackAnchors.utf8)
+            && item.attachmentDigest == askBackAnchorDigest
+    }
 
     public mutating func clearAskBack() {
         askBackDraft = nil
-        items.removeAll { $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8) }
+        items.removeAll(where: Self.isAskBackAnchors)
     }
 
     public mutating func write(_ field: WritableKeyPath<Self, String?>, _ text: String) {
@@ -77,21 +83,17 @@ public struct DraftDocument: Codable, Equatable, Sendable {
     }
 
     public mutating func restore(_ saved: Self) {
-        let anchored = { (item: ItemDraft) in
-            item.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8)
-        }
         let kept = saved.askBackDraft?.isBlank == false ? saved : self
         self = saved
         clearAskBack()
         askBackDraft = kept.askBackDraft
-        items += kept.items.filter(anchored)
+        items += kept.items.filter(Self.isAskBackAnchors)
     }
 
     var askBackAnchorIds: [AttachmentId] {
         get throws {
-            guard let note = items.first(where: {
-                $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8)
-            })?.note, !note.isEmpty else { return [] }
+            guard let note = items.first(where: Self.isAskBackAnchors)?.note, !note.isEmpty
+            else { return [] }
             return try JSONDecoder().decode([AttachmentId].self, from: Data(note.utf8))
         }
     }

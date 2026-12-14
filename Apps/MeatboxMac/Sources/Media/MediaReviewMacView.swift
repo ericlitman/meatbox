@@ -93,6 +93,7 @@ struct ReviewSample: View {
         let item = item
         savedAt = Date()
         session.update { $0.remember(playheadMs: playheadMs, for: item) }
+        controller.state.saved()
     }
 
     private func load() async {
@@ -108,12 +109,17 @@ struct ReviewSample: View {
         guard let sample else { return }
         do {
             received = 0
-            let file = try await store.file(for: sample.media) { count in
+            let report: @Sendable (Int64) -> Void = { count in
                 Task { @MainActor in received = count }
             }
+            let text: String?
+            if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("text/") {
+                text = try await store.text(for: sample.media, progress: report)
+            } else {
+                _ = try await store.file(for: sample.media, progress: report)
+                text = nil
+            }
             try Task.checkCancellation()
-            let text = BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("text/")
-                ? try String(contentsOf: file, encoding: .utf8) : nil
             var loaded: LoadedTranscript?
             if let source = sample.transcript {
                 loaded = await read(source)
@@ -140,8 +146,7 @@ struct ReviewSample: View {
     }
 
     private func read(_ source: SampleTranscript) async -> LoadedTranscript? {
-        guard let file = try? await store.file(for: source.media),
-              let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        guard let text = try? await store.text(for: source.media) else { return nil }
         return LoadedTranscript(source: source, text: text)
     }
 

@@ -149,7 +149,7 @@ private struct Fixture {
     #expect(session.document.generalNote == "first")
 }
 
-@MainActor @Test func editThatChangesDraftIdentityIsRejected() throws {
+@MainActor @Test func editThatChangesDraftIdentityIsRejected() async throws {
     let fixture = try Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let other = try #require(mixedRequests().first {
@@ -165,6 +165,29 @@ private struct Fixture {
     session.update { $0 = foreign }
     #expect(session.status == "Couldn’t save progress.")
     #expect(try Data(contentsOf: path) == before)
+    #expect(session.document.requestId == fixture.request.identity.requestId)
+    session.update { $0.askBackDraft = "second" }
+    await session.flush()
+    #expect(session.status == "Saved on this device. Sync unavailable.")
+    let stored = try fixture.stored().draft
+    #expect(stored.generalNote == "first" && stored.askBackDraft == "second")
+}
+
+@MainActor @Test func sessionRefusesAnotherAccountsStore() throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    var draft = DraftDocument(
+        request: fixture.request,
+        updatedAt: fixture.request.revision.updatedAt
+    )
+    draft.generalNote = "account A"
+    try fixture.store.edit(draft)
+    let other = try altered(fixture.request, field: "authority", key: "recipientId",
+                            value: .string("account-b"))
+    let sync = DraftSyncCoordinator(store: fixture.store, transport: Offline())
+    #expect(throws: InboxError.wrongAccount) {
+        _ = try DraftSession(request: other, store: fixture.store, sync: sync)
+    }
 }
 
 @MainActor @Test func failedSyncKeepsLocalSaveFailure() async throws {

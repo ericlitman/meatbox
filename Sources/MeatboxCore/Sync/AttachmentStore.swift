@@ -38,6 +38,13 @@ public actor AttachmentStore {
         try await stored(media, progress: { _ in }, read: { try Data(contentsOf: $0) })
     }
 
+    public func text(
+        for media: PresentMedia,
+        progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> String {
+        try await stored(media, progress: progress) { try String(contentsOf: $0, encoding: .utf8) }
+    }
+
     private func stored<Value: Sendable>(
         _ media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void,
@@ -268,10 +275,6 @@ extension AttachmentStore {
                 if !FileManager.default.fileExists(atPath: partial.path) {
                     try Data().write(to: partial, options: .withoutOverwriting)
                 }
-                guard try evict(account, limit: byteLimit) else {
-                    try FileManager.default.removeItem(at: partial)
-                    throw InboxError.invalidMedia
-                }
                 return try FileHandle(forWritingTo: partial)
             }
             defer { try? handle.close() }
@@ -281,7 +284,7 @@ extension AttachmentStore {
                 offset = 0
             }
             if offset < size {
-                try await receive(from: offset, into: handle, transfer)
+                try await receive(from: offset, into: handle, partial: partial, transfer)
             }
             guard try BlobContent(partial).matches(media) else {
                 try account.access { try handle.truncate(atOffset: 0) }
@@ -312,6 +315,7 @@ extension AttachmentStore {
         private func receive(
             from offset: UInt64,
             into handle: FileHandle,
+            partial: URL,
             _ transfer: Transfer
         ) async throws {
             let size = media.byteSize.value
@@ -321,6 +325,10 @@ extension AttachmentStore {
                 guard !overflow, end == size else { throw InboxError.invalidMedia }
             }
             try account.access {
+                guard try evict(account, limit: byteLimit) else {
+                    try FileManager.default.removeItem(at: partial)
+                    throw InboxError.invalidMedia
+                }
                 if body.start == 0 {
                     try handle.truncate(atOffset: 0)
                 }
