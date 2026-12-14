@@ -3,5 +3,3 @@ MEATBOX_BUNDLE_PREFIX = com.example.meatbox
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = Apple Development
 CODE_SIGNING_ALLOWED[sdk=iphoneos*] = YES
-
-// Automatic signing provisions $(MEATBOX_BUNDLE_PREFIX).ios and $(MEATBOX_BUNDLE_PREFIX).ios.widgets.

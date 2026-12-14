@@ -2,20 +2,26 @@ import AVFoundation
 import MeatboxCore
 import SwiftUI
 
-struct ReviewPersistence<Value: Equatable & Encodable>: ViewModifier {
+struct ReviewPersistence<Value: Equatable & Codable>: ViewModifier {
     let draft: ReviewDraft
-    let value: Value
+    @Binding var value: Value
     @State private var error: String?
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: value) { _, new in
+            .onChange(of: value) { old, new in
                 do {
-                    try draft.save(new)
+                    let merged = try draft.save(new, from: old)
+                    if merged != new {
+                        value = merged
+                    }
                     error = nil
                     Task {
                         do {
                             try await draft.synchronize()
+                            if let latest = try draft.latest(Value.self), latest != value {
+                                value = latest
+                            }
                         } catch { self.error = "Saved on this device. Sync unavailable." }
                     }
                 } catch { self.error = "Couldn’t save progress." }
@@ -68,7 +74,7 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(media.byteSize.value))
                 }
-                if let transcript {
+                if let transcript, transcriptSource != nil {
                     DisclosureGroup("Transcript") {
                         Text(verbatim: transcript).textSelection(.enabled)
                     }
@@ -81,9 +87,16 @@ struct ReviewSample: View {
             }
         }
         .task(id: attempt) { await load() }
+        .task(id: transcriptSource) {
+            transcript = nil
+            guard let transcriptSource,
+                  let url = try? await store.file(for: transcriptSource) else { return }
+            transcript = try? String(contentsOf: url, encoding: .utf8)
+        }
         .onChange(of: controller.state) { _, state in
-            if !state.isPlaying, ready {
-                review.remember(controller.state, for: item)
+            let saved = review.restore(item).playheadMs
+            if ready, !state.isPlaying || abs(state.playheadMs - saved) >= 2000 {
+                review.remember(state, for: item)
             }
         }
         .onDisappear {
@@ -93,6 +106,14 @@ struct ReviewSample: View {
             }
             controller.stop()
         }
+    }
+
+    private var transcriptSource: PresentMedia? {
+        guard let id = item.attachment(in: evidence, blind: blind)?.transcriptAttachmentId,
+              let text = evidence.attachments.first(where: { $0.id == id }),
+              !blind || text.blindSafe,
+              case let .present(source) = text.availability else { return nil }
+        return source
     }
 
     private func load() async {
@@ -112,7 +133,8 @@ struct ReviewSample: View {
                 return
             }
             let asset = try await MediaPlayerController.asset(file: file, media: media,
-                                                              type: attachment.mediaType)
+                                                              type: attachment.mediaType,
+                                                              blind: blind)
             try Task.checkCancellation()
             try await controller.load(
                 asset,
@@ -121,12 +143,6 @@ struct ReviewSample: View {
                 restoring: review.restore(item)
             )
             ready = true
-            guard let id = attachment.transcriptAttachmentId,
-                  let text = evidence.attachments
-                  .first(where: { $0.id == id && (!blind || $0.blindSafe) }),
-                  case let .present(source) = text.availability,
-                  let url = try? await store.file(for: source) else { return }
-            transcript = try? String(contentsOf: url, encoding: .utf8)
         } catch {
             if !Task.isCancelled {
                 failed = true
@@ -285,7 +301,7 @@ struct MediaReviewView: View {
                 }
             }.padding()
         }
-        .modifier(ReviewPersistence(draft: draft, value: review))
+        .modifier(ReviewPersistence(draft: draft, value: $review))
         .onChange(of: position) { _, _ in reason = "" }
     }
 

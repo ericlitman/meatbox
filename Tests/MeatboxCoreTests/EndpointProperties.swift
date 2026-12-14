@@ -178,8 +178,7 @@ private func pairedTransport(
         """)
         let transport = try await pairedTransport(server.start(), root: root,
                                                   credentials: InMemoryCredentialStore())
-        let range: ClosedRange<UInt64> = served.hasPrefix("bytes 0-9") ? 0 ... 9 : 0 ... 3
-        let file = try? await transport.download(digest, range: range)
+        let file = try? await transport.download(digest, range: 0...)
         #expect(file == nil, "\(served)")
     }
 }

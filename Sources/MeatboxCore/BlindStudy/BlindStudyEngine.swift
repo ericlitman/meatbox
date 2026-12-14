@@ -43,8 +43,12 @@ public struct BlindStudyEngine: Equatable, Sendable {
         var saved = try draft?.review(Progress.self) ?? Progress()
         index = spec.sets.firstIndex { $0.id == saved.current } ?? 0
         for (key, value) in saved.sets {
-            guard !spec.sets.contains(where: { $0.id == key && value.matches($0) })
-            else { continue }
+            guard !spec.sets.contains(where: { $0.id == key && value.matches($0) }) else {
+                if let exception = value.exception, !spec.permits(exception) {
+                    saved.sets[key]?.exception = nil
+                }
+                continue
+            }
             saved.archive(value)
             saved.sets[key] = nil
         }
@@ -79,12 +83,7 @@ public struct BlindStudyEngine: Equatable, Sendable {
     private func preference(for set: RankSet) -> Preference? {
         guard let picks = progress.sets[set.id] else { return nil }
         if let exception = picks.exception {
-            switch exception {
-            case .noPreference where spec.allowNoPreference: return exception
-            case let .broken(item) where spec.permittedExceptions.contains("broken")
-                && item.reason.hasText: return exception
-            default: return nil
-            }
+            return spec.permits(exception) ? exception : nil
         }
         let ids = set.variants.map(\.id)
         var order = picks.selected
@@ -125,6 +124,7 @@ public struct BlindStudyEngine: Equatable, Sendable {
               current.variants.contains(where: { $0.id == id }) else { return }
         var updated = picks
         updated.selected.append(id)
+        updated.exception = nil
         progress.sets[current.id] = updated
     }
 
@@ -181,12 +181,25 @@ public struct ReviewDraft: Sendable {
         self.sync = sync
     }
 
-    public func save(_ progress: some Encodable) throws {
-        var draft = try store.load(document.requestId, revision: document.baseRevision)?.draft
-            ?? document
-        try draft.setReview(progress)
-        draft.updatedAt = try Timestamp(Date().ISO8601Format())
-        try store.edit(draft)
+    public func save<Value: Codable>(_ progress: Value, from base: Value) throws -> Value {
+        var merged = progress
+        try store.revise(document) { draft in
+            let theirs = try draft.review(JSONValue.self)
+            let mine = try JSONValue(encoding: progress)
+            guard let value = try mine.merging(base: JSONValue(encoding: base), theirs: theirs)
+            else { return false }
+            merged = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
+            guard value != theirs else { return false }
+            try draft.setReview(value)
+            draft.updatedAt = try Timestamp(Date().ISO8601Format())
+            return true
+        }
+        return merged
+    }
+
+    public func latest<Value: Decodable>(_: Value.Type) throws -> Value? {
+        try store.load(document.requestId, revision: document.baseRevision)?.draft
+            .review(Value.self)
     }
 
     public func synchronize() async throws {
@@ -194,10 +207,19 @@ public struct ReviewDraft: Sendable {
     }
 }
 
+private extension ItemDraft {
+    static let reviewId = "meatbox.review"
+
+    var isReview: Bool {
+        guard itemId == Self.reviewId, let ratingDraft else { return false }
+        return "sha256:" + SHA256.hash(data: Data(ratingDraft.utf8)).hex
+            == attachmentDigest.stringValue
+    }
+}
+
 extension DraftDocument {
     func review<T: Decodable>(_ type: T.Type) throws -> T? {
-        guard let data = items.first(where: { $0.itemId == "meatbox.review" })?.ratingDraft
-        else { return nil }
+        guard let data = items.first(where: \.isReview)?.ratingDraft else { return nil }
         return try JSONDecoder().decode(type, from: Data(data.utf8))
     }
 
@@ -206,9 +228,32 @@ extension DraftDocument {
         encoder.outputFormatting = .sortedKeys
         let bytes = try encoder.encode(progress)
         let digest = try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)
-        items.removeAll { $0.itemId == "meatbox.review" }
-        items.append(ItemDraft(itemId: "meatbox.review", attachmentDigest: digest, note: nil,
+        items.removeAll(where: \.isReview)
+        items.append(ItemDraft(itemId: ItemDraft.reviewId, attachmentDigest: digest, note: nil,
                                pins: [], viewport: nil, playheadMs: nil,
                                ratingDraft: String(data: bytes, encoding: .utf8)))
+    }
+}
+
+extension JSONValue {
+    func merging(base: JSONValue?, theirs: JSONValue?) -> JSONValue? {
+        if self == base {
+            return theirs
+        }
+        guard theirs != base, case let .object(mine) = self, case let .object(other)? = theirs
+        else { return self }
+        var original: [String: JSONValue] = [:]
+        if case let .object(fields)? = base {
+            original = fields
+        }
+        var result: [String: JSONValue] = [:]
+        for key in Set(mine.keys).union(other.keys) {
+            if let value = mine[key] {
+                result[key] = value.merging(base: original[key], theirs: other[key])
+            } else if original[key] == nil {
+                result[key] = other[key]
+            }
+        }
+        return .object(result)
     }
 }

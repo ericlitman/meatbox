@@ -7,7 +7,6 @@ struct CheckScreenshotPickerView: View {
     let check: String
     let store: DraftFileStore
     let transport: HTTPInboxTransport
-    let credentials: any CredentialStore
     @State private var selection: PhotosPickerItem?
     @State private var message: String?
     @State private var uploading = false
@@ -64,8 +63,7 @@ struct CheckScreenshotPickerView: View {
         Task {
             defer { uploading = false }
             do {
-                let id = try await transport.uploadScreenshot(digest, from: store,
-                                                              credentials: credentials)
+                let id = try await transport.uploadScreenshot(digest, from: store)
                 engine.uploaded(id, digest: digest, build: build, check: check)
                 message = nil
             } catch {

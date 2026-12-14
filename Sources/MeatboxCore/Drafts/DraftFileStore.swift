@@ -35,6 +35,17 @@ public final class DraftFileStore: Sendable {
         }
     }
 
+    func revise(_ document: DraftDocument, _ change: (inout DraftDocument) throws -> Bool) throws {
+        try update(document) { record in
+            var draft = record.draft
+            guard try change(&draft) else { return }
+            if record.draft.synced != draft.synced {
+                record.unsynced = true
+            }
+            record.draft = draft
+        }
+    }
+
     func close() {
         account.invalidate {}
     }
@@ -49,7 +60,7 @@ public final class DraftFileStore: Sendable {
     @discardableResult
     private func update(
         _ draft: DraftDocument,
-        _ change: (inout LocalDraftRecord) -> Void
+        _ change: (inout LocalDraftRecord) throws -> Void
     ) throws -> LocalDraftRecord {
         guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
         let url = account.draft(draft.requestId, revision: draft.baseRevision)
@@ -57,7 +68,7 @@ public final class DraftFileStore: Sendable {
             var record = try account.load(LocalDraftRecord.self, at: url)
                 ?? LocalDraftRecord(draft: draft)
             guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
-            change(&record)
+            try change(&record)
             try account.write(record, to: url)
             return record
         }

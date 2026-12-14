@@ -97,19 +97,18 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
     }
 
     public func notes(for items: [StudyItem]) -> [MediaItemNote] {
-        items.flatMap { reviews[key($0)]?.notes ?? [] }
+        var seen = Set<Key>()
+        return items.flatMap { seen.insert(key($0)).inserted ? reviews[key($0)]?.notes ?? [] : [] }
     }
 
     public func answer(for spec: RateSpec, earlyStop feedback: String? = nil) -> RateAnswer? {
         let ratings = spec.items.compactMap { item in
             verdict(for: item).evaluation().map { Rating(itemId: item.id, evaluation: $0) }
         }
-        let result: RatingResult
-        if let feedback {
-            result = .earlyStop(PartialRatings(feedback: feedback, observations: ratings))
+        let result: RatingResult = if let feedback {
+            .earlyStop(PartialRatings(feedback: feedback, observations: ratings))
         } else {
-            guard ratings.count == spec.items.count else { return nil }
-            result = .complete(Ratings(ratings: ratings))
+            .complete(Ratings(ratings: ratings))
         }
         guard spec.accepts(result) else { return nil }
         return RateAnswer(result: result, itemNotes: notes(for: spec.items))

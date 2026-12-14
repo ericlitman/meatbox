@@ -22,10 +22,8 @@ public actor AttachmentStore {
         if try account.access({ try Self.cached(file, media: media) }) {
             return file
         }
-        let temp = try await transport.download(media.digest, progress: progress)
+        let temp = try await transport.resumeDownload(media, progress: progress)
         defer { try? FileManager.default.removeItem(at: temp) }
-        try account.access {}
-        try Self.verify(temp, media: media)
         try account.access {
             let folder = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

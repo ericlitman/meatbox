@@ -56,27 +56,11 @@ public struct InboxActionController: Sendable {
         self.engine = engine
     }
 
-    private func submission(
-        _ answer: AnswerPayload,
-        for request: DecisionRequest,
-        now: Date
-    ) throws -> AnswerSubmission {
-        let value = try AnswerSubmission(requestId: request.identity.requestId,
-                                         baseRevision: request.revision.revision,
-                                         idempotencyKey: IdempotencyKey(UUID().uuidString),
-                                         answer: answer)
-        let issues = try ContractCompatibility.validateAnswerPreFlight(
-            request: request, submission: value, now: Timestamp.instant(now)
-        )
-        guard issues.isEmpty else { throw InboxError.preflight(issues) }
-        return value
-    }
-
     public func answer(_ payload: AnswerPayload, for request: DecisionRequest) async throws {
         guard InteractionKind(request.interaction) != .permission else {
             throw InboxError.invalidAction("live confirmation")
         }
-        let answer = try submission(payload, for: request, now: Date())
+        let answer = try AnswerSubmission.checked(payload, for: request)
         try await engine.enqueue(PendingSubmission(operation: .answer(answer)), request: request)
     }
 
@@ -90,7 +74,7 @@ public struct InboxActionController: Sendable {
                                 batchDigest: spec.batchDigest, totalCap: spec.totalCap,
                                 expiresAt: expires)
         let value = PermissionAnswer(decision: approveOnce ? .approve(approval) : .decline)
-        let answer = try submission(.permission(value), for: request, now: Date())
+        let answer = try AnswerSubmission.checked(.permission(value), for: request)
         try await engine.confirm(PendingSubmission(operation: .answer(answer)), request: request)
     }
 
@@ -100,7 +84,7 @@ public struct InboxActionController: Sendable {
         else {
             throw InboxError.invalidAction("not correctable")
         }
-        let answer = try submission(payload, for: request.updating(.open), now: Date())
+        let answer = try AnswerSubmission.checked(payload, for: request.updating(.open))
         let correction = AnswerCorrection(supersedesEventId: old.eventId, submission: answer)
         try await engine.enqueue(
             PendingSubmission(operation: .correct(correction)),
@@ -161,5 +145,19 @@ public struct InboxActionController: Sendable {
               ["https", "t3"].contains(url.scheme ?? ""), url.host() != nil,
               url.user == nil, url.password == nil else { return nil }
         return url
+    }
+}
+
+public extension AnswerSubmission {
+    static func checked(_ answer: AnswerPayload, for request: DecisionRequest) throws -> Self {
+        let value = try AnswerSubmission(requestId: request.identity.requestId,
+                                         baseRevision: request.revision.revision,
+                                         idempotencyKey: IdempotencyKey(UUID().uuidString),
+                                         answer: answer)
+        let issues = try ContractCompatibility.validateAnswerPreFlight(
+            request: request, submission: value, now: Timestamp.instant(Date())
+        )
+        guard issues.isEmpty else { throw InboxError.preflight(issues) }
+        return value
     }
 }

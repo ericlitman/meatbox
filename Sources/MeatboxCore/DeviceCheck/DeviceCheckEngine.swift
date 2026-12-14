@@ -16,7 +16,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 
     public let spec: BuildCheckSpec
-    public private(set) var progress: Progress
+    public var progress: Progress
     public var observedBuild: String {
         progress.observedBuild
     }
@@ -81,8 +81,8 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         build: String,
         check: String
     ) {
-        guard build == observedBuild, result(for: check).screenshot == digest else { return }
-        edit(check) { $0.attachmentId = attachment }
+        guard progress.resultsByBuild[build]?[check]?.screenshot == digest else { return }
+        progress.resultsByBuild[build]?[check]?.attachmentId = attachment
     }
 
     public func answer(_ disposition: Disposition) -> BuildAnswer? {
@@ -129,9 +129,7 @@ public extension DraftFileStore {
 
 public extension BuildCheckSpec {
     var testFlightLink: URL? {
-        guard let link = appLinkUrl, let url = URL(string: link),
-              ["https", "itms-beta"].contains(url.scheme?.lowercased()),
-              url.host != nil, url.user == nil, url.password == nil else { return nil }
-        return url
+        guard let link = appLinkUrl, Self.validAppLink(link) else { return nil }
+        return URL(string: link, encodingInvalidCharacters: false)
     }
 }

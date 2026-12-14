@@ -54,16 +54,16 @@ private struct Destination: Codable {
 }
 
 private extension HTTPURLResponse {
-    func delivers(_ range: ClosedRange<UInt64>?, to file: URL) throws -> Bool {
+    func delivers(_ range: PartialRangeFrom<UInt64>?, to file: URL) throws -> Bool {
         guard let range else { return statusCode == 200 }
-        let prefix = "bytes \(range.lowerBound)-\(range.upperBound)/"
         guard statusCode == 206, let served = value(forHTTPHeaderField: "Content-Range"),
-              served.hasPrefix(prefix) else { return false }
-        let total = served.dropFirst(prefix.count)
-        guard total == "*" || UInt64(total).map({ $0 > range.upperBound }) == true
+              let parts = served.wholeMatch(of: /bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)/),
+              UInt64(parts.1) == range.lowerBound, let last = UInt64(parts.2),
+              last >= range.lowerBound,
+              parts.3 == "*" || UInt64(parts.3).map({ $0 > last }) == true
         else { return false }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        return size.map(UInt64.init) == range.upperBound - range.lowerBound + 1
+        return size.map(UInt64.init) == last - range.lowerBound + 1
     }
 }
 
@@ -121,7 +121,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         session.invalidateAndCancel()
     }
 
-    private func request(
+    func request(
         _ path: String,
         method: String = "GET",
         body: Data? = nil,
@@ -198,7 +198,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return http
     }
 
-    private func send(
+    func send(
         _ request: URLRequest, accepting: Set<Int> = [200]
     ) async throws -> (Data, HTTPURLResponse) {
         let origin = destination
@@ -319,16 +319,11 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
 
     public func download(
         _ digest: ContentDigest,
-        range: ClosedRange<UInt64>? = nil,
+        range: PartialRangeFrom<UInt64>? = nil,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws -> URL {
         var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
-        if let range {
-            call.setValue(
-                "bytes=\(range.lowerBound)-\(range.upperBound)",
-                forHTTPHeaderField: "Range"
-            )
-        }
+        call.setValue(range.map { "bytes=\($0.lowerBound)-" }, forHTTPHeaderField: "Range")
         let delegate = TransferDelegate(progress: progress)
         let origin = destination
         let (url, response) = try await session.download(for: call, delegate: delegate)

@@ -11,6 +11,7 @@ struct BuildCheckActivityAttributes: ActivityAttributes {
         }
     }
 
+    let accountId: String
     let requestId: String
     let identity: String
     let build: String?

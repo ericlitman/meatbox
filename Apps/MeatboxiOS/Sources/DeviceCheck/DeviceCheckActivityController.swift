@@ -25,22 +25,35 @@ enum DeviceCheckActivityController {
 
     @MainActor static func pin(_ snapshot: DeviceCheckActivitySnapshot) throws {
         guard !pinned(snapshot), snapshot.expiresAt.map({ $0 > Date() }) ?? true else { return }
-        let attributes = BuildCheckActivityAttributes(requestId: snapshot.requestId.stringValue,
+        let attributes = BuildCheckActivityAttributes(accountId: snapshot.accountId.stringValue,
+                                                      requestId: snapshot.requestId.stringValue,
                                                       identity: identity(snapshot),
                                                       build: snapshot.displayBuild)
         _ = try Check.request(attributes: attributes, content: content(snapshot), pushType: nil)
     }
 
-    static func end(_ id: RequestId) async {
-        for activity in Check.activities where activity.attributes.requestId == id.stringValue {
+    private static func activities(_ account: AccountId, _ request: RequestId) -> [Check] {
+        Check.activities.filter {
+            $0.attributes.accountId == account.stringValue
+                && $0.attributes.requestId == request.stringValue
+        }
+    }
+
+    static func end(_ request: DecisionRequest) async {
+        for activity in activities(request.authority.recipientId, request.identity.requestId) {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 
     static func update(_ snapshot: DeviceCheckActivitySnapshot) async {
-        let id = snapshot.requestId.stringValue
-        for activity in Check.activities where activity.attributes.requestId == id {
+        for activity in activities(snapshot.accountId, snapshot.requestId) {
             await reconcile(activity, with: snapshot)
+        }
+    }
+
+    static func endExpired(now: Date = Date()) async {
+        for activity in Check.activities where activity.content.staleDate ?? .distantFuture <= now {
+            await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 

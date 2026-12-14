@@ -144,14 +144,17 @@ extension RankSpec {
         return rankings.map(\.setId).validSubset(of: sets.map(\.id)) && rankings.allSatisfy { row in
             guard let set = sets.first(where: { $0.id.utf8.elementsEqual(row.setId.utf8) })
             else { return false }
-            switch row.preference {
-            case .noPreference: return allowNoPreference
-            case let .broken(item):
-                return permittedExceptions.contains("broken") && item.reason.hasText
-            case let .ordered(order):
-                return order.variantIds.count == set.variants.count
-                    && order.variantIds.validSubset(of: set.variants.map(\.id))
-            }
+            guard case let .ordered(order) = row.preference else { return permits(row.preference) }
+            return order.variantIds.count == set.variants.count
+                && order.variantIds.validSubset(of: set.variants.map(\.id))
+        }
+    }
+
+    func permits(_ exception: Preference) -> Bool {
+        switch exception {
+        case .noPreference: allowNoPreference
+        case let .broken(item): permittedExceptions.contains("broken") && item.reason.hasText
+        case .ordered: false
         }
     }
 }
@@ -177,7 +180,7 @@ extension RateSpec {
 }
 
 extension BuildCheckSpec {
-    private static func validAppLink(_ link: String) -> Bool {
+    static func validAppLink(_ link: String) -> Bool {
         guard let url = URLComponents(string: link, encodingInvalidCharacters: false),
               ["https", "itms-beta"].contains(url.scheme?.lowercased()),
               url.host?.isEmpty == false,

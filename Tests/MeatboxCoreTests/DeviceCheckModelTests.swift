@@ -1,6 +1,8 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Network
+import os
 import TearPBT
 import Testing
 
@@ -105,69 +107,88 @@ private func build(_ number: String) -> BuildCheckSpec {
 
 private final class UploadServer: Sendable {
     private let listener: NWListener
+    private let held = OSAllocatedUnfairLock(initialState: [NWConnection]())
+    let moved = OSAllocatedUnfairLock(initialState: "")
+    let ranges = OSAllocatedUnfairLock(initialState: [String]())
 
-    init() throws {
+    init(hang: Bool = false) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
+        let (held, moved, ranges) = (held, moved, ranges)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            Self.read(connection, pending: Data())
+            if hang {
+                held.withLock { $0.append(connection) }
+                return
+            }
+            Self.read(connection, pending: Data(), moved: moved, ranges: ranges)
         }
     }
 
-    deinit { listener.cancel() }
+    deinit {
+        listener.cancel()
+        held.withLock { $0.forEach { $0.cancel() } }
+    }
 
-    private static func read(_ connection: NWConnection, pending: Data) {
+    private static func reply(_ connection: NWConnection, _ head: String, _ body: String) {
+        let text = "\(head)\r\nContent-Length: \(body.utf8.count)\r\n"
+            + "X-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n\r\n\(body)"
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private static func blob(_ connection: NWConnection, _ request: String) -> String {
+        let header = request.lowercased().firstMatch(of: /\r\nrange: ([^\r]*)/).map { String($0.1) }
+        guard let header else {
+            reply(connection, "HTTP/1.1 200 OK", "abcdef")
+            return ""
+        }
+        guard let start = header.wholeMatch(of: /bytes=([0-5])-/).flatMap({ Int($0.1) }) else {
+            reply(connection, "HTTP/1.1 416 Range Not Satisfiable", "")
+            return header
+        }
+        reply(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-5/6",
+              String("abcdef".dropFirst(start)))
+        return header
+    }
+
+    private static func read(
+        _ connection: NWConnection,
+        pending: Data,
+        moved: OSAllocatedUnfairLock<String>,
+        ranges: OSAllocatedUnfairLock<[String]>
+    ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
             guard let data else { return }
             let bytes = pending + data
             let text = String(data: bytes, encoding: .utf8)
             let isGet = text?.hasPrefix("GET /v1/blobs/") == true
             if let request = text, isGet, request.contains("\r\n\r\n") {
-                let content = request.lowercased().contains("range: bytes=3-5") ? "def" : "bad"
-                let ranged = """
-                HTTP/1.1 206 Partial Content\r
-                Content-Length: 3\r
-                Content-Range: bytes 3-5/6\r
-                X-Meatbox-Account-Id: synthetic\r
-                Connection: close\r
-                \r
-                \(content)
-                """
-                connection.send(content: Data(ranged.utf8), completion: .contentProcessed { _ in
-                    connection.cancel()
-                })
+                let header = blob(connection, request)
+                ranges.withLock { $0.append(header) }
                 return
             }
-            guard let request = String(data: bytes, encoding: .utf8),
+            guard let request = text,
                   let end = request.range(of: "\r\n\r\n"),
                   let length = request.lowercased().firstMatch(of: /content-length: (\d+)/),
                   request[end.upperBound...].utf8.count == Int(length.1)
-            else { return read(connection, pending: bytes) }
-            let start = request.hasPrefix("POST /v1/uploads/init ")
-            let upload = request.hasPrefix("PUT /v1/uploads/shot ")
+            else { return read(connection, pending: bytes, moved: moved, ranges: ranges) }
+            let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
+            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/shot ")
             let range = request.contains("bytes 3-5/6")
             let payload = Data(request[end.upperBound...].utf8)
             let fields = try? JSONDecoder().decode([String: JSONValue].self, from: payload)
-            let response = if start, fields?["mediaType"] == .string("image/png") {
-                #"{"uploadId":"shot","offset":3}"#
+            let header = moved.withLock { $0 }
+            if start, fields?["mediaType"] == .string("image/png") {
+                let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
+                reply(connection, "HTTP/1.1 200 OK" + head, #"{"uploadId":"shot","offset":3}"#)
             } else if upload, range, request.hasSuffix("def") {
-                #"{"attachmentId":"saved"}"#
+                reply(connection, "HTTP/1.1 200 OK", #"{"attachmentId":"saved"}"#)
             } else {
-                "{}"
+                reply(connection, "HTTP/1.1 200 OK", "{}")
             }
-            let reply = """
-            HTTP/1.1 200 OK\r
-            Content-Length: \(response.utf8.count)\r
-            X-Meatbox-Account-Id: synthetic\r
-            Connection: close\r
-            \r
-            \(response)
-            """
-            connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in
-                connection.cancel()
-            })
         }
     }
 
@@ -190,26 +211,121 @@ private final class UploadServer: Sendable {
     }
 }
 
+private struct UploadClient {
+    let transport: HTTPInboxTransport
+    let account: AccountDirectory
+    let credentials = InMemoryCredentialStore()
+    let store: DraftFileStore
+    let digest: ContentDigest
+    let media: PresentMedia
+
+    init(_ endpoint: URL, root: URL, key: Data = Data(repeating: 1, count: 32)) throws {
+        account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+        credentials.setToken("synthetic", for: account.accountId)
+        transport = try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                           publicKeyEd25519: key.base64URL,
+                                           credentials: credentials)
+        store = DraftFileStore(account: account)
+        digest = try store.saveScreenshot(Data("abcdef".utf8))
+        media = PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 6))
+    }
+
+    func partial(_ text: String) throws {
+        let folder = account.directory.appending(path: "partial")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: folder.appending(component: String(digest.stringValue
+                .suffix(64))))
+    }
+}
+
 @Test func screenshotTransferResumesFromServerOffset() async throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let server = try UploadServer()
     defer { withExtendedLifetime(server) {} }
-    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
-    let credentials = InMemoryCredentialStore()
-    credentials.setToken("synthetic", for: account.accountId)
-    let transport = try await HTTPInboxTransport(endpoint: server.start(), account: account,
-                                                 publicKeyEd25519: Data(repeating: 1, count: 32)
-                                                     .base64URL, credentials: credentials)
-    let store = DraftFileStore(account: account)
-    let digest = try store.saveScreenshot(Data("abcdef".utf8))
-    let result = try await transport.uploadScreenshot(digest, from: store, credentials: credentials)
+    let client = try await UploadClient(server.start(), root: root)
+    let result = try await client.transport.uploadScreenshot(client.digest, from: client.store)
     #expect(result.stringValue == "saved")
-    let folder = account.directory.appending(path: "partial")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let partial = folder.appending(component: String(digest.stringValue.suffix(64)))
-    try Data("abc".utf8).write(to: partial)
-    let media = PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 6))
-    let resumed = try await transport.resumeDownload(media) { _ in }
-    #expect(try Data(contentsOf: resumed) == Data("abcdef".utf8))
+    for partial in ["abc", "abcdefgh"] {
+        try client.partial(partial)
+        let resumed = try await client.transport.resumeDownload(client.media) { _ in }
+        #expect(try Data(contentsOf: resumed) == Data("abcdef".utf8), "\(partial)")
+    }
+    #expect(server.ranges.withLock { $0 } == ["bytes=3-", ""])
+}
+
+@Test func attachmentStoreResumesPartialMedia() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    try client.partial("abc")
+    let store = try AttachmentStore(transport: client.transport, byteLimit: 1024)
+    let file = try await store.file(for: client.media)
+    #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    #expect(server.ranges.withLock { $0 } == ["bytes=3-"])
+}
+
+@Test func screenshotUploadFollowsSignedEndpointMove() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 9, count: 32))
+    let endpoint = try await server.start()
+    let move = try EndpointMigration(
+        accountId: AccountId("synthetic"),
+        fromEndpoint: EndpointMigration.normalized(endpoint).absoluteString,
+        toEndpoint: endpoint.absoluteString + "/moved",
+        issuedAt: Date().ISO8601Format(),
+        expiresAt: Date().addingTimeInterval(600).ISO8601Format(),
+        seq: 1
+    )
+    let body = try Data(JSONValue(encoding: move).canonicalJSON().utf8)
+    let signature = try key.signature(for: Data("meatbox-endpoint-migration-v1\n".utf8) + body)
+    server.moved.withLock { $0 = body.base64URL + "." + signature.base64URL }
+    let client = try UploadClient(endpoint, root: root, key: key.publicKey.rawRepresentation)
+    let result = try await client.transport.uploadScreenshot(client.digest, from: client.store)
+    #expect(result.stringValue == "saved")
+    #expect(await client.transport.endpoint.absoluteString == move.toEndpoint)
+}
+
+@Test func stoppingTransportCancelsScreenshotUpload() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(hang: true)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let upload = Task {
+        try await client.transport.uploadScreenshot(client.digest, from: client.store)
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    await client.transport.stop()
+    let elapsed = await ContinuousClock().measure { _ = await upload.result }
+    #expect(elapsed < .seconds(5))
+    #expect(await (try? upload.value) == nil)
+}
+
+@Test func screenshotReceiptFollowsCapturedBuild() throws {
+    var engine = try DeviceCheckEngine(spec: build("12.4"))
+    engine.observe("12.4")
+    let digest = try ContentDigest("sha256:" + String(repeating: "b", count: 64))
+    engine.screenshot(digest, for: "map")
+    engine.observe("12.5")
+    try engine.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
+    #expect(try engine.resultsByBuild["12.4"]?["map"]?.attachmentId == AttachmentId("shot"))
+    #expect(engine.result(for: "map").attachmentId == nil)
+}
+
+@Test func appLinkRejectsUnencodedCharacters() {
+    let links = [("https://testflight.apple.com/join/ex ample", false),
+                 ("https://testflight.apple.com/join/example", true),
+                 ("itms-beta://beta.itunes.apple.com/v1/app/1", true),
+                 ("https://user@testflight.apple.com/join/example", false)]
+    for (link, valid) in links {
+        let spec = BuildCheckSpec(requiredBuild: "1", checks: [], previousLaterFromBuild: nil,
+                                  appLinkUrl: link)
+        #expect((spec.testFlightLink != nil) == valid, "\(link)")
+    }
 }

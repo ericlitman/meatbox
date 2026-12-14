@@ -6,6 +6,7 @@ import SwiftUI
 #endif
 
 struct BlindStudyView: View {
+    let request: DecisionRequest
     let store: AttachmentStore
     let draft: ReviewDraft
     let submit: (AnswerPayload) -> Void
@@ -38,17 +39,18 @@ struct BlindStudyView: View {
                 Button("Next unrated set") { engine.nextUnrated() }
                 Divider()
                 Button("Submit rankings") {
-                    if let answer = engine.answer() {
-                        submit(.rank(answer))
+                    if let answer = submittable(engine.answer()) {
+                        submit(answer)
                     }
-                }.disabled(engine.answer() == nil)
+                }.disabled(submittable(engine.answer()) == nil)
                 if engine.spec.completion == .allowEarlyStop {
                     TextField("Feedback", text: $engine.progress.feedback, axis: .vertical)
+                    let early = engine.answer(earlyStop: engine.progress.feedback)
                     Button("Stop early with feedback") {
-                        if let answer = engine.answer(earlyStop: engine.progress.feedback) {
-                            submit(.rank(answer))
+                        if let answer = submittable(early) {
+                            submit(answer)
                         }
-                    }.disabled(engine.answer(earlyStop: engine.progress.feedback) == nil)
+                    }.disabled(submittable(early) == nil)
                 }
             }
             #if os(macOS)
@@ -60,8 +62,12 @@ struct BlindStudyView: View {
             #endif
                     .padding()
         }
-        .modifier(ReviewPersistence(draft: draft, value: engine.progress))
+        .modifier(ReviewPersistence(draft: draft, value: $engine.progress))
         .onChange(of: engine.index) { _, _ in reason = "" }
+    }
+
+    private func submittable(_ answer: RankAnswer?) -> AnswerPayload? {
+        answer.flatMap { try? AnswerSubmission.checked(.rank($0), for: request).answer }
     }
 
     private func label(_ index: Int) -> String {

@@ -6,7 +6,6 @@ struct DeviceCheckiOSView: View {
     let request: DecisionRequest
     let draft: ReviewDraft
     let transport: HTTPInboxTransport
-    let credentials: any CredentialStore
     let submit: (AnswerPayload) async throws -> Void
     @State var engine: DeviceCheckEngine
     @State private var pinned = false
@@ -52,7 +51,7 @@ struct DeviceCheckiOSView: View {
             }
         }
         .disabled(sending)
-        .modifier(ReviewPersistence(draft: draft, value: engine.progress))
+        .modifier(ReviewPersistence(draft: draft, value: $engine.progress))
         .task(id: snapshot) {
             await reconcile()
             guard let expiry = snapshot?.expiresAt else { return }
@@ -82,7 +81,7 @@ struct DeviceCheckiOSView: View {
                                             set: { engine.note($0, for: check.id) }),
                       axis: .vertical)
             CheckScreenshotPickerView(engine: $engine, check: check.id, store: draft.store,
-                                      transport: transport, credentials: credentials)
+                                      transport: transport)
                 .id(engine.observedBuild)
         }
     }
@@ -95,7 +94,7 @@ struct DeviceCheckiOSView: View {
                 defer { sending = false }
                 do {
                     try await submit(.buildCheck(answer))
-                    await DeviceCheckActivityController.end(request.identity.requestId)
+                    await DeviceCheckActivityController.end(request)
                     pinned = false
                 } catch { message = "Couldn’t submit the check." }
             }
@@ -105,7 +104,7 @@ struct DeviceCheckiOSView: View {
     private func toggle(_ current: DeviceCheckActivitySnapshot) {
         if pinned {
             Task {
-                await DeviceCheckActivityController.end(current.requestId)
+                await DeviceCheckActivityController.end(request)
                 pinned = false
             }
         } else {
@@ -118,7 +117,7 @@ struct DeviceCheckiOSView: View {
 
     private func reconcile() async {
         guard let snapshot else {
-            await DeviceCheckActivityController.end(request.identity.requestId)
+            await DeviceCheckActivityController.end(request)
             pinned = false
             return
         }

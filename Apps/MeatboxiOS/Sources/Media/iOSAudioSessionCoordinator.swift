@@ -48,7 +48,7 @@ final class IOSAudioSessionCoordinator {
         targets.append((command, target))
     }
 
-    func deactivate() {
+    private func deactivate() {
         guard active else { return }
         try? audio.setActive(false, options: .notifyOthersOnDeactivation)
         active = false

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 private struct UploadInit: Encodable {
@@ -19,58 +18,28 @@ private struct UploadReceipt: Decodable {
 public extension HTTPInboxTransport {
     func uploadScreenshot(
         _ digest: ContentDigest,
-        from store: DraftFileStore,
-        credentials: any CredentialStore
+        from store: DraftFileStore
     ) async throws -> AttachmentId {
         guard account?.directory == store.account.directory else { throw InboxError.wrongAccount }
         let bytes = try store.screenshot(digest)
+        let accepted = Set(200 ... 299)
         let metadata = UploadInit(digest: digest, byteSize: bytes.count, mediaType: "image/png")
-        let url = endpoint.appending(path: "v1/uploads")
-        let response = try await uploadRequest(url.appending(component: "init"), method: "POST",
-                                               body: JSONEncoder().encode(metadata),
-                                               credentials: credentials)
-        let ticket = try JSONDecoder().decode(UploadTicket.self, from: response)
+        let start = try request("v1/uploads/init", method: "POST",
+                                body: JSONEncoder().encode(metadata))
+        let reply = try await send(start, accepting: accepted).0
+        let ticket = try JSONDecoder().decode(UploadTicket.self, from: reply)
         let offset = ticket.offset ?? 0
         guard ticket.uploadId.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil,
               (0 ..< bytes.count).contains(offset) else { throw URLError(.badServerResponse) }
-        let range = offset == 0 ? nil : "bytes \(offset)-\(bytes.count - 1)/\(bytes.count)"
-        let receipt = try await uploadRequest(url.appending(component: ticket.uploadId),
-                                              method: "PUT", body: bytes.dropFirst(offset),
-                                              range: range, credentials: credentials)
+        var upload = try request("v1/uploads/\(ticket.uploadId)", method: "PUT",
+                                 body: bytes.dropFirst(offset))
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        if offset > 0 {
+            upload.setValue("bytes \(offset)-\(bytes.count - 1)/\(bytes.count)",
+                            forHTTPHeaderField: "Content-Range")
+        }
+        let receipt = try await send(upload, accepting: accepted).0
         return try JSONDecoder().decode(UploadReceipt.self, from: receipt).attachmentId
-    }
-
-    private func uploadRequest(
-        _ url: URL,
-        method: String,
-        body: Data,
-        range: String? = nil,
-        credentials: any CredentialStore
-    ) async throws -> Data {
-        guard let account,
-              let token = try account.access({ try credentials.token(for: account.accountId) }),
-              SHA256.hash(data: Data(token.utf8)).hex == tokenHash
-        else { throw URLError(.userAuthenticationRequired) }
-        var call = URLRequest(url: url)
-        call.httpMethod = method
-        call.httpBody = body
-        call.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        call.setValue("1", forHTTPHeaderField: "X-Meatbox-Schema-Version")
-        call.setValue(method == "POST" ? "application/json" : "application/octet-stream",
-                      forHTTPHeaderField: "Content-Type")
-        call.setValue(range, forHTTPHeaderField: "Content-Range")
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: call, delegate: TransferDelegate())
-        try Task.checkCancellation()
-        try account.access {}
-        guard let http = response as? HTTPURLResponse,
-              http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
-              .stringValue
-        else { throw InboxError.wrongAccount }
-        guard (200 ... 299).contains(http.statusCode)
-        else { throw InboxError.rejected(http.statusCode, "upload") }
-        return data
     }
 
     func resumeDownload(
@@ -88,14 +57,14 @@ public extension HTTPInboxTransport {
             return try FileHandle(forWritingTo: partial)
         }
         defer { try? file.close() }
-        let offset = try file.seekToEnd()
-        guard offset <= media.byteSize.value else { throw InboxError.invalidMedia }
-        var position = offset
+        var position = try file.seekToEnd()
+        if position > media.byteSize.value {
+            try account.access { try file.truncate(atOffset: 0) }
+            position = 0
+        }
         while position < media.byteSize.value {
             let start = position
-            let end = min(media.byteSize.value, start + 4 * 1024 * 1024)
-            let range = start ... end - 1
-            let rest = try await download(media.digest, range: range) {
+            let rest = try await download(media.digest, range: start == 0 ? nil : start...) {
                 progress(Int64(start) + $0)
             }
             defer { try? FileManager.default.removeItem(at: rest) }

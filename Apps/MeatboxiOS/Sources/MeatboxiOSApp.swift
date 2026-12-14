@@ -20,6 +20,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         window.makeKeyAndVisible()
     }
+
+    func sceneDidBecomeActive(_: UIScene) {
+        Task { await DeviceCheckActivityController.endExpired() }
+    }
 }
 
 private struct HealthView: View {

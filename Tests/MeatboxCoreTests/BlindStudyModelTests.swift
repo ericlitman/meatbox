@@ -156,11 +156,12 @@ private struct StudyPeer: DraftTransport {
     let document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
     let draft = ReviewDraft(document: document, store: phone, sync: coordinator)
     var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence)
+    var saved = engine.progress
     for _ in 1 ... 4 {
         engine.pick(items[2].id)
         engine.pick(items[0].id)
         engine.nextUnrated()
-        try draft.save(engine.progress)
+        saved = try draft.save(engine.progress, from: saved)
         try await draft.synchronize()
     }
     let loaded = try mac.load(document.requestId, revision: document.baseRevision)
@@ -175,4 +176,105 @@ private struct StudyPeer: DraftTransport {
         return
     }
     #expect(result.rankings.count == 13)
+}
+
+@Test func sharedVariantNotesAppearOnce() throws {
+    let request = try rankRequest()
+    let samples = try variants(request, count: 3)
+    let spec = study(Array(samples.prefix(2)),
+                     other: [RankSet(id: "second", variants: Array(samples.suffix(2)))])
+    var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence)
+    let anchor = engine.progress.media.capturePlayheadAnchor(for: samples[1], playheadMs: 5)
+    engine.progress.media.addNote("Hiss", at: anchor)
+    #expect(engine.answer(earlyStop: "Stopped")?.itemNotes?.count == 1)
+}
+
+@Test func revokedExceptionsDoNotBlockRanking() throws {
+    let request = try rankRequest()
+    let items = try variants(request, count: 2)
+    var engine = try BlindStudyEngine(spec: study(items), evidence: request.evidence)
+    engine.noPreference()
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try draft.setReview(engine.progress)
+    let strict = RankSpec(sourceRevision: 1, blind: true, completion: .allowEarlyStop,
+                          allowNoPreference: false, permittedExceptions: [],
+                          sets: [RankSet(id: "first", variants: items)])
+    var resumed = try BlindStudyEngine(spec: strict, evidence: request.evidence, draft: draft)
+    resumed.pick(items[0].id)
+    #expect(resumed.preference == .ordered(Ordering(variantIds: items.map(\.id))))
+}
+
+@Test func reviewProgressKeepsItemDraftsSharingItsName() throws {
+    let request = try rankRequest()
+    let items = try variants(request, count: 2)
+    var engine = try BlindStudyEngine(spec: study(items), evidence: request.evidence)
+    engine.pick(items[1].id)
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    let named = ItemDraft(itemId: "meatbox.review", attachmentDigest: items[0].attachmentDigest,
+                          note: "Keep", pins: [], viewport: nil, playheadMs: nil,
+                          ratingDraft: "{}")
+    draft.items = [named]
+    try draft.setReview(engine.progress)
+    #expect(draft.items.first == named && draft.items.count == 2)
+    let resumed = try BlindStudyEngine(spec: study(items), evidence: request.evidence, draft: draft)
+    #expect(resumed.progress == engine.progress)
+}
+
+@Test func reviewSaveKeepsNewerPeerProgress() throws {
+    let request = try rankRequest()
+    let items = try variants(request, count: 2)
+    let spec = study(items, other: [RankSet(id: "second", variants: items)])
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let sync = DraftSyncCoordinator(store: store, transport: StudyPeer(store: store))
+    let document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    let draft = ReviewDraft(document: document, store: store, sync: sync)
+    var mine = try BlindStudyEngine(spec: spec, evidence: request.evidence)
+    let start = mine.progress
+    var peer = mine
+    peer.go(to: 1)
+    peer.noPreference()
+    _ = try draft.save(peer.progress, from: start)
+    mine.pick(items[0].id)
+    let merged = try draft.save(mine.progress, from: start)
+    let loaded = try store.load(document.requestId, revision: document.baseRevision)?.draft
+    let resumed = try BlindStudyEngine(spec: spec, evidence: request.evidence, draft: loaded)
+    #expect(merged == resumed.progress)
+    #expect(resumed.progress.sets["first"]?.selected == [items[0].id])
+    #expect(resumed.progress.sets["second"]?.exception == .noPreference)
+}
+
+private func editing(
+    _ request: DecisionRequest,
+    dropping attachment: String? = nil
+) throws -> DecisionRequest {
+    let data = try JSONEncoder().encode(request)
+    var root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var interaction = try #require(root["interaction"] as? [String: Any])
+    interaction["permittedExceptions"] = ["broken"]
+    root["interaction"] = interaction
+    var evidence = try #require(root["evidence"] as? [String: Any])
+    let attachments = try #require(evidence["attachments"] as? [[String: Any]])
+    evidence["attachments"] = attachments.filter { $0["id"] as? String != attachment }
+    root["evidence"] = evidence
+    return try JSONDecoder().decode(DecisionRequest.self,
+                                    from: JSONSerialization.data(withJSONObject: root))
+}
+
+@Test func brokenSetWithMissingEvidenceCannotSubmit() throws {
+    let complete = try editing(rankRequest())
+    let missing = try editing(rankRequest(), dropping: "D")
+    guard case let .rank(spec) = missing.interaction else { throw InboxError.invalidMedia }
+    var engine = try BlindStudyEngine(spec: spec, evidence: missing.evidence)
+    for _ in spec.sets {
+        engine.broken(reason: "Unavailable")
+        engine.nextUnrated()
+    }
+    let answer = try #require(engine.answer())
+    #expect(throws: InboxError.self) {
+        try AnswerSubmission.checked(.rank(answer), for: missing)
+    }
+    #expect(try AnswerSubmission.checked(.rank(answer), for: complete).answer == .rank(answer))
 }

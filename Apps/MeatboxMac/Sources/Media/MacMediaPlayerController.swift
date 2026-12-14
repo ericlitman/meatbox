@@ -11,6 +11,7 @@ class MediaPlayerController {
     var title = ""
     var failure = false
     private var clock: Any?
+    private var playback: URL?
     private var observers: [NSObjectProtocol] = []
     #if os(iOS)
         let session = IOSAudioSessionCoordinator()
@@ -24,19 +25,26 @@ class MediaPlayerController {
     static func asset(
         file: URL,
         media: PresentMedia,
-        type: String
+        type: String,
+        blind: Bool
     ) async throws -> AVURLAsset {
         let mime = BlindMetadataSanitizer.mimeType(type)
         guard let suffix = BlindMetadataSanitizer.fileExtension(for: mime)
             ?? UTType(mimeType: mime)?.preferredFilenameExtension
         else { throw InboxError.invalidMedia }
         let local = try await Task.detached {
-            try BlindMetadataSanitizer.playbackFile(file, media: media, extension: suffix)
+            try BlindMetadataSanitizer.playbackFile(file, media: media, extension: suffix,
+                                                    blind: blind)
         }.value
-        try Task.checkCancellation()
-        let asset = AVURLAsset(url: local, options: [AVURLAssetOverrideMIMETypeKey: mime])
-        guard try await asset.load(.isPlayable) else { throw InboxError.invalidMedia }
-        return asset
+        do {
+            try Task.checkCancellation()
+            let asset = AVURLAsset(url: local, options: [AVURLAssetOverrideMIMETypeKey: mime])
+            guard try await asset.load(.isPlayable) else { throw InboxError.invalidMedia }
+            return asset
+        } catch {
+            try? FileManager.default.removeItem(at: local)
+            throw error
+        }
     }
 
     func load(
@@ -46,6 +54,7 @@ class MediaPlayerController {
         restoring state: MediaPlaybackState
     ) async throws {
         stop()
+        playback = asset.url
         let duration = try await asset.load(.duration)
         try Task.checkCancellation()
         self.state = state
@@ -125,14 +134,14 @@ class MediaPlayerController {
         player.pause()
         state.pause()
         state.seek(to: instant)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        #if os(iOS)
-            session.deactivate()
-        #endif
+        if player.currentItem != nil {
+            publish()
+        }
     }
 
     func stop() {
         pause()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         if let clock {
             player.removeTimeObserver(clock)
         }
@@ -143,6 +152,10 @@ class MediaPlayerController {
             session.stop()
         #endif
         player.replaceCurrentItem(with: nil)
+        if let playback {
+            try? FileManager.default.removeItem(at: playback)
+        }
+        playback = nil
     }
 
     func skip(forward: Bool) {
@@ -164,7 +177,7 @@ class MediaPlayerController {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(state.playheadMs) / 1000,
-            MPNowPlayingInfoPropertyPlaybackRate: state.selectedRate,
+            MPNowPlayingInfoPropertyPlaybackRate: state.isPlaying ? state.selectedRate : 0,
         ]
         if let duration = state.durationMs {
             info[MPMediaItemPropertyPlaybackDuration] = Double(duration) / 1000
