@@ -49,6 +49,13 @@ private struct FailureBody: Decodable {
 private struct Destination: Codable {
     let url: URL
     let sequence: UInt64
+    let publicKeyEd25519: String?
+}
+
+extension RequestId {
+    var isPathSegment: Bool {
+        stringValue != "." && stringValue != ".."
+    }
 }
 
 public actor HTTPInboxTransport: InboxTransport, DraftTransport {
@@ -70,7 +77,8 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         account = nil
         credentials = nil
         key = nil
-        destination = try Destination(url: EndpointMigration.normalized(endpoint), sequence: 0)
+        destination = try Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
+                                      publicKeyEd25519: nil)
         session = URLSession(configuration: .ephemeral)
     }
 
@@ -84,8 +92,10 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         self.credentials = credentials
         key = try Data(base64URL: publicKeyEd25519)
         let file = account.directory.appending(component: "endpoint.json")
-        destination = try account.access { try account.load(Destination.self, at: file) }
-            ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: 0)
+        let saved = try account.access { try account.load(Destination.self, at: file) }
+        destination = try saved.flatMap { $0.publicKeyEd25519 == publicKeyEd25519 ? $0 : nil }
+            ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
+                           publicKeyEd25519: publicKeyEd25519)
         session = URLSession(configuration: .ephemeral)
     }
 
@@ -125,7 +135,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         body: Data? = nil,
         query: [URLQueryItem] = []
     ) throws -> URLRequest {
-        guard id.stringValue != ".", id.stringValue != ".." else { throw URLError(.badURL) }
+        guard id.isPathSegment else { throw URLError(.badURL) }
         var result = try request("v1/requests", method: method, body: body)
         let url = endpoint.appending(path: "v1/requests").appending(component: id.stringValue)
             .appending(component: operation)
@@ -135,7 +145,8 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
 
     private func verified(
         _ response: URLResponse,
-        for request: URLRequest
+        for request: URLRequest,
+        sentTo origin: Destination
     ) throws -> HTTPURLResponse {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
@@ -148,15 +159,19 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             if let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved") {
                 let move = try EndpointMigration.verify(header, publicKey: key,
                                                         account: account.accountId,
-                                                        current: (endpoint, destination.sequence),
+                                                        current: (origin.url, origin.sequence),
                                                         now: Date())
                 guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
-                let next = try Destination(
-                    url: EndpointMigration.normalized(url),
-                    sequence: move.seq
-                )
-                try account.write(next, to: account.directory.appending(component: "endpoint.json"))
-                destination = next
+                if move.seq > destination.sequence {
+                    let next = try Destination(
+                        url: EndpointMigration.normalized(url),
+                        sequence: move.seq,
+                        publicKeyEd25519: destination.publicKeyEd25519
+                    )
+                    try account.write(next, to: account.directory
+                        .appending(component: "endpoint.json"))
+                    destination = next
+                }
             }
             if let version = http.value(forHTTPHeaderField: "X-Meatbox-Config-Version") {
                 configVersion = UInt64(version)
@@ -168,8 +183,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     private func send(
         _ request: URLRequest, accepting: Set<Int> = [200]
     ) async throws -> (Data, HTTPURLResponse) {
+        let origin = destination
         let (data, response) = try await session.data(for: request, delegate: TransferDelegate())
-        let http = try verified(response, for: request)
+        let http = try verified(response, for: request, sentTo: origin)
         guard !accepting.contains(http.statusCode) else { return (data, http) }
         let failure = try? JSONDecoder().decode(FailureBody.self, from: data)
         switch (http.statusCode, failure?.code) {
@@ -296,11 +312,18 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             )
         }
         let delegate = TransferDelegate(progress: progress)
+        let origin = destination
         let (url, response) = try await session.download(for: call, delegate: delegate)
         do {
-            let http = try verified(response, for: call)
-            guard http.statusCode == 200 || (http.statusCode == 206 && range != nil)
-            else { throw InboxError.rejected(http.statusCode, "blob") }
+            let http = try verified(response, for: call, sentTo: origin)
+            let served = http.value(forHTTPHeaderField: "Content-Range")
+            let accepted = if let range {
+                http.statusCode == 206
+                    && served?.hasPrefix("bytes \(range.lowerBound)-\(range.upperBound)/") == true
+            } else {
+                http.statusCode == 200
+            }
+            guard accepted else { throw InboxError.rejected(http.statusCode, "blob") }
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)

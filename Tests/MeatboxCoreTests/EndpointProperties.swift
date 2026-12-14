@@ -43,3 +43,30 @@ import Testing
         }
     }
 }
+
+@Test func endpointTrust() async throws {
+    let endpoints = [("http://remote.example.invalid", false),
+                     ("https://remote.example.invalid", true), ("http://127.0.0.1:7420", true),
+                     ("http://[::1]:7420", true), ("http://localhost:7420", true)]
+    for (text, allowed) in endpoints {
+        let normalized = try? EndpointMigration.normalized(#require(URL(string: text)))
+        #expect((normalized != nil) == allowed, "\(text)")
+    }
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    let previous = Data(repeating: 1, count: 32).base64URL
+    let current = Data(repeating: 2, count: 32).base64URL
+    try account.write(JSONValue.object([
+        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
+        "publicKeyEd25519": .string(previous),
+    ]), to: account.directory.appending(component: "endpoint.json"))
+    let saved = [(current, paired.absoluteString), (previous, "https://moved.example.invalid")]
+    for (key, expected) in saved {
+        let transport = try HTTPInboxTransport(endpoint: paired, account: account,
+                                               publicKeyEd25519: key,
+                                               credentials: InMemoryCredentialStore())
+        #expect(await transport.endpoint.absoluteString == expected)
+    }
+}

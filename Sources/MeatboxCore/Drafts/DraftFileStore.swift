@@ -1,9 +1,7 @@
 import Foundation
-import os
 
 public final class DraftFileStore: Sendable {
     let account: AccountDirectory
-    private let edits = OSAllocatedUnfairLock(initialState: [URL: LocalDraftRecord]())
 
     public init(account: AccountDirectory) {
         self.account = account
@@ -12,44 +10,33 @@ public final class DraftFileStore: Sendable {
     public func load(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
         let url = account.draft(id, revision: revision)
         return try account.access {
-            try edits.withLock { pending in
-                let record = try pending[url] ?? account.load(LocalDraftRecord.self, at: url)
-                if let draft = record?.draft {
-                    guard draft.accountId == account.accountId, draft.requestId == id,
-                          draft.baseRevision == revision else { throw InboxError.wrongAccount }
-                }
-                return record
+            let record = try account.load(LocalDraftRecord.self, at: url)
+            if let draft = record?.draft {
+                guard draft.accountId == account.accountId, draft.requestId == id,
+                      draft.baseRevision == revision else { throw InboxError.wrongAccount }
             }
+            return record
         }
     }
 
-    public func edit(_ draft: DraftDocument, viewport: DraftViewport? = nil) throws {
+    @discardableResult
+    public func edit(
+        _ draft: DraftDocument,
+        viewport: DraftViewport? = nil
+    ) throws -> LocalDraftRecord {
         try update(draft) { record in
-            if record.draft != draft.synced {
-                record.draft = draft.synced
+            if record.draft.synced != draft.synced {
                 record.unsynced = true
             }
+            record.draft = draft
             if let viewport {
                 record.viewport = viewport
             }
         }
     }
 
-    public func flushNow() throws {
-        try account.access(writeEdits)
-    }
-
-    func close() throws {
-        try account.invalidate(after: writeEdits)
-    }
-
-    private func writeEdits() throws {
-        try edits.withLock { pending in
-            for (url, record) in pending {
-                try account.write(record, to: url)
-            }
-            pending.removeAll()
-        }
+    func close() {
+        account.invalidate {}
     }
 
     func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
@@ -57,23 +44,22 @@ public final class DraftFileStore: Sendable {
               remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })
         else { throw InboxError.wrongAccount }
         try update(remote.draft) { $0.reconcile(remote, sent: sent) }
-        try flushNow()
     }
 
+    @discardableResult
     private func update(
         _ draft: DraftDocument,
-        _ change: @Sendable (inout LocalDraftRecord) -> Void
-    ) throws {
+        _ change: (inout LocalDraftRecord) -> Void
+    ) throws -> LocalDraftRecord {
         guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
         let url = account.draft(draft.requestId, revision: draft.baseRevision)
-        try account.access {
-            try edits.withLock { pending in
-                var record = try pending[url] ?? account.load(LocalDraftRecord.self, at: url)
-                    ?? LocalDraftRecord(draft: draft.synced)
-                guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
-                change(&record)
-                pending[url] = record
-            }
+        return try account.access {
+            var record = try account.load(LocalDraftRecord.self, at: url)
+                ?? LocalDraftRecord(draft: draft)
+            guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
+            change(&record)
+            try account.write(record, to: url)
+            return record
         }
     }
 }
@@ -112,24 +98,30 @@ public actor DraftSyncCoordinator {
         let key = store.account.draft(id, revision: revision)
         guard sending.insert(key).inserted else { return }
         defer { sending.remove(key) }
-        try store.flushNow()
-        guard let record = try store.load(id, revision: revision), record.unsynced else { return }
-        let sent = record.draft
-        let remote: RemoteDraft
-        do {
-            remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
-        } catch let conflict as DraftConflict {
-            var branches = conflict.conflictBranches
-            let saved = DraftBranch(branchId: conflict.savedConflictBranchId, draft: sent)
-            if !branches.contains(saved) {
-                branches.append(saved)
+        var previous: DraftDocument?
+        while let record = try store.load(id, revision: revision), record.unsynced {
+            guard record.draft != previous else { return }
+            let sent = record.draft
+            previous = sent
+            let remote: RemoteDraft
+            do {
+                remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
+            } catch let conflict as DraftConflict {
+                var branches = conflict.conflictBranches
+                let saved = DraftBranch(
+                    branchId: conflict.savedConflictBranchId,
+                    draft: sent.synced
+                )
+                if !branches.contains(saved) {
+                    branches.append(saved)
+                }
+                remote = RemoteDraft(
+                    draftVersion: conflict.currentVersion,
+                    draft: conflict.currentDraft,
+                    conflictBranches: branches
+                )
             }
-            remote = RemoteDraft(
-                draftVersion: conflict.currentVersion,
-                draft: conflict.currentDraft,
-                conflictBranches: branches
-            )
+            try store.receive(remote, sent: sent)
         }
-        try store.receive(remote, sent: sent)
     }
 }

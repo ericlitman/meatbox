@@ -7,10 +7,23 @@ private struct CompetingDraft: DraftTransport {
     let other: String
 
     func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) throws -> RemoteDraft {
-        var current = draft
+        var current = draft.synced
         current.generalNote = other
         throw DraftConflict(currentVersion: expectedVersion + 1, currentDraft: current,
                             savedConflictBranchId: "local", conflictBranches: [])
+    }
+}
+
+private struct NewerEditDuringUpload: DraftTransport {
+    let store: DraftFileStore
+    let newer: DraftDocument
+
+    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) throws -> RemoteDraft {
+        if draft != newer {
+            try store.edit(newer)
+        }
+        return RemoteDraft(draftVersion: expectedVersion + 1, draft: draft.synced,
+                           conflictBranches: [])
     }
 }
 
@@ -27,13 +40,24 @@ private struct CompetingDraft: DraftTransport {
         draft.generalNote = note
         draft.selectedChoiceId = "fast"
         draft.askBackDraft = "ask"
+        draft.items = try [ItemDraft(itemId: "review",
+                                     attachmentDigest: request.revision.contentDigest,
+                                     note: nil, pins: [], viewport: NormalizedPoint(
+                                         x: 0.5,
+                                         y: 0.25
+                                     ),
+                                     playheadMs: nil, ratingDraft: nil)]
         var viewport = DraftViewport()
         viewport.viewedItemId = "review"
         try store.edit(draft, viewport: viewport)
-        try store.flushNow()
         let reopened = DraftFileStore(account: account)
         let loaded = try reopened.load(id, revision: 1)
         try context.assert(loaded?.draft == draft && loaded?.viewport == viewport)
+        var peer = draft.synced
+        peer.askBackDraft = nil
+        try reopened.receive(RemoteDraft(draftVersion: 5, draft: peer, conflictBranches: []))
+        let pulled = try reopened.load(id, revision: 1)
+        try context.assert(pulled?.draft == draft && pulled?.draftVersion == 0)
         let coordinator = DraftSyncCoordinator(
             store: reopened,
             transport: CompetingDraft(other: "peer")
@@ -41,12 +65,38 @@ private struct CompetingDraft: DraftTransport {
         try await coordinator.sync(id, revision: 1)
         let recovered = try DraftFileStore(account: account).load(id, revision: 1)
         try context.assert(recovered?.draft.generalNote == "peer" && recovered?.draftVersion == 1)
-        try context.assert(recovered?.conflictBranches.map(\.draft) == [draft])
+        try context.assert(recovered?.conflictBranches.map(\.draft) == [draft.synced])
         try context.assert(recovered?.viewport == viewport && recovered?.unsynced == false)
+        let current = try #require(recovered?.draft)
+        try reopened.receive(RemoteDraft(draftVersion: 1, draft: current, conflictBranches: []))
+        let pruned = try reopened.load(id, revision: 1)
+        try context.assert(pruned?.conflictBranches.isEmpty == true)
         let next = try reopened.load(id, revision: 2)
         try context.assert(next == nil)
         let encoded = try JSONValue(encoding: draft)
         try context.assert(encoded["viewedItemId"] == nil && encoded["viewport"] == nil)
+    }
+}
+
+@Test func draftUploadSendsNewerEdit() async throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let notes = Gen.string(charset: .unicode)
+    try await checkPropertyAsync(notes, seed: 18, maxRuns: 12) { context, note in
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+        let store = DraftFileStore(account: account)
+        var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        draft.generalNote = note
+        var newer = draft
+        newer.askBackDraft = "newer"
+        try store.edit(draft)
+        let upload = NewerEditDuringUpload(store: store, newer: newer)
+        try await DraftSyncCoordinator(store: store, transport: upload).sync(id, revision: 1)
+        let record = try store.load(id, revision: 1)
+        try context.assert(record?.draft == newer && record?.unsynced == false)
+        try context.assert(record?.draftVersion == 2)
     }
 }
 
@@ -64,14 +114,28 @@ private struct CompetingDraft: DraftTransport {
         try await InboxActionController(engine: engine).answer(.respond("text"), for: request)
         let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
         try engine.drafts.edit(draft)
-        try engine.drafts.flushNow()
         let digest = request.revision.contentDigest
         let blob = account.blob(digest)
         try account.write(seed, to: blob)
-        try engine.drafts.close()
+        let media = try JSONDecoder().decode(PresentMedia.self, from: JSONEncoder().encode(
+            JSONValue.object(["digest": .string(digest.stringValue), "byteSize": .number(4)])
+        ))
+        let transport = try HTTPInboxTransport(
+            endpoint: #require(URL(string: "http://127.0.0.1:9")), account: account,
+            publicKeyEd25519: Data(repeating: 9, count: 32).base64URL,
+            credentials: InMemoryCredentialStore()
+        )
+        let attachments = AttachmentStore(account: account, transport: transport, byteLimit: 1024)
+        let corrupt = try? await attachments.file(for: media)
+        try context.assert(corrupt == nil && !FileManager.default.fileExists(atPath: blob.path))
+        let twin = AccountDirectory(root: root, accountId: account.accountId)
+        engine.drafts.close()
         let inactive = try? await engine.current()
         let late = try? engine.drafts.load(id, revision: 1)
-        try context.assert(inactive == nil && late == nil)
+        let orphaned = try? twin.access { true }
+        let reopened = try? AccountDirectory(root: root, accountId: account.accountId)
+            .access { true }
+        try context.assert(inactive == nil && late == nil && orphaned == nil && reopened == true)
         let mismatched = try? SyncEngine(account: other, transport: server)
         try context.assert(mismatched == nil)
         let foreign = ReplayTransport(snapshot([request]), account: other.accountId)

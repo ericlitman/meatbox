@@ -43,8 +43,11 @@
             guard editOwners[draft.requestId] == surface else {
                 throw InboxError.invalidAction("read only")
             }
-            try engine.drafts.edit(draft, viewport: viewport)
-            unsynced.insert(draft.requestId)
+            if try engine.drafts.edit(draft, viewport: viewport).unsynced {
+                unsynced.insert(draft.requestId)
+            } else {
+                unsynced.remove(draft.requestId)
+            }
         }
 
         public func reload() async throws {
@@ -84,7 +87,7 @@
         }
 
         func close() throws {
-            try engine.drafts.close()
+            engine.drafts.close()
             active = false
             cache = InboxCache()
             freshness = .unavailable
@@ -131,9 +134,11 @@
                 try close()
             }
             try credentials.setToken(nil, for: id)
-            let folder = AccountDirectory(root: root, accountId: id).directory
-            if FileManager.default.fileExists(atPath: folder.path) {
-                try FileManager.default.removeItem(at: folder)
+            let account = AccountDirectory(root: root, accountId: id)
+            try account.invalidate {
+                if FileManager.default.fileExists(atPath: account.directory.path) {
+                    try FileManager.default.removeItem(at: account.directory)
+                }
             }
         }
     }

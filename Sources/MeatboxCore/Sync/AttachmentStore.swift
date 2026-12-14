@@ -19,13 +19,7 @@ public actor AttachmentStore {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
         let file = account.blob(media.digest)
-        if try account.access({ FileManager.default.fileExists(atPath: file.path) }) {
-            try account.access {
-                try FileManager.default.setAttributes(
-                    [.modificationDate: Date()],
-                    ofItemAtPath: file.path
-                )
-            }
+        if try account.access({ try Self.cached(file, media: media) }) {
             return file
         }
         let temp = try await transport.download(media.digest, progress: progress)
@@ -35,7 +29,7 @@ public actor AttachmentStore {
         try account.access {
             let folder = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: file.path) {
+            if try Self.cached(file, media: media) {
                 return
             }
             try evict(in: folder, reserving: media.byteSize.value)
@@ -49,6 +43,18 @@ public actor AttachmentStore {
             try FileManager.default.moveItem(at: staged, to: file)
         }
         return file
+    }
+
+    private static func cached(_ file: URL, media: PresentMedia) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        do {
+            try verify(file, media: media)
+        } catch InboxError.invalidMedia {
+            try FileManager.default.removeItem(at: file)
+            return false
+        }
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return true
     }
 
     static func verify(_ file: URL, media: PresentMedia) throws {

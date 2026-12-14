@@ -61,7 +61,7 @@ public actor SyncEngine {
     }
 
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
-        guard cache.requests[pending.requestId] == request,
+        guard cache.requests[pending.requestId] == request, pending.requestId.isPathSegment,
               request.authority.recipientId == account.accountId,
               !cache.journal.contains(where: { $0.requestId == pending.requestId })
         else { throw InboxError.invalidAction("stale or pending") }
@@ -82,14 +82,16 @@ public actor SyncEngine {
         next.journal.append(pending)
         try commit(next)
         do {
-            try await submit(pending)
+            if let rejection = try await submit(pending) {
+                throw rejection
+            }
         } catch {
-            freshness = .stale
+            freshness = cache.cursor == nil ? .unavailable : .stale
             throw error
         }
     }
 
-    private func submit(_ pending: PendingSubmission) async throws {
+    private func submit(_ pending: PendingSubmission) async throws -> (any Error)? {
         try account.access {}
         do {
             let receipt = try await transport.submit(pending)
@@ -97,14 +99,24 @@ public actor SyncEngine {
             var next = cache
             try next.accept(receipt, for: pending)
             try commit(next)
-        } catch let InboxError.conflict(code, _, winner) {
+            return nil
+        } catch {
+            guard let (code, winner) = Self.permanentRejection(error) else { throw error }
             var next = cache
             next.reject(pending, code: code, winner: winner)
             try commit(next)
-        } catch let InboxError.rejected(422, code) {
-            var next = cache
-            next.reject(pending, code: code, winner: nil)
-            try commit(next)
+            return error
+        }
+    }
+
+    private static func permanentRejection(_ error: any Error) -> (String, TerminalOutcome?)? {
+        switch error {
+        case let InboxError.conflict(code, _, winner): (code, winner)
+        case let InboxError.rejected(status, code)
+            where (400 ..< 500).contains(status) && ![401, 408, 429].contains(status):
+            (code, nil)
+        case URLError.badURL: ("invalid_request", nil)
+        default: nil
         }
     }
 
@@ -114,24 +126,26 @@ public actor SyncEngine {
         syncing = true
         defer { syncing = false }
         do {
-            while let pending = cache.journal.first {
-                try Task.checkCancellation()
-                if pending.isPermission {
-                    var next = cache
-                    next.reject(pending, code: "confirmation_required", winner: nil)
-                    try commit(next)
-                } else {
-                    try await submit(pending)
-                }
-            }
-            try await pull()
-            if let draftSync {
-                for request in cache.requests.values {
+            repeat {
+                while let pending = cache.journal.first {
                     try Task.checkCancellation()
-                    try await draftSync.sync(request.identity.requestId,
-                                             revision: request.revision.revision)
+                    if pending.isPermission {
+                        var next = cache
+                        next.reject(pending, code: "confirmation_required", winner: nil)
+                        try commit(next)
+                    } else {
+                        _ = try await submit(pending)
+                    }
                 }
-            }
+                try await pull()
+                if let draftSync {
+                    for request in cache.requests.values {
+                        try Task.checkCancellation()
+                        try await draftSync.sync(request.identity.requestId,
+                                                 revision: request.revision.revision)
+                    }
+                }
+            } while !cache.journal.isEmpty
             try account.access {}
             freshness = .live
         } catch {
@@ -168,8 +182,11 @@ public actor SyncEngine {
                 continue
             }
             try Task.checkCancellation()
+            let config = try await page.configVersion > (cache.configVersion ?? 0)
+                ? transport.config(etag: nil)?.config : nil
+            try Task.checkCancellation()
             var next = cache
-            let updates = try next.apply(page, account: account.accountId)
+            let updates = try next.apply(page, config: config, account: account.accountId)
             for draft in updates {
                 try drafts.receive(draft)
             }
@@ -182,12 +199,13 @@ public actor SyncEngine {
 
     public func synchronizeWithBackoff() async throws {
         var delay: Duration = .seconds(1)
+        let reported: [URLError.Code] = [.cancelled, .userAuthenticationRequired]
         while true {
             try Task.checkCancellation()
             do {
                 try await synchronize()
                 return
-            } catch let error as URLError where error.code != .cancelled {
+            } catch let error as URLError where !reported.contains(error.code) {
                 try await Task.sleep(for: delay)
             } catch let InboxError.rejected(status, _) where status == 429 || status >= 500 {
                 try await Task.sleep(for: delay)

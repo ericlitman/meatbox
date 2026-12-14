@@ -38,8 +38,10 @@ public struct EndpointMigration: Codable, Sendable {
 
     static func normalized(_ url: URL) throws -> URL {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let scheme = parts.scheme?.lowercased(),
               let host = parts.host?.lowercased(), !host.isEmpty,
+              scheme == "https"
+              || scheme == "http" && ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host),
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
         else { throw URLError(.badURL) }
         parts.scheme = scheme
@@ -77,13 +79,9 @@ public struct EndpointMigration: Codable, Sendable {
               move.fromEndpoint == source.absoluteString, move.seq > current.sequence,
               try Timestamp(move.issuedAt).date <= now.addingTimeInterval(300),
               try Timestamp(move.expiresAt).date > now,
-              let url = URL(string: move.toEndpoint, encodingInvalidCharacters: false)
+              let url = URL(string: move.toEndpoint, encodingInvalidCharacters: false),
+              (try? normalized(url)) != nil
         else { throw ContractError.invalid("migration") }
-        let target = try normalized(url)
-        let loopback = ["localhost", "127.0.0.1", "[::1]", "::1"].contains(target.host() ?? "")
-        if source.scheme == "https", target.scheme == "http", !loopback {
-            throw ContractError.invalid("insecure migration")
-        }
         return move
     }
 }

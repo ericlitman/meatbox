@@ -15,6 +15,19 @@ func altered(
     return try JSONDecoder().decode(DecisionRequest.self, from: JSONEncoder().encode(raw))
 }
 
+func altered(
+    _ request: DecisionRequest,
+    field: String,
+    key: String,
+    value: JSONValue
+) throws -> DecisionRequest {
+    guard case var .object(fields)? = try JSONValue(encoding: request)[field] else {
+        throw ContractError.invalid(field)
+    }
+    fields[key] = value
+    return try altered(request, field: field, value: .object(fields))
+}
+
 private func labelled(_ request: DecisionRequest, label: String) throws -> DecisionRequest {
     guard case var .object(evidence) = try JSONValue(encoding: request.evidence),
           case var .array(items) = evidence["attachments"], case var .object(first) = items[0]
@@ -78,6 +91,16 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         var privateDraft = DraftDocument(request: hidden, updatedAt: hidden.revision.updatedAt)
         privateDraft.generalNote = label
         try engine.drafts.edit(privateDraft)
+        try engine.drafts.receive(RemoteDraft(draftVersion: 1, draft: privateDraft,
+                                              conflictBranches: []))
+        let unsynced = try await MainActor.run {
+            let inbox = InboxStore(engine: engine)
+            let surface = UUID()
+            inbox.editHere(hidden.identity.requestId, surface: surface)
+            try inbox.edit(privateDraft, viewport: DraftViewport(), surface: surface)
+            return inbox.unsynced
+        }
+        try context.assert(unsynced.isEmpty)
         let actions = InboxActionController(engine: engine)
         let question = AskBackComposerModel(text: "Which scale?")
         try await actions.askBack(question, for: hidden)
@@ -126,5 +149,13 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         let cache = try await restarted.current().0
         try context.assert(sends.count == 1 && cache.journal.isEmpty)
         try context.assert(cache.conflicts[request.identity.requestId] == "confirmation_required")
+        await server.reject("stale_revision", replacement: snapshot([request], cursor: 2))
+        let live = InboxActionController(engine: restarted)
+        do {
+            try await live.confirmPermission(for: request, approveOnce: true)
+            throw ContractError.invalid("expected rejection")
+        } catch InboxError.conflict {}
+        let freshness = try await restarted.current().1
+        try context.assert(freshness != .live)
     }
 }

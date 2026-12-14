@@ -83,14 +83,14 @@ public struct SyncSnapshot: Codable, Sendable {
     public let cursor: UInt64
     public let configVersion: UInt64
     public let projects: [JSONValue]
-    public let requests: [DecisionRequest]
+    public let requests: [VersionedDecisionRequest]
     public let deliveryStates: [DeliveryUpdate]
     public let drafts: [RemoteDraft]
 }
 
 public struct SyncChange: Codable, Sendable {
     public let seq: UInt64
-    public let request: DecisionRequest?
+    public let request: VersionedDecisionRequest?
     public let deliveryState: DeliveryUpdate?
     public let draft: RemoteDraft?
 }
@@ -114,6 +114,7 @@ public protocol InboxTransport: Sendable {
     var accountId: AccountId? { get }
     func snapshot() async throws -> SyncSnapshot
     func changes(cursor: UInt64) async throws -> SyncPage
+    func config(etag: String?) async throws -> (config: InboxConfig, etag: String)?
     func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt
 }
 

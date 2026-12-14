@@ -5,6 +5,7 @@ public struct InboxCache: Codable, Sendable {
     public private(set) var configVersion: UInt64?
     public private(set) var projects: [JSONValue] = []
     public private(set) var requests: [RequestId: DecisionRequest] = [:]
+    public private(set) var unsupported: [String: UnsupportedEnvelope] = [:]
     public private(set) var deliveries: [EventId: DeliveryState] = [:]
     public internal(set) var journal: [PendingSubmission] = []
     public internal(set) var conflicts: [RequestId: String] = [:]
@@ -16,6 +17,7 @@ public struct InboxCache: Codable, Sendable {
         configVersion = snapshot.configVersion
         projects = snapshot.projects
         requests.removeAll()
+        unsupported.removeAll()
         deliveries.removeAll()
         for request in snapshot.requests {
             try upsert(request, account: account)
@@ -25,7 +27,11 @@ public struct InboxCache: Codable, Sendable {
         }
     }
 
-    mutating func apply(_ page: SyncPage, account: AccountId) throws -> [RemoteDraft] {
+    mutating func apply(
+        _ page: SyncPage,
+        config: InboxConfig?,
+        account: AccountId
+    ) throws -> [RemoteDraft] {
         guard let previous = cursor, page.cursor >= previous,
               !page.hasMore || page.cursor > previous else { throw InboxError.invalidCursor }
         var drafts: [RemoteDraft] = []
@@ -46,11 +52,24 @@ public struct InboxCache: Codable, Sendable {
             latest = change.seq
         }
         cursor = page.cursor
-        configVersion = page.configVersion
+        if let config {
+            guard config.accountId == account else { throw InboxError.wrongAccount }
+            configVersion = config.configVersion
+            projects = config.projects
+        }
         return drafts
     }
 
-    private mutating func upsert(_ request: DecisionRequest, account: AccountId) throws {
+    private mutating func upsert(_ versioned: VersionedDecisionRequest, account: AccountId) throws {
+        let request: DecisionRequest
+        switch versioned {
+        case let .supported(value): request = value
+        case let .unsupported(envelope):
+            if let id = envelope.requestId {
+                unsupported[id] = envelope
+            }
+            return
+        }
         guard request.authority.recipientId == account else { throw InboxError.wrongAccount }
         let id = request.identity.requestId
         if let old = requests[id] {
@@ -63,6 +82,7 @@ public struct InboxCache: Codable, Sendable {
             }
         }
         requests[id] = request
+        unsupported[id.stringValue] = nil
     }
 
     private mutating func update(_ change: DeliveryUpdate) {

@@ -25,7 +25,7 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         requestId = state.requestId
         baseRevision = state.baseRevision
         selectedChoiceId = state.selectedChoiceId
-        items = state.items.map(\.synced)
+        items = state.items
         scopeExtensions = []
         self.updatedAt = updatedAt
     }
@@ -95,22 +95,16 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
     }
 
     mutating func reconcile(_ remote: RemoteDraft, sent: DraftDocument?) {
-        for branch in remote.conflictBranches where !conflictBranches.contains(branch) {
-            conflictBranches.append(branch)
-        }
         guard remote.draftVersion >= draftVersion else { return }
-        if unsynced, draft != sent, draft != remote.draft {
-            if sent == nil, remote.draftVersion > draftVersion {
-                let branch = DraftBranch(branchId: "remote-\(remote.draftVersion)",
-                                         draft: remote.draft)
-                if !conflictBranches.contains(branch) {
-                    conflictBranches.append(branch)
-                }
+        conflictBranches = remote.conflictBranches
+        if !unsynced || draft == sent || draft.synced == remote.draft {
+            if draft.synced != remote.draft {
+                draft = remote.draft
             }
-        } else {
-            draft = remote.draft
             unsynced = false
+            draftVersion = remote.draftVersion
+        } else if sent?.synced == remote.draft {
+            draftVersion = remote.draftVersion
         }
-        draftVersion = remote.draftVersion
     }
 }

@@ -11,11 +11,23 @@ extension SHA256.Digest {
 public final class AccountDirectory: Sendable {
     public let accountId: AccountId
     public let directory: URL
-    private let active = OSAllocatedUnfairLock(initialState: true)
+    private let active: OSAllocatedUnfairLock<Bool>
+    private static let liveness = OSAllocatedUnfairLock(
+        initialState: [String: OSAllocatedUnfairLock<Bool>]()
+    )
 
     public init(root: URL, accountId: AccountId) {
         self.accountId = accountId
         directory = root.appending(path: "accounts").appending(component: Self.slug(accountId))
+        let key = directory.standardizedFileURL.path
+        active = Self.liveness.withLock { locks in
+            if let shared = locks[key] {
+                return shared
+            }
+            let created = OSAllocatedUnfairLock(initialState: true)
+            locks[key] = created
+            return created
+        }
     }
 
     static func slug(_ id: some ContractString) -> String {
@@ -41,6 +53,10 @@ public final class AccountDirectory: Sendable {
     func invalidate(after flush: () throws -> Void) rethrows {
         try active.withLockUnchecked { live in
             try flush()
+            if live {
+                let key = directory.standardizedFileURL.path
+                Self.liveness.withLock { $0[key] = nil }
+            }
             live = false
         }
     }
