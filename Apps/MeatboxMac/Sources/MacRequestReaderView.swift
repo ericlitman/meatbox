@@ -189,7 +189,9 @@ struct MacRequestReaderView: View {
             if pair.isException, let summary = pair.exceptionSummary {
                 Text(summary)
             }
+            Text("Before").font(.caption).foregroundStyle(.secondary)
             evidence(pair.beforeAttachmentId)
+            Text("After").font(.caption).foregroundStyle(.secondary)
             evidence(pair.afterAttachmentId)
         }
     }

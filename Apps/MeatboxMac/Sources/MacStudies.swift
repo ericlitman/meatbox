@@ -1,6 +1,7 @@
 import AVKit
 import MeatboxCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MacRankingView: View {
     let editor: MacEditor
@@ -197,7 +198,28 @@ struct MacEvidenceView: View {
                 VideoPlayer(player: player).frame(minHeight: 140)
             }
         } else {
-            Text("Preview unavailable")
+            HStack {
+                Text("Preview unavailable")
+                Button("Open file") { open(file) }
+            }
+        }
+    }
+
+    private func open(_ file: URL) {
+        guard let suffix = UTType(mimeType: item.mediaType)?.preferredFilenameExtension else {
+            NSWorkspace.shared.open(file)
+            return
+        }
+        let typed = FileManager.default.temporaryDirectory
+            .appending(component: file.lastPathComponent)
+            .appendingPathExtension(suffix)
+        do {
+            try? FileManager.default.removeItem(at: typed)
+            try FileManager.default.copyItem(at: file, to: typed)
+            NSWorkspace.shared.open(typed)
+        } catch {
+            self.file = nil
+            failure = true
         }
     }
 

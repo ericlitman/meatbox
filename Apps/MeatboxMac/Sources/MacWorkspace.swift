@@ -94,8 +94,18 @@ final class MacWorkspace {
     }
 
     func reloadReviews() throws {
+        let requests = store?.cache.requests ?? [:]
+        reviews = reviews.filter { requests[$0.key] != nil }
+        var firstError: Error?
         for review in reviews.values {
-            try review.reload()
+            do {
+                try review.reload()
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if let firstError {
+            throw firstError
         }
     }
 

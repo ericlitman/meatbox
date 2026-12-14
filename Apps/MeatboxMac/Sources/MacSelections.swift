@@ -269,8 +269,13 @@ struct MacSelections: Codable, Equatable {
     }
 
     private func build(_ spec: BuildCheckSpec, saved: AnswerPayload?) throws -> AnswerPayload {
-        guard let disposition, !observedBuild.trimmingCharacters(in: .whitespaces).isEmpty else {
-            throw InboxError.invalidAction("Enter the observed build and choose a result.")
+        guard let disposition else {
+            throw InboxError.invalidAction("Choose a result.")
+        }
+        guard disposition != .approved
+            || !observedBuild.trimmingCharacters(in: .whitespaces).isEmpty
+        else {
+            throw InboxError.invalidAction("Enter the observed build.")
         }
         var attachments: [ExactStringKey: [AttachmentId]] = [:]
         if case let .buildCheck(previous) = saved {

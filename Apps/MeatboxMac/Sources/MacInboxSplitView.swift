@@ -150,6 +150,10 @@ struct MacQueueView: View {
         Binding(get: { surface.highlight?.id ?? surface.selection }, set: { select($0) })
     }
 
+    private var held: Bool {
+        hovering || scrolling || navigating
+    }
+
     private var rows: [PendingDecisionSummary] {
         InboxOrdering.project(store.cache, freshness: store.freshness,
                               filter: criteria.wrappedValue, unsynced: store.unsynced)
@@ -202,8 +206,12 @@ struct MacQueueView: View {
             .onHover { hovering = $0 }
             .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
             .onChange(of: rows, initial: true) { _, next in
-                let hold = !buffer.rows.isEmpty && (hovering || scrolling || navigating)
-                buffer.update(next, holding: hold)
+                buffer.update(next, holding: !buffer.rows.isEmpty && held)
+            }
+            .onChange(of: held) { _, next in
+                if !next {
+                    buffer.applyUpdates()
+                }
             }
             .onChange(of: buffer.rows) { _, next in dropHighlight(unless: next) }
             .onChange(of: filter) { buffer.update(rows, holding: false) }

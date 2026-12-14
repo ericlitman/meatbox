@@ -99,7 +99,7 @@ final class MacReview {
             selections: saved?.selections ?? MacSelections()
         )
         if saved == nil, let file {
-            try JSONEncoder().encode(Sidecar(selections: MacSelections(), labels: labels))
+            try? JSONEncoder().encode(Sidecar(selections: MacSelections(), labels: labels))
                 .write(to: file, options: .atomic)
         }
         let prior = revision > 1
