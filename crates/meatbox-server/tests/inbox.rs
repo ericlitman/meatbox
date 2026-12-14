@@ -2977,3 +2977,297 @@ async fn deleted_conflict_branch_orders_and_does_not_conflict() {
         )
         .await;
 }
+
+async fn blob_bytes(client: &Client, hex: &str) -> (u16, Bytes) {
+    let request = axum::http::Request::get(format!("/v1/blobs/{hex}"))
+        .header("authorization", format!("Bearer {}", client.token))
+        .header("x-meatbox-schema-version", "1")
+        .body(Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(client.router.clone(), request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn answered_build_check_screenshot_survives_gc_for_paired_devices() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let mut input = command();
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    let rid = inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR synthetic screenshot";
+    let hex = hex::encode(Sha256::digest(png));
+    let digest = format!("sha256:{hex}");
+    let files = json!([{"digest":digest,"byteSize":png.len(),"mediaType":"image/png"}]);
+    phone
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"publish","files":files}),
+            403,
+        )
+        .await;
+    let upload = phone
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await["uploads"][0]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        phone
+            .raw("PUT", &format!("/uploads/{upload}"), Body::from(&png[..]))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 200);
+    phone
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"check",
+                "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+                    "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}}),
+            200,
+        )
+        .await;
+    inbox.sql("UPDATE staged_uploads SET expires_at=0").await;
+    inbox.service.gc_expired_uploads().await.unwrap();
+    let (status, bytes) = blob_bytes(&mac, &hex).await;
+    assert_eq!(status, 200);
+    assert_eq!(&bytes[..], &png[..]);
+}
+
+#[tokio::test]
+async fn build_check_init_cannot_claim_a_peer_owners_private_upload() {
+    let inbox = Inbox::open().await;
+    let (peer, _) = inbox.granted("owner_device", json!(["*"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let bytes = b"private unattached evidence";
+    let hex = hex::encode(Sha256::digest(bytes));
+    let files = json!([{"digest":format!("sha256:{hex}"),"byteSize":bytes.len(),
+        "mediaType":"text/plain"}]);
+    let upload = peer
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"publish","files":files}),
+            200,
+        )
+        .await["uploads"][0]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        peer.raw("PUT", &format!("/uploads/{upload}"), Body::from(&bytes[..]))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
+    let init = mac
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await;
+    assert_eq!(init["uploads"][0]["status"], "uploadRequired");
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
+}
+
+#[tokio::test]
+async fn build_check_answer_rejects_an_unknown_screenshot() {
+    let inbox = Inbox::open().await;
+    let mut input = command();
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    let rid = inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"absent")));
+    inbox
+        .owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"check",
+                "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+                    "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}}),
+            422,
+        )
+        .await;
+}
+
+async fn build_check_in(inbox: &Inbox, project: &str) -> String {
+    let mut input = command();
+    input["project"] = json!(project);
+    input["idempotencyKey"] = json!(project);
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn stage_screenshot(device: &Client, project: &str, png: &[u8]) -> String {
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(png)));
+    let files = json!([{"digest":digest,"byteSize":png.len(),"mediaType":"image/png"}]);
+    let staged = device
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":project,"operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await;
+    if let Some(upload) = staged["uploads"][0]["uploadId"].as_str() {
+        let path = format!("/uploads/{upload}");
+        assert_eq!(
+            device.raw("PUT", &path, Body::from(png.to_vec())).await.0,
+            204
+        );
+    }
+    digest
+}
+
+fn screenshot_answer(rid: &str, digest: &str) -> Value {
+    json!({"requestId":rid,"baseRevision":1,"idempotencyKey":rid,
+        "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+            "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}})
+}
+
+#[tokio::test]
+async fn build_check_answer_rejects_a_screenshot_staged_for_another_project() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    inbox
+        .owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let digest = stage_screenshot(&phone, "demo", b"\x89PNG private to demo").await;
+    let rid = build_check_in(&inbox, "other").await;
+    let path = format!("/requests/{rid}/answer");
+    let error = phone
+        .call("POST", &path, screenshot_answer(&rid, &digest), 422)
+        .await;
+    assert_eq!(error["code"], "missing_blob");
+}
+
+#[tokio::test]
+async fn build_check_answer_keeps_another_projects_staged_screenshot() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    inbox
+        .owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let png = b"\x89PNG shared screenshot";
+    let digest = stage_screenshot(&phone, "demo", png).await;
+    stage_screenshot(&phone, "other", png).await;
+    let demo = build_check_in(&inbox, "demo").await;
+    let path = format!("/requests/{demo}/answer");
+    phone
+        .call("POST", &path, screenshot_answer(&demo, &digest), 200)
+        .await;
+    let uploaded = "SELECT COUNT(*) FROM staged_uploads s JOIN projects p USING(project_id)
+        WHERE p.slug='other' AND s.status='uploaded'";
+    assert_eq!(number(inbox.dir.path(), uploaded).await, 1);
+    let other = build_check_in(&inbox, "other").await;
+    let path = format!("/requests/{other}/answer");
+    phone
+        .call("POST", &path, screenshot_answer(&other, &digest), 200)
+        .await;
+}
+
+#[tokio::test]
+async fn owner_upload_init_does_not_reuse_another_projects_screenshot() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    inbox
+        .owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let png = b"\x89PNG staged only in demo";
+    let digest = stage_screenshot(&phone, "demo", png).await;
+    let files = json!([{"digest":digest,"byteSize":png.len(),"mediaType":"image/png"}]);
+    let staged = phone
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"other","operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await;
+    assert_eq!(staged["uploads"][0]["status"], "uploadRequired");
+    let rid = build_check_in(&inbox, "other").await;
+    let path = format!("/requests/{rid}/answer");
+    let error = phone
+        .call("POST", &path, screenshot_answer(&rid, &digest), 422)
+        .await;
+    assert_eq!(error["code"], "missing_blob");
+}
+
+#[tokio::test]
+async fn build_check_answer_cannot_publish_another_publishers_staged_blob() {
+    let inbox = Inbox::open().await;
+    let (author, _) = inbox.credential("publisher").await;
+    stage_attached(&author).await;
+    let rid = build_check_in(&inbox, "demo").await;
+    let path = format!("/requests/{rid}/answer");
+    let error = inbox
+        .owner
+        .call("POST", &path, screenshot_answer(&rid, &digest()), 422)
+        .await;
+    assert_eq!(error["code"], "missing_blob");
+    let (status, _) = inbox.owner.raw("GET", &blob(), Body::empty()).await;
+    assert_eq!(status, 200);
+    let staged = inbox
+        .owner
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"buildCheck",
+                "files":[{"digest":digest(),"byteSize":3,"mediaType":"text/plain"}]}),
+            200,
+        )
+        .await;
+    assert_eq!(staged["uploads"][0]["status"], "uploadRequired");
+}
+
+#[tokio::test]
+async fn another_owner_device_submits_a_handed_off_screenshot() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let png = b"\x89PNG staged on the phone";
+    let digest = stage_screenshot(&phone, "demo", png).await;
+    let rid = build_check_in(&inbox, "demo").await;
+    let path = format!("/requests/{rid}/answer");
+    mac.call("POST", &path, screenshot_answer(&rid, &digest), 200)
+        .await;
+    let attached = "SELECT COUNT(*) FROM staged_uploads WHERE status='attached'";
+    assert_eq!(number(inbox.dir.path(), attached).await, 1);
+    let (status, bytes) = blob_bytes(&mac, &digest[7..]).await;
+    assert_eq!(status, 200);
+    assert_eq!(&bytes[..], &png[..]);
+}

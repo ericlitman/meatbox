@@ -1,7 +1,7 @@
 use super::*;
 use axum::{body::Body, http::header, routing::put};
 use futures_util::{stream, StreamExt};
-use meatbox_core::{Availability, ContentDigest, DecisionRequest};
+use meatbox_core::{AnswerPayload, Availability, ContentDigest, DecisionRequest, TerminalOutcome};
 use std::{
     fs,
     io::{ErrorKind, Seek, SeekFrom},
@@ -56,6 +56,10 @@ const UPLOAD_IDLE_SECONDS: i64 = 3600;
 async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let operation = input["operationKind"].as_str().ok_or(INVALID)?;
+        let owner_screenshot = operation == "buildCheck" && caller.require_owner().is_ok();
+        if !owner_screenshot {
+            caller.operation(operation)?;
+        }
         let project = inbox::resolve(conn, account, caller, &input, operation)?;
         let files: Vec<FileSpec> =
             serde_json::from_value(input["files"].clone()).map_err(|_| INVALID)?;
@@ -66,7 +70,13 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                 return Err(INVALID);
             }
             let hex = &file.digest.as_str()[7..];
-            let present = visible_size(conn, account, caller, hex)?;
+            let present = Claimant {
+                account: &account.account_id,
+                project: &project.project_id,
+                credential: &caller.credential_id,
+                owner_uploads: owner_screenshot,
+            }
+            .attachable_size(conn, hex)?;
             if present.is_some_and(|n| n != file.byte_size) {
                 return Err(INVALID);
             }
@@ -78,7 +88,9 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                 entry["uploadId"] = json!(upload);
             }
             conn.execute(
-                "INSERT INTO staged_uploads VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO staged_uploads (upload_id,account_id,project_id,credential_id,
+                sha256_hex,byte_size,status,expires_at,operation_kind)
+                VALUES (?,?,?,?,?,?,?,?,?)",
                 params![
                     upload,
                     account.account_id,
@@ -91,7 +103,8 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                     } else {
                         "pending"
                     },
-                    expires
+                    expires,
+                    operation
                 ],
             )?;
             uploads.push(entry);
@@ -357,57 +370,124 @@ async fn gc(db: &App) -> Result<()> {
         .await
 }
 
-pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
-    let account = request.authority.recipient_id.as_str();
-    let project = request.identity.project_id.as_str();
-    for file in &request.evidence.attachments {
-        let Availability::Present(media) = &file.availability else {
-            continue;
-        };
-        let hex = &media.digest.as_str()[7..];
-        let valid: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blobs
-            WHERE account_id=?1 AND sha256_hex=?2 AND byte_size=?3 AND
-            (EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND
-            sha256_hex=?2
-            AND project_id=?4 AND credential_id=?5 AND status='uploaded' AND
-            expires_at>?6)
-            OR EXISTS(SELECT 1 FROM revision_blobs
-            WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4
-            AND (published OR publisher_id=?5))))",
-            params![
-                account,
-                hex,
-                media.byte_size as i64,
-                project,
-                request.authority.publisher_id.as_str(),
-                now()
-            ],
-            |r| r.get(0),
-        )?;
-        if !valid {
-            return Err(Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob"));
-        }
+struct Claimant<'a> {
+    account: &'a str,
+    project: &'a str,
+    credential: &'a str,
+    owner_uploads: bool,
+}
+
+const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND s.operation_kind='buildCheck'
+    AND s.credential_id IN (
+    SELECT credential_id FROM credentials WHERE account_id=?1 AND kind='owner_device'
+    AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
+    AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
+    WHERE value IN ('*','manage')))";
+
+impl Claimant<'_> {
+    fn attachable_size(&self, conn: &Connection, hex: &str) -> Result<Option<i64>> {
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2 AND
+                    (EXISTS(SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND
+                    s.sha256_hex=?2 AND s.project_id=?3 AND s.status='uploaded'
+                    AND s.expires_at>?5 AND ({STAGED_BY_CLAIMANT}))
+                    OR EXISTS(SELECT 1 FROM revision_blobs
+                    WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?3
+                    AND (published OR publisher_id=?4)))"
+                ),
+                params![
+                    self.account,
+                    hex,
+                    self.project,
+                    self.credential,
+                    now(),
+                    self.owner_uploads
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn claim(&self, conn: &Connection, request: &DecisionRequest, hex: &str) -> Result<()> {
         conn.execute(
             "INSERT OR IGNORE INTO request_revision_blobs VALUES (?,?,?,?)",
             params![
                 request.identity.request_id.as_str(),
                 request.revision.revision,
-                account,
+                self.account,
                 hex
             ],
         )?;
         conn.execute(
-            "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND
-            sha256_hex=?
-            AND project_id=? AND credential_id=? AND status='uploaded'",
+            &format!(
+                "UPDATE staged_uploads AS s SET status='attached' WHERE s.account_id=?1 AND
+                s.sha256_hex=?2 AND s.project_id=?3 AND s.status='uploaded'
+                AND ({STAGED_BY_CLAIMANT})"
+            ),
             params![
-                account,
+                self.account,
                 hex,
-                project,
-                request.authority.publisher_id.as_str()
+                self.project,
+                self.credential,
+                now(),
+                self.owner_uploads
             ],
         )?;
+        Ok(())
+    }
+}
+
+fn missing_blob() -> Error {
+    Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob")
+}
+
+pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
+    let claimant = Claimant {
+        account: request.authority.recipient_id.as_str(),
+        project: request.identity.project_id.as_str(),
+        credential: request.authority.publisher_id.as_str(),
+        owner_uploads: false,
+    };
+    for file in &request.evidence.attachments {
+        let Availability::Present(media) = &file.availability else {
+            continue;
+        };
+        let hex = &media.digest.as_str()[7..];
+        if claimant.attachable_size(conn, hex)? != Some(media.byte_size as i64) {
+            return Err(missing_blob());
+        }
+        claimant.claim(conn, request, hex)?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote_screenshots(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    request: &DecisionRequest,
+) -> Result<()> {
+    let Some(TerminalOutcome::Answered(record)) = &request.outcome else {
+        return Ok(());
+    };
+    let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
+        return Ok(());
+    };
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: request.identity.project_id.as_str(),
+        credential: &caller.credential_id,
+        owner_uploads: caller.require_owner().is_ok(),
+    };
+    let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
+    for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
+        let hex = &digest.as_str()[7..];
+        if claimant.attachable_size(conn, hex)?.is_none() {
+            return Err(missing_blob());
+        }
+        claimant.claim(conn, request, hex)?;
     }
     Ok(())
 }
@@ -462,9 +542,16 @@ fn visible_size(
              AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))
              AND (published OR publisher_id=?5 OR ?7))
          OR EXISTS(
-             SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
-             AND credential_id=?5 AND status='uploaded' AND expires_at>?6
-             AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))))",
+             SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND s.sha256_hex=?2
+             AND s.status='uploaded' AND s.expires_at>?6
+             AND (?3 OR s.project_id IN (SELECT value FROM json_each(?4)))
+             AND (s.credential_id=?5 OR ?7 AND s.operation_kind='buildCheck'
+             AND s.credential_id IN (
+                 SELECT credential_id FROM credentials WHERE account_id=?1
+                 AND kind='owner_device' AND allow_all_projects AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at>?6)
+                 AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
+                 WHERE value IN ('*','manage'))))))",
             params![
                 account.account_id,
                 hex,

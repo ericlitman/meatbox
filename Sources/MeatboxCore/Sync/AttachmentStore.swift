@@ -38,11 +38,14 @@ public actor AttachmentStore {
         try await stored(media, progress: { _ in }, read: { try Data(contentsOf: $0) })
     }
 
-    public func text(
+    public func preview(
         for media: PresentMedia,
+        byteLimit: Int = TextPreview.byteLimit,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
-    ) async throws -> String {
-        try await stored(media, progress: progress) { try String(contentsOf: $0, encoding: .utf8) }
+    ) async throws -> TextPreview? {
+        try await stored(media, progress: progress) {
+            try TextPreview(contentsOf: $0, byteLimit: byteLimit)
+        }
     }
 
     private func stored<Value: Sendable>(
@@ -351,7 +354,7 @@ extension AttachmentStore {
     }
 }
 
-private struct BlobContent {
+struct BlobContent {
     let size: UInt64
     let digest: String
 

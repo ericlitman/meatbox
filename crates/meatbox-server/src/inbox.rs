@@ -67,7 +67,6 @@ pub(super) fn resolve(
     input: &Value,
     kind: &str,
 ) -> Result<Project> {
-    caller.operation(kind)?;
     let directory = projects::directory(conn, account, &Grants::owner())?;
     let sources = match input.get("provenance") {
         Some(v) if v.is_array() => serde_json::from_value(v.clone()).map_err(|_| INVALID)?,
@@ -445,6 +444,7 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
             return Ok(response);
         }
         let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
+        caller.operation(kind)?;
         let project = resolve(conn, account, caller, &input, kind)?;
         let state = match input["mode"].as_str() {
             Some("staged") => RequestState::Staged,
@@ -849,6 +849,7 @@ async fn commit_answer(
             return Err(conflict("already_answered", &r));
         }
         save(conn, &r)?;
+        blobs::promote_screenshots(conn, account, caller, &r)?;
         events::insert(
             conn,
             &r,

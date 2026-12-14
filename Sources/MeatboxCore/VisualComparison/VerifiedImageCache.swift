@@ -11,7 +11,7 @@ public final class VerifiedImageCache<Image: OrientedImage> {
     public typealias Verifier = @Sendable (PresentMedia) async throws -> PixelSize
     public typealias Loader = @Sendable (PresentMedia, _ maxPixelSize: Int) async throws -> Image
 
-    private static var maxPixelSize: Double {
+    public static var maxPixelSize: Double {
         2048
     }
 

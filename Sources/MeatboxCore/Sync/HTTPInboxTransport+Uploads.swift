@@ -22,6 +22,16 @@ private struct UploadPlan: Decodable {
     let uploads: [Entry]
 }
 
+public protocol ScreenshotTransport: Sendable {
+    func uploadScreenshot(
+        _ digest: ContentDigest,
+        project: ProjectId,
+        from store: DraftFileStore
+    ) async throws -> AttachmentId
+}
+
+extension HTTPInboxTransport: ScreenshotTransport {}
+
 public extension HTTPInboxTransport {
     func uploadScreenshot(
         _ digest: ContentDigest,

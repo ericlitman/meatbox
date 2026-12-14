@@ -11,13 +11,12 @@ final class MacReview {
 
     private struct Sidecar: Codable {
         var selections: MacSelections
-        let labels: SpecLabels
     }
 
     private struct Correction {
         var inputs: Inputs
-        let saved: AnswerPayload
         let eventId: EventId
+        let session: DraftSession
     }
 
     let store: InboxStore
@@ -25,16 +24,17 @@ final class MacReview {
     let revision: UInt32
     private let snapshot: DecisionRequest
     private let file: URL?
-    private let labels: SpecLabels
+    let session: DraftSession?
     private var local: Inputs
     private var correction: Correction?
+    private var receipt: (eventId: EventId, session: DraftSession)?
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
-    private(set) var previousLabels: SpecLabels
     var busy = false
     var problem: String?
+    var primary: AnswerPayload?
 
     var request: DecisionRequest {
         guard let current = store.cache.requests[id], current.revision.revision == revision else {
@@ -56,9 +56,14 @@ final class MacReview {
 
     private var answered: Inputs? {
         guard active == nil, case let .answered(record) = request.outcome else { return nil }
+        return try? recorded(record)
+    }
+
+    private func recorded(_ record: AnswerRecord) throws -> Inputs {
         var document = local.document
-        guard let selections = try? MacSelections(correcting: record.submission.answer,
-                                                  document: &document) else { return nil }
+        document.seed(record.submission.answer, for: request)
+        let selections = try MacSelections(correcting: record.submission.answer,
+                                           document: &document)
         return Inputs(document: document, selections: selections)
     }
 
@@ -74,8 +79,12 @@ final class MacReview {
         active != nil
     }
 
-    var correctedAnswer: AnswerPayload? {
-        active?.saved
+    var studySession: DraftSession? {
+        if let active {
+            return active.session
+        }
+        guard case let .answered(record) = request.outcome else { return session }
+        return receipt.flatMap { $0.eventId == record.eventId ? $0.session : nil } ?? session
     }
 
     var displayedSelections: MacSelections {
@@ -91,21 +100,24 @@ final class MacReview {
         self.revision = revision
         let file = Self.file(id, revision: revision, in: directory)
         self.file = file
-        let labels = SpecLabels(request)
-        self.labels = labels
+        session = switch request.interaction {
+        case .rank, .rate, .buildCheck:
+            try DraftSession(request: request, store: store.engine.drafts,
+                             sync: store.engine.draftSync)
+        default: nil
+        }
         let saved = try Self.sidecar(at: file)
         local = Inputs(
             document: DraftDocument(request: request, updatedAt: request.revision.updatedAt),
             selections: saved?.selections ?? MacSelections()
         )
         if saved == nil, let file {
-            try? JSONEncoder().encode(Sidecar(selections: MacSelections(), labels: labels))
+            try? JSONEncoder().encode(Sidecar(selections: MacSelections()))
                 .write(to: file, options: .atomic)
         }
         let prior = revision > 1
             ? (try? Self.sidecar(at: Self.file(id, revision: revision - 1, in: directory))) : nil
-        previousLabels = prior?.labels ?? .unseen(request)
-        previousInputs = prior.map { $0.selections.summary(labels: $0.labels) } ?? []
+        previousInputs = prior?.selections.summary ?? []
         if revision > 1 {
             previous = try? store.engine.drafts.load(id, revision: revision - 1)?.draft
         }
@@ -132,6 +144,14 @@ final class MacReview {
             viewport = record.viewport
             conflicts = record.conflictBranches
         }
+        session?.reload()
+        if session != nil, case let .answered(record) = request.outcome {
+            if receipt?.eventId != record.eventId {
+                receipt = try (record.eventId, DraftSession(correcting: request))
+            }
+        } else {
+            receipt = nil
+        }
     }
 
     func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
@@ -152,11 +172,8 @@ final class MacReview {
 
     func correct() throws {
         guard case let .answered(record) = request.outcome else { return }
-        let saved = record.submission.answer
-        var document = local.document
-        let selections = try MacSelections(correcting: saved, document: &document)
-        correction = Correction(inputs: Inputs(document: document, selections: selections),
-                                saved: saved, eventId: record.eventId)
+        correction = try Correction(inputs: recorded(record), eventId: record.eventId,
+                                    session: DraftSession(correcting: request))
     }
 
     func cancelCorrection() {
@@ -170,7 +187,7 @@ final class MacReview {
             return
         }
         if let file {
-            try JSONEncoder().encode(Sidecar(selections: next, labels: labels))
+            try JSONEncoder().encode(Sidecar(selections: next))
                 .write(to: file, options: .atomic)
         }
         local.selections = next
@@ -239,7 +256,17 @@ struct MacEditor {
     }
 
     func choose(_ choice: String?) {
-        guard edit({ $0.selectedChoiceId = choice }) else { return }
+        guard edit({ document in
+            document.selectedChoiceId = choice
+            guard visual, var annotations = VisualAnnotationStore(request: request) else { return }
+            if let saved = document.visualDraft {
+                annotations.restore(saved)
+            }
+            if let choice {
+                annotations.select(choice)
+            }
+            document.setVisualDraft(annotations.draft)
+        }) else { return }
         if choice != nil, !review.selections.custom.isEmpty {
             change { $0.custom = "" }
         }
@@ -262,8 +289,16 @@ struct MacEditor {
         }
     }
 
+    var subset: Binding<Set<String>> {
+        Binding(get: { Set(review.document.scopeExtensions) }, set: { selected in
+            guard case let .subset(spec) = request.interaction else { return }
+            edit { $0.scopeExtensions = spec.items.map(\.id).filter(selected.contains) }
+        })
+    }
+
     func adopt(_ branch: DraftBranch) {
         guard edit({ $0 = branch.draft }) else { return }
+        review.session?.reload()
         if branch.draft.selectedChoiceId != nil, !review.selections.custom.isEmpty {
             change { $0.custom = "" }
         }
@@ -311,23 +346,45 @@ struct MacEditor {
         }
     }
 
+    var embedsSubmission: Bool {
+        switch request.interaction {
+        case .permission, .subset, .rank, .rate, .buildCheck: true
+        case .choice: visual
+        default: false
+        }
+    }
+
+    var visual: Bool {
+        request.reviewsVisually && surface.workspace.media != nil
+    }
+
     func send() {
-        let target = request
-        guard writable, InteractionKind(target.interaction) != .permission else { return }
-        do {
-            let answer = try review.selections.answer(for: target, draft: review.document,
-                                                      correcting: review.correctedAnswer)
-            let correction = review.correcting
-            perform { actions in
-                if correction {
-                    try await actions.correct(answer, for: target)
-                } else {
-                    try await actions.answer(answer, for: target)
-                }
+        guard surface.selection == id, writable else { return }
+        guard !embedsSubmission else {
+            let (answer, correcting) = (review.primary, review.correcting)
+            guard let answer else { return }
+            Task {
+                await review.studySession?.flush()
+                submit(answer, correcting: correcting)
             }
+            return
+        }
+        do {
+            try submit(review.selections.answer(for: request, draft: review.document),
+                       correcting: review.correcting)
         } catch let InboxError.invalidAction(reason) {
             review.problem = reason
         } catch { review.problem = error.localizedDescription }
+    }
+
+    func submit(_ answer: AnswerPayload, correcting: Bool) {
+        let target = request
+        guard !pending, !expired else { return }
+        guard correcting == review.correcting else {
+            review.problem = "This answer changed while sending. Review it and send again."
+            return
+        }
+        perform { try await $0.submit(answer, for: target, correcting: correcting) }
     }
 }
 

@@ -7,6 +7,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         public fileprivate(set) var note = ""
         public fileprivate(set) var screenshot: PresentMedia?
         public fileprivate(set) var attachmentId: AttachmentId?
+        fileprivate(set) var carriedAttachmentIds: [AttachmentId] = []
     }
 
     struct CheckEntry: Codable, Equatable {
@@ -14,6 +15,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         var status = CheckStatus.untouched
         var screenshot: PresentMedia?
         var attachmentId: AttachmentId?
+        var carriedAttachmentIds: [AttachmentId]?
     }
 
     public let spec: BuildCheckSpec
@@ -41,7 +43,8 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         guard let entry = document.payload(CheckEntry.self, item: id, digest: key),
               entry.build.utf8.elementsEqual(build.utf8) else { return Observation() }
         return Observation(status: entry.status, note: document.item(id, digest: key)?.note ?? "",
-                           screenshot: entry.screenshot, attachmentId: entry.attachmentId)
+                           screenshot: entry.screenshot, attachmentId: entry.attachmentId,
+                           carriedAttachmentIds: entry.carriedAttachmentIds ?? [])
     }
 
     public var previousLater: [String] {
@@ -60,7 +63,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         return builds.sorted()
     }
 
-    private static func digest(_ build: String) -> ContentDigest {
+    static func digest(_ build: String) -> ContentDigest {
         ContentDigest(hashing: "meatbox.build.v1\n" + build)
     }
 
@@ -91,6 +94,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         edit(id, build: build) { entry, _ in
             entry.screenshot = media
             entry.attachmentId = nil
+            entry.carriedAttachmentIds = nil
         }
     }
 
@@ -121,9 +125,11 @@ public struct DeviceCheckEngine: Equatable, Sendable {
             if observation.screenshot != nil, observation.attachmentId == nil {
                 return nil
             }
+            let ids = [observation.attachmentId].compactMap(\.self)
+                + observation.carriedAttachmentIds
             checks.append(CheckResult(id: check.id, result: observation.status,
                                       note: observation.note.hasText ? observation.note : nil,
-                                      attachmentIds: [observation.attachmentId].compactMap(\.self)))
+                                      attachmentIds: ids))
         }
         let answer = BuildAnswer(observedBuild: observedBuild, checks: checks,
                                  disposition: disposition)

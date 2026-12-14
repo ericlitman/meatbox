@@ -1,8 +1,17 @@
 import Foundation
 
 public extension AnswerPayload {
-    static func choose(_ id: String?, custom: String? = nil, scopes: [String] = []) -> Self {
-        .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes))
+    static func choose(
+        _ id: String?, custom: String? = nil, scopes: [String], carrying draft: DraftDocument
+    ) -> Self {
+        let visual = draft.visualDraft
+        func kept<Value>(_ values: [Value]?) -> [Value]? {
+            values?.isEmpty == false ? values : nil
+        }
+        return .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes,
+                                    pins: kept(visual?.pins),
+                                    candidateNotes: kept(visual?.candidateNotes),
+                                    flaggedPairIds: kept(visual?.flaggedPairIds)))
     }
 
     static func respond(_ text: String, wrapUp: Bool = false) -> Self {
@@ -66,6 +75,26 @@ public struct InboxActionController: Sendable {
                                     "Confirm the permission instead.")]
         }
         return AnswerSubmission.issues(payload, for: request)
+    }
+
+    public static func issues(
+        for payload: AnswerPayload,
+        request: DecisionRequest,
+        correcting: Bool
+    ) -> [ValidationIssue] {
+        issues(for: payload, request: correcting ? request.updating(.open) : request)
+    }
+
+    public func submit(
+        _ payload: AnswerPayload,
+        for request: DecisionRequest,
+        correcting: Bool
+    ) async throws {
+        if correcting {
+            try await correct(payload, for: request)
+        } else {
+            try await answer(payload, for: request)
+        }
     }
 
     public func answer(_ payload: AnswerPayload, for request: DecisionRequest) async throws {

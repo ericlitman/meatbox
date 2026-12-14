@@ -8,7 +8,8 @@ struct CheckScreenshotPickerView: View {
     let project: ProjectId
     let session: DraftSession
     let store: DraftFileStore
-    let transport: HTTPInboxTransport
+    let transport: (any ScreenshotTransport)?
+    let writable: Bool
     @State private var selection: PhotosPickerItem?
     @State private var message: String?
     @State private var uploading = false
@@ -25,20 +26,20 @@ struct CheckScreenshotPickerView: View {
                     Image(uiImage: image)
                         .resizable().scaledToFit()
                         .accessibilityLabel("Screenshot")
-                    if result.attachmentId == nil {
+                    if result.attachmentId == nil, transport != nil {
                         Button("Upload screenshot") { upload(shot.digest) }
-                            .disabled(uploading)
+                            .disabled(uploading || !writable)
                     }
                 } else {
                     Text("Screenshot available on the original device")
                 }
                 Button("Remove screenshot", role: .destructive) {
                     let (build, check, digest) = (engine.observedBuild, check, shot.digest)
-                    session.check(spec) { $0.removeScreenshot(digest, for: check, on: build) }
+                    record(spec) { $0.removeScreenshot(digest, for: check, on: build) }
                     selection = nil
                     message = nil
-                }.disabled(uploading)
-            } else {
+                }.disabled(uploading || !writable)
+            } else if writable {
                 PhotosPicker("Add screenshot", selection: $selection, matching: .images)
             }
             if let message {
@@ -54,7 +55,7 @@ struct CheckScreenshotPickerView: View {
                 else { throw InboxError.invalidMedia }
                 try Task.checkCancellation()
                 let shot = try store.saveScreenshot(bytes)
-                session.check(spec) { $0.screenshot(shot, for: check, on: build) }
+                record(spec) { $0.screenshot(shot, for: check, on: build) }
                 message = nil
             } catch {
                 if !Task.isCancelled {
@@ -66,13 +67,14 @@ struct CheckScreenshotPickerView: View {
     }
 
     private func upload(_ digest: ContentDigest) {
+        guard writable, let transport else { return }
         let (build, check) = (engine.observedBuild, check)
         uploading = true
         Task {
             defer { uploading = false }
             do {
                 let id = try await transport.uploadScreenshot(digest, project: project, from: store)
-                session.check(spec) {
+                record(spec) {
                     $0.uploaded(id, digest: digest, build: build, check: check)
                 }
                 message = nil
@@ -81,5 +83,12 @@ struct CheckScreenshotPickerView: View {
                 message = "Couldn’t upload. The screenshot is still saved here."
             }
         }
+    }
+
+    private func record(
+        _ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void
+    ) {
+        guard writable else { return }
+        session.check(spec, edit)
     }
 }

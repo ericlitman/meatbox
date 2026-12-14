@@ -73,7 +73,7 @@
 		B00000000000000000000064 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B0000000000000000000006E;
-			buildPhases = (B00000000000000000000067, B00000000000000000000068);
+			buildPhases = (B00000000000000000000067, B00000000000000000000068, B00000000000000000000144);
 			buildRules = ();
 			dependencies = ();
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
@@ -126,7 +126,7 @@
 		B0000000000000000000006F = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -136,7 +136,7 @@
 		B00000000000000000000070 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -199,7 +199,7 @@
 		B000000000000000000000D3 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_IOS_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxiOS/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -211,7 +211,7 @@
 		B000000000000000000000D4 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_IOS_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxiOS/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -376,6 +376,18 @@
 		B00000000000000000000143 = {
 			isa = PBXBuildFile;
 			productRef = B00000000000000000000142;
+		};
+		B00000000000000000000144 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Embed meatbox Helper";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nhelpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nrm -f \"$helpers/meatbox\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    break\n  fi\ndone\n";
 		};
 	};
 	rootObject = B00000000000000000000001;

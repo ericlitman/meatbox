@@ -1,22 +1,47 @@
 import MeatboxCore
 import SwiftUI
 import UIKit
+@preconcurrency import UserNotifications
 
 @main
-final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {}
+final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
+    let coordinator = IOSAppCoordinator()
+
+    func application(
+        _: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { await coordinator.notifications?.didRegister(deviceToken) }
+    }
+
+    func application(
+        _: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
+    ) {
+        coordinator.notifications?.registrationFailed(error)
+    }
+}
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    let coordinator = IOSAppCoordinator()
     private var launchURL: URL?
+
+    private var coordinator: IOSAppCoordinator? {
+        (UIApplication.shared.delegate as? MeatboxiOSApp)?.coordinator
+    }
 
     func scene(
         _ scene: UIScene,
         willConnectTo _: UISceneSession,
         options: UIScene.ConnectionOptions
     ) {
-        guard let scene = scene as? UIWindowScene else { return }
+        guard let scene = scene as? UIWindowScene, let coordinator else { return }
         launchURL = options.urlContexts.first?.url
+        let tap = options.notificationResponse.flatMap { response in
+            response.actionIdentifier == UNNotificationDefaultActionIdentifier
+                ? NotificationEvent(userInfo: response.notification.request.content.userInfo) : nil
+        }
+        if let tap {
+            coordinator.launched(from: tap)
+        }
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: InboxRoot(app: coordinator))
         self.window = window
@@ -25,12 +50,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         if let url = contexts.first?.url {
-            coordinator.open(url)
+            coordinator?.open(url)
         }
     }
 
     func sceneWillEnterForeground(_: UIScene) {
-        coordinator.open(launchURL)
+        coordinator?.open(launchURL)
         launchURL = nil
     }
 
@@ -57,6 +82,9 @@ private struct InboxRoot: View {
         }
         .sheet(isPresented: $app.settings) {
             NavigationStack { IOSPairingSheet(app: app) }
+        }
+        .onChange(of: app.notifications?.route, initial: true) {
+            Task { await app.followRoutes() }
         }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {

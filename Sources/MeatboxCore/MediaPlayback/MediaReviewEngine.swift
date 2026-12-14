@@ -26,7 +26,7 @@ public struct MediaReviewEngine: Equatable, Sendable {
     }
 
     public var feedback: String {
-        document.generalNote ?? ""
+        document.studyFeedback
     }
 
     public func verdict(for item: StudyItem) -> Verdict {
@@ -54,7 +54,7 @@ public struct MediaReviewEngine: Equatable, Sendable {
     }
 
     public mutating func setFeedback(_ text: String) {
-        document.generalNote = text.isEmpty ? nil : text
+        document.setStudyFeedback(text)
     }
 
     public func answer(earlyStop feedback: String? = nil) -> RateAnswer? {

@@ -23,6 +23,13 @@ struct IOSPairingSheet: View {
                 preview(inspection.client, inspection.code, inspection.offer)
             } else {
                 accounts
+                if let notifications = app.notifications {
+                    Section {
+                        NavigationLink("Notifications") {
+                            IOSNotificationSettingsView(controller: notifications)
+                        }
+                    }
+                }
                 inputs
                 if app.inbox == nil {
                     localStatus
@@ -67,7 +74,7 @@ struct IOSPairingSheet: View {
             }
         ), titleVisibility: .visible, presenting: removing) { account in
             Button("Revoke access on this iPhone", role: .destructive) {
-                run { try app.revoke(account) }
+                run { try await app.revoke(account) }
             }
         }
     }

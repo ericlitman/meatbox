@@ -64,3 +64,28 @@ public enum NotificationRouteResolver {
         }
     }
 }
+
+public extension NotificationRoute {
+    func confirmed(by cache: InboxCache) -> Self {
+        switch self {
+        case let .review(id, revision)
+            where (cache.requests[id]?.revision.revision ?? 0) < revision:
+            .unavailable(.refreshFailed)
+        case let .receipt(id) where cache.requests[id]?.revision.state != .answered:
+            .unavailable(.refreshFailed)
+        default: self
+        }
+    }
+}
+
+public extension NotificationRoute.Reason {
+    var explanation: String {
+        switch self {
+        case .wrongAccount: "This notification belongs to another account."
+        case .refreshFailed: "Couldn’t refresh this decision. Try again when online."
+        case .cancelled: "This decision was cancelled or handled elsewhere."
+        case .expired: "This decision expired."
+        case .noLongerActive: "This decision is no longer active."
+        }
+    }
+}

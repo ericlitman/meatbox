@@ -209,3 +209,13 @@ private struct Fixture {
     await flushing.value
     #expect(session.status == "Couldn’t save progress.")
 }
+
+@MainActor @Test func reloadShowsDraftSyncedOutsideTheSession() throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let session = try DraftSession(request: fixture.request, store: fixture.store, sync: nil)
+    session.update { $0.askBackDraft = "mine" }
+    try fixture.store.edit(session.document) { $0.generalNote = "peer" }
+    session.reload()
+    #expect(session.document.generalNote == "peer" && session.document.askBackDraft == "mine")
+}

@@ -4,7 +4,10 @@ import SwiftUI
 struct DeviceCheckMacView: View {
     let request: DecisionRequest
     let session: DraftSession
-    let store: AttachmentStore
+    let store: AttachmentStore?
+    let writable: Bool
+    let correcting: Bool
+    let submit: (AnswerPayload) -> Void
 
     var body: some View {
         if case let .buildCheck(spec) = request.interaction {
@@ -13,33 +16,97 @@ struct DeviceCheckMacView: View {
     }
 
     private func checks(_ engine: DeviceCheckEngine) -> some View {
-        List {
-            Section("Required build \(engine.spec.requiredBuild)") {
-                Label("Hand off to iPhone", systemImage: "iphone")
-                if !engine.observedBuild.isEmpty {
-                    Text("Observed build \(engine.observedBuild)")
+        let spec = engine.spec
+        let observed = Binding(get: { engine.observedBuild }, set: { build in
+            record(spec) { $0.observe(build) }
+        })
+        return Form {
+            Section("Required build \(spec.requiredBuild)") {
+                if let link = spec.appLink {
+                    Button("Open Build") { NSWorkspace.shared.open(link) }
                 }
+                Label("Hand off to iPhone", systemImage: "iphone")
+                TextField("Observed build", text: observed).disabled(!writable)
                 ForEach(engine.previousLater, id: \.self) { build in
                     Text("Unresolved checks from build \(build)")
                 }
             }
-            ForEach(engine.spec.checks, id: \.id) { check in
-                let result = engine.result(for: check.id)
-                Section(check.label) {
-                    Text(result.status.rawValue.capitalized)
-                    if !result.note.isEmpty {
-                        Text(result.note).textSelection(.enabled)
-                    }
-                    if let screenshot = result.screenshot {
-                        if result.attachmentId != nil {
-                            CheckImage(media: screenshot, store: store).id(screenshot.digest)
-                        } else {
-                            Text("Screenshot pending upload on iPhone")
-                        }
+            ForEach(spec.checks, id: \.id) { item in
+                section(item, engine)
+            }
+            Section {
+                send("Approve build", engine.answer(.approved))
+                send("Request changes", engine.answer(.needsChanges))
+                send("Reject build", engine.answer(.rejected))
+                send("Submit as later", engine.answer(.later))
+                if let status = session.status {
+                    Text(status).foregroundStyle(.red)
+                }
+            }
+            .disabled(!writable)
+        }
+        .formStyle(.grouped)
+        .onDisappear { Task { await session.flush() } }
+    }
+
+    private func section(_ item: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
+        let (spec, id, build) = (engine.spec, item.id, engine.observedBuild)
+        let result = engine.result(for: id)
+        let status = Binding(get: { result.status }, set: { status in
+            record(spec) { $0.mark(id, status, on: build) }
+        })
+        let note = Binding(get: { result.note }, set: { text in
+            record(spec) { $0.note(text, for: id, on: build) }
+        })
+        return Section(item.label) {
+            Group {
+                Picker("Result", selection: status) {
+                    Text("Untouched").tag(CheckStatus.untouched)
+                    Text("Pass").tag(CheckStatus.pass)
+                    Text("Fail").tag(CheckStatus.fail)
+                    Text("Later").tag(CheckStatus.later)
+                }
+                TextField("Note", text: note, axis: .vertical)
+            }
+            .disabled(!writable || build.trimmingCharacters(in: .whitespaces).isEmpty)
+            if let screenshot = result.screenshot {
+                if result.attachmentId == nil {
+                    Text("Screenshot pending upload on iPhone")
+                } else if let store {
+                    CheckImage(media: screenshot, store: store).id(screenshot.digest)
+                } else {
+                    Text("Screenshot unavailable")
+                }
+                if writable {
+                    Button("Remove screenshot") {
+                        record(spec) { $0.removeScreenshot(screenshot.digest, for: id, on: build) }
                     }
                 }
             }
         }
+    }
+
+    private func record(
+        _ spec: BuildCheckSpec,
+        _ edit: @escaping (inout DeviceCheckEngine) -> Void
+    ) {
+        guard writable else { return }
+        session.check(spec, edit)
+    }
+
+    private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
+        let payload = answer.map(AnswerPayload.buildCheck)
+        let accepted = payload.map {
+            InboxActionController.issues(for: $0, request: request,
+                                         correcting: correcting).isEmpty
+        } ?? false
+        return Button(label) {
+            guard writable, let payload, accepted else { return }
+            Task {
+                await session.flush()
+                submit(payload)
+            }
+        }.disabled(!accepted)
     }
 }
 

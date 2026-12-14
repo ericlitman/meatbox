@@ -233,3 +233,42 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         view.propose(proposal)
     }
 }
+
+struct MacBriefEvidence: View {
+    let request: DecisionRequest
+    let item: Attachment
+    let media: AttachmentStore
+    @State private var policy: WebBriefPolicy?
+    @State private var failed = false
+    @State private var context: WebBridgeProposal?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(item.label ?? item.accessibleDescription).font(.headline)
+            if let context {
+                Label(context.summary, systemImage: "scope")
+            }
+            if let policy {
+                MacIsolatedWebBriefView(policy: policy, accept: { context = $0 }, unwind: {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                })
+            } else if failed {
+                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: item.id) {
+            guard case let .present(content) = item.availability else {
+                failed = true
+                return
+            }
+            do {
+                let file = try await media.file(for: content)
+                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file)
+            } catch {
+                failed = true
+            }
+        }
+    }
+}

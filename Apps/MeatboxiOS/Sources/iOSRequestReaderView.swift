@@ -6,10 +6,13 @@ struct IOSRequestReaderView: View {
     let store: InboxStore
     let request: DecisionRequest
     let files: AttachmentStore?
-    @State private var draft: ReaderDraft
-    @State private var correcting = false
-    @State private var asking = false
-    @State private var confirming = false
+    let transport: HTTPInboxTransport?
+    @State var draft: ReaderDraft
+    @State var session: DraftSession?
+    @State var correcting = false
+    @State var correction: DraftSession?
+    @State var receipt: DraftSession?
+    @State var asking = false
     @State private var keyboard = false
     @State private var sending = false
     @State private var snoozing = false
@@ -19,11 +22,22 @@ struct IOSRequestReaderView: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.openURL) private var openURL
 
-    init(store: InboxStore, request: DecisionRequest, files: AttachmentStore?) {
+    init(
+        store: InboxStore, request: DecisionRequest, files: AttachmentStore?,
+        transport: HTTPInboxTransport?
+    ) {
         self.store = store
         self.request = request
         self.files = files
+        self.transport = transport
         _draft = State(initialValue: ReaderDraft(store: store, request: request))
+        let studies = switch request.interaction {
+        case .rank, .rate, .buildCheck: true
+        default: false
+        }
+        _session = State(initialValue: studies ? try? DraftSession(
+            request: request, store: store.engine.drafts, sync: store.engine.draftSync
+        ) : nil)
     }
 
     private var id: RequestId {
@@ -42,7 +56,7 @@ struct IOSRequestReaderView: View {
         ContractCompatibility.checkWriteSupport(request).isEmpty
     }
 
-    private var editable: Bool {
+    var editable: Bool {
         supported && !expired && !pending && kind != .artifact &&
             (request.revision.state == .open || (correcting && kind != .permission))
     }
@@ -78,7 +92,7 @@ struct IOSRequestReaderView: View {
         .toolbar { menu }
         .refreshable {
             try? await store.refresh()
-            draft.load()
+            reload()
             refreshes += 1
         }
         .environment(\.attachmentRefreshes, refreshes)
@@ -100,30 +114,34 @@ struct IOSRequestReaderView: View {
                 expired = true
             }
         }
-        .onChange(of: store.cache.cursor) { draft.load() }
-        .onChange(of: pending) { draft.load() }
+        .onChange(of: store.cache.cursor) { reload() }
+        .onChange(of: pending) { reload() }
         .onChange(of: store.unsynced.contains(id)) { _, unsynced in
             if !unsynced {
-                draft.load()
+                reload()
             }
         }
-        .onChange(of: request) {
-            confirming = false
+        .onChange(of: request, initial: true) {
             asking = false
             correcting = false
+            receipt = session != nil && request.revision.state == .answered
+                ? try? DraftSession(correcting: request) : nil
+        }
+        .onChange(of: correcting) {
+            correction = correcting ? try? DraftSession(correcting: request) : nil
         }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
-        .sheet(isPresented: $confirming) {
-            if case let .permission(spec) = request.interaction {
-                PermissionReview(draft: draft, request: request, spec: spec)
-            }
-        }
         .sheet(isPresented: $snoozing) { snoozeSheet }
     }
 
+    private func reload() {
+        draft.load()
+        session?.reload()
+    }
+
     private var footer: some View {
-        IOSDecisionFooterView(draft: draft, request: request, correcting: $correcting,
-                              asking: $asking, confirming: $confirming, sending: $sending)
+        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds,
+                              correcting: $correcting, asking: $asking, sending: $sending)
     }
 }
 
@@ -144,6 +162,9 @@ extension IOSRequestReaderView {
                 }
             }
             Text(copy.question).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let disclosure = PermissionReviewModel.directionDisclosure(for: request) {
+                Label(disclosure, systemImage: "info.circle")
+            }
             if let lead = copy.lead ?? copy.summary, lead != copy.question {
                 Text(lead)
             }
@@ -212,7 +233,7 @@ extension IOSRequestReaderView {
         if state == .saved || state == .transportAccepted {
             Text("Waiting for agent")
         }
-        if supported, !correcting, !expired, kind != .permission, kind != .artifact {
+        if supported, !correcting, !expired, correctable {
             Button("Correct Answer") { correcting = true }.frame(minHeight: 44)
         }
     }
@@ -241,13 +262,28 @@ extension IOSRequestReaderView {
     @ViewBuilder private var details: some View {
         if !request.blinded {
             let inline = request.inlineAttachments
-            let shown = request.evidence.attachments.filter { !inline.contains($0.id) }
+            let comparing = embeds && kind == .choice
+            let shown = request.evidence.attachments.filter {
+                !inline.contains($0.id) || comparing && !$0.mediaType.hasPrefix("image/")
+            }
             ForEach(shown, id: \.id) { item in
-                Text(item.accessibleDescription)
-                IOSAttachmentView(attachment: item, files: files, label: item.accessibleDescription)
+                if item.webBrief != nil, let files {
+                    IOSBriefEvidence(request: request, item: item, files: files) {
+                        asking = true
+                    }
+                    .containerRelativeFrame(.vertical)
+                } else {
+                    Text(item.accessibleDescription)
+                    IOSAttachmentView(attachment: item, files: files,
+                                      label: item.accessibleDescription)
+                }
             }
         }
-        IOSDecisionControlsView(draft: draft, files: files, editable: editable)
+        if embeds {
+            embedded
+        } else {
+            IOSDecisionControlsView(draft: draft, files: files, editable: editable)
+        }
         if editable, kind != .permission {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
@@ -267,7 +303,10 @@ extension IOSRequestReaderView {
                 let lines = labels.recoveryLines(saved)
                 ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
                 if editable, saved.baseRevision == request.revision.revision {
-                    Button("Use this draft") { draft.restore(saved) }
+                    Button("Use this draft") {
+                        draft.restore(saved)
+                        session?.reload()
+                    }
                 }
             }
             .textSelection(.enabled)

@@ -1,7 +1,7 @@
 import Foundation
 
 public final class DraftFileStore: Sendable {
-    let account: AccountDirectory
+    public let account: AccountDirectory
 
     public init(account: AccountDirectory) {
         self.account = account

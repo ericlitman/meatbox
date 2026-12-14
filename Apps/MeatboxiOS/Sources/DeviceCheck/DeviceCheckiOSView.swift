@@ -2,22 +2,14 @@ import ActivityKit
 import MeatboxCore
 import SwiftUI
 
-extension DraftSession {
-    func check(_ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void) {
-        update { document in
-            var engine = DeviceCheckEngine(spec: spec, document: document)
-            edit(&engine)
-            document = engine.document
-        }
-    }
-}
-
 struct DeviceCheckiOSView: View {
     let request: DecisionRequest
     let session: DraftSession
     let store: DraftFileStore
-    let transport: HTTPInboxTransport
-    let submit: (AnswerPayload) async throws -> Void
+    let transport: (any ScreenshotTransport)?
+    let writable: Bool
+    let correcting: Bool
+    let submit: (AnswerPayload) async throws -> Bool
     @State private var pinned = false
     @State private var sending = false
     @State private var message: String?
@@ -36,7 +28,7 @@ struct DeviceCheckiOSView: View {
     private func form(_ engine: DeviceCheckEngine) -> some View {
         let spec = engine.spec
         let observed = Binding(get: { engine.observedBuild }, set: { build in
-            session.check(spec) { $0.observe(build) }
+            record(spec) { $0.observe(build) }
         })
         return Form {
             Section("Required build \(spec.requiredBuild)") {
@@ -51,13 +43,15 @@ struct DeviceCheckiOSView: View {
                 TextField("Observed build", text: observed)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+                    .disabled(!writable)
                 ForEach(engine.previousLater, id: \.self) { build in
                     Text("Unresolved checks from build \(build)")
                 }
             }
             ForEach(spec.checks, id: \.id) { check in
                 section(check, engine)
-                    .disabled(engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!writable
+                        || engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Section {
                 send("Approve build", engine.answer(.approved))
@@ -68,6 +62,7 @@ struct DeviceCheckiOSView: View {
                     Text(message).foregroundStyle(.red)
                 }
             }
+            .disabled(!writable)
         }
         .disabled(sending)
         .task(id: snapshot) { await reconcile() }
@@ -85,10 +80,10 @@ struct DeviceCheckiOSView: View {
         let (spec, id, build) = (engine.spec, check.id, engine.observedBuild)
         return Section(check.label) {
             let status = Binding(get: { engine.result(for: id).status }, set: { status in
-                session.check(spec) { $0.mark(id, status, on: build) }
+                record(spec) { $0.mark(id, status, on: build) }
             })
             let note = Binding(get: { engine.result(for: id).note }, set: { text in
-                session.check(spec) { $0.note(text, for: id, on: build) }
+                record(spec) { $0.note(text, for: id, on: build) }
             })
             Picker("Result", selection: status) {
                 Text("Untouched").tag(CheckStatus.untouched)
@@ -98,8 +93,8 @@ struct DeviceCheckiOSView: View {
             }
             TextField("Note", text: note, axis: .vertical)
             CheckScreenshotPickerView(spec: spec, check: id,
-                                      project: request.identity.projectId,
-                                      session: session, store: store, transport: transport)
+                                      project: request.identity.projectId, session: session,
+                                      store: store, transport: transport, writable: writable)
                 .id(engine.observedBuild)
         }
     }
@@ -107,21 +102,29 @@ struct DeviceCheckiOSView: View {
     private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
         let payload = answer.map(AnswerPayload.buildCheck)
         let accepted = payload.map {
-            InboxActionController.issues(for: $0, request: request).isEmpty
+            InboxActionController.issues(for: $0, request: request,
+                                         correcting: correcting).isEmpty
         } ?? false
         return Button(label) {
-            guard let payload, accepted else { return }
+            guard writable, let payload, accepted else { return }
             sending = true
             Task {
                 defer { sending = false }
                 await session.flush()
                 do {
-                    try await submit(payload)
+                    guard try await submit(payload) else { return }
                     await DeviceCheckActivityController.reconcile(request, snapshot: nil)
                     pinned = DeviceCheckActivityController.pinned(request)
                 } catch { message = "Couldn’t submit the check." }
             }
         }.disabled(!accepted)
+    }
+
+    private func record(
+        _ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void
+    ) {
+        guard writable else { return }
+        session.check(spec, edit)
     }
 
     private func toggle(_ current: DeviceCheckActivitySnapshot) {

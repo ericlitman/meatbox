@@ -351,3 +351,15 @@ private func editing(
     latest.undoShownPick()
     #expect(latest.picks == [items[0].id])
 }
+
+@Test func privateNoteNeverBecomesEarlyStopFeedback() throws {
+    let request = try rankRequest()
+    var document = blank(request)
+    document.generalNote = "private"
+    var engine = try study(study(variants(request, count: 2)), request, document)
+    #expect(engine.feedback.isEmpty)
+    engine.setFeedback("shared")
+    #expect(engine.feedback == "shared" && engine.document.generalNote == "private")
+    let result = engine.answer(earlyStop: engine.feedback)?.result
+    #expect(result == .earlyStop(PartialRankings(feedback: "shared", observations: [])))
+}

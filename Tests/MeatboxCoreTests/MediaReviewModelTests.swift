@@ -210,3 +210,12 @@ private func revoking(_ request: DecisionRequest, _ safe: [Bool]) throws -> Deci
     #expect(script != nil && script?.transcript == nil)
     #expect(try revoking(request, [false, true]).sample(for: item) == nil)
 }
+
+@Test func privateNoteNeverBecomesEarlyRatingFeedback() throws {
+    var document = try blank()
+    document.generalNote = "private"
+    var review = try MediaReviewEngine(spec: rates(), document: document)
+    #expect(review.feedback.isEmpty)
+    review.setFeedback("shared")
+    #expect(review.feedback == "shared" && review.document.generalNote == "private")
+}

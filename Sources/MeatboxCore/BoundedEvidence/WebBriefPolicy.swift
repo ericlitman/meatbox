@@ -39,6 +39,27 @@ public struct WebBriefPolicy: Hashable, Sendable {
     public let digest: ContentDigest
     public let headers: [String: String]
 
+    public static let mobileByteLimit: UInt64 = 8 << 20
+
+    public enum Failure: Error {
+        case tooLarge
+    }
+
+    public init(
+        request: DecisionRequest, attachmentId: AttachmentId, file: URL,
+        byteLimit: UInt64 = .max
+    ) throws {
+        let brief = request.evidence.attachments.first { $0.id == attachmentId }
+        let declared: UInt64 = if case let .present(media) = brief?.availability {
+            media.byteSize.value
+        } else {
+            0
+        }
+        let stored = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(UInt64.init)
+        guard declared <= byteLimit, stored ?? .max <= byteLimit else { throw Failure.tooLarge }
+        try self.init(request: request, attachmentId: attachmentId, html: Data(contentsOf: file))
+    }
+
     public init(request: DecisionRequest, attachmentId: AttachmentId, html: Data) throws {
         let attachments = request.evidence.attachments
         guard Set(attachments.map(\.id)).count == attachments.count,

@@ -7,13 +7,13 @@ public final class DraftSession {
     public private(set) var status: String?
     @ObservationIgnored private var saved: DraftDocument
     @ObservationIgnored private var pending: [(inout DraftDocument) -> Void] = []
-    private let store: DraftFileStore
-    private let sync: DraftSyncCoordinator
+    private let store: DraftFileStore?
+    private let sync: DraftSyncCoordinator?
 
     public init(
         request: DecisionRequest,
         store: DraftFileStore,
-        sync: DraftSyncCoordinator
+        sync: DraftSyncCoordinator?
     ) throws {
         guard request.authority.recipientId == store.account.accountId else {
             throw InboxError.wrongAccount
@@ -25,6 +25,18 @@ public final class DraftSession {
         saved = document
         self.store = store
         self.sync = sync
+    }
+
+    public init(correcting request: DecisionRequest) throws {
+        guard case let .answered(record) = request.outcome else {
+            throw InboxError.invalidAction("not correctable")
+        }
+        var document = DraftDocument(request: request, updatedAt: record.answeredAt)
+        document.seed(record.submission.answer, for: request)
+        self.document = document
+        saved = document
+        store = nil
+        sync = nil
     }
 
     public func update(_ change: @escaping (inout DraftDocument) -> Void) {
@@ -39,13 +51,23 @@ public final class DraftSession {
         save()
     }
 
+    public func check(
+        _ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void
+    ) {
+        update { document in
+            var engine = DeviceCheckEngine(spec: spec, document: document)
+            edit(&engine)
+            document = engine.document
+        }
+    }
+
     public func flush() async {
         if !pending.isEmpty {
             save()
             guard pending.isEmpty else { return }
         }
         do {
-            try await sync.sync(document.requestId, revision: document.baseRevision)
+            try await sync?.sync(document.requestId, revision: document.baseRevision)
             if pending.isEmpty {
                 status = nil
             }
@@ -54,7 +76,11 @@ public final class DraftSession {
                 status = "Saved on this device. Sync unavailable."
             }
         }
-        guard let record = try? store.load(document.requestId, revision: document.baseRevision)
+        reload()
+    }
+
+    public func reload() {
+        guard let record = try? store?.load(document.requestId, revision: document.baseRevision)
         else { return }
         saved = record.draft
         var latest = record.draft
@@ -68,12 +94,17 @@ public final class DraftSession {
         do {
             let stamp = try Timestamp.instant(Date())
             let changes = pending
-            saved = try store.edit(saved) { draft in
+            let apply = { (draft: inout DraftDocument) in
                 for change in changes {
                     change(&draft)
                 }
                 draft.updatedAt = stamp
-            }.draft
+            }
+            if let store {
+                saved = try store.edit(saved, change: apply).draft
+            } else {
+                apply(&saved)
+            }
             pending.removeAll()
             document = saved
             status = nil

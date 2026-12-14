@@ -4,7 +4,9 @@ import SwiftUI
 struct SubsetSelectionMacView: View {
     let spec: SubsetSpec
     @Binding var selected: Set<String>
+    let writable: Bool
     let recheck: (SubsetAnswer) -> Void
+    let offer: (AnswerPayload?) -> Void
 
     private var calculation: SubsetCalculationEngine? {
         try? SubsetCalculationEngine(spec, selected: selected, now: Date())
@@ -31,6 +33,7 @@ struct SubsetSelectionMacView: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
+                    .disabled(!writable)
                 }
                 if let result = calculation {
                     let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
@@ -41,12 +44,19 @@ struct SubsetSelectionMacView: View {
                         Label("Measurements may have changed", systemImage: "clock")
                     }
                     Button("Recheck selection") { recheck(result.answer) }
+                        .disabled(!writable)
                 } else {
                     Text("Invalid measurements or selection")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+        }
+        .onChange(
+            of: writable ? calculation.map { AnswerPayload.subset($0.answer) } : nil,
+            initial: true
+        ) {
+            offer($1)
         }
     }
 
@@ -56,6 +66,7 @@ struct SubsetSelectionMacView: View {
 
     private func selection(_ id: String) -> Binding<Bool> {
         Binding(get: { selected.contains(id) }, set: { enabled in
+            guard writable else { return }
             if enabled {
                 selected.insert(id)
             } else {

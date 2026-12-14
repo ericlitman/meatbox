@@ -70,14 +70,21 @@ private func draftStore(for request: DecisionRequest, root: URL) -> DraftFileSto
 private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
     let request = try mixedRequests()[5]
     guard case let .rank(spec) = request.interaction else { throw ContractError.invalid("rank") }
-    let set = spec.sets[0]
-    let drafts = try set.variants.reversed().map { first in
-        var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-        let order = try JSONValue(encoding: [first.id]).canonicalJSON()
-        saved.items = [note("rank:\(set.id)", request.revision.contentDigest, order)]
-        return saved
+    let drafts = try spec.sets[0].variants.reversed().map { first in
+        var engine = try BlindStudyEngine(
+            spec: spec, evidence: request.evidence,
+            document: DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        )
+        engine.pick(first.id, as: 1)
+        return engine.document
     }
     return (request, drafts)
+}
+
+private func rated(_ id: String, _ digest: ContentDigest, _ value: String) throws -> ItemDraft {
+    let review = try JSONEncoder().encode(ItemReview(verdict: .rated(Score(valueId: value))))
+    return ItemDraft(itemId: id, attachmentDigest: digest, note: nil, pins: [], viewport: nil,
+                     playheadMs: nil, ratingDraft: String(bytes: review, encoding: .utf8))
 }
 
 @Test func storedRequestLabelsBlindTwoSampleRanking() throws {
@@ -112,9 +119,9 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
     )
     let (clear, soft) = (spec.scale[0].id, spec.scale[1].id)
     var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.items = [
-        note("rating:\(kept.id)", removed.attachmentDigest, "#\(clear)"),
-        note("rating:\(removed.id)", removed.attachmentDigest, "#\(soft)"),
+    saved.items = try [
+        rated(kept.id, removed.attachmentDigest, clear),
+        rated(removed.id, removed.attachmentDigest, soft),
     ]
     #expect(newer.recoveryLines(saved) == [
         "Replaced sample 1 · Score · \(clear)", "Replaced sample 2 · Score · \(soft)",
@@ -123,7 +130,7 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
     #expect(sighted.recoveryLines(saved) == [
         "\(kept.id) · Score · \(clear)", "\(removed.id) · Score · \(soft)",
     ])
-    saved.items[0] = note("rating:\(kept.id)", kept.attachmentDigest, "#\(clear)")
+    saved.items[0] = try rated(kept.id, kept.attachmentDigest, clear)
     #expect(newer.recoveryLines(saved) == [
         "Sample 1 · Score · \(clear)", "Replaced sample 1 · Score · \(soft)",
     ])
@@ -136,8 +143,10 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
     current.write(\.askBackDraft, " \n")
     #expect(current.askBackDraft == nil)
     current.write(\.askBackDraft, "Which build?")
-    let anchors = [note(DraftDocument.askBackAnchors, DraftDocument.askBackAnchorDigest,
-                        #"["evidence"]"#)]
+    let anchors = [ItemDraft(itemId: DraftDocument.askBackAnchors,
+                             attachmentDigest: DraftDocument.askBackAnchorDigest,
+                             note: #"["evidence"]"#, pins: [], viewport: nil, playheadMs: nil,
+                             ratingDraft: nil)]
     current.items = anchors
     for blank in ["", "  "] {
         var conflict = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
@@ -194,9 +203,9 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
     let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
     let (stale, fresh) = (spec.scale[0].id, spec.scale[1].id)
     var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    saved.items = [
-        note("rating:\(sample.id)", other.attachmentDigest, "#\(stale)"),
-        note("rating:\(sample.id)", sample.attachmentDigest, "#\(fresh)"),
+    saved.items = try [
+        rated(sample.id, other.attachmentDigest, stale),
+        rated(sample.id, sample.attachmentDigest, fresh),
     ]
     #expect(newer.recoveryLines(saved) == [
         "Replaced sample 1 · Score · \(stale)", "Sample 1 · Score · \(fresh)",

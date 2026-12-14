@@ -41,6 +41,7 @@ pub struct Notification {
     pub token_hex: String,
     pub request_id: String,
     pub payload: Value,
+    pub expires_at: Option<i64>,
     pub(crate) credential_id: String,
     pub(crate) rotated_at: i64,
     pub(crate) registered_at: i64,
@@ -81,6 +82,17 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
             || !matches!(preview, "generic" | "hidden")
         {
             return Err(INVALID);
+        }
+        let refreshed = input.token_refreshed.unwrap_or(false);
+        let quiet = input.quiet_artifacts_muted.unwrap_or(true);
+        if !refreshed
+            && conn.execute(
+                "UPDATE push_registrations SET preview_mode=?3,quiet_artifacts_muted=?4
+                 WHERE account_id=?1 AND credential_id=?2 AND token_hex IS NULL",
+                params![account.account_id, owner.credential_id, preview, quiet],
+            )? == 1
+        {
+            return Ok(StatusCode::NO_CONTENT.into_response());
         }
         let enabled = input.push_enabled.unwrap_or(true);
         conn.execute(
@@ -125,9 +137,9 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
              last_apns_status=CASE WHEN ?11 THEN last_apns_status END,
              last_apns_accepted_at=CASE WHEN ?11 THEN last_apns_accepted_at END",
             params![account.account_id,owner.credential_id,input.device_id,input.platform,
-                input.environment,token,enabled,preview,input.quiet_artifacts_muted.unwrap_or(true),
+                input.environment,token,enabled,preview,quiet,
                 OffsetDateTime::now_utc().unix_timestamp_nanos() as i64,same_destination,
-                input.token_refreshed.unwrap_or(false)],
+                refreshed],
         )?;
         if !enabled {
             conn.execute(
@@ -291,7 +303,9 @@ fn job(
         .query_row(
             "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,p.registered_at,
              r.current_revision,r.updated_at,r.artifact,
-             (SELECT count(*) FROM actionable_requests WHERE account_id=?1),p.preview_mode
+             (SELECT count(*) FROM actionable_requests WHERE account_id=?1),p.preview_mode,
+             (SELECT CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER)
+                FROM active_requests a WHERE a.request_id=?3)
              FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
              JOIN notifiable_requests r USING(account_id)
              WHERE p.account_id=?1 AND p.credential_id=?2 AND r.request_id=?3
@@ -321,6 +335,7 @@ fn job(
                     "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
                     "updatedAt":r.get::<_,String>(6)?}),
                     request_id: request_id.to_owned(),
+                    expires_at: r.get(10)?,
                     credential_id: credential_id.to_owned(),
                     event_seq: seq,
                 })
@@ -383,7 +398,8 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
                  revoked_at=CASE WHEN ?1=410 THEN ?2 END
                  WHERE account_id=?3 AND credential_id=?4 AND rotated_at=?5
                  AND (?1!=410 OR (?6 IS NULL AND registered_at=?7)
-                    OR registered_at/1000000<=?6)",
+                    OR registered_at/1000000<=?6)
+                 AND (?1=410 OR (token_hex IS NOT NULL AND revoked_at IS NULL))",
                     params![
                         status,
                         now(),

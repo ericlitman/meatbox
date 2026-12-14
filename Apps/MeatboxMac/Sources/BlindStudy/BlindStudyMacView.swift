@@ -1,15 +1,24 @@
 import MeatboxCore
 import SwiftUI
 
-#if os(macOS)
-    typealias BlindStudyMacView = BlindStudyView
-#endif
+struct SampleIdentity: Hashable {
+    let id: Data
+    let digest: ContentDigest
+
+    init(_ item: StudyItem) {
+        id = Data(item.id.utf8)
+        digest = item.attachmentDigest
+    }
+}
 
 struct BlindStudyView: View {
     let request: DecisionRequest
-    let store: AttachmentStore
+    let store: AttachmentStore?
     let session: DraftSession
+    let writable: Bool
+    let correcting: Bool
     let submit: (AnswerPayload) -> Void
+    var offer: (AnswerPayload?) -> Void = { _ in }
     @State private var position: Int?
     @State private var viewed: String?
     @State private var reason = ""
@@ -44,13 +53,13 @@ struct BlindStudyView: View {
                 }.pickerStyle(.menu)
                 variants(engine)
                 sample(engine)
-                ranking(engine)
+                ranking(engine).disabled(!writable)
                 Button("Next unrated set") {
                     position = engine.nextUnrated()
                     viewed = nil
                 }
                 Divider()
-                submission(engine)
+                submission(engine).disabled(!writable)
             }
             #if os(macOS)
             .frame(maxWidth: ("0" as NSString).size(withAttributes: [
@@ -85,7 +94,8 @@ struct BlindStudyView: View {
         if let index = engine.current.variants.firstIndex(where: { $0.id == viewed }) {
             let item = engine.current.variants[index]
             ReviewSample(item: item, sample: request.sample(for: item),
-                         title: label(engine, index), store: store, session: session)
+                         title: label(engine, index), store: store, session: session,
+                         writable: writable)
                 .id(SampleIdentity(item))
         }
     }
@@ -93,6 +103,9 @@ struct BlindStudyView: View {
     @ViewBuilder private func submission(_ engine: BlindStudyEngine) -> some View {
         let complete = engine.answer()
         Button("Submit rankings") { send(complete) }.disabled(!accepts(complete))
+            .onChange(of: accepts(complete) ? complete : nil, initial: true) {
+                offer($1.map(AnswerPayload.rank))
+            }
         if engine.spec.completion == .allowEarlyStop {
             TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
                 change(engine) { $0.setFeedback(text) }
@@ -106,6 +119,7 @@ struct BlindStudyView: View {
         _ engine: BlindStudyEngine,
         _ edit: @escaping (inout BlindStudyEngine) -> Void
     ) {
+        guard writable else { return }
         let (spec, evidence, index) = (engine.spec, engine.evidence, engine.index)
         position = index
         session.update { document in
@@ -118,12 +132,14 @@ struct BlindStudyView: View {
     }
 
     private func accepts(_ answer: RankAnswer?) -> Bool {
-        answer.map { InboxActionController.issues(for: .rank($0), request: request).isEmpty }
-            ?? false
+        answer.map {
+            InboxActionController.issues(for: .rank($0), request: request,
+                                         correcting: correcting).isEmpty
+        } ?? false
     }
 
     private func send(_ answer: RankAnswer?) {
-        guard let answer, accepts(answer) else { return }
+        guard writable, let answer, accepts(answer) else { return }
         Task {
             await session.flush()
             submit(.rank(answer))

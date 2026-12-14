@@ -6,6 +6,14 @@ public enum PushPlatform: String, Codable, Sendable {
 
 public enum PushEnvironment: String, Codable, Sendable {
     case sandbox, production
+
+    public init?(apsEnvironment: String) {
+        switch apsEnvironment {
+        case "development": self = .sandbox
+        case "production": self = .production
+        default: return nil
+        }
+    }
 }
 
 public enum NotificationPreview: String, Codable, Sendable {
@@ -107,7 +115,7 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
         self.init(request: request, eventSeq: change.seq)
     }
 
-    init?(userInfo: [AnyHashable: Any]) {
+    public init?(userInfo: [AnyHashable: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: userInfo),
               let event = try? JSONDecoder().decode(Self.self, from: data)
         else { return nil }

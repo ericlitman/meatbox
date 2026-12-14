@@ -1,29 +1,26 @@
 import Foundation
 
-public enum StudyRating {
-    public static func score(_ choice: String) -> String? {
-        guard choice.unicodeScalars.first == "#" else { return nil }
-        return String(choice.unicodeScalars.dropFirst())
-    }
-}
-
 public extension DecisionRequest {
     func recoveryLines(_ saved: DraftDocument) -> [String] {
         let notes = SavedNotes(draft: saved)
         var lines: [String] = []
+        if studies, !saved.studyFeedback.isEmpty {
+            lines.append("Feedback · \(saved.studyFeedback)")
+        }
         if let note = saved.generalNote, !note.isEmpty {
             lines.append("Note · \(note)")
         }
         if let question = saved.askBackDraft, !question.isEmpty {
             lines.append("Question · \(question)")
         }
-        lines += interactionLines(notes)
-        let feedback = notes["feedback"]
-        let heading = notes["earlyStop"] == "yes" ? "Stopped early" : "Feedback"
-        if heading == "Stopped early" || !feedback.isEmpty {
-            lines.append(feedback.isEmpty ? heading : "\(heading) · \(feedback)")
+        return lines + interactionLines(notes)
+    }
+
+    private var studies: Bool {
+        switch interaction {
+        case .rank, .rate: true
+        default: false
         }
-        return lines
     }
 
     private func interactionLines(_ notes: SavedNotes) -> [String] {
@@ -44,15 +41,24 @@ public extension DecisionRequest {
     }
 
     private func choiceLines(_ spec: ChoiceSpec, _ notes: SavedNotes) -> [String] {
+        let visual = notes.draft.visualDraft
         var lines: [String] = []
-        if let id = notes.draft.selectedChoiceId {
+        if let id = visual.map(\.selectedChoiceId) ?? notes.draft.selectedChoiceId {
             let choice = spec.choices.first { $0.id.utf8.elementsEqual(id.utf8) }
             lines.append("Choice · \((current(notes) ? choice?.label : nil) ?? id)")
         }
-        if !notes["response"].isEmpty {
-            lines.append("Reply · \(notes["response"])")
+        let reply = visual?.customResponse ?? notes["response"]
+        if !reply.isEmpty {
+            lines.append("Reply · \(reply)")
         }
-        return lines + notes.draft.scopeExtensions.map { "Also include · \($0)" }
+        lines += (visual?.scopes ?? notes.draft.scopeExtensions).map { "Also include · \($0)" }
+        if let visual, !visual.pins.isEmpty {
+            lines.append("Pins · \(visual.pins.count)")
+        }
+        if let visual, !visual.candidateNotes.isEmpty {
+            lines.append("Image notes · \(visual.candidateNotes.count)")
+        }
+        return lines
     }
 
     private func responseLines(_ spec: ResponseSpec, _ notes: SavedNotes) -> [String] {
@@ -76,99 +82,93 @@ public extension DecisionRequest {
 
     private func rankLines(_ spec: RankSpec, _ notes: SavedNotes) -> [String] {
         guard current(notes) else {
-            return notes.ids(after: ["tie:", "broken:", "rank:"]).enumerated()
-                .compactMap { index, id in
-                    rankResult(id, notes) { ids in
+            return notes.payloads(BlindStudyEngine.SetEntry.self).enumerated()
+                .compactMap { index, saved in
+                    let name = blinded ? String(index + 1) : saved.item.itemId
+                    return rankResult(saved.entry) { picks in
                         blinded ? "Ranked in revision \(notes.draft.baseRevision)"
-                            : ids.joined(separator: ", ")
-                    }.map { "Previous set \(blinded ? String(index + 1) : id) · \($0)" }
+                            : picks.joined(separator: ", ")
+                    }.map { "Previous set \(name) · \($0)" }
                 }
         }
         return spec.sets.enumerated().compactMap { index, set in
-            rankResult(set.id, notes) { ids in
-                set.completed(ids).compactMap { id in
-                    set.variants.firstIndex { $0.id.utf8.elementsEqual(id.utf8) }
-                        .map { sampleLabel(set.variants[$0], index: $0) }
-                }.joined(separator: ", ")
+            let entry = notes.draft.payload(BlindStudyEngine.SetEntry.self, item: set.id,
+                                            digest: set.draftDigest)
+            return entry.flatMap { entry in
+                rankResult(entry) { picks in
+                    let order = set.ordered(picks) ?? picks
+                    return order.compactMap { id in
+                        set.variants.firstIndex { $0.id.utf8.elementsEqual(id.utf8) }
+                            .map { sampleLabel(set.variants[$0], index: $0) }
+                    }.joined(separator: ", ")
+                }
             }.map { "Set \(index + 1) · \($0)" }
         }
     }
 
     private func rankResult(
-        _ id: String, _ notes: SavedNotes, ordered: ([String]) -> String
+        _ entry: BlindStudyEngine.SetEntry, ordered: ([String]) -> String
     ) -> String? {
-        let reason = notes["reason:\(id)"]
-        if notes["tie:\(id)"] == "yes" {
-            return "No preference"
+        switch entry.exception {
+        case .noPreference: "No preference"
+        case let .broken(item): "Broken · \(item.reason)"
+        case .ordered, nil: entry.picks.isEmpty ? nil : ordered(entry.picks)
         }
-        if notes["broken:\(id)"] == "yes" {
-            return reason.isEmpty ? "Broken" : "Broken · \(reason)"
-        }
-        let order = notes["rank:\(id)"]
-        let ids = (try? JSONDecoder().decode([String].self, from: Data(order.utf8))) ?? []
-        return ids.isEmpty ? nil : ordered(ids)
     }
 
     private func rateLines(_ spec: RateSpec, _ notes: SavedNotes) -> [String] {
         guard current(notes) else {
             var replaced = 0
-            return notes.entries(after: ["rating:", "reason:"]).compactMap { id, digest in
-                let saved = { (field: String) in
-                    notes.draft.item("\(field):\(id)", digest: digest)?.note ?? ""
-                }
-                guard let result = rating(saved("rating"), reason: saved("reason"))
-                else { return nil }
+            return notes.payloads(ItemReview.self).compactMap { saved in
+                guard let result = rating(saved.entry, scale: []) else { return nil }
                 let index = spec.items.firstIndex { item in
-                    item.id.utf8.elementsEqual(id.utf8) && item.attachmentDigest == digest
+                    item.id.utf8.elementsEqual(saved.item.itemId.utf8)
+                        && item.attachmentDigest == saved.item.attachmentDigest
                 }
                 if let index {
                     return "\(sampleLabel(spec.items[index], index: index)) · \(result)"
                 }
                 replaced += 1
-                return "\(blinded ? "Replaced sample \(replaced)" : id) · \(result)"
+                return "\(blinded ? "Replaced sample \(replaced)" : saved.item.itemId) · \(result)"
             }
         }
         return spec.items.enumerated().compactMap { index, item in
-            let choice = notes.draft.item("rating:\(item.id)", digest: item.attachmentDigest)?
-                .note ?? ""
-            let reason = notes.draft.item("reason:\(item.id)", digest: item.attachmentDigest)?
-                .note ?? ""
-            return rating(choice, reason: reason, scale: spec.scale)
+            rating(notes.draft.review(of: item), scale: spec.scale)
                 .map { "\(sampleLabel(item, index: index)) · \($0)" }
         }
     }
 
-    private func rating(_ choice: String, reason: String, scale: [ScaleValue] = []) -> String? {
-        switch choice {
-        case "skip": "Skipped as negative"
-        case "broken": reason.isEmpty ? "Broken" : "Broken · \(reason)"
-        default: StudyRating.score(choice).map { id in
-                scale.first { $0.id.utf8.elementsEqual(id.utf8) }?.label ?? "Score · \(id)"
-            }
+    private func rating(_ review: ItemReview, scale: [ScaleValue]) -> String? {
+        let verdict: String? = switch review.verdict {
+        case .skippedNegative: "Skipped as negative"
+        case let .broken(reason): "Broken · \(reason)"
+        case let .rated(score):
+            scale.first { $0.id.utf8.elementsEqual(score.valueId.utf8) }?.label
+                ?? "Score · \(score.valueId)"
+        case .unrated, nil: nil
         }
+        let count = review.notes.count
+        let noted = count == 0 ? nil : "\(count) \(count == 1 ? "note" : "notes")"
+        let parts = [verdict, noted].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func checkLines(_ spec: BuildCheckSpec, _ notes: SavedNotes) -> [String] {
-        let words = ["pass": "Pass", "fail": "Fail", "later": "Later"]
-        let verdicts = ["approved": "Approve build", "rejected": "Reject build",
-                        "needsChanges": "Needs changes", "later": "Later"]
-        var lines: [String] = []
-        if !notes["observedBuild"].isEmpty {
-            lines.append("Build tested · \(notes["observedBuild"])")
-        }
+        let words: [CheckStatus: String] = [.pass: "Pass", .fail: "Fail", .later: "Later"]
+        let build = notes.draft.observedBuild
+        guard build.hasText else { return [] }
+        let saved = notes.payloads(DeviceCheckEngine.CheckEntry.self)
+            .filter { $0.entry.build.utf8.elementsEqual(build.utf8) }
         let checks = current(notes) ? spec.checks.map { ($0.id, $0.label) }
-            : notes.ids(after: ["check:", "note:"]).map { ($0, $0) }
-        for (id, label) in checks {
-            let parts = [words[notes["check:\(id)"]], notes["note:\(id)"]]
-                .compactMap(\.self).filter { !$0.isEmpty }
-            if !parts.isEmpty {
-                lines.append(([label] + parts).joined(separator: " · "))
-            }
+            : saved.map { ($0.item.itemId, $0.item.itemId) }
+        let engine = DeviceCheckEngine(spec: spec, document: notes.draft)
+        return ["Build tested · \(build)"] + checks.compactMap { id, label in
+            let result = engine.result(for: id, build: build)
+            let shot = result.screenshot == nil ? nil : "Screenshot"
+            let parts = [words[result.status], result.note, shot].compactMap(\.self)
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : ([label] + parts).joined(separator: " · ")
         }
-        if let verdict = verdicts[notes["disposition"]] {
-            lines.append("Verdict · \(verdict)")
-        }
-        return lines
     }
 }
 
@@ -179,32 +179,10 @@ private struct SavedNotes {
         draft.items.first { $0.itemId.utf8.elementsEqual(key.utf8) }?.note ?? ""
     }
 
-    func ids(after prefixes: [String]) -> [String] {
-        var seen: Set<String> = []
-        return entries(after: prefixes).map(\.id).filter { seen.insert($0).inserted }
-    }
-
-    func entries(after prefixes: [String]) -> [(id: String, digest: ContentDigest)] {
-        var seen: Set<[String]> = []
-        return draft.items.compactMap { item in
-            let id = prefixes.lazy.compactMap { prefix in
-                item.itemId.hasPrefix(prefix) ? String(item.itemId.dropFirst(prefix.count)) : nil
-            }.first
-            return id.flatMap { id in
-                seen.insert([id, item.attachmentDigest.stringValue]).inserted
-                    ? (id, item.attachmentDigest) : nil
-            }
+    func payloads<T: Decodable>(_: T.Type) -> [(item: ItemDraft, entry: T)] {
+        draft.items.compactMap { item in
+            draft.payload(T.self, item: item.itemId, digest: item.attachmentDigest)
+                .map { (item, $0) }
         }
-    }
-}
-
-public extension RankSet {
-    func completed(_ picks: [String]) -> [String] {
-        guard picks.count == variants.count - 1 else { return picks }
-        let remaining = variants.map(\.id).filter { !picks.contains($0) }
-        if variants.count == 3 {
-            return Array(picks.prefix(1)) + remaining + Array(picks.suffix(1))
-        }
-        return picks + remaining
     }
 }

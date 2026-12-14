@@ -1,6 +1,7 @@
 import AppKit
 import MeatboxCore
 import SwiftUI
+@preconcurrency import UserNotifications
 
 @MainActor
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
@@ -18,6 +19,11 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     private var links: [URL] = []
 
     func applicationDidFinishLaunching(_: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
+                NSApplication.shared.registerForRemoteNotifications()
+            }
+        }
         workspace.coordinator = self
         workspace.shortcut.invoke = { [weak self] in self?.toggleCompact() }
         workspace.shortcut.register(workspace.shortcut.letter)
@@ -34,12 +40,61 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         }
         openInbox()
         updateAttention()
+        followRoutes()
         updates = Task {
             await workspace.start()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await workspace.refresh()
             }
+        }
+    }
+
+    func application(
+        _: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { await workspace.notifications?.didRegister(deviceToken) }
+    }
+
+    func application(
+        _: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
+    ) {
+        workspace.notifications?.registrationFailed(error)
+    }
+
+    private func followRoutes() {
+        withObservationTracking {
+            _ = workspace.notifications?.route
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                while let route = self.workspace.notifications?.consumeRoute() {
+                    await self.follow(route)
+                }
+                self.followRoutes()
+            }
+        }
+    }
+
+    private func follow(_ route: NotificationRoute) async {
+        switch route {
+        case .review, .receipt:
+            let store = workspace.store
+            await workspace.refresh()
+            guard let store, workspace.store === store else { return }
+            show(route.confirmed(by: store.cache))
+        case .unavailable:
+            show(route)
+        }
+    }
+
+    private func show(_ route: NotificationRoute) {
+        switch route {
+        case let .review(id, _), let .receipt(id):
+            open(id)
+        case let .unavailable(reason):
+            workspace.message = reason.explanation
+            openInbox()
         }
     }
 

@@ -1,0 +1,40 @@
+import Foundation
+@testable import MeatboxCore
+import Testing
+
+@Test @MainActor func activeReviewsTrackEachSurfaceAndRenewTheirLease() async throws {
+    let requests = try mixedRequests()
+    let first = requests[0].identity.requestId
+    let second = requests[1].identity.requestId
+    let server = PushFixture(snapshot([requests[1]]), account: requests[1].authority.recipientId)
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let controller = try NotificationController(
+        transport: server, center: NotificationFixture(), deviceId: DeviceId("test"),
+        platform: .macos, environment: .sandbox, preferences: defaults,
+        leaseRenewal: .milliseconds(40)
+    )
+    let left = UUID()
+    let right = UUID()
+    await controller.setActiveReview(first, surface: left)
+    await controller.setActiveReview(second, surface: right)
+    await controller.readerDismissed(surface: right)
+    #expect(controller.state.review?.requestId == first)
+    await controller.suspendReview()
+    #expect(controller.state.review == nil)
+    await controller.resumeReview()
+    #expect(controller.state.review?.requestId == first)
+    let asserted = await server.leases.count
+    try await Task.sleep(for: .milliseconds(200))
+    let leases = await server.leases
+    let changes = leases.enumerated()
+        .filter { $0.offset == 0 || leases[$0.offset - 1] != $0.element }
+    #expect(changes.map(\.element) == [first, second, first, nil, first])
+    #expect(leases.count > asserted && leases.last == first)
+    await controller.readerDismissed(surface: left)
+    #expect(controller.state.review == nil)
+    let settled = await server.leases.count
+    try await Task.sleep(for: .milliseconds(120))
+    #expect(await server.leases.count == settled)
+}

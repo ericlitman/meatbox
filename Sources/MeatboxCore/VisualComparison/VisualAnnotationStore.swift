@@ -227,3 +227,52 @@ public struct VisualAnnotationStore: Sendable {
         return spec.accepts(answer, evidence: evidence) ? answer : nil
     }
 }
+
+public extension DecisionRequest {
+    var reviewsVisually: Bool {
+        guard case let .choice(spec) = interaction else { return false }
+        let images = evidence.attachments.filter { $0.mediaType.hasPrefix("image/") }.map(\.id)
+        return spec.comparisonManifest != nil
+            || spec.choices.contains { $0.attachmentIds.contains(where: images.contains) }
+    }
+}
+
+public struct VisualDraft: Codable, Equatable, Sendable {
+    let selectedChoiceId: String?
+    let customResponse: String
+    let scopes: [String]
+    let pins: [AnchoredPin]
+    let candidateNotes: [CandidateNote]
+    let flaggedPairIds: [String]
+}
+
+public extension VisualAnnotationStore {
+    var draft: VisualDraft {
+        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: customResponse,
+                    scopes: scopes, pins: pins, candidateNotes: candidateNotes,
+                    flaggedPairIds: manifest?.flaggedPairIds ?? [])
+    }
+
+    mutating func restore(_ draft: VisualDraft) {
+        endNoteEdit()
+        selectedChoiceId = nil
+        customResponse = ""
+        scopes = []
+        if let id = draft.selectedChoiceId {
+            select(id)
+        }
+        setCustomResponse(draft.customResponse)
+        for scope in draft.scopes {
+            setScope(scope, enabled: true)
+        }
+        pins = draft.pins
+        candidateNotes = draft.candidateNotes
+        nextNumber = pins.map(\.number).max().map { $0 < .max ? $0 + 1 : $0 } ?? 1
+        for id in manifest?.flaggedPairIds ?? [] {
+            manifest?.toggleFlag(id)
+        }
+        for id in draft.flaggedPairIds where manifest?.isFlagged(id) == false {
+            manifest?.toggleFlag(id)
+        }
+    }
+}

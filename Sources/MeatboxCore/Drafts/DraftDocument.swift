@@ -65,6 +65,30 @@ public struct DraftDocument: Codable, Equatable, Sendable {
                          playheadMs: fields.playheadMs, ratingDraft: fields.ratingDraft))
     }
 
+    static let visualReview = "visual:review"
+    static let visualReviewDigest = ContentDigest(hashing: "meatbox.visual.review.v1")
+
+    public var visualDraft: VisualDraft? {
+        payload(VisualDraft.self, item: Self.visualReview, digest: Self.visualReviewDigest)
+    }
+
+    public mutating func setVisualDraft(_ draft: VisualDraft) {
+        edit(Self.visualReview, digest: Self.visualReviewDigest) { $0.encode(draft) }
+    }
+
+    static let studyFeedback = "study:feedback"
+    static let studyFeedbackDigest = ContentDigest(hashing: "meatbox.study.feedback.v1")
+
+    public var studyFeedback: String {
+        item(Self.studyFeedback, digest: Self.studyFeedbackDigest)?.note ?? ""
+    }
+
+    mutating func setStudyFeedback(_ text: String) {
+        edit(Self.studyFeedback, digest: Self.studyFeedbackDigest) {
+            $0.note = text.isEmpty ? nil : text
+        }
+    }
+
     public static let askBackAnchors = "askBack:anchors"
     public static let askBackAnchorDigest = ContentDigest(hashing: "meatbox.askback.anchors.v1")
 

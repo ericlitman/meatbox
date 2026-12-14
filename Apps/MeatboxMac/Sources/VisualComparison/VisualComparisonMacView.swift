@@ -1,8 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-typealias VisualComparisonMacView = ComparisonReview
-
 struct PlatformComparison: View {
     private static let columnSpacing: CGFloat = 12
     private static let minimumColumnWidth: CGFloat = 280

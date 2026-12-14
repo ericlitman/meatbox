@@ -175,6 +175,17 @@ import Testing
     let client = try await UploadClient(server.start(), root: root)
     let store = try client.attachments(limit: 6)
     let (seen, report) = progressStream()
-    #expect(try await store.text(for: client.media, progress: report) == "abcdef")
+    #expect(try await store.preview(for: client.media, progress: report)?.text == "abcdef")
     await reach(seen, 6)
+}
+
+@Test func textSamplesLoadOnlyABoundedPreview() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let preview = try await client.attachments(limit: 6).preview(for: client.media, byteLimit: 4)
+    #expect(preview?.text == "abcd")
+    #expect(preview?.truncated == true)
 }

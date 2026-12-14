@@ -220,3 +220,72 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         view.propose(proposal)
     }
 }
+
+struct IOSBriefEvidence: View {
+    let request: DecisionRequest
+    let item: Attachment
+    let files: AttachmentStore
+    let askBack: () -> Void
+    @State private var policy: WebBriefPolicy?
+    @State private var failed = false
+    @State private var tooLarge = false
+    @State private var context: WebBridgeProposal?
+    @State private var handoff: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(item.label ?? item.accessibleDescription).font(.headline)
+            if let context {
+                Label(context.summary, systemImage: "scope")
+            }
+            if let handoff {
+                Label(handoff, systemImage: "laptopcomputer")
+            }
+            if let policy {
+                IOSIsolatedWebBriefView(policy: policy, accept: { context = $0 }, askBack: askBack,
+                                        continueOnMac: continueOnMac)
+            } else if tooLarge {
+                Text("Full brief available on Mac").font(.headline)
+                if let summary = item.webBrief?.mobileSummary {
+                    Text(summary)
+                }
+                Button("Continue on Mac", action: continueOnMac)
+                Button("Ask back", action: askBack)
+            } else if failed {
+                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: item.id) {
+            guard case let .present(content) = item.availability else {
+                failed = true
+                return
+            }
+            guard item.webBrief?.desktopPreferred != true,
+                  content.byteSize.value <= WebBriefPolicy.mobileByteLimit
+            else {
+                tooLarge = true
+                return
+            }
+            do {
+                let file = try await files.file(for: content)
+                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file,
+                                            byteLimit: WebBriefPolicy.mobileByteLimit)
+            } catch WebBriefPolicy.Failure.tooLarge {
+                tooLarge = true
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    private func continueOnMac() {
+        do {
+            UIPasteboard.general.url = try InboxActionController.copyLink(for: request)
+            handoff = "Link copied. Open it on your Mac."
+        } catch {
+            handoff = "Couldn’t create a link for this request."
+        }
+    }
+}

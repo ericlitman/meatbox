@@ -92,7 +92,11 @@ struct IOSInboxView: View {
                 }
             }
             .onChange(of: store.filter) { applyLive() }
+            .task(id: store.cache.cursor) { await app.synced(store) }
             .onChange(of: app.path) { old, next in
+                Task {
+                    await app.notifications?.setActiveReview(next.last, surface: app.readerSurface)
+                }
                 if next.isEmpty {
                     returned = old.last
                     applyLive()
@@ -110,7 +114,8 @@ struct IOSInboxView: View {
             }
             .navigationDestination(for: RequestId.self) { id in
                 if let request = store.cache.requests[id], request.revision.state != .staged {
-                    IOSRequestReaderView(store: store, request: request, files: app.attachments)
+                    IOSRequestReaderView(store: store, request: request, files: app.attachments,
+                                         transport: app.sessions.transport)
                         .id("\(id.stringValue):\(request.revision.revision)")
                 } else {
                     ContentUnavailableView("Request unavailable", systemImage: "tray")
@@ -179,6 +184,22 @@ struct IOSInboxView: View {
                 Text("Local preview").font(.caption.weight(.medium))
             }
             InboxStatus(display: store.projection.globalActionableCount)
+            ForEach(pinnedChecks, id: \.identity.requestId) { request in
+                Button {
+                    app.path = [request.identity.requestId]
+                } label: {
+                    Label {
+                        VStack(alignment: .leading) {
+                            Text("Resume build check").font(.headline)
+                            Text(request.presentation.question).font(.subheadline)
+                        }
+                    } icon: {
+                        Image(systemName: "checklist")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+            }
             if type.isAccessibilitySize {
                 Menu {
                     Picker("Show", selection: $tab) {
@@ -198,43 +219,6 @@ struct IOSInboxView: View {
             }
             projects
         }
-    }
-
-    private var projects: some View {
-        let names = Dictionary(store.cache.requests.values.filter { $0.revision.state != .staged }
-            .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
-            uniquingKeysWith: { first, _ in first })
-        return ScrollView(.horizontal) {
-            HStack {
-                project("All", id: nil)
-                ForEach(names.keys.sorted { $0.stringValue < $1.stringValue }, id: \.self) { key in
-                    project(names[key] ?? key.stringValue, id: key)
-                }
-            }
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private func project(_ name: String, id: ProjectId?) -> some View {
-        let selected = store.filter.project == id
-        return Button {
-            store.filter.project = id
-        } label: {
-            HStack(spacing: 5) {
-                if selected {
-                    Image(systemName: "checkmark")
-                }
-                Text(name)
-            }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(selected ? Color.accentColor.opacity(0.14) :
-                Color(uiColor: .secondarySystemBackground), in: Capsule())
-            .frame(minHeight: 44)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private var content: some View {
@@ -278,6 +262,53 @@ struct IOSInboxView: View {
             }
             .listRowBackground(returned == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
         }
+    }
+}
+
+extension IOSInboxView {
+    private var pinnedChecks: [DecisionRequest] {
+        store.cache.requests.values.filter { request in
+            guard case .buildCheck = request.interaction else { return false }
+            return DeviceCheckActivityController.pinned(request)
+        }
+        .sorted { $0.identity.requestId.stringValue < $1.identity.requestId.stringValue }
+    }
+
+    private var projects: some View {
+        let names = Dictionary(store.cache.requests.values.filter { $0.revision.state != .staged }
+            .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
+            uniquingKeysWith: { first, _ in first })
+        return ScrollView(.horizontal) {
+            HStack {
+                project("All", id: nil)
+                ForEach(names.keys.sorted { $0.stringValue < $1.stringValue }, id: \.self) { key in
+                    project(names[key] ?? key.stringValue, id: key)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func project(_ name: String, id: ProjectId?) -> some View {
+        let selected = store.filter.project == id
+        return Button {
+            store.filter.project = id
+        } label: {
+            HStack(spacing: 5) {
+                if selected {
+                    Image(systemName: "checkmark")
+                }
+                Text(name)
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(selected ? Color.accentColor.opacity(0.14) :
+                Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

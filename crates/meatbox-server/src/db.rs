@@ -134,6 +134,15 @@ impl Database {
         )? {
             tx.execute_batch(include_str!("../migrations/0003_push_devices.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=4)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!(
+                "../migrations/0004_staged_upload_operation.sql"
+            ))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;

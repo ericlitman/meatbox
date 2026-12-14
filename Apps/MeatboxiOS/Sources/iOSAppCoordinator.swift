@@ -16,9 +16,15 @@ final class IOSAppCoordinator {
     private(set) var starting = true
     private(set) var demo: InboxStore?
     private(set) var unsupported: [UnsupportedEnvelope] = []
+    private(set) var notifications: IOSNotificationController?
+    private(set) var attachments: AttachmentStore?
+    @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private var foreground: Task<Void, Never>?
     private(set) var joining = false
     private var accountEpoch: UInt64 = 0
+    private var launchTap: NotificationEvent?
+    private var followingRoutes = false
+    let readerSurface = UUID()
     var path: [RequestId] = []
     var settings = false
     var pairingURL: URL?
@@ -27,10 +33,6 @@ final class IOSAppCoordinator {
 
     var inbox: InboxStore? {
         demo ?? sessions.inbox
-    }
-
-    var attachments: AttachmentStore? {
-        sessions.transport.flatMap { try? AttachmentStore(transport: $0, byteLimit: .max) }
     }
 
     var accountId: AccountId? {
@@ -164,15 +166,93 @@ final class IOSAppCoordinator {
         path = []
         demo = nil
         unsupported = []
+        notifications = nil
+        attachments = nil
         try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
+        attachments = try sessions.transport.map {
+            try AttachmentStore(transport: $0, byteLimit: .max)
+        }
+        notifications = try sessions.transport.flatMap { transport in
+            try IOSNotificationController(
+                transport: transport, deviceId: .installed(),
+                transportFor: { [weak self] in self?.pushTransport(for: $0) }
+            )
+        }
+        if let notifications, let tap = launchTap {
+            launchTap = nil
+            await notifications.tapped(tap)
+        }
     }
 
-    func revoke(_ account: InboxAccount) throws {
+    func launched(from tap: NotificationEvent) {
+        guard notifications == nil else { return }
+        launchTap = tap
+    }
+
+    private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
+        if let cached = pushTransports[id] {
+            return cached
+        }
+        guard let saved = accounts.first(where: { $0.id == id }),
+              let transport = try? HTTPInboxTransport(
+                  endpoint: saved.endpoint,
+                  account: AccountDirectory(root: .applicationSupportDirectory, accountId: id),
+                  publicKeyEd25519: saved.key, credentials: credentials
+              ) else { return nil }
+        pushTransports[id] = transport
+        return transport
+    }
+
+    func synced(_ store: InboxStore) async {
+        await notifications?.reconcile(store.cache, freshness: store.freshness)
+        for request in store.cache.requests.values where request.revision.state.isTerminal {
+            guard case .buildCheck = request.interaction,
+                  DeviceCheckActivityController.pinned(request) else { continue }
+            await DeviceCheckActivityController.reconcile(request, snapshot: nil)
+        }
+    }
+
+    func followRoutes() async {
+        guard !followingRoutes else { return }
+        followingRoutes = true
+        defer { followingRoutes = false }
+        while let route = notifications?.consumeRoute() {
+            await follow(route)
+        }
+    }
+
+    private func follow(_ route: NotificationRoute) async {
+        guard case .unavailable = route else {
+            let inbox = inbox
+            try? await inbox?.refresh()
+            guard let inbox, inbox === self.inbox else { return }
+            return show(route.confirmed(by: inbox.cache))
+        }
+        show(route)
+    }
+
+    private func show(_ route: NotificationRoute) {
+        switch route {
+        case let .review(id, _), let .receipt(id):
+            settings = false
+            path = [id]
+        case let .unavailable(reason):
+            error = reason.explanation
+        }
+    }
+
+    func revoke(_ account: InboxAccount) async throws {
         guard !joining else { return }
         accountEpoch += 1
         if account.id == accountId {
             foreground?.cancel()
             path = []
+            await notifications?.disconnect()
+            notifications = nil
+            attachments = nil
+        }
+        if let transport = pushTransports.removeValue(forKey: account.id) {
+            await transport.stop()
         }
         try sessions.revoke(account.id)
         accounts.removeAll { $0.id == account.id }

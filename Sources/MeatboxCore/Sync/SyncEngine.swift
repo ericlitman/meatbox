@@ -199,6 +199,7 @@ public actor SyncEngine {
         } else if cache.unsupported[pending.requestId.stringValue] != nil {
             try commit { $0.reject(pending, code: "unsupported_schema", winner: nil) }
         } else {
+            try await restage(pending)
             _ = try await submit(pending)
         }
     }
@@ -269,7 +270,41 @@ public actor SyncEngine {
     }
 }
 
+extension SyncEngine {
+    private func restage(_ pending: PendingSubmission) async throws {
+        guard let uploads = transport as? any ScreenshotTransport,
+              let project = cache.requests[pending.requestId]?.identity.projectId else { return }
+        for digest in pending.screenshots where (try? drafts.screenshot(digest)) != nil {
+            do {
+                _ = try await uploads.uploadScreenshot(digest, project: project, from: drafts)
+            } catch {
+                switch error {
+                case InboxError.rejected(408, _), InboxError.rejected(429, _),
+                     InboxError.rejected(500..., _):
+                    throw error
+                case let failure as URLError where ![.badServerResponse, .badURL]
+                    .contains(failure.code):
+                    throw error
+                default: break
+                }
+            }
+        }
+    }
+}
+
 extension PendingSubmission {
+    var screenshots: [ContentDigest] {
+        let answer: AnswerPayload? = switch operation {
+        case let .answer(value): value.answer
+        case let .correct(value): value.submission.answer
+        case .askBack: nil
+        }
+        guard case let .buildCheck(check)? = answer else { return [] }
+        return check.checks.flatMap(\.attachmentIds).compactMap {
+            try? ContentDigest($0.stringValue)
+        }
+    }
+
     var isPermission: Bool {
         switch operation {
         case let .answer(value): if case .permission = value.answer {
