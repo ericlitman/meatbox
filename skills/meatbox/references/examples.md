@@ -1,9 +1,8 @@
-# Chart kit examples
+# Meatbox request examples
 
-These synthetic records show the result of each interaction setup. Use the
-[creation fields](formats.md#request-creation) for a live submission. Replace every synthetic
-identifier, digest and timestamp with real values. The permission example expired an hour
-after creation.
+These are full server `DecisionRequest` records. Start a live submission with the
+[creation manifest](../SKILL.md#prepare-a-request) and [fields](formats.md#request-creation).
+Replace synthetic identifiers, digests and timestamps. The sample grant expired after an hour.
 
 | Decision | Example |
 | --- | --- |
@@ -18,7 +17,8 @@ after creation.
 | Share the result for reference | [Artifact](examples/artifact.json) |
 
 The media examples use [A](examples/a.svg) and [B](examples/b.svg). The attachment IDs match
-the file stems. Upload the exact bytes before publishing a request that references them.
+the file stems. For local files, put `"path":"a.svg"` or `"path":"b.svg"` on each attachment
+in a manifest beside the files. Omit `availability` and let the CLI hash and upload the bytes.
 
 ## Ask-back
 
@@ -34,12 +34,13 @@ Verify that the request returns to `open`. The recipient still needs to choose a
 ## Staged publication
 
 The [staged request](examples/staged_then_publish.json) has revision 1. In T3, use the returned
-`schedule_task` arguments to bind a webhook to the originating thread. Use the returned webhook
-URL privately. Substitute the actual staged ID and exact revision in this command.
+`setup.schedule_task` arguments to call `schedule_task` once per conversation. Bind the webhook
+to the originating thread and keep its URL private. Use the actual staged ID and revision.
 
 ```sh
 meatbox connect t3 --webhook-url "$WEBHOOK_URL" --publish sample-staged_then_publish --revision 1
 ```
 
-Check the published state. On a revision conflict, fetch the current request and review the
-changes before publishing. Keep the same request ID.
+Verify `state: "open"`. The conversation now reuses the webhook. A null `deliveryState` is normal
+until an answer or clarification creates an event. On a revision conflict, fetch the same request
+and review the changes before publishing.

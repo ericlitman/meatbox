@@ -6,6 +6,18 @@ optional fields. A question mark below marks an optional field and stays out of 
 
 ## Request creation
 
+For `--file`, start with `presentation`, `evidence` and `interaction`. Put `expiresAt` at the
+top level. See the [creation manifest](../SKILL.md#prepare-a-request). The CLI adds routing,
+mode and an idempotency key. Use `-p <slug>` to set or override `project`. A matching manifest
+project is fine. For a grant, confirm the project with `--explicit-project` or supply the slug
+directly with `--explicit-project <slug>`.
+
+For `check`, `ask`, `ready` and `revise`, put `path` on a local attachment or inside its
+`availability`. Paths resolve relative to the manifest, or the working directory for stdin.
+The CLI supplies `availability.kind` (`present`), SHA-256 `digest`, `byteSize` and `mediaType`.
+It rejects a mismatched digest and strips local paths before upload. For a study, copy each
+digest from `check` into the corresponding item's `attachmentDigest`.
+
 `POST /v1/requests` takes `mode` (`publish` or `staged`), `idempotencyKey`, `presentation`,
 `evidence`, `interaction`, `project?`, `explicitProjectConfirmed?`, `conversationId?`,
 `standaloneOwnerId?`, `returnRoute?`, `expiresAt?` and `requiredFeatures?`.
@@ -79,6 +91,12 @@ meatbox connect t3 [--webhook-url <url>] [--publish <id> --revision <n>] [--hand
 meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...>] [--jsonl] [--lease-seconds <n>] [--once]
 ```
 
-Use `--owner` to reuse a standalone consumer. Choose `--poll`, `--wait` or `--webhook-url`
-explicitly. Keep webhook URLs private. An unknown submission result needs reconciliation
-with the original key before resubmission.
+For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
+Use `--recommend ID` for one choice and repeat `--scope ID` for optional additions.
+For a grant, use `--executor ID`, `--batch-id ID`, `--batch-revision N` and
+`--batch-digest sha256:<hex>` to identify the exact work. Set `--expires-at <RFC3339>` or
+`--expires-in <seconds>`.
+
+Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`
+to block for the first event. In T3, follow the [webhook setup](examples.md#staged-publication)
+once per conversation. If submission status is unknown, reconcile with the original key.
