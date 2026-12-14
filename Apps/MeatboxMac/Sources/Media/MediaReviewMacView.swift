@@ -3,13 +3,18 @@ import MeatboxCore
 import SwiftUI
 
 struct SampleIdentity: Hashable {
-    let id: String
+    let id: Data
     let digest: ContentDigest
 
     init(_ item: StudyItem) {
-        id = item.id
+        id = Data(item.id.utf8)
         digest = item.attachmentDigest
     }
+}
+
+private struct LoadedTranscript {
+    let source: SampleTranscript
+    let text: String
 }
 
 private struct SampleLoad: Equatable {
@@ -25,7 +30,7 @@ struct ReviewSample: View {
     let session: DraftSession
     @AppStorage("playbackRate") private var rate = 1.0
     @State private var content: String?
-    @State private var transcript: String?
+    @State private var transcript: LoadedTranscript?
     @State private var failed = false
     @State private var ready = false
     @State private var anchor: PlayheadAnchor?
@@ -55,9 +60,9 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(sample.media.byteSize.value))
                 }
-                if let transcript {
+                if let transcript, transcript.source == sample.transcript {
                     DisclosureGroup("Transcript") {
-                        Text(verbatim: transcript).textSelection(.enabled)
+                        Text(verbatim: transcript.text).textSelection(.enabled)
                     }
                 }
                 if ready || content != nil {
@@ -105,11 +110,16 @@ struct ReviewSample: View {
                 Task { @MainActor in received = count }
             }
             try Task.checkCancellation()
-            if let source = sample.transcript, let text = try? await store.file(for: source) {
-                transcript = try? String(contentsOf: text, encoding: .utf8)
+            let text = BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("text/")
+                ? try String(contentsOf: file, encoding: .utf8) : nil
+            var loaded: LoadedTranscript?
+            if let source = sample.transcript {
+                loaded = await read(source)
             }
-            if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("text/") {
-                content = try String(contentsOf: file, encoding: .utf8)
+            try Task.checkCancellation()
+            transcript = loaded
+            if let text {
+                content = text
                 return
             }
             let playback = try await MediaPlayerController.playback(sample, store: store)
@@ -124,6 +134,12 @@ struct ReviewSample: View {
                 failed = true
             }
         }
+    }
+
+    private func read(_ source: SampleTranscript) async -> LoadedTranscript? {
+        guard let file = try? await store.file(for: source.media),
+              let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        return LoadedTranscript(source: source, text: text)
     }
 
     @ViewBuilder private func controls(_ sample: Sample) -> some View {
@@ -292,6 +308,7 @@ struct MediaReviewView: View {
                 Task { await session.flush() }
             }
         }
+        .onDisappear { Task { await session.flush() } }
     }
 
     private func change(_ spec: RateSpec, _ edit: @escaping (inout MediaReviewEngine) -> Void) {

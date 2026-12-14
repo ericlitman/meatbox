@@ -78,6 +78,7 @@ struct BlindStudyView: View {
                 Task { await session.flush() }
             }
         }
+        .onDisappear { Task { await session.flush() } }
     }
 
     @ViewBuilder private func sample(_ engine: BlindStudyEngine) -> some View {
@@ -165,7 +166,7 @@ struct BlindStudyView: View {
                     let item = engine.current.variants[index]
                     if !engine.picks.contains(item.id) {
                         Button("Pick \(label(engine, index))") {
-                            change(engine) { $0.pick(item.id) }
+                            change(engine) { $0.pick(item.id, as: place) }
                         }
                     }
                 }

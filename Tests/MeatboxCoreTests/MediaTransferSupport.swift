@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Network
@@ -10,6 +11,7 @@ enum BlobReply: Sendable {
     case empty
     case parked
     case ignoresRange
+    case flood
 }
 
 final class UploadServer: Sendable {
@@ -19,12 +21,15 @@ final class UploadServer: Sendable {
     let moved = OSAllocatedUnfairLock(initialState: "")
     let ranges = OSAllocatedUnfairLock(initialState: [String]())
     let closed = OSAllocatedUnfairLock(initialState: 0)
+    let sent = OSAllocatedUnfairLock(initialState: 0)
+    static let floodSize = 32 * 1024 * 1024
 
     init(hang: Bool = false, blob: BlobReply = .whole) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
-        let (held, parked, moved, ranges, closed) = (held, parked, moved, ranges, closed)
+        let (held, parked, moved, ranges, closed, sent) = (held, parked, moved, ranges, closed,
+                                                           sent)
         let mode = OSAllocatedUnfairLock(initialState: blob)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
@@ -32,7 +37,7 @@ final class UploadServer: Sendable {
                 held.withLock { $0.append(connection) }
                 return
             }
-            let blobs = Blobs(mode: mode, parked: parked, closed: closed)
+            let blobs = Blobs(mode: mode, parked: parked, closed: closed, sent: sent)
             Self.read(connection, pending: Data(), moved: moved, ranges: ranges, blobs: blobs)
         }
     }
@@ -59,6 +64,7 @@ final class UploadServer: Sendable {
         let mode: OSAllocatedUnfairLock<BlobReply>
         let parked: OSAllocatedUnfairLock<[NWConnection]>
         let closed: OSAllocatedUnfairLock<Int>
+        let sent: OSAllocatedUnfairLock<Int>
     }
 
     private static func reply(_ connection: NWConnection, _ head: String, _ body: String) {
@@ -74,6 +80,23 @@ final class UploadServer: Sendable {
             + "Content-Type: application/octet-stream\r\n"
             + "X-Meatbox-Account-Id: synthetic\r\n\r\nabc"
         connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in then() })
+    }
+
+    private static func flood(_ connection: NWConnection, sent: OSAllocatedUnfairLock<Int>) {
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: \(floodSize)\r\n"
+            + "X-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n\r\n"
+        let chunk = Data(repeating: 7, count: 64 * 1024)
+        @Sendable func next(_ remaining: Int) {
+            guard remaining > 0 else { return }
+            connection.send(content: chunk, completion: .contentProcessed { error in
+                guard error == nil else { return }
+                sent.withLock { $0 += chunk.count }
+                next(remaining - chunk.count)
+            })
+        }
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in
+            next(floodSize)
+        })
     }
 
     private static func watch(_ connection: NWConnection, closed: OSAllocatedUnfairLock<Int>) {
@@ -98,6 +121,7 @@ final class UploadServer: Sendable {
             switch mode {
             case .whole, .ignoresRange: reply(connection, "HTTP/1.1 200 OK", "abcdef")
             case .empty: reply(connection, "HTTP/1.1 200 OK", "")
+            case .flood: flood(connection, sent: blobs.sent)
             case .interruptedOnce:
                 partly(connection) {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
@@ -209,6 +233,25 @@ struct UploadClient {
                                                 withIntermediateDirectories: true)
         try Data(text.utf8).write(to: file)
         return file
+    }
+
+    func leasedBlob(_ text: String) throws -> PlaybackLease {
+        let digest = try ContentDigest("sha256:" + SHA256.hash(data: Data(text.utf8)).hex)
+        let lease = PlaybackLease(account.blob(digest))
+        try FileManager.default.createDirectory(at: lease.url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: lease.url)
+        return lease
+    }
+}
+
+func cachedBytes(_ account: AccountDirectory) throws -> Int {
+    try ["blobs", "partial", "playback"].reduce(0) { total, name in
+        let folder = account.directory.appending(path: name)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return total }
+        return try FileManager.default.contentsOfDirectory(at: folder,
+                                                           includingPropertiesForKeys: nil)
+            .reduce(total) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
     }
 }
 

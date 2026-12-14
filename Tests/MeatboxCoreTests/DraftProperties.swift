@@ -118,7 +118,7 @@ private struct NewerEditDuringUpload: DraftTransport {
         let blob = account.blob(digest)
         try account.write(seed, to: blob)
         let media = try JSONDecoder().decode(PresentMedia.self, from: JSONEncoder().encode(
-            JSONValue.object(["digest": .string(digest.stringValue), "byteSize": .number(5)])
+            JSONValue.object(["digest": .string(digest.stringValue), "byteSize": .number(4)])
         ))
         let transport = try HTTPInboxTransport(
             endpoint: #require(URL(string: "http://127.0.0.1:9")), account: account,
@@ -127,7 +127,7 @@ private struct NewerEditDuringUpload: DraftTransport {
         )
         let attachments = try AttachmentStore(transport: transport, byteLimit: 1024)
         let corrupt = try? await attachments.file(for: media)
-        try context.assert(corrupt == nil && FileManager.default.fileExists(atPath: blob.path))
+        try context.assert(corrupt == nil && !FileManager.default.fileExists(atPath: blob.path))
         let twin = AccountDirectory(root: root, accountId: account.accountId)
         engine.drafts.close()
         let inactive = try? await engine.current()

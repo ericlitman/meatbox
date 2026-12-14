@@ -32,8 +32,8 @@ struct CheckScreenshotPickerView: View {
                     Text("Screenshot available on the original device")
                 }
                 Button("Remove screenshot", role: .destructive) {
-                    let check = check
-                    session.check(spec) { $0.screenshot(nil, for: check) }
+                    let (build, check) = (engine.observedBuild, check)
+                    session.check(spec) { $0.screenshot(nil, for: check, on: build) }
                     selection = nil
                     message = nil
                 }.disabled(uploading)
@@ -53,11 +53,7 @@ struct CheckScreenshotPickerView: View {
                 else { throw InboxError.invalidMedia }
                 try Task.checkCancellation()
                 let shot = try store.saveScreenshot(bytes)
-                session.check(spec) { engine in
-                    if engine.observedBuild == build {
-                        engine.screenshot(shot, for: check)
-                    }
-                }
+                session.check(spec) { $0.screenshot(shot, for: check, on: build) }
                 message = nil
             } catch {
                 if !Task.isCancelled {

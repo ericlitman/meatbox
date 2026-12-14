@@ -87,8 +87,8 @@ public struct BlindStudyEngine: Equatable, Sendable {
             .first { preference(for: spec.sets[$0]) == nil } ?? index
     }
 
-    public mutating func pick(_ id: String) {
-        guard nextPlace != nil, !picks.contains(id),
+    public mutating func pick(_ id: String, as place: Int) {
+        guard nextPlace == place, !picks.contains(id),
               current.variants.contains(where: { $0.id == id }) else { return }
         write {
             $0.picks.append(id)

@@ -40,7 +40,8 @@ import Testing
     let store = try client.attachments()
     let interrupted = try? await store.file(for: client.media)
     #expect(interrupted == nil)
-    let partial = try client.partial("abc")
+    let partial = client.account.directory.appending(path: "partial")
+        .appending(component: "\(client.digest.stringValue.suffix(64))-6")
     #expect(try Data(contentsOf: partial) == Data("abc".utf8))
     let resumed = try await store.file(for: client.media)
     #expect(try Data(contentsOf: resumed) == Data("abcdef".utf8))
@@ -185,6 +186,95 @@ import Testing
     let file = try await client.attachments(limit: 16).file(for: client.media)
     #expect(FileManager.default.fileExists(atPath: file.path))
     #expect(!FileManager.default.fileExists(atPath: stale.path))
+}
+
+@Test func interruptedDownloadsStayWithinBudget() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .interruptedOnce)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let stale = try client.partial("stale", size: 5)
+    try FileManager.default.setAttributes([.modificationDate: Date.distantPast],
+                                          ofItemAtPath: stale.path)
+    let interrupted = try? await client.attachments(limit: 7).file(for: client.media)
+    #expect(interrupted == nil)
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(try cachedBytes(client.account) <= 7)
+}
+
+@Test func cacheHitWithAlteredBytesIsRefetched() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments()
+    let blob = client.account.blob(client.digest)
+    try FileManager.default.createDirectory(at: blob.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    for stored in ["abcdeX", "abc"] {
+        try Data(stored.utf8).write(to: blob)
+        let file = try await store.file(for: client.media)
+        #expect(try Data(contentsOf: file) == Data("abcdef".utf8), "\(stored)")
+    }
+    #expect(server.ranges.withLock { $0 } == ["", ""])
+}
+
+@Test func downloadThatCannotFitBesideLeasesIsRejected() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer()
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let lease = try client.leasedBlob("ghijkl")
+    await #expect(throws: InboxError.invalidMedia) {
+        try await client.attachments(limit: 10).file(for: client.media)
+    }
+    #expect(try Data(contentsOf: lease.url) == Data("ghijkl".utf8))
+    #expect(!FileManager.default.fileExists(atPath: client.account.blob(client.digest).path))
+    #expect(try cachedBytes(client.account) == 6)
+    let file = try await client.attachments(limit: 12).file(for: client.media)
+    #expect(try Data(contentsOf: file) == Data("abcdef".utf8))
+    #expect(try Data(contentsOf: lease.url) == Data("ghijkl".utf8))
+}
+
+@Test func installThatCannotFitBesideNewLeaseIsRejected() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .parked)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let store = try client.attachments(limit: 10)
+    let (seen, report) = progressStream()
+    let fetch = Task { try await store.file(for: client.media, progress: report) }
+    await reach(seen, 3)
+    let lease = try client.leasedBlob("ghijkl")
+    server.release()
+    await #expect(throws: InboxError.invalidMedia) { try await fetch.value }
+    #expect(try Data(contentsOf: lease.url) == Data("ghijkl".utf8))
+    #expect(!FileManager.default.fileExists(atPath: client.account.blob(client.digest).path))
+    #expect(try cachedBytes(client.account) <= 10)
+}
+
+@Test func slowConsumerPausesBlobStream() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try UploadServer(blob: .flood)
+    defer { withExtendedLifetime(server) {} }
+    let client = try await UploadClient(server.start(), root: root)
+    let body = try await client.transport.blob(client.digest, from: 0)
+    var events = body.events.makeAsyncIterator()
+    guard case let .data(first)? = try await events.next() else {
+        Issue.record("no data")
+        return
+    }
+    try await Task.sleep(for: .seconds(1))
+    #expect(server.sent.withLock { $0 } < UploadServer.floodSize / 2)
+    body.flow.consumed(first.count)
+    var total = first.count
+    try await body.forEachChunk { total += $0.count }
+    #expect(total == UploadServer.floodSize)
 }
 
 @Test func leasedPlaybackSurvivesEviction() async throws {

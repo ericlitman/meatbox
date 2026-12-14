@@ -71,6 +71,7 @@ struct DeviceCheckiOSView: View {
         }
         .disabled(sending)
         .task(id: snapshot) { await reconcile() }
+        .onDisappear { Task { await session.flush() } }
         .onChange(of: phase) { _, phase in
             switch phase {
             case .active: Task { await reconcile() }
@@ -81,13 +82,13 @@ struct DeviceCheckiOSView: View {
     }
 
     private func section(_ check: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
-        let (spec, id) = (engine.spec, check.id)
+        let (spec, id, build) = (engine.spec, check.id, engine.observedBuild)
         return Section(check.label) {
             let status = Binding(get: { engine.result(for: id).status }, set: { status in
-                session.check(spec) { $0.mark(id, status) }
+                session.check(spec) { $0.mark(id, status, on: build) }
             })
             let note = Binding(get: { engine.result(for: id).note }, set: { text in
-                session.check(spec) { $0.note(text, for: id) }
+                session.check(spec) { $0.note(text, for: id, on: build) }
             })
             Picker("Result", selection: status) {
                 Text("Untouched").tag(CheckStatus.untouched)

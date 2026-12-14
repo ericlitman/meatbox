@@ -23,6 +23,44 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     DraftDocument(request: request, updatedAt: request.revision.updatedAt)
 }
 
+private struct Offline: DraftTransport {
+    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
+@MainActor @Test func checkEditStaysOnDisplayedBuild() throws {
+    let request = try buildRequest()
+    guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
+    let check = try #require(spec.checks.first).id
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let sync = DraftSyncCoordinator(store: store, transport: Offline())
+    let edit = { (session: DraftSession, change: @escaping (inout DeviceCheckEngine) -> Void) in
+        session.update { document in
+            var engine = DeviceCheckEngine(spec: spec, document: document)
+            change(&engine)
+            document = engine.document
+        }
+    }
+    let mine = try DraftSession(request: request, store: store, sync: sync)
+    edit(mine) { $0.observe("A") }
+    let peer = try DraftSession(request: request, store: store, sync: sync)
+    edit(peer) { $0.observe("B") }
+    let shown = DeviceCheckEngine(spec: spec, document: mine.document).observedBuild
+    edit(mine) { $0.mark(check, .pass, on: shown) }
+    edit(mine) { $0.note("Seen", for: check, on: shown) }
+    let loaded = try #require(try store.load(request.identity.requestId,
+                                             revision: request.revision.revision))
+    let saved = DeviceCheckEngine(spec: spec, document: loaded.draft)
+    #expect(saved.observedBuild == "B")
+    #expect(saved.result(for: check, build: "B") == DeviceCheckEngine.Observation())
+    #expect(saved.result(for: check, build: "A").status == .pass)
+    #expect(saved.result(for: check, build: "A").note == "Seen")
+}
+
 @Test func buildTransitions() throws {
     let request = try buildRequest()
     let spec = build("12.4")
@@ -37,12 +75,12 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
                 let status = [CheckStatus.untouched, .later, .pass, .fail][action % 4]
                 let index = action / 4
                 expected[index] = status
-                engine.mark(spec.checks[index].id, status)
+                engine.mark(spec.checks[index].id, status, on: engine.observedBuild)
             case 8:
                 engine = DeviceCheckEngine(spec: spec, document: engine.document.synced)
             case 9:
                 engine.observe("12.3")
-                engine.mark("launch", .pass)
+                engine.mark("launch", .pass, on: engine.observedBuild)
                 try context.assert(engine.answer(.approved) == nil)
                 engine.observe("12.4")
             default:
@@ -64,10 +102,10 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     let shot = try store.saveScreenshot(bytes)
     var engine = DeviceCheckEngine(spec: build("12.4"), document: blank(request))
     engine.observe("12.4")
-    engine.mark("launch", .pass)
-    engine.mark("map", .later)
-    engine.note("Tiles missing", for: "map")
-    engine.screenshot(shot, for: "map")
+    engine.mark("launch", .pass, on: engine.observedBuild)
+    engine.mark("map", .later, on: engine.observedBuild)
+    engine.note("Tiles missing", for: "map", on: engine.observedBuild)
+    engine.screenshot(shot, for: "map", on: engine.observedBuild)
     #expect(engine.answer(.later) == nil)
     try store.edit(engine.document)
     let reopened = DraftFileStore(account: account)
@@ -81,12 +119,12 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     #expect(new.result(for: "launch").status == .untouched)
     #expect(new.result(for: "launch", build: "12.4").status == .pass)
     #expect(new.previousLater == ["12.4"])
-    new.mark("launch", .pass)
-    new.mark("map", .pass)
-    new.screenshot(shot, for: "map")
+    new.mark("launch", .pass, on: new.observedBuild)
+    new.mark("map", .pass, on: new.observedBuild)
+    new.screenshot(shot, for: "map", on: new.observedBuild)
     try new.uploaded(AttachmentId("old"), digest: shot.digest, build: "12.4", check: "map")
     #expect(new.answer(.approved) == nil)
-    new.screenshot(nil, for: "map")
+    new.screenshot(nil, for: "map", on: new.observedBuild)
     #expect(new.answer(.approved)?.checks.last?.attachmentIds == [])
 }
 
@@ -109,7 +147,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
     var engine = DeviceCheckEngine(spec: spec, document: blank(request))
     engine.observe(spec.requiredBuild)
-    engine.mark(spec.checks[0].id, .later)
+    engine.mark(spec.checks[0].id, .later, on: engine.observedBuild)
     let now = request.revision.updatedAt.date
     let snapshot = DeviceCheckActivitySnapshot(request: request, document: engine.document,
                                                now: now)
@@ -127,7 +165,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     engine.observe("12.4")
     let digest = try ContentDigest("sha256:" + String(repeating: "b", count: 64))
     engine.screenshot(PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 3)),
-                      for: "map")
+                      for: "map", on: "12.4")
     engine.observe("12.5")
     try engine.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
     #expect(try engine.result(for: "map", build: "12.4").attachmentId == AttachmentId("shot"))
@@ -142,7 +180,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     var engine = DeviceCheckEngine(spec: spec, document: blank(request))
     engine.observe(spec.requiredBuild)
     for check in spec.checks {
-        engine.mark(check.id, .pass)
+        engine.mark(check.id, .pass, on: engine.observedBuild)
     }
     let answer = try #require(engine.answer(.approved))
     let expired = InboxActionController.issues(for: .buildCheck(answer), request: request)

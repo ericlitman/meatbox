@@ -79,16 +79,16 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         }
     }
 
-    public mutating func mark(_ id: String, _ status: CheckStatus) {
-        edit(id, build: observedBuild) { entry, _ in entry.status = status }
+    public mutating func mark(_ id: String, _ status: CheckStatus, on build: String) {
+        edit(id, build: build) { entry, _ in entry.status = status }
     }
 
-    public mutating func note(_ text: String, for id: String) {
-        edit(id, build: observedBuild) { _, note in note = text.isEmpty ? nil : text }
+    public mutating func note(_ text: String, for id: String, on build: String) {
+        edit(id, build: build) { _, note in note = text.isEmpty ? nil : text }
     }
 
-    public mutating func screenshot(_ media: PresentMedia?, for id: String) {
-        edit(id, build: observedBuild) { entry, _ in
+    public mutating func screenshot(_ media: PresentMedia?, for id: String, on build: String) {
+        edit(id, build: build) { entry, _ in
             entry.screenshot = media
             entry.attachmentId = nil
         }

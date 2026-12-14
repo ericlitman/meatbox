@@ -27,6 +27,12 @@ private func rankRequest() throws -> DecisionRequest {
     })
 }
 
+private extension BlindStudyEngine {
+    mutating func pickNext(_ id: String) {
+        pick(id, as: nextPlace ?? 0)
+    }
+}
+
 private func blank(_ request: DecisionRequest) -> DraftDocument {
     DraftDocument(request: request, updatedAt: request.revision.updatedAt)
 }
@@ -50,7 +56,7 @@ private func study(
         for index in 0 ..< count - 1 {
             let place = index == 0 ? 1 : index == 1 ? count : index
             try context.assert(engine.nextPlace == place && engine.answer() == nil)
-            engine.pick(ids[index])
+            engine.pickNext(ids[index])
         }
         let expected = [ids[0]] + Array(ids.dropFirst(2)) + [ids[1]]
         try context.assert(engine.preference == .ordered(Ordering(variantIds: expected)))
@@ -75,7 +81,7 @@ private func study(
             }
             switch action {
             case 0 ... 2:
-                engine.pick(items[action].id)
+                engine.pickNext(items[action].id)
 
             case 3:
                 engine.noPreference()
@@ -111,8 +117,8 @@ private func study(
     let other = [RankSet(id: "second", variants: Array(samples.suffix(2)))]
     let spec = study(Array(samples.prefix(3)), other: other)
     var engine = try study(spec, request)
-    engine.pick(samples[1].id)
-    engine.pick(samples[0].id)
+    engine.pickNext(samples[1].id)
+    engine.pickNext(samples[0].id)
     engine.go(to: engine.nextUnrated())
     #expect(engine.index == 1)
     engine.noPreference()
@@ -129,8 +135,8 @@ private func study(
                            attachments: Array(request.evidence.attachments.dropLast()))
     var incomplete = try BlindStudyEngine(spec: revised, evidence: missing,
                                           document: blank(request))
-    incomplete.pick(samples[1].id)
-    incomplete.pick(samples[2].id)
+    incomplete.pickNext(samples[1].id)
+    incomplete.pickNext(samples[2].id)
     #expect(incomplete.preference == nil)
     incomplete.broken(reason: "Unavailable")
     #expect(incomplete.preference == .broken(BrokenItem(reason: "Unavailable")))
@@ -167,8 +173,8 @@ private struct StudyPeer: DraftTransport {
         session.update { document in
             guard var engine = try? BlindStudyEngine(spec: spec, evidence: evidence,
                                                      document: document) else { return }
-            engine.pick(items[2].id)
-            engine.pick(items[0].id)
+            engine.pickNext(items[2].id)
+            engine.pickNext(items[0].id)
             document = engine.document
         }
         await session.flush()
@@ -208,7 +214,7 @@ private struct StudyPeer: DraftTransport {
                           allowNoPreference: false, permittedExceptions: [],
                           sets: [RankSet(id: "first", variants: items)])
     var resumed = try study(strict, request, engine.document)
-    resumed.pick(items[0].id)
+    resumed.pickNext(items[0].id)
     #expect(resumed.preference == .ordered(Ordering(variantIds: items.map(\.id))))
 }
 
@@ -223,7 +229,7 @@ private struct StudyPeer: DraftTransport {
     var document = blank(request)
     document.items = [real]
     var engine = try study(study(items), request, document)
-    engine.pick(items[1].id)
+    engine.pickNext(items[1].id)
     engine.undoLastPick()
     engine.noPreference()
     #expect(engine.preference == .noPreference)
@@ -254,7 +260,7 @@ private struct StudyPeer: DraftTransport {
         guard var engine = try? BlindStudyEngine(spec: spec, evidence: evidence,
                                                  document: document) else { return }
         engine.go(to: 0)
-        engine.pick(items[0].id)
+        engine.pickNext(items[0].id)
         document = engine.document
     }
     let loaded = try #require(try store.load(request.identity.requestId,
@@ -265,6 +271,34 @@ private struct StudyPeer: DraftTransport {
     #expect(resumed.preference == .ordered(Ordering(variantIds: [items[0].id, items[1].id])))
     resumed.go(to: 1)
     #expect(resumed.preference == .noPreference)
+}
+
+@MainActor @Test func staleFavoriteTapIsNotReplayedAsLast() throws {
+    let request = try rankRequest()
+    let items = try variants(request, count: 3)
+    let spec = study(items)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let sync = DraftSyncCoordinator(store: store, transport: StudyPeer(store: store))
+    let mine = try DraftSession(request: request, store: store, sync: sync)
+    let peer = try DraftSession(request: request, store: store, sync: sync)
+    let evidence = request.evidence
+    let favorite = { (session: DraftSession, id: String) in
+        session.update { document in
+            guard var engine = try? BlindStudyEngine(spec: spec, evidence: evidence,
+                                                     document: document) else { return }
+            engine.pick(id, as: 1)
+            document = engine.document
+        }
+    }
+    favorite(peer, items[0].id)
+    favorite(mine, items[1].id)
+    let loaded = try #require(try store.load(request.identity.requestId,
+                                             revision: request.revision.revision))
+    let resumed = try study(spec, request, loaded.draft)
+    #expect(resumed.picks == [items[0].id] && resumed.preference == nil)
 }
 
 private func editing(

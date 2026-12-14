@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension HTTPURLResponse {
     func servedRange(from offset: UInt64) throws -> UInt64 {
@@ -22,13 +23,58 @@ struct BlobBody: Sendable {
     let start: UInt64
     let declaredLength: UInt64?
     let events: AsyncThrowingStream<BlobEvent, any Error>
+    let flow: BlobFlow
+
+    func forEachChunk(_ body: (Data) throws -> Void) async throws {
+        for try await case let .data(chunk) in events {
+            try body(chunk)
+            flow.consumed(chunk.count)
+        }
+    }
+}
+
+final class BlobFlow: Sendable {
+    static let highWater = 256 * 1024
+    private struct State {
+        var buffered = 0
+        var paused = false
+    }
+
+    private let task: URLSessionDataTask
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(_ task: URLSessionDataTask) {
+        self.task = task
+    }
+
+    func received(_ count: Int) {
+        state.withLock { current in
+            current.buffered += count
+            if !current.paused, current.buffered >= Self.highWater {
+                current.paused = true
+                task.suspend()
+            }
+        }
+    }
+
+    func consumed(_ count: Int) {
+        state.withLock { current in
+            current.buffered -= count
+            if current.paused, current.buffered < Self.highWater / 2 {
+                current.paused = false
+                task.resume()
+            }
+        }
+    }
 }
 
 final class BlobDelegate: NSObject, URLSessionDataDelegate, Sendable {
     let events: AsyncThrowingStream<BlobEvent, any Error>.Continuation
+    let flow: BlobFlow
 
-    init(_ events: AsyncThrowingStream<BlobEvent, any Error>.Continuation) {
+    init(_ events: AsyncThrowingStream<BlobEvent, any Error>.Continuation, flow: BlobFlow) {
         self.events = events
+        self.flow = flow
     }
 
     func urlSession(
@@ -52,6 +98,7 @@ final class BlobDelegate: NSObject, URLSessionDataDelegate, Sendable {
     }
 
     func urlSession(_: URLSession, dataTask _: URLSessionDataTask, didReceive data: Data) {
+        flow.received(data.count)
         events.yield(.data(data))
     }
 

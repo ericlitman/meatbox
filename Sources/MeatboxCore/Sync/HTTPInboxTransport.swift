@@ -354,7 +354,8 @@ extension HTTPInboxTransport {
         let origin = destination
         let (events, continuation) = AsyncThrowingStream.makeStream(of: BlobEvent.self)
         let task = session.dataTask(with: call)
-        task.delegate = BlobDelegate(continuation)
+        let flow = BlobFlow(task)
+        task.delegate = BlobDelegate(continuation, flow: flow)
         continuation.onTermination = { _ in task.cancel() }
         task.resume()
         var iterator = events.makeAsyncIterator()
@@ -365,11 +366,11 @@ extension HTTPInboxTransport {
         switch http.statusCode {
         case 206:
             return try BlobBody(start: offset, declaredLength: http.servedRange(from: offset),
-                                events: events)
+                                events: events, flow: flow)
         case 200:
             let length = http.expectedContentLength
             return BlobBody(start: 0, declaredLength: length >= 0 ? UInt64(length) : nil,
-                            events: events)
+                            events: events, flow: flow)
         default:
             throw InboxError.rejected(http.statusCode, "blob")
         }

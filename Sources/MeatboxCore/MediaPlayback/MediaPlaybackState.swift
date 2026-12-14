@@ -55,12 +55,17 @@ public struct PlayheadAnchor: Equatable, Sendable {
     }
 }
 
+public struct SampleTranscript: Equatable, Sendable {
+    public let attachmentId: AttachmentId
+    public let media: PresentMedia
+}
+
 public struct Sample: Equatable, Sendable {
     public let attachmentId: AttachmentId
     public let media: PresentMedia
     public let mediaType: String
     public let peaks: [UInt8]?
-    public let transcript: PresentMedia?
+    public let transcript: SampleTranscript?
     public let blind: Bool
 }
 
@@ -72,9 +77,9 @@ public extension DecisionRequest {
         let text = attachment.transcriptAttachmentId.flatMap { id in
             evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
         }
-        var transcript: PresentMedia?
-        if case let .present(source) = text?.availability {
-            transcript = source
+        var transcript: SampleTranscript?
+        if let text, case let .present(source) = text.availability {
+            transcript = SampleTranscript(attachmentId: text.id, media: source)
         }
         return Sample(attachmentId: attachment.id, media: media, mediaType: attachment.mediaType,
                       peaks: attachment.peaks, transcript: transcript, blind: blind)

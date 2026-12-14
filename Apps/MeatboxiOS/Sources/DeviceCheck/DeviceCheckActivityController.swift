@@ -7,7 +7,12 @@ import os
 enum DeviceCheckActivityController {
     typealias Check = Activity<BuildCheckActivityAttributes>
 
-    private static let deadline = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    private struct Schedule {
+        var generation = 0
+        var timer: Task<Void, Never>?
+    }
+
+    private static let schedule = OSAllocatedUnfairLock(initialState: Schedule())
 
     private static func identity(_ snapshot: DeviceCheckActivitySnapshot) -> String {
         let parts = [snapshot.accountId.stringValue, snapshot.requestId.stringValue, snapshot.build]
@@ -61,25 +66,28 @@ enum DeviceCheckActivityController {
     }
 
     static func sweep(now: Date = Date()) async {
-        var next: Date?
+        let generation = schedule.withLock { current in
+            current.generation += 1
+            return current.generation
+        }
         for activity in Check.activities {
-            guard let stale = activity.content.staleDate else { continue }
-            if stale <= now {
+            if let stale = activity.content.staleDate, stale <= now {
                 await activity.end(nil, dismissalPolicy: .immediate)
-            } else {
-                next = min(next ?? stale, stale)
             }
         }
-        let timer = next.map { date in
-            Task {
-                try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
-                guard !Task.isCancelled else { return }
-                await sweep()
-            }
-        }
-        deadline.withLock { current in
-            defer { current = timer }
-            return current
+        let next = Check.activities.compactMap(\.content.staleDate).filter { $0 > now }.min()
+        schedule.withLock { current -> Task<Void, Never>? in
+            guard current.generation == generation else { return nil }
+            defer { current.timer = next.map(expiry) }
+            return current.timer
         }?.cancel()
+    }
+
+    private static func expiry(at date: Date) -> Task<Void, Never> {
+        Task {
+            try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            await sweep()
+        }
     }
 }

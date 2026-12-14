@@ -88,6 +88,9 @@ public enum BlindPlaybackSanitizer {
             while !open.isEmpty {
                 let ready = open.indices.filter { open[$0].input.isReadyForMoreMediaData }
                 if ready.isEmpty {
+                    guard writer.status == .writing, reader.status != .failed else {
+                        throw writer.error ?? reader.error ?? InboxError.invalidMedia
+                    }
                     try await Task.sleep(for: .milliseconds(1))
                 }
                 for index in ready.reversed() {
