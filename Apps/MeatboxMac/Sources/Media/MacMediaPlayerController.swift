@@ -168,7 +168,7 @@ class MediaPlayerController {
         state.seek(to: milliseconds)
         let target = CMTime(value: state.playheadMs, timescale: 1000)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-        if state.isPlaying {
+        if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
             publish()
         }
     }

@@ -1,15 +1,7 @@
 import CryptoKit
 import Foundation
-import os
 
-final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
-    private let received = OSAllocatedUnfairLock(initialState: Int64(0))
-    private let progress: @Sendable (Int64) -> Void
-
-    init(progress: @escaping @Sendable (Int64) -> Void = { _ in }) {
-        self.progress = progress
-    }
-
+final class TransferDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _: URLSession,
         task _: URLSessionTask,
@@ -19,26 +11,6 @@ final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
     ) {
         completionHandler(nil)
     }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didWriteData _: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite _: Int64
-    ) {
-        let count = received.withLock {
-            $0 = max($0, totalBytesWritten)
-            return $0
-        }
-        progress(count)
-    }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didFinishDownloadingTo _: URL
-    ) {}
 }
 
 private struct FailureBody: Decodable {
@@ -54,16 +26,19 @@ private struct Destination: Codable {
 }
 
 private extension HTTPURLResponse {
-    func delivers(_ range: PartialRangeFrom<UInt64>?, to file: URL) throws -> Bool {
-        guard let range else { return statusCode == 200 }
+    func servedLength(from start: UInt64?) throws -> UInt64? {
+        guard let start else {
+            guard statusCode == 200 else { throw InboxError.rejected(statusCode, "blob") }
+            return nil
+        }
         guard statusCode == 206, let served = value(forHTTPHeaderField: "Content-Range"),
               let parts = served.wholeMatch(of: /bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)/),
-              UInt64(parts.1) == range.lowerBound, let last = UInt64(parts.2),
-              last >= range.lowerBound,
+              UInt64(parts.1) == start, let last = UInt64(parts.2), last >= start,
               parts.3 == "*" || UInt64(parts.3).map({ $0 > last }) == true
-        else { return false }
-        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        return size.map(UInt64.init) == last - range.lowerBound + 1
+        else { throw InboxError.rejected(statusCode, "blob") }
+        let (length, overflow) = (last - start).addingReportingOverflow(1)
+        guard !overflow else { throw InboxError.invalidMedia }
+        return length
     }
 }
 
@@ -316,26 +291,36 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         ])
         _ = try await send(call, accepting: [200, 204])
     }
+}
 
-    public func download(
+extension HTTPInboxTransport {
+    func stream(
         _ digest: ContentDigest,
-        range: PartialRangeFrom<UInt64>? = nil,
-        progress: @escaping @Sendable (Int64) -> Void = { _ in }
-    ) async throws -> URL {
+        from start: UInt64?,
+        limit: UInt64,
+        progress: @escaping @Sendable (Int64) -> Void,
+        write: @escaping @Sendable (Data) throws -> Void
+    ) async throws -> (written: UInt64, declared: UInt64?) {
         var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
-        call.setValue(range.map { "bytes=\($0.lowerBound)-" }, forHTTPHeaderField: "Range")
-        let delegate = TransferDelegate(progress: progress)
+        call.setValue(start.map { "bytes=\($0)-" }, forHTTPHeaderField: "Range")
         let origin = destination
-        let (url, response) = try await session.download(for: call, delegate: delegate)
-        do {
-            let http = try verified(response, for: call, sentTo: origin)
-            guard try http.delivers(range, to: url) else {
-                throw InboxError.rejected(http.statusCode, "blob")
+        let receiver = BlobReceiver(write: write, progress: progress)
+        let task = session.dataTask(with: call)
+        task.delegate = receiver
+        return try await withTaskCancellationHandler {
+            let response = try await receiver.response(from: task)
+            do {
+                let declared = try verified(response, for: call, sentTo: origin)
+                    .servedLength(from: start)
+                guard declared.map({ $0 <= limit }) ?? true else { throw InboxError.invalidMedia }
+                receiver.decide(limit)
+                return try await (receiver.finished(), declared)
+            } catch {
+                receiver.decide(nil)
+                throw error
             }
-            return url
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            throw error
+        } onCancel: {
+            task.cancel()
         }
     }
 }

@@ -12,7 +12,7 @@ struct BuildCheckLiveActivityWidget: Widget {
                 }
             }
             .padding()
-            .widgetURL(context.attributes.url)
+            .widgetURL(context.isStale ? nil : context.attributes.url)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text(context.attributes.title) }
@@ -31,7 +31,7 @@ struct BuildCheckLiveActivityWidget: Widget {
             } minimal: {
                 Image(systemName: "checklist")
             }
-            .widgetURL(context.attributes.url)
+            .widgetURL(context.isStale ? nil : context.attributes.url)
         }
     }
 

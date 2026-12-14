@@ -7,6 +7,7 @@ public struct DeviceCheckActivitySnapshot: Equatable, Sendable {
     public let checked: Int
     public let total: Int
     public let expiresAt: Date?
+    public let returnURL: URL?
 
     public init?(request: DecisionRequest, engine: DeviceCheckEngine, now: Date = Date()) {
         guard request.revision.state == .open, case let .buildCheck(spec) = request.interaction,
@@ -20,6 +21,7 @@ public struct DeviceCheckActivitySnapshot: Equatable, Sendable {
         } : 0
         total = spec.checks.count
         expiresAt = request.revision.expiresAt?.date
+        returnURL = try? InboxActionController.copyLink(for: request)
     }
 
     public var displayBuild: String? {

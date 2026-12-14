@@ -170,6 +170,55 @@ public struct BlindStudyEngine: Equatable, Sendable {
     }
 }
 
+public protocol ReviewProgress: Codable, Equatable, Sendable {
+    func merged(base: Self, theirs: Self) -> Self
+}
+
+func merge<Value: Equatable>(_ mine: Value, base: Value, theirs: Value) -> Value {
+    mine == base ? theirs : mine
+}
+
+extension Dictionary where Value: Equatable {
+    func merged(
+        base: Self,
+        theirs: Self,
+        conflict: (Value, Value?, Value) -> Value
+    ) -> Self {
+        var result: Self = [:]
+        for key in Set(keys).union(theirs.keys) {
+            let (mine, original, other) = (self[key], base[key], theirs[key])
+            if mine == original {
+                result[key] = other
+            } else if other == original {
+                result[key] = mine
+            } else if let mine, let other {
+                result[key] = conflict(mine, original, other)
+            } else {
+                result[key] = mine
+            }
+        }
+        return result
+    }
+}
+
+extension Array where Element: Equatable {
+    func merged(base: Self, theirs: Self) -> Self {
+        self + theirs.filter { !base.contains($0) && !contains($0) }
+    }
+}
+
+extension BlindStudyEngine.Progress: ReviewProgress {
+    public func merged(base: Self, theirs: Self) -> Self {
+        var result = self
+        result.sets = sets.merged(base: base.sets, theirs: theirs.sets) { mine, _, _ in mine }
+        result.history = history.merged(base: base.history, theirs: theirs.history)
+        result.media = media.merged(base: base.media, theirs: theirs.media)
+        result.feedback = merge(feedback, base: base.feedback, theirs: theirs.feedback)
+        result.current = merge(current, base: base.current, theirs: theirs.current)
+        return result
+    }
+}
+
 public struct ReviewDraft: Sendable {
     public let document: DraftDocument
     public let store: DraftFileStore
@@ -181,16 +230,13 @@ public struct ReviewDraft: Sendable {
         self.sync = sync
     }
 
-    public func save<Value: Codable>(_ progress: Value, from base: Value) throws -> Value {
+    public func save<Value: ReviewProgress>(_ progress: Value, from base: Value) throws -> Value {
         var merged = progress
         try store.revise(document) { draft in
-            let theirs = try draft.review(JSONValue.self)
-            let mine = try JSONValue(encoding: progress)
-            guard let value = try mine.merging(base: JSONValue(encoding: base), theirs: theirs)
-            else { return false }
-            merged = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
-            guard value != theirs else { return false }
-            try draft.setReview(value)
+            let theirs = try draft.review(Value.self)
+            merged = progress.merged(base: base, theirs: theirs ?? base)
+            guard merged != theirs else { return false }
+            try draft.setReview(merged)
             draft.updatedAt = try Timestamp(Date().ISO8601Format())
             return true
         }
@@ -207,53 +253,49 @@ public struct ReviewDraft: Sendable {
     }
 }
 
+private let reviewVersion = 1
+
+private struct ReviewEnvelope<Progress> {
+    let meatboxReview: Int
+    let progress: Progress
+}
+
+extension ReviewEnvelope: Decodable where Progress: Decodable {}
+extension ReviewEnvelope: Encodable where Progress: Encodable {}
+
 private extension ItemDraft {
     static let reviewId = "meatbox.review"
 
-    var isReview: Bool {
-        guard itemId == Self.reviewId, let ratingDraft else { return false }
-        return "sha256:" + SHA256.hash(data: Data(ratingDraft.utf8)).hex
-            == attachmentDigest.stringValue
+    func isReview(marker: ContentDigest) -> Bool {
+        guard itemId == Self.reviewId, attachmentDigest == marker, let ratingDraft,
+              let envelope = try? JSONDecoder().decode(ReviewEnvelope<JSONValue>.self,
+                                                       from: Data(ratingDraft.utf8))
+        else { return false }
+        return envelope.meatboxReview == reviewVersion
     }
 }
 
 extension DraftDocument {
-    func review<T: Decodable>(_ type: T.Type) throws -> T? {
-        guard let data = items.first(where: \.isReview)?.ratingDraft else { return nil }
-        return try JSONDecoder().decode(type, from: Data(data.utf8))
+    private func reviewMarker() throws -> ContentDigest {
+        let seed = "meatbox.review.v1:\(requestId.stringValue):\(baseRevision)"
+        return try ContentDigest("sha256:" + SHA256.hash(data: Data(seed.utf8)).hex)
+    }
+
+    func review<T: Decodable>(_: T.Type) throws -> T? {
+        let marker = try reviewMarker()
+        guard let data = items.first(where: { $0.isReview(marker: marker) })?.ratingDraft
+        else { return nil }
+        return try JSONDecoder().decode(ReviewEnvelope<T>.self, from: Data(data.utf8)).progress
     }
 
     mutating func setReview(_ progress: some Encodable) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let bytes = try encoder.encode(progress)
-        let digest = try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)
-        items.removeAll(where: \.isReview)
-        items.append(ItemDraft(itemId: ItemDraft.reviewId, attachmentDigest: digest, note: nil,
-                               pins: [], viewport: nil, playheadMs: nil,
-                               ratingDraft: String(data: bytes, encoding: .utf8)))
-    }
-}
-
-extension JSONValue {
-    func merging(base: JSONValue?, theirs: JSONValue?) -> JSONValue? {
-        if self == base {
-            return theirs
-        }
-        guard theirs != base, case let .object(mine) = self, case let .object(other)? = theirs
-        else { return self }
-        var original: [String: JSONValue] = [:]
-        if case let .object(fields)? = base {
-            original = fields
-        }
-        var result: [String: JSONValue] = [:]
-        for key in Set(mine.keys).union(other.keys) {
-            if let value = mine[key] {
-                result[key] = value.merging(base: original[key], theirs: other[key])
-            } else if original[key] == nil {
-                result[key] = other[key]
-            }
-        }
-        return .object(result)
+        let envelope = ReviewEnvelope(meatboxReview: reviewVersion, progress: progress)
+        let marker = try reviewMarker()
+        let text = try String(bytes: encoder.encode(envelope), encoding: .utf8)
+        items.removeAll { $0.isReview(marker: marker) }
+        items.append(ItemDraft(itemId: ItemDraft.reviewId, attachmentDigest: marker, note: nil,
+                               pins: [], viewport: nil, playheadMs: nil, ratingDraft: text))
     }
 }

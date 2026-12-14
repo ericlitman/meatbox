@@ -204,20 +204,31 @@ private struct StudyPeer: DraftTransport {
     #expect(resumed.preference == .ordered(Ordering(variantIds: items.map(\.id))))
 }
 
-@Test func reviewProgressKeepsItemDraftsSharingItsName() throws {
+@Test func reviewMarkerNeverClaimsRealItemDraft() throws {
     let request = try rankRequest()
-    let items = try variants(request, count: 2)
-    var engine = try BlindStudyEngine(spec: study(items), evidence: request.evidence)
+    var items = try variants(request, count: 2)
+    items[0] = StudyItem(id: "meatbox.review", displayLabel: "Creator",
+                         attachmentId: items[0].attachmentId,
+                         attachmentDigest: items[0].attachmentDigest)
+    let spec = study(items)
+    var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence)
     engine.pick(items[1].id)
     var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    let named = ItemDraft(itemId: "meatbox.review", attachmentDigest: items[0].attachmentDigest,
-                          note: "Keep", pins: [], viewport: nil, playheadMs: nil,
-                          ratingDraft: "{}")
-    draft.items = [named]
+    var impostor = draft
+    try impostor.setReview(BlindStudyEngine.Progress())
+    let envelope = try #require(impostor.items.first?.ratingDraft)
+    let real = ItemDraft(itemId: "meatbox.review", attachmentDigest: items[0].attachmentDigest,
+                         note: "Keep", pins: [], viewport: nil, playheadMs: nil,
+                         ratingDraft: envelope)
+    draft.items = [real]
+    #expect(try draft.review(BlindStudyEngine.Progress.self) == nil)
     try draft.setReview(engine.progress)
-    #expect(draft.items.first == named && draft.items.count == 2)
-    let resumed = try BlindStudyEngine(spec: study(items), evidence: request.evidence, draft: draft)
+    #expect(draft.items.first == real && draft.items.count == 2)
+    #expect(draft.item("meatbox.review", digest: items[0].attachmentDigest) == real)
+    let resumed = try BlindStudyEngine(spec: spec, evidence: request.evidence, draft: draft)
     #expect(resumed.progress == engine.progress)
+    try draft.setReview(BlindStudyEngine.Progress())
+    #expect(draft.items.first == real && draft.items.count == 2)
 }
 
 @Test func reviewSaveKeepsNewerPeerProgress() throws {

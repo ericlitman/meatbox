@@ -164,7 +164,8 @@ private func pairedTransport(
 
 @Test func rangedDownloadChecksServedBytes() async throws {
     let digest = try ContentDigest("sha256:" + String(repeating: "a", count: 64))
-    let responses = [("bytes 0-9/100", "abcd"), ("bytes 0-3/2", "abcd"), ("bytes 0-3/x", "abcd")]
+    let responses = [("bytes 0-9/100", "abcd"), ("bytes 0-3/2", "abcd"), ("bytes 0-3/x", "abcd"),
+                     ("bytes 0-18446744073709551615/*", "abcd")]
     for (served, body) in responses {
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

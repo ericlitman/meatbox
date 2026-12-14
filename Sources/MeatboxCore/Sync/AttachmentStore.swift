@@ -13,6 +13,8 @@ public actor AttachmentStore {
         self.byteLimit = byteLimit
     }
 
+    private var downloads: [ContentDigest: Task<Void, any Error>] = [:]
+
     public func file(
         for media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
@@ -22,6 +24,22 @@ public actor AttachmentStore {
         if try account.access({ try Self.cached(file, media: media) }) {
             return file
         }
+        if let running = downloads[media.digest] {
+            try await running.value
+            return file
+        }
+        let download = Task { try await fetch(media, into: file, progress: progress) }
+        downloads[media.digest] = download
+        defer { downloads[media.digest] = nil }
+        try await download.value
+        return file
+    }
+
+    private func fetch(
+        _ media: PresentMedia,
+        into file: URL,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws {
         let temp = try await transport.resumeDownload(media, progress: progress)
         defer { try? FileManager.default.removeItem(at: temp) }
         try account.access {
@@ -40,7 +58,6 @@ public actor AttachmentStore {
             )
             try FileManager.default.moveItem(at: staged, to: file)
         }
-        return file
     }
 
     private static func cached(_ file: URL, media: PresentMedia) throws -> Bool {

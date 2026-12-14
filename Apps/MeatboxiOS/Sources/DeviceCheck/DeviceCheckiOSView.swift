@@ -52,14 +52,7 @@ struct DeviceCheckiOSView: View {
         }
         .disabled(sending)
         .modifier(ReviewPersistence(draft: draft, value: $engine.progress))
-        .task(id: snapshot) {
-            await reconcile()
-            guard let expiry = snapshot?.expiresAt else { return }
-            do {
-                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
-                await reconcile()
-            } catch {}
-        }
+        .task(id: snapshot) { await reconcile() }
         .onChange(of: phase) { _, phase in
             if phase == .active {
                 Task { await reconcile() }

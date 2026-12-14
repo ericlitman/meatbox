@@ -42,6 +42,29 @@ public extension HTTPInboxTransport {
         return try JSONDecoder().decode(UploadReceipt.self, from: receipt).attachmentId
     }
 
+    func download(
+        _ digest: ContentDigest,
+        range: PartialRangeFrom<UInt64>? = nil,
+        progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        guard FileManager.default.createFile(atPath: file.path, contents: nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        do {
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            let (written, declared) = try await stream(
+                digest, from: range?.lowerBound, limit: .max, progress: progress
+            ) { try output.write(contentsOf: $0) }
+            guard declared.map({ $0 == written }) ?? true
+            else { throw InboxError.rejected(206, "blob") }
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
     func resumeDownload(
         _ media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void
@@ -64,17 +87,15 @@ public extension HTTPInboxTransport {
         }
         while position < media.byteSize.value {
             let start = position
-            let rest = try await download(media.digest, range: start == 0 ? nil : start...) {
-                progress(Int64(start) + $0)
-            }
-            defer { try? FileManager.default.removeItem(at: rest) }
-            let input = try FileHandle(forReadingFrom: rest)
-            defer { try? input.close() }
-            while let chunk = try input.read(upToCount: 65536), !chunk.isEmpty {
-                try Task.checkCancellation()
-                try account.access { try file.write(contentsOf: chunk) }
-                position += UInt64(chunk.count)
-            }
+            let (written, _) = try await stream(
+                media.digest,
+                from: start == 0 ? nil : start,
+                limit: media.byteSize.value - start,
+                progress: { progress(Int64(start) + $0) },
+                write: { chunk in try account.access { try file.write(contentsOf: chunk) } }
+            )
+            guard written > 0 else { throw InboxError.invalidMedia }
+            position += written
         }
         do {
             try AttachmentStore.verify(partial, media: media)

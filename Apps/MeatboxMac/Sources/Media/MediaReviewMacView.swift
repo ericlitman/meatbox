@@ -2,7 +2,7 @@ import AVFoundation
 import MeatboxCore
 import SwiftUI
 
-struct ReviewPersistence<Value: Equatable & Codable>: ViewModifier {
+struct ReviewPersistence<Value: ReviewProgress>: ViewModifier {
     let draft: ReviewDraft
     @Binding var value: Value
     @State private var error: String?
@@ -34,6 +34,23 @@ struct ReviewPersistence<Value: Equatable & Codable>: ViewModifier {
     }
 }
 
+private struct TranscriptKey: Equatable {
+    let attachment: AttachmentId
+    let digest: ContentDigest
+}
+
+private struct LoadedTranscript {
+    let source: TranscriptKey
+    let text: String
+}
+
+private struct SampleKey: Equatable {
+    let attachment: AttachmentId?
+    let digest: ContentDigest?
+    let blind: Bool
+    let attempt: Int
+}
+
 struct ReviewSample: View {
     let item: StudyItem
     let blind: Bool
@@ -42,7 +59,7 @@ struct ReviewSample: View {
     let store: AttachmentStore
     @Binding var review: MediaReviewEngine
     @State private var content: String?
-    @State private var transcript: String?
+    @State private var transcript: LoadedTranscript?
     @State private var failed = false
     @State private var ready = false
     @State private var anchor: PlayheadAnchor?
@@ -74,9 +91,9 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(media.byteSize.value))
                 }
-                if let transcript, transcriptSource != nil {
+                if let transcript, transcript.source == transcriptSource?.key {
                     DisclosureGroup("Transcript") {
-                        Text(verbatim: transcript).textSelection(.enabled)
+                        Text(verbatim: transcript.text).textSelection(.enabled)
                     }
                 }
                 if ready || content != nil {
@@ -86,12 +103,21 @@ struct ReviewSample: View {
                 Text("Sample unavailable")
             }
         }
-        .task(id: attempt) { await load() }
-        .task(id: transcriptSource) {
+        .task(id: sampleKey) { await load() }
+        .onChange(of: sampleKey) { _, key in
+            if key.attachment == nil {
+                controller.stop()
+                ready = false
+                content = nil
+            }
+        }
+        .task(id: transcriptSource?.key) {
             transcript = nil
-            guard let transcriptSource,
-                  let url = try? await store.file(for: transcriptSource) else { return }
-            transcript = try? String(contentsOf: url, encoding: .utf8)
+            guard let target = transcriptSource,
+                  let url = try? await store.file(for: target.media),
+                  !Task.isCancelled, transcriptSource?.key == target.key,
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+            transcript = LoadedTranscript(source: target.key, text: text)
         }
         .onChange(of: controller.state) { _, state in
             let saved = review.restore(item).playheadMs
@@ -108,20 +134,35 @@ struct ReviewSample: View {
         }
     }
 
-    private var transcriptSource: PresentMedia? {
+    private var sampleKey: SampleKey {
+        let attachment = item.attachment(in: evidence, blind: blind)
+        var digest: ContentDigest?
+        if case let .present(media) = attachment?.availability {
+            digest = media.digest
+        }
+        return SampleKey(attachment: attachment?.id, digest: digest, blind: blind,
+                         attempt: attempt)
+    }
+
+    private var transcriptSource: (key: TranscriptKey, media: PresentMedia)? {
         guard let id = item.attachment(in: evidence, blind: blind)?.transcriptAttachmentId,
               let text = evidence.attachments.first(where: { $0.id == id }),
               !blind || text.blindSafe,
               case let .present(source) = text.availability else { return nil }
-        return source
+        return (TranscriptKey(attachment: id, digest: source.digest), source)
     }
 
     private func load() async {
-        guard let attachment = item.attachment(in: evidence, blind: blind),
-              case let .present(media) = attachment.availability else { return }
+        if ready {
+            review.remember(controller.state, for: item)
+        }
+        controller.stop()
         ready = false
+        content = nil
         failed = false
         controller.failure = false
+        guard let attachment = item.attachment(in: evidence, blind: blind),
+              case let .present(media) = attachment.availability else { return }
         do {
             received = 0
             let file = try await store.file(for: media) { count in
@@ -261,8 +302,8 @@ struct ReviewSample: View {
 #endif
 
 struct MediaReviewView: View {
+    let request: DecisionRequest
     let spec: RateSpec
-    let evidence: Evidence
     let store: AttachmentStore
     let draft: ReviewDraft
     let submit: (AnswerPayload) -> Void
@@ -281,28 +322,33 @@ struct MediaReviewView: View {
                 if spec.items.indices.contains(position) {
                     let item = spec.items[position]
                     ReviewSample(item: item, blind: spec.blind, title: label(position),
-                                 evidence: evidence, store: store, review: $review)
+                                 evidence: request.evidence, store: store, review: $review)
                         .id(position)
                         .id(item.attachmentDigest)
                     ratings(item)
                 }
                 Button("Submit ratings") {
-                    if let answer = review.answer(for: spec) {
-                        submit(.rate(answer))
+                    if let answer = submittable(review.answer(for: spec)) {
+                        submit(answer)
                     }
-                }.disabled(review.answer(for: spec) == nil)
+                }.disabled(submittable(review.answer(for: spec)) == nil)
                 if spec.completion == .allowEarlyStop {
                     TextField("Feedback", text: $review.feedback, axis: .vertical)
+                    let early = review.answer(for: spec, earlyStop: review.feedback)
                     Button("Stop early with feedback") {
-                        if let answer = review.answer(for: spec, earlyStop: review.feedback) {
-                            submit(.rate(answer))
+                        if let answer = submittable(early) {
+                            submit(answer)
                         }
-                    }.disabled(review.answer(for: spec, earlyStop: review.feedback) == nil)
+                    }.disabled(submittable(early) == nil)
                 }
             }.padding()
         }
         .modifier(ReviewPersistence(draft: draft, value: $review))
         .onChange(of: position) { _, _ in reason = "" }
+    }
+
+    private func submittable(_ answer: RateAnswer?) -> AnswerPayload? {
+        answer.flatMap { try? AnswerSubmission.checked(.rate($0), for: request).answer }
     }
 
     private func label(_ index: Int) -> String {

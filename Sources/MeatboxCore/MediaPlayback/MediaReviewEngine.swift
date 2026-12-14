@@ -26,6 +26,12 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
         var verdict = Verdict.unrated
         var playheadMs: Int64 = 0
         var notes: [MediaItemNote] = []
+
+        func merged(base: Self, theirs: Self) -> Self {
+            Self(verdict: merge(verdict, base: base.verdict, theirs: theirs.verdict),
+                 playheadMs: merge(playheadMs, base: base.playheadMs, theirs: theirs.playheadMs),
+                 notes: notes.merged(base: base.notes, theirs: theirs.notes))
+        }
     }
 
     private var reviews: [Key: Review] = [:]
@@ -112,5 +118,18 @@ public struct MediaReviewEngine: Codable, Equatable, Sendable {
         }
         guard spec.accepts(result) else { return nil }
         return RateAnswer(result: result, itemNotes: notes(for: spec.items))
+    }
+}
+
+extension MediaReviewEngine: ReviewProgress {
+    public func merged(base: Self, theirs: Self) -> Self {
+        var result = self
+        result.reviews = reviews.merged(base: base.reviews, theirs: theirs.reviews) {
+            $0.merged(base: $1 ?? Review(), theirs: $2)
+        }
+        result.selectedRate = merge(selectedRate, base: base.selectedRate,
+                                    theirs: theirs.selectedRate)
+        result.feedback = merge(feedback, base: base.feedback, theirs: theirs.feedback)
+        return result
     }
 }

@@ -103,6 +103,38 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 }
 
+extension DeviceCheckEngine.Progress: ReviewProgress {
+    public func merged(base: Self, theirs: Self) -> Self {
+        var result = self
+        result.resultsByBuild = resultsByBuild.merged(
+            base: base.resultsByBuild,
+            theirs: theirs.resultsByBuild
+        ) { mine, original, other in
+            mine.merged(base: original ?? [:], theirs: other) {
+                $0.merged(base: $1 ?? DeviceCheckEngine.Observation(), theirs: $2)
+            }
+        }
+        result.observedBuild = merge(observedBuild, base: base.observedBuild,
+                                     theirs: theirs.observedBuild)
+        result.requiredBuild = merge(requiredBuild, base: base.requiredBuild,
+                                     theirs: theirs.requiredBuild)
+        return result
+    }
+}
+
+private extension DeviceCheckEngine.Observation {
+    func merged(base: Self, theirs: Self) -> Self {
+        var result = Self()
+        result.status = merge(status, base: base.status, theirs: theirs.status)
+        result.note = merge(note, base: base.note, theirs: theirs.note)
+        result.screenshot = merge(screenshot, base: base.screenshot, theirs: theirs.screenshot)
+        result.attachmentId = [self, theirs].first {
+            $0.screenshot == result.screenshot && $0.attachmentId != nil
+        }?.attachmentId
+        return result
+    }
+}
+
 public extension DraftFileStore {
     func saveScreenshot(_ bytes: Data) throws -> ContentDigest {
         let digest = try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)

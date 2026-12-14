@@ -2,9 +2,17 @@ import ActivityKit
 import CryptoKit
 import Foundation
 import MeatboxCore
+import os
 
 enum DeviceCheckActivityController {
     typealias Check = Activity<BuildCheckActivityAttributes>
+
+    private struct Key: Hashable {
+        let account: String
+        let request: String
+    }
+
+    private static let expiries = OSAllocatedUnfairLock(initialState: [Key: Task<Void, Never>]())
 
     private static func identity(_ snapshot: DeviceCheckActivitySnapshot) -> String {
         let parts = [snapshot.accountId.stringValue, snapshot.requestId.stringValue, snapshot.build]
@@ -28,8 +36,29 @@ enum DeviceCheckActivityController {
         let attributes = BuildCheckActivityAttributes(accountId: snapshot.accountId.stringValue,
                                                       requestId: snapshot.requestId.stringValue,
                                                       identity: identity(snapshot),
-                                                      build: snapshot.displayBuild)
+                                                      build: snapshot.displayBuild,
+                                                      url: snapshot.returnURL)
         _ = try Check.request(attributes: attributes, content: content(snapshot), pushType: nil)
+        expire(snapshot)
+    }
+
+    private static func expire(_ snapshot: DeviceCheckActivitySnapshot) {
+        let key = Key(account: snapshot.accountId.stringValue,
+                      request: snapshot.requestId.stringValue)
+        let timer = snapshot.expiresAt.map { expiry in
+            Task {
+                try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                guard !Task.isCancelled else { return }
+                for activity in activities(snapshot.accountId, snapshot.requestId) {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+        }
+        let previous = expiries.withLock { timers in
+            defer { timers[key] = timer }
+            return timers[key]
+        }
+        previous?.cancel()
     }
 
     private static func activities(_ account: AccountId, _ request: RequestId) -> [Check] {
@@ -40,14 +69,21 @@ enum DeviceCheckActivityController {
     }
 
     static func end(_ request: DecisionRequest) async {
+        let key = Key(account: request.authority.recipientId.stringValue,
+                      request: request.identity.requestId.stringValue)
+        expiries.withLock { $0.removeValue(forKey: key) }?.cancel()
         for activity in activities(request.authority.recipientId, request.identity.requestId) {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 
     static func update(_ snapshot: DeviceCheckActivitySnapshot) async {
-        for activity in activities(snapshot.accountId, snapshot.requestId) {
+        let pinned = activities(snapshot.accountId, snapshot.requestId)
+        for activity in pinned {
             await reconcile(activity, with: snapshot)
+        }
+        if !pinned.isEmpty {
+            expire(snapshot)
         }
     }
 
