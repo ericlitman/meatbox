@@ -73,6 +73,29 @@ import Testing
     }
 }
 
+@MainActor @Test func pairingAgainForgetsMovedEndpoint() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 2, count: 32).base64URL
+    let account = AccountDirectory(root: root, accountId: id)
+    try account.write(JSONValue.object([
+        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
+        "publicKeyEd25519": .string(key),
+    ]), to: account.endpointFile)
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("new-token", for: id)
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
+    try sessions.forgetEndpoint(of: id)
+    #expect(sessions.inbox == nil && sessions.transport == nil)
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == paired.absoluteString)
+    try sessions.close()
+}
+
 private final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())

@@ -2,7 +2,15 @@ import MeatboxCore
 
 extension MacSelections {
     func summary(for request: DecisionRequest) -> [String] {
-        let labels = SpecLabels(request)
+        summary(SpecLabels(request), ranked: nil)
+    }
+
+    func summary(for request: DecisionRequest, revision: UInt32) -> [String] {
+        summary(SpecLabels(request).previous,
+                ranked: orders.isEmpty ? [] : ["Ranking saved for revision \(revision)"])
+    }
+
+    private func summary(_ labels: SpecLabels, ranked saved: [String]?) -> [String] {
         func pairs<Value>(
             _ values: [ExactStringKey: Value],
             _ name: (ExactStringKey) -> String?,
@@ -20,7 +28,7 @@ extension MacSelections {
         let chosen = subset.sorted(by: ExactStringKey.precedes).map(\.rawValue)
         let text = [custom, chosen.joined(separator: ", "), feedback, observedBuild]
         let flags = [wrapUp ? "Wrap up" : "", stopEarly ? "Stopped early" : ""]
-        let ranked = pairs(orders, labels.set) { set, order in
+        let ranked = saved ?? pairs(orders, labels.set) { set, order in
             order.compactMap { labels.sample($0, in: set) }.joined(separator: ", ")
         }
         let rated = pairs(ratings, { labels.sample($0) }, { labels.rating($1) })
@@ -34,16 +42,13 @@ extension MacSelections {
 }
 
 extension DecisionRequest {
-    var samples: [StudyItem] {
-        switch interaction {
+    var supplementary: [Attachment] {
+        let attachments = evidence.attachments
+        let samples: [StudyItem] = switch interaction {
         case let .rank(spec): spec.sets.flatMap(\.variants)
         case let .rate(spec): spec.items
         default: []
         }
-    }
-
-    var supplementary: [Attachment] {
-        let attachments = evidence.attachments
         let inline = Set(samples.flatMap { sample in
             let transcript = attachments.first { $0.id == sample.attachmentId }?
                 .transcriptAttachmentId
@@ -61,7 +66,9 @@ struct SpecLabels {
         let label: String
     }
 
+    private static let replaced = "Previous sample"
     private let blinded: Bool
+    private var retired = false
     private var sets: [ExactStringKey: String] = [:]
     private var samples: [Sample] = []
     private var choices: [ExactStringKey: String] = [:]
@@ -101,6 +108,12 @@ struct SpecLabels {
                label: blinded ? "Sample \(position + 1)" : item.displayLabel)
     }
 
+    var previous: Self {
+        var copy = self
+        copy.retired = blinded
+        return copy
+    }
+
     private func fallback(_ key: ExactStringKey) -> String? {
         blinded ? nil : key.rawValue
     }
@@ -110,6 +123,7 @@ struct SpecLabels {
     }
 
     func sample(_ key: ExactStringKey, in set: ExactStringKey? = nil) -> String? {
+        guard !retired else { return Self.replaced }
         let match = samples.first { $0.id == key && (set == nil || $0.set == set) }
         return match?.label ?? fallback(key)
     }
@@ -118,11 +132,11 @@ struct SpecLabels {
         sets[key] ?? sample(key)
     }
 
-    func item(_ draft: ItemDraft) -> String? {
+    func item(_ draft: ItemDraft) -> String {
         let key = ExactStringKey(draft.itemId)
         let digest = draft.attachmentDigest
         guard let match = samples.first(where: { $0.id == key && $0.digest == digest }) else {
-            return fallback(key)
+            return blinded ? Self.replaced : key.rawValue
         }
         guard let set = match.set, let name = sets[set] else { return match.label }
         return "\(name) · \(match.label)"

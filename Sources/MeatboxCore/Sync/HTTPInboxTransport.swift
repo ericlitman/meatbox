@@ -109,8 +109,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         self.credentials = credentials
         token = try account.access { try credentials.token(for: account.accountId) }
         key = try Data(base64URL: publicKeyEd25519)
-        let file = account.directory.appending(component: "endpoint.json")
-        let saved = try account.access { try account.load(Destination.self, at: file) }
+        let saved = try account.access {
+            try account.load(Destination.self, at: account.endpointFile)
+        }
         destination = try saved.flatMap { $0.publicKeyEd25519 == publicKeyEd25519 ? $0 : nil }
             ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
                            publicKeyEd25519: publicKeyEd25519)
@@ -186,8 +187,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
                         sequence: move.seq,
                         publicKeyEd25519: destination.publicKeyEd25519
                     )
-                    try account.write(next, to: account.directory
-                        .appending(component: "endpoint.json"))
+                    try account.write(next, to: account.endpointFile)
                     destination = next
                 }
             }

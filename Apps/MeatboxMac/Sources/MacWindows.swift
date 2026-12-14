@@ -8,6 +8,7 @@ final class MacSurface {
     let workspace: MacWorkspace
     private(set) var selection: RequestId?
     var highlight: PendingDecisionSummary?
+    var stale = false
     var submit: (() -> Void)?
 
     init(workspace: MacWorkspace) {
@@ -243,9 +244,14 @@ private struct CompactView: View {
 
     private func openInWindow() {
         let coordinator = surface.workspace.coordinator
-        let highlighted = surface.highlight.flatMap { row in
-            (try? surface.workspace.store?.request(for: row)).map { _ in row.id }
+        guard surface.selection == nil, let row = surface.highlight else {
+            coordinator?.open(surface.selection)
+            return
         }
-        coordinator?.open(surface.selection ?? highlighted)
+        guard (try? surface.workspace.store?.request(for: row)) != nil else {
+            surface.stale = true
+            return
+        }
+        coordinator?.open(row.id)
     }
 }

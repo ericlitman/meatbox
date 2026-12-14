@@ -110,7 +110,7 @@ struct MacActionBar: View {
     }
 
     private var correctable: Bool {
-        request.revision.state == .answered && !editor.expired
+        request.revision.state == .answered && !editor.expired && !editor.review.busy
             && InteractionKind(request.interaction) != .permission
     }
 

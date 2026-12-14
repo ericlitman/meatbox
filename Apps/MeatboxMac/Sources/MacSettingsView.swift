@@ -149,12 +149,15 @@ struct PairingEntry: Equatable {
     var input = ""
     var shortCode = false
 
-    var parsed: Self {
-        guard let link = URLComponents(string: input), link.scheme == "meatbox",
-              link.host == "pair",
+    var parsed: Self? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.lowercased().hasPrefix("meatbox:") else { return self }
+        guard let link = URLComponents(string: text), link.scheme?.lowercased() == "meatbox",
+              link.host?.lowercased() == "pair",
               let url = link.queryItems?.first(where: { $0.name == "url" })?.value,
-              let token = link.queryItems?.first(where: { $0.name == "token" })?.value
-        else { return self }
+              let token = link.queryItems?.first(where: { $0.name == "token" })?.value,
+              !url.isEmpty, !token.isEmpty
+        else { return nil }
         return Self(endpoint: url, input: token, shortCode: false)
     }
 
@@ -222,17 +225,16 @@ private struct PairingView: View {
         }
         .padding(24).frame(width: 440)
         .onChange(of: workspace.pairingLink, initial: true) { receive(workspace.pairingLink) }
-        .onDisappear { stopInspecting() }
+        .onDisappear { stopAttempt() }
     }
 
-    private func stopInspecting() {
-        if case .inspecting = step {
-            attempt?.cancel()
-        }
+    private func stopAttempt() {
+        attempt?.cancel()
+        attempt = nil
     }
 
     private func cancel() {
-        stopInspecting()
+        stopAttempt()
         dismiss()
     }
 
@@ -242,12 +244,21 @@ private struct PairingView: View {
             return
         }
         workspace.pairingLink = ""
-        attempt?.cancel()
-        attempt = nil
+        stopAttempt()
         step = .entry
         problem = nil
-        entry = PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode)
-            .parsed
+        accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode))
+    }
+
+    @discardableResult
+    private func accept(_ candidate: PairingEntry) -> Bool {
+        guard let parsed = candidate.parsed else {
+            entry = PairingEntry(endpoint: candidate.endpoint, shortCode: candidate.shortCode)
+            problem = "Invalid pairing link."
+            return false
+        }
+        entry = parsed
+        return true
     }
 
     private func proceed() {
@@ -259,8 +270,8 @@ private struct PairingView: View {
     }
 
     private func inspect() {
-        entry = entry.parsed
         problem = nil
+        guard accept(entry) else { return }
         guard let url = URL(string: entry.endpoint) else {
             problem = "Pairing failed. Check the service address and code."
             return
@@ -283,20 +294,30 @@ private struct PairingView: View {
     private func join(_ offer: PairingOffer, endpoint url: URL, code: PairingCode) {
         step = .joining(offer)
         problem = nil
-        Task {
+        attempt = Task {
             do {
                 let transport = try HTTPInboxTransport(endpoint: url)
                 let pair = try await transport.exchange(code, deviceName: "Meatbox for Mac")
+                try Task.checkCancellation()
                 guard pair.accountId == offer.accountId,
                       pair.publicKeyEd25519 == offer.publicKeyEd25519
                 else {
                     throw InboxError.wrongAccount
                 }
                 try await workspace.join(pair, endpoint: url)
-                dismiss()
+                attempt = nil
+                guard !workspace.pairingLink.isEmpty else {
+                    dismiss()
+                    return
+                }
+                step = .entry
+                receive(workspace.pairingLink)
             } catch {
+                guard !Task.isCancelled else { return }
+                attempt = nil
                 step = .offer(offer, endpoint: url, code: code)
                 problem = "Pairing failed. Check the service address and code."
+                receive(workspace.pairingLink)
             }
         }
     }

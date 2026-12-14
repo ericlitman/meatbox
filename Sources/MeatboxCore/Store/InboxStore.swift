@@ -141,6 +141,18 @@
             transport = nil
         }
 
+        public func forgetEndpoint(of id: AccountId) throws {
+            if inbox?.engine.drafts.account.accountId == id {
+                try close()
+            }
+            let account = AccountDirectory(root: root, accountId: id)
+            try account.access {
+                if FileManager.default.fileExists(atPath: account.endpointFile.path) {
+                    try FileManager.default.removeItem(at: account.endpointFile)
+                }
+            }
+        }
+
         public func revoke(_ id: AccountId) throws {
             if inbox?.engine.drafts.account.accountId == id {
                 try close()

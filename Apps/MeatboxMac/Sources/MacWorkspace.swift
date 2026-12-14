@@ -110,12 +110,15 @@ final class MacWorkspace {
 
     func join(_ pair: PairedAccount, endpoint: URL) async throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
+        guard !switching else { throw CancellationError() }
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: endpoint, key: pair.publicKeyEd25519)
         if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
             throw InboxError.wrongAccount
         }
         try credentials.setToken(pair.token, for: saved.id)
+        try reset()
+        try sessions.forgetEndpoint(of: saved.id)
         try await activate(saved)
         await refresh()
     }

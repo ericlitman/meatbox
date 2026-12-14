@@ -153,29 +153,31 @@ struct MacBuildView: View {
         if let previous = spec.previousLaterFromBuild {
             Text("Deferred from \(previous)")
         }
-        TextField("Observed build", text: editor.selections.observedBuild)
-        ForEach(spec.checks, id: \.id) { check in
-            let key = ExactStringKey(check.id)
-            VStack(alignment: .leading) {
-                Text(check.label).font(.headline)
-                Picker(check.label, selection: Binding(
-                    get: { editor.review.selections.checks[key] ?? .untouched },
-                    set: { status in editor.change { $0.checks[key] = status } }
-                )) {
-                    Text("Untouched").tag(CheckStatus.untouched)
-                    Text("Pass").tag(CheckStatus.pass)
-                    Text("Fail").tag(CheckStatus.fail)
-                    Text("Later").tag(CheckStatus.later)
-                }.pickerStyle(.segmented).labelsHidden()
-                TextField("Note", text: editor.selections.notes[key].text, axis: .vertical)
+        Group {
+            TextField("Observed build", text: editor.selections.observedBuild)
+            ForEach(spec.checks, id: \.id) { check in
+                let key = ExactStringKey(check.id)
+                VStack(alignment: .leading) {
+                    Text(check.label).font(.headline)
+                    Picker(check.label, selection: Binding(
+                        get: { editor.review.displayedSelections.checks[key] ?? .untouched },
+                        set: { status in editor.change { $0.checks[key] = status } }
+                    )) {
+                        Text("Untouched").tag(CheckStatus.untouched)
+                        Text("Pass").tag(CheckStatus.pass)
+                        Text("Fail").tag(CheckStatus.fail)
+                        Text("Later").tag(CheckStatus.later)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    TextField("Note", text: editor.selections.notes[key].text, axis: .vertical)
+                }
             }
-        }
-        Picker("Result", selection: editor.selections.disposition) {
-            Text("Choose").tag(Disposition?.none)
-            Text("Approve").tag(Disposition.approved)
-            Text("Reject").tag(Disposition.rejected)
-            Text("Needs changes").tag(Disposition.needsChanges)
-            Text("Later").tag(Disposition.later)
-        }
+            Picker("Result", selection: editor.selections.disposition) {
+                Text("Choose").tag(Disposition?.none)
+                Text("Approve").tag(Disposition.approved)
+                Text("Reject").tag(Disposition.rejected)
+                Text("Needs changes").tag(Disposition.needsChanges)
+                Text("Later").tag(Disposition.later)
+            }
+        }.disabled(!editor.writable)
     }
 }

@@ -63,6 +63,13 @@ final class MacReview {
         active?.saved
     }
 
+    var displayedSelections: MacSelections {
+        guard active == nil, case let .answered(record) = request.outcome else { return selections }
+        var scratch = local.document
+        return (try? MacSelections(correcting: record.submission.answer, document: &scratch))
+            ?? selections
+    }
+
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
         snapshot = request
         self.store = store
@@ -78,7 +85,8 @@ final class MacReview {
         if revision > 1 {
             previous = try store.engine.drafts.load(id, revision: revision - 1)?.draft
             let prior = Self.file(id, revision: revision - 1, in: directory)
-            previousInputs = try Self.selections(at: prior)?.summary(for: request) ?? []
+            previousInputs = try Self.selections(at: prior)?
+                .summary(for: request, revision: revision - 1) ?? []
         }
         try reload()
     }
@@ -113,8 +121,11 @@ final class MacReview {
         }
         let now = try Timestamp(Date.now.ISO8601Format(.init(includingFractionalSeconds: true)))
         local.document = try store.edit(local.document, viewport: viewport, surface: surface) {
+            let before = $0
             change(&$0)
-            $0.updatedAt = now
+            if $0 != before {
+                $0.updatedAt = now
+            }
         }
     }
 
@@ -214,10 +225,19 @@ struct MacEditor {
 
     func setCustom(_ value: String) {
         guard writable else { return }
-        if !value.isEmpty, review.document.selectedChoiceId != nil {
-            guard edit({ $0.selectedChoiceId = nil }) else { return }
+        let previous = review.selections
+        var next = previous
+        next.custom = value
+        do {
+            try review.save(next)
+        } catch {
+            review.problem = error.localizedDescription
+            return
         }
-        change { $0.custom = value }
+        guard !value.isEmpty else { return }
+        if !edit({ $0.selectedChoiceId = nil }) {
+            try? review.save(previous)
+        }
     }
 
     func adopt(_ branch: DraftBranch) {
@@ -234,7 +254,7 @@ struct MacEditor {
     }
 
     var selections: Binding<MacSelections> {
-        Binding(get: { review.selections }, set: { next in
+        Binding(get: { review.displayedSelections }, set: { next in
             guard writable else { return }
             do {
                 try review.save(next)
@@ -267,16 +287,17 @@ struct MacEditor {
     }
 
     func send() {
-        guard writable, InteractionKind(request.interaction) != .permission else { return }
+        let target = request
+        guard writable, InteractionKind(target.interaction) != .permission else { return }
         do {
-            let answer = try review.selections.answer(for: request, draft: review.document,
+            let answer = try review.selections.answer(for: target, draft: review.document,
                                                       correcting: review.correctedAnswer)
             let correction = review.correcting
             perform { actions in
                 if correction {
-                    try await actions.correct(answer, for: request)
+                    try await actions.correct(answer, for: target)
                 } else {
-                    try await actions.answer(answer, for: request)
+                    try await actions.answer(answer, for: target)
                 }
             }
         } catch let InboxError.invalidAction(reason) {

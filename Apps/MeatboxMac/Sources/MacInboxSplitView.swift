@@ -140,7 +140,6 @@ struct MacQueueView: View {
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var hovering = false
     @State private var scrolling = false
-    @State private var stale = false
     @FocusState private var navigating: Bool
 
     private var criteria: Binding<InboxFilter> {
@@ -221,10 +220,10 @@ struct MacQueueView: View {
         VStack(spacing: 10) {
             HStack {
                 TextField("Search", text: criteria.search).textFieldStyle(.roundedBorder)
-                if stale || buffer.updateCount > 0 {
-                    Button(stale ? "Reload" : "\(buffer.updateCount) updates") {
+                if surface.stale || buffer.updateCount > 0 {
+                    Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
                         buffer.update(rows, holding: false)
-                        stale = false
+                        surface.stale = false
                     }
                 }
             }
@@ -257,7 +256,7 @@ struct MacQueueView: View {
     ) -> (row: PendingDecisionSummary, request: DecisionRequest)? {
         guard let row = buffer.rows.first(where: { $0.id == id }) else { return nil }
         guard let request = try? store.request(for: row) else {
-            stale = true
+            surface.stale = true
             return nil
         }
         return (row, request)

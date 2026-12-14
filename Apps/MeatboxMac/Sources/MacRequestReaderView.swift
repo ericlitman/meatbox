@@ -76,7 +76,9 @@ struct MacRequestReaderView: View {
                                             blind: request.blinded)
                         }
                         let kind = InteractionKind(request.interaction)
-                        interaction.disabled(!editor.writable && kind != .rank && kind != .rate)
+                        interaction.disabled(
+                            !editor.writable && ![.rank, .rate, .buildCheck].contains(kind)
+                        )
                         clarifications
                     }
                 }
@@ -279,11 +281,9 @@ private struct DraftSummary: View {
         }
         ForEach(draft.items.indices, id: \.self) { index in
             let item = draft.items[index]
-            if let name = labels.item(item) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(name).fontWeight(.medium)
-                    ForEach(details(item), id: \.self) { Text($0).textSelection(.enabled) }
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(labels.item(item)).fontWeight(.medium)
+                ForEach(details(item), id: \.self) { Text($0).textSelection(.enabled) }
             }
         }
     }

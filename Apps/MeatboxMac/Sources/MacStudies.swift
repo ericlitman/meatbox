@@ -10,7 +10,7 @@ struct MacRankingView: View {
         ForEach(spec.sets.indices, id: \.self) { index in
             let group = spec.sets[index]
             let key = ExactStringKey(group.id)
-            let selections = editor.review.selections
+            let selections = editor.review.displayedSelections
             let order = selections.orders[key] ?? []
             Divider()
             Text("Set \(index + 1) of \(spec.sets.count)").font(.headline)
@@ -30,13 +30,13 @@ struct MacRankingView: View {
                     .disabled(order.isEmpty)
                 if spec.allowNoPreference {
                     Toggle("No preference", isOn: Binding(
-                        get: { editor.review.selections.noPreference.contains(key) },
+                        get: { editor.review.displayedSelections.noPreference.contains(key) },
                         set: { active in editor.change { $0.preferNone(active, in: group.id) } }
                     ))
                 }
                 if spec.permittedExceptions.contains("broken") {
                     Toggle("Broken", isOn: Binding(
-                        get: { editor.review.selections.broken.contains(key) },
+                        get: { editor.review.displayedSelections.broken.contains(key) },
                         set: { active in editor.change { $0.markBroken(active, in: group.id) } }
                     ))
                 }
@@ -94,7 +94,7 @@ private struct EarlyStopView: View {
     var body: some View {
         Group {
             Toggle("Stop early with feedback", isOn: editor.selections.stopEarly)
-            if editor.review.selections.stopEarly {
+            if editor.review.displayedSelections.stopEarly {
                 TextField("Feedback", text: editor.selections.feedback, axis: .vertical)
             }
         }.disabled(!editor.writable)
