@@ -1,0 +1,37 @@
+{
+  "project": "walkthrough",
+  "presentation": {
+    "question": "Should we label the bars in the sample chart?"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "chart",
+        "path": "bars.png",
+        "accessibleDescription": "Three blue bars. The middle bar is tallest, the left shortest.",
+        "widthPx": 240,
+        "heightPx": 120,
+        "blindSafe": false
+      }
+    ]
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "label",
+        "label": "Add labels",
+        "effect": "Show a value above each bar.",
+        "attachmentIds": ["chart"]
+      },
+      {
+        "id": "keep",
+        "label": "Keep the chart",
+        "effect": "Leave the bars unlabelled.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": []
+  }
+}
