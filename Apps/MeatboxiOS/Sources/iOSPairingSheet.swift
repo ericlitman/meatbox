@@ -1,6 +1,6 @@
 import MeatboxCore
 import SwiftUI
-import UserNotifications
+@preconcurrency import UserNotifications
 
 private struct PairingPreview {
     let client: HTTPInboxTransport

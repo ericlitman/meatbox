@@ -160,7 +160,7 @@ final class ReaderDraft {
         guard ids.count == set.variants.count - 1 else { return ids }
         let remaining = set.variants.map(\.id).filter { !ids.contains($0) }
         if set.variants.count == 3 {
-            return ids.prefix(1) + remaining + ids.suffix(1)
+            return Array(ids.prefix(1)) + remaining + Array(ids.suffix(1))
         }
         return ids + remaining
     }
