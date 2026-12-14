@@ -1,0 +1,87 @@
+import CryptoKit
+import Foundation
+@testable import MeatboxCore
+import TearPBT
+import Testing
+
+private func brief(
+    _ html: Data, desktop: Bool = false, replacement: Data? = nil
+) throws -> WebBriefPolicy {
+    let digest = "sha256:" + SHA256.hash(data: html).hex
+    let attachment: JSONValue = .object([
+        "id": .string("brief"), "mediaType": .string("text/html"),
+        "accessibleDescription": .string("Synthetic report"), "blindSafe": .bool(false),
+        "availability": .object([
+            "kind": .string("present"), "digest": .string(digest),
+            "byteSize": .number(Decimal(html.count)),
+        ]),
+        "webBrief": .object([
+            "allowedFocusIds": .array([.string("chart")]), "desktopPreferred": .bool(desktop),
+            "minimumWidthPt": .number(600), "mobileSummary": .string("Chart summary"),
+        ]),
+    ])
+    let request = try altered(mixedRequests()[0], field: "evidence", key: "attachments",
+                              value: .array([attachment]))
+    return try WebBriefPolicy(
+        request: request,
+        attachmentId: AttachmentId("brief"),
+        html: replacement ?? html
+    )
+}
+
+@Test func verifiedOriginAndDesktopHandoff() throws {
+    let html = Data("<h1>Report</h1>".utf8)
+    let policy = try brief(html)
+    #expect(throws: InboxError.self) { try brief(html, replacement: Data("<h1>Edited</h1>".utf8)) }
+    #expect(policy.allows(URL(string: "meatbox-brief://rev-1/brief")))
+    let denied = ["https://example.invalid", "javascript:alert(1)", "file:///brief",
+                  "data:text/plain,hello", "meatbox-brief://rev-2/brief",
+                  "meatbox-brief://rev-1/other", "meatbox-brief://rev-1/brief?x=1"]
+    for url in denied {
+        #expect(!policy.allows(URL(string: url)))
+    }
+    #expect(policy.needsDesktop(availableWidth: 375))
+    #expect(!policy.needsDesktop(availableWidth: 600))
+    #expect(try brief(html, desktop: true).needsDesktop(availableWidth: 1024))
+    #expect(policy.metadata.mobileSummary == "Chart summary")
+    #expect(WebBriefPolicy.headers["Content-Security-Policy"]?
+        .contains("connect-src 'none'") == true)
+    #expect(try JSONSerialization.jsonObject(with: Data(WebBriefPolicy.rules.utf8)) is [Any])
+}
+
+@Test func contextOnly() throws {
+    let validator = try brief(Data()).validator
+    let focus = ["kind": "proposeFocus", "focusId": "chart"]
+    #expect(validator.validate(focus) == .focus("chart"))
+    var pin: [String: Any] = ["kind": "proposePinLabel", "attachmentId": "brief",
+                              "point": ["x": 0.25, "y": 1], "label": "Peak"]
+    let expected = try WebBridgeProposal.pinLabel(AttachmentId("brief"),
+                                                  NormalizedPoint(x: 0.25, y: 1), "Peak")
+    #expect(validator.validate(pin) == expected)
+    pin["attachmentId"] = "stale"
+    #expect(validator.validate(pin) == nil)
+    pin["attachmentId"] = "brief"
+    let invalid = [["x": 0, "y": -1], ["x": 1.01, "y": 0], ["x": true, "y": false],
+                   ["x": 0, "y": 0, "approve": 1], ["x": Double.nan, "y": 0]] as [Any]
+    for point in invalid {
+        pin["point"] = point
+        #expect(validator.validate(pin) == nil)
+    }
+    #expect(validator
+        .validate(["kind": "proposeFocus", "focusId": "chart", "submit": "yes"]) == nil)
+}
+
+@Test func rejectBridgeMutations() throws {
+    let validator = try brief(Data()).validator
+    let samples = Gen.tuple(.int(in: 1 ... 9999), .string(charset: .unicode))
+    try checkProperty(samples, seed: 19) { check, sample in
+        for kind in ["submit", "approve", "setChoice", "mutateOptions", sample.1] {
+            try check.assert(validator.validate(["kind": kind, "payload": sample.1]) == nil)
+        }
+        let focus = ["kind": "proposeFocus", "focusId": "unknown-" + sample.1]
+        try check.assert(validator.validate(focus) == nil)
+        let pin: [String: Any] = ["kind": "proposePinLabel", "attachmentId": "brief",
+                                  "point": ["x": -sample.0, "y": 1], "label": sample.1]
+        try check.assert(validator.validate(pin) == nil)
+    }
+}

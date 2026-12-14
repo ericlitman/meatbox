@@ -1,0 +1,120 @@
+import Foundation
+@testable import MeatboxCore
+import TearPBT
+import Testing
+
+private func liveContext(_ request: DecisionRequest) throws -> PermissionContext {
+    try PermissionContext(review: PermissionReviewModel(request),
+                          account: request.authority.recipientId, online: true, revoked: false)
+}
+
+@Test func verifiedTermsAndDirection() throws {
+    let request = try permissionRequest()
+    let review = try PermissionReviewModel(request)
+    guard case let .permission(spec) = request.interaction else {
+        throw ContractError.invalid("permission")
+    }
+    let text = review.terms.joined(separator: "\n")
+    let terms = [spec.payer, spec.vendor, spec.action, spec.unit, "8", "$1.25", "$10.00",
+                 "Fees included", "No retries", review.expiresAt.stringValue, spec.refusalOutcome]
+        + spec.immutableInputs.map(\.stringValue)
+    for term in terms {
+        #expect(text.contains(term))
+    }
+    #expect(review.authorization == "Authorize up to $10.00 to Studio")
+    let invalid = try altered(request, field: "interaction", key: "quantity", value: .number(9))
+    #expect(throws: (any Error).self) { try PermissionReviewModel(invalid) }
+    let choice = try mixedRequests()[0]
+    #expect(PermissionReviewModel.directionDisclosure(for: choice)
+        == "Direction only — authorizes $0.00")
+    #expect(throws: (any Error).self) { try PermissionReviewModel(choice) }
+}
+
+@Test func confirmationInvalidation() async throws {
+    let request = try permissionRequest()
+    let live = try liveContext(request)
+    let newCap: JSONValue = .object(["amount": .string("9.99"), "currency": .string("USD")])
+    let digest = request.revision.contentDigest.stringValue
+    let changed = try [
+        altered(request, field: "revision", key: "revision", value: .number(2)),
+        altered(
+            request,
+            field: "revision",
+            key: "expiresAt",
+            value: .string("2098-01-01T00:00:00Z")
+        ),
+        altered(request, field: "interaction", key: "batchId", value: .string("replacement")),
+        altered(request, field: "interaction", key: "batchRevision", value: .number(7)),
+        altered(request, field: "interaction", key: "batchDigest", value: .string(digest)),
+        altered(request, field: "interaction", key: "totalCap", value: newCap),
+        altered(request, field: "interaction", key: "payer", value: .string("Another payer")),
+    ].map(liveContext)
+    let blocked = try [
+        PermissionContext(
+            review: live.review,
+            account: live.account,
+            online: false,
+            revoked: false
+        ),
+        PermissionContext(review: live.review, account: live.account, online: true, revoked: true),
+        PermissionContext(
+            review: live.review,
+            account: AccountId("other"),
+            online: true,
+            revoked: false
+        ),
+    ]
+    let contexts = changed + blocked
+    try await checkPropertyAsync(Gen.int(in: 0 ... (contexts.count - 1))) { check, index in
+        let rejected = try await MainActor.run {
+            let session = try #require(PermissionReviewSession(reviewing: live))
+            let token = try #require(session.activateConfirmation(in: live))
+            session.update(contexts[index])
+            session.update(live)
+            return (try? session.consume(token, in: live, now: Date())) == nil
+        }
+        try check.assert(rejected)
+    }
+    await MainActor.run {
+        for context in blocked {
+            #expect(PermissionReviewSession(reviewing: context) == nil)
+        }
+        #expect(PermissionReviewSession(reviewing: live, now: live.deadline) == nil)
+    }
+}
+
+@Test @MainActor func expiredAndDismissedTokens() throws {
+    let live = try liveContext(permissionRequest())
+    for expired in [true, false] {
+        let session = try #require(PermissionReviewSession(reviewing: live))
+        let token = try #require(session.activateConfirmation(in: live))
+        #expect(session.activateConfirmation(in: live) == nil)
+        if !expired {
+            session.dismiss()
+        }
+        let now = expired ? live.deadline : Date()
+        #expect(throws: (any Error).self) { try session.consume(token, in: live, now: now) }
+        #expect(session.activateConfirmation(in: live) == nil)
+    }
+}
+
+@Test @MainActor func firstAttemptConsumesEvenOnLostResponse() async throws {
+    let request = try permissionRequest()
+    let live = try liveContext(request)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: live.account)
+    let server = ReplayTransport(snapshot([request]))
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let actions = InboxActionController(engine: engine)
+    let session = try #require(PermissionReviewSession(reviewing: live))
+    let token = try #require(session.activateConfirmation(in: live))
+    let attempt: Void? = try? await session.submitPermissionAnswer(token, in: live, using: actions)
+    #expect(attempt == nil)
+    try await engine.synchronize()
+    let replay: Void? = try? await session.submitPermissionAnswer(token, in: live, using: actions)
+    #expect(replay == nil)
+    #expect(await server.sends.count == 1)
+    #expect(try await engine.current().0.journal.isEmpty)
+}

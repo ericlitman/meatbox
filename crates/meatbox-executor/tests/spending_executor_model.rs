@@ -1,0 +1,393 @@
+use meatbox_core::{canonical_digest, Approval, GrantDecision, MoneyAmount, Timestamp};
+use meatbox_executor::*;
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Barrier,
+    },
+    thread,
+};
+
+struct LedgerPath(PathBuf);
+impl LedgerPath {
+    fn new() -> Self {
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        Self(std::env::temp_dir().join(format!(
+            "meatbox-{}-{}.wal",
+            std::process::id(),
+            NUMBER.fetch_add(1, Ordering::Relaxed)
+        )))
+    }
+    fn open(&self) -> SpendingExecutor {
+        SpendingExecutor::open(&self.0).unwrap()
+    }
+}
+impl Drop for LedgerPath {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).unwrap();
+    }
+}
+
+fn money(amount: &str) -> MoneyAmount {
+    serde_json::from_value(json!({"currency":"USD", "amount":amount})).unwrap()
+}
+fn now() -> Timestamp {
+    "2026-06-10T12:00:00Z".parse().unwrap()
+}
+fn batch() -> ExecutorBatchManifest {
+    ExecutorBatchManifest {
+        executor_id: "recorder".into(),
+        project_id: "atelier".parse().unwrap(),
+        batch_id: "takes".into(),
+        batch_revision: 3,
+        payer: "Atelier".into(),
+        vendor: "Studio".into(),
+        action: "Record eight takes".into(),
+        unit: "take".into(),
+        quantity: 8,
+        immutable_inputs: (0..8).map(|n| canonical_digest(&json!(n))).collect(),
+        per_item_cap: money("1.25"),
+        total_cap: money("10.00"),
+        fees_included: true,
+        max_retries: 0,
+        refusal_outcome: "Skip recording.".into(),
+        expires_at: "2026-06-11T12:00:00Z".parse().unwrap(),
+    }
+}
+fn approve(batch: &ExecutorBatchManifest) -> Grant {
+    Grant {
+        event_id: "grant".parse().unwrap(),
+        decision: GrantDecision::Approve(Approval {
+            batch_id: batch.batch_id.clone(),
+            batch_revision: batch.batch_revision,
+            batch_digest: batch.batch_digest(),
+            total_cap: batch.total_cap.clone(),
+            expires_at: batch.expires_at,
+        }),
+        explicit_project_confirmed: true,
+        revoked: false,
+    }
+}
+fn vendor(responses: Vec<Charge>) -> InstrumentedFakeVendor {
+    InstrumentedFakeVendor::new(
+        Quote {
+            item_cost: money("1.2"),
+            fee: money("0.05"),
+        },
+        responses,
+    )
+}
+fn check_history(vendor: &InstrumentedFakeVendor, expected: usize) {
+    let history = vendor.history.lock().unwrap();
+    assert_eq!(history.calls, expected);
+    assert!(history.calls <= 8);
+    assert_eq!(history.paid.len(), history.calls);
+    let total: i64 = history
+        .paid
+        .values()
+        .map(|quote| quote.item_cost.amount.unscaled() * 10 + quote.fee.amount.unscaled())
+        .sum();
+    assert!(total <= 1000);
+}
+
+#[tear_pbt::test]
+fn execution_model(actions: Vec<u8>, lost_at: u8) {
+    let path = LedgerPath::new();
+    let mut executor = path.open();
+    let original = batch();
+    let lost = usize::from(lost_at % 9);
+    let mut responses = vec![Charge::Paid; lost];
+    responses.push(Charge::LostResponse);
+    let vendor = vendor(responses);
+    let mut consumed = false;
+    let mut calls = 0;
+    for (step, action) in actions.into_iter().chain([0, 7, 0]).enumerate() {
+        let mut batch = original.clone();
+        let mut grant = approve(&original);
+        let mut time = now();
+        let rejection = match action % 9 {
+            1 => {
+                grant.decision = GrantDecision::Decline;
+                Some(Rejected::Declined)
+            }
+            2 if !consumed => {
+                time = batch.expires_at;
+                Some(Rejected::Expired)
+            }
+            3 => {
+                batch.payer.push('x');
+                Some(Rejected::Mismatch)
+            }
+            4 => {
+                batch.immutable_inputs[3] = canonical_digest(&json!("changed"));
+                Some(Rejected::Mismatch)
+            }
+            5 => {
+                grant.revoked = true;
+                Some(Rejected::Revoked)
+            }
+            6 => {
+                grant.explicit_project_confirmed = false;
+                Some(Rejected::Unconfirmed)
+            }
+            7 => {
+                executor = path.open();
+                continue;
+            }
+            8 if consumed => {
+                grant.event_id = "other".parse().unwrap();
+                Some(Rejected::AlreadyConsumed)
+            }
+            _ if consumed => Some(Rejected::AlreadyConsumed),
+            _ => None,
+        };
+        if rejection.is_some() && rejection != Some(Rejected::AlreadyConsumed) {
+            grant.event_id = format!("refusal-{step}").parse().unwrap();
+        }
+        let result = executor.execute(&grant, &batch, &vendor, || time);
+        if let Some(reason) = rejection {
+            assert_eq!(result, Err(reason));
+        } else {
+            let receipt = result.unwrap();
+            consumed = true;
+            calls = (lost + 1).min(8);
+            assert_eq!(receipt.paid as usize, lost);
+            assert_eq!(
+                receipt.state,
+                if lost == 8 {
+                    State::Completed
+                } else {
+                    State::UnknownVendorOutcome
+                }
+            );
+        }
+        check_history(&vendor, calls);
+    }
+}
+
+struct PausedVendor<'a> {
+    inner: &'a InstrumentedFakeVendor,
+    entered: Barrier,
+    release: Barrier,
+}
+
+impl FakeVendor for PausedVendor<'_> {
+    fn quote(&self, index: usize) -> Quote {
+        self.inner.quote(index)
+    }
+    fn charge(&self, key: &meatbox_core::ContentDigest, quote: &Quote) -> Charge {
+        let result = self.inner.charge(key, quote);
+        if self.inner.history.lock().unwrap().calls == 1 {
+            self.entered.wait();
+            self.release.wait();
+        }
+        result
+    }
+    fn status(&self, key: &meatbox_core::ContentDigest) -> Option<bool> {
+        self.inner.status(key)
+    }
+}
+
+#[test]
+fn concurrent_workers_reject_while_vendor_is_blocked() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = PausedVendor {
+        inner: &vendor(vec![]),
+        entered: Barrier::new(2),
+        release: Barrier::new(2),
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, now));
+        vendor.entered.wait();
+        let peers: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| executor.execute(&grant, &batch, &vendor, now)))
+            .collect();
+        for peer in peers {
+            assert_eq!(peer.join().unwrap(), Err(Rejected::AlreadyReserved));
+        }
+        assert_eq!(
+            path.open().execute(&grant, &batch, &vendor, now),
+            Err(Rejected::AlreadyReserved)
+        );
+        vendor.release.wait();
+        assert_eq!(worker.join().unwrap().unwrap().state, State::Completed);
+    });
+    check_history(vendor.inner, 8);
+}
+
+#[test]
+fn restart_after_crash_and_lost_response() {
+    for crash in [true, false] {
+        let path = LedgerPath::new();
+        let batch = batch();
+        let grant = approve(&batch);
+        let vendor = vendor(vec![Charge::LostResponse]);
+        let checks = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(|| {
+            path.open().execute(&grant, &batch, &vendor, || {
+                assert!(
+                    !crash || checks.fetch_add(1, Ordering::Relaxed) == 0,
+                    "simulated crash"
+                );
+                now()
+            })
+        });
+        assert_eq!(result.is_err(), crash);
+        let executor = path.open();
+        let receipt = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+        assert_eq!(
+            receipt.last_key,
+            Some(canonical_digest(&json!([
+                grant.event_id,
+                0,
+                batch.immutable_inputs[0]
+            ])))
+        );
+        let rejection = if crash {
+            Rejected::AlreadyReserved
+        } else {
+            Rejected::AlreadyConsumed
+        };
+        assert_eq!(
+            executor.execute(&grant, &batch, &vendor, now),
+            Err(rejection)
+        );
+        if !crash {
+            assert_eq!(receipt.state, State::UnknownVendorOutcome);
+            assert_eq!(
+                executor.reconcile(&grant.event_id, &vendor).unwrap().paid,
+                1
+            );
+            assert_eq!(
+                executor.reconcile(&grant.event_id, &vendor),
+                Err(Rejected::NotUnknown)
+            );
+            assert_eq!(
+                path.open().execute(&grant, &batch, &vendor, now),
+                Err(Rejected::AlreadyConsumed)
+            );
+        }
+        check_history(&vendor, usize::from(!crash));
+    }
+}
+
+#[test]
+fn expiry_and_caps_checked_before_every_charge() {
+    for (cap, fee, expires, expected) in [
+        ("10.00", "0.05", true, 1),
+        ("10.00", "0.06", false, 0),
+        ("2.49", "0.05", false, 1),
+    ] {
+        let path = LedgerPath::new();
+        let mut batch = batch();
+        batch.total_cap = money(cap);
+        let mut vendor = vendor(vec![]);
+        vendor.price.fee = money(fee);
+        let receipt = path
+            .open()
+            .execute(&approve(&batch), &batch, &vendor, || {
+                if expires && vendor.history.lock().unwrap().calls > 0 {
+                    batch.expires_at
+                } else {
+                    now()
+                }
+            })
+            .unwrap();
+        assert_eq!(receipt.state, State::Failed);
+        check_history(&vendor, expected);
+    }
+}
+
+#[test]
+fn contradictions_and_retries() {
+    let original = batch();
+    let mut sample = original.clone();
+    sample.quantity = 1;
+    sample.immutable_inputs.truncate(1);
+    sample.total_cap = money("1.25");
+    assert_eq!(
+        sample.validate_sample(&original),
+        Err(Rejected::InvalidManifest)
+    );
+    sample.batch_id = "sample".into();
+    sample.validate_sample(&original).unwrap();
+    for change in 0..6 {
+        let mut invalid = original.clone();
+        match change {
+            0 => invalid.quantity = 7,
+            1 => invalid.total_cap = money("10.001"),
+            2 => invalid.total_cap.currency = "EUR".parse().unwrap(),
+            3 => invalid.vendor.clear(),
+            4 => invalid.refusal_outcome.clear(),
+            _ => invalid.payer.clear(),
+        }
+        assert_eq!(invalid.validate(), Err(Rejected::InvalidManifest));
+    }
+    for retries in [0, 1] {
+        let path = LedgerPath::new();
+        sample.max_retries = retries;
+        let vendor = vendor(vec![Charge::TransientError]);
+        let receipt = path
+            .open()
+            .execute(&approve(&sample), &sample, &vendor, now)
+            .unwrap();
+        assert_eq!(receipt.paid, retries);
+        assert_eq!(vendor.history.lock().unwrap().calls, 1 + retries as usize);
+    }
+}
+
+#[test]
+fn refused_grants_leave_durable_receipts() {
+    let path = LedgerPath::new();
+    let mut batch = batch();
+    let mut grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    batch.payer = "other".into();
+    for reason in [Rejected::Mismatch, Rejected::Revoked, Rejected::Declined] {
+        grant.event_id = format!("event-{reason:?}").parse().unwrap();
+        if reason == Rejected::Revoked {
+            grant.revoked = true;
+        }
+        if reason == Rejected::Declined {
+            grant.decision = GrantDecision::Decline;
+        }
+        assert_eq!(
+            path.open().execute(&grant, &batch, &vendor, now),
+            Err(reason)
+        );
+        let receipt = path
+            .open()
+            .ledger
+            .receipt(&grant.event_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.state, State::Refused(reason));
+        assert_eq!(receipt.paid, 0);
+        let mut replay = approve(&batch);
+        replay.event_id = grant.event_id.clone();
+        assert_eq!(
+            path.open().execute(&replay, &batch, &vendor, now),
+            Err(Rejected::AlreadyConsumed)
+        );
+        check_history(&vendor, 0);
+    }
+}
+
+#[test]
+fn excluded_fees_never_expand_authority() {
+    let path = LedgerPath::new();
+    let mut batch = batch();
+    batch.fees_included = false;
+    let vendor = vendor(vec![]);
+    let receipt = path
+        .open()
+        .execute(&approve(&batch), &batch, &vendor, now)
+        .unwrap();
+    assert_eq!(receipt.state, State::Failed);
+    check_history(&vendor, 0);
+}

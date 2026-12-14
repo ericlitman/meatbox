@@ -127,6 +127,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "meatbox-executor"
+version = "0.1.0"
+dependencies = [
+ "meatbox-core",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+]
+
+[[package]]
 name = "meatbox-server"
 version = "0.1.0"
 dependencies = [

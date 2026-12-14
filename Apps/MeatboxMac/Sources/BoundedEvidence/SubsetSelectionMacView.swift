@@ -1,0 +1,67 @@
+import MeatboxCore
+import SwiftUI
+
+struct SubsetSelectionMacView: View {
+    let spec: SubsetSpec
+    @Binding var selected: Set<String>
+    let recheck: (SubsetAnswer) -> Void
+
+    private var calculation: SubsetCalculationEngine? {
+        try? SubsetCalculationEngine(spec, selected: selected, now: Date())
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Measured \(spec.measurementTime.stringValue)")
+                Text("Baseline \(value(spec.baseline)) · Target \(value(spec.target))")
+                if let note = spec.sharedBlocksNote {
+                    Text(verbatim: note)
+                }
+                ForEach(spec.exclusions ?? [], id: \.self) { exclusion in
+                    Text("Excluded · \(exclusion)")
+                }
+                ForEach(spec.items, id: \.id) { item in
+                    Toggle(isOn: selection(item.id)) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: item.paths.joined(separator: "\n")).font(.headline)
+                            Text("Estimated gain · \(value(item.estimatedGain))")
+                            Text("Survives · \(item.survives)")
+                            Text("Recovery · \(item.recovery)")
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let result = calculation {
+                    let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
+                    Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
+                    Text(verbatim: result.projection).font(.title2)
+                    Text(result.reachesTarget ? "Target within estimate" : "Below target")
+                    if result.isStale {
+                        Label("Measurements may have changed", systemImage: "clock")
+                    }
+                    Button("Recheck selection") { recheck(result.answer) }
+                        .disabled(selected.isEmpty)
+                } else {
+                    Text("Invalid measurements or selection")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+    }
+
+    private func value(_ quantity: MeasuredQuantity) -> String {
+        quantity.value.stringValue + " " + quantity.unit
+    }
+
+    private func selection(_ id: String) -> Binding<Bool> {
+        Binding(get: { selected.contains(id) }, set: { enabled in
+            if enabled {
+                selected.insert(id)
+            } else {
+                selected.remove(id)
+            }
+        })
+    }
+}
