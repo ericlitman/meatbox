@@ -616,6 +616,9 @@ pub fn revision(client: &Client, file: &Path, request: &Value) -> Result<Value> 
         replacement["schemaVersion"] = version.clone();
     }
     replacement["authority"]["kind"] = json!(authority(&data["interaction"]["kind"]));
+    if data["explicitProjectConfirmed"] == true {
+        replacement["authority"]["explicitProjectConfirmed"] = json!(true);
+    }
     replacement["presentation"]["projectDisplay"] =
         request["presentation"]["projectDisplay"].clone();
     let revision = replacement["revision"]
@@ -669,8 +672,25 @@ impl Command {
                 let full = data.get("identity").is_some();
                 let config = client.cached()?;
                 let (explicit, name) = target.names(&data);
+                let owner = &data["standaloneOwnerId"];
+                if !owner.is_null()
+                    && owner
+                        .as_str()
+                        .and_then(|v| v.parse::<core::ConsumerId>().ok())
+                        .is_none()
+                {
+                    return Err(issues(json!([{"code":"invalid_standalone_owner_id",
+                        "path":"/standaloneOwnerId",
+                        "message":"standaloneOwnerId must be a consumer ID"}])));
+                }
                 let t3 = T3HarnessAdapter::from_env();
-                let use_t3 = t3.detect() && data["standaloneOwnerId"].is_null();
+                let use_t3 = t3.detect() && owner.is_null();
+                if let Some(url) = t3.webhook_url.as_deref().filter(|_| use_t3) {
+                    meatbox_harness::webhook_target(url).map_err(|e| {
+                        issues(json!([{"code":"invalid_webhook_url",
+                        "path":"/returnRoute/webhookUrl","message":e.to_string()}]))
+                    })?;
+                }
                 let mut route_ready = !use_t3 || t3.webhook_url.is_some();
                 let permission = data["interaction"]["kind"] == "permission" && !full;
                 let online = if config.is_null() || full {
@@ -841,9 +861,11 @@ impl Command {
         intent["workspace"] = json!({
             "path":hex::encode(Sha256::digest(ctx.workspace_path.as_os_str().as_encoded_bytes())),
             "repoRemote":ctx.repo_remote,"branch":ctx.branch,"projectHints":ctx.project_hints});
-        intent["t3WebhookUrl"] = json!((ctx.harness_kind == "t3")
+        let t3_webhook = (ctx.harness_kind == "t3")
             .then(|| T3HarnessAdapter::from_env().webhook_url)
-            .flatten());
+            .flatten();
+        let explicit_transport = explicit_transport || t3_webhook.is_some();
+        intent["t3WebhookUrl"] = json!(t3_webhook);
         let record = ctx.clone().into_record();
         if record.harness_kind != "t3" || record.webhook_url.is_some() {
             record.validate()?;
@@ -953,14 +975,23 @@ impl Command {
                     } else {
                         result["setup"]["argv"] =
                             json!(["meatbox", "publish", id, "--revision", revision.to_string()]);
+                        result["setup"]["ownerArgv"] = json!([
+                            "meatbox",
+                            "connect",
+                            "t3",
+                            "--webhook-url",
+                            "<url>",
+                            "--conversation",
+                            record.conversation_id.as_str()
+                        ]);
                         format!(
                             "Staged (not yet published): this credential lacks route \
                              permission. Create a T3 webhook once per conversation via \
                              schedule_task ({{type:\"webhook\", bindToCurrentThread:true}}). An \
                              account owner must run meatbox connect t3 --webhook-url <url> \
-                             --conversation {} in this thread. Then run: meatbox publish {} \
+                             --conversation '{}' in this thread. Then run: meatbox publish {} \
                              --revision {}",
-                            record.conversation_id.as_str(),
+                            record.conversation_id.as_str().replace('\'', "'\\''"),
                             id.as_str(),
                             revision
                         )

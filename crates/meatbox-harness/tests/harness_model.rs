@@ -966,3 +966,22 @@ fn concurrent_t3_threads_cannot_both_reserve_one_webhook() {
         .all(|c| c.is_ok() || *c == Err(ErrorKind::AlreadyExists)));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn routes_without_webhooks_need_no_writable_state_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let polled = StandaloneHarnessAdapter::new(Some(id("owner")), Some(Transport::PollOnly), None);
+    let current = record(&polled, "acct", "c");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
+    let registered = store.register(&current);
+    let handed = registered
+        .as_ref()
+        .ok()
+        .map(|()| store.handoff(&current, record(&standalone("owner"), "acct", "c")));
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    registered.unwrap();
+    handed.unwrap().unwrap();
+}

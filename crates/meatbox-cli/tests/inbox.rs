@@ -1482,7 +1482,8 @@ async fn t3_publisher_without_route_permission() {
     let cid = stage["request"]["identity"]["conversationId"]
         .as_str()
         .unwrap();
-    assert!(next.contains(&format!("--conversation {cid}")), "{next}");
+    assert!(next.contains(&format!("--conversation '{cid}'")), "{next}");
+    assert_eq!(stage["setup"]["ownerArgv"][6], cid);
     assert_eq!(stage["setup"]["argv"][1], "publish");
     let held = staged(as_publisher().args(["ask", "--staged", "--question", "Hold?"]));
     assert_eq!(held["setup"]["argv"][1], "publish");
@@ -1854,4 +1855,154 @@ async fn t3_ask_replaces_the_webhook() {
     let moved = ask("http://127.0.0.1:1/b");
     assert_eq!(moved["request"]["returnRoute"]["routeRevision"], 2);
     task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_setup_quotes_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let issued = run(cli(root).args(["token", "create"]), 0);
+    let cid = "conv'$(id);echo";
+    let stage = staged(
+        t3_cli(root, "q")
+            .env("MEATBOX_URL", &url)
+            .env("MEATBOX_TOKEN", issued["token"].as_str().unwrap())
+            .args(["ask", "--conversation", cid, "--question", "Ship?"]),
+    );
+    assert_eq!(
+        stage["setup"]["ownerArgv"],
+        json!([
+            "meatbox",
+            "connect",
+            "t3",
+            "--webhook-url",
+            "<url>",
+            "--conversation",
+            cid
+        ])
+    );
+    let next = stage["nextAction"].as_str().unwrap();
+    assert!(
+        next.contains(r#"--conversation 'conv'\''$(id);echo' in this thread"#),
+        "{next}"
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_environment_webhook_replaces_the_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = |hook: &str| {
+        let mut cmd = t3_cli(root, "x");
+        cmd.env("T3CODE_WEBHOOK_URL", hook)
+            .args(["ask", "--question", "Which?"]);
+        run(&mut cmd, 0)
+    };
+    let first = ask("http://127.0.0.1:1/a");
+    assert_eq!(first["request"]["returnRoute"]["routeRevision"], 1);
+    let same = ask("http://127.0.0.1:1/a");
+    assert_eq!(same["request"]["returnRoute"]["routeRevision"], 1);
+    let moved = ask("http://127.0.0.1:1/b");
+    assert_eq!(moved["request"]["returnRoute"]["routeRevision"], 2);
+    assert_eq!(moved["request"]["returnRoute"]["transport"], "webhook");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revise_keeps_confirmation_for_a_replacement_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let demo = run(cli(root).args(["project", "create", "demo"]), 0);
+    let asked = run(
+        cli(root).args(["ask", "-p", "demo", "--question", "Which?"]),
+        0,
+    );
+    assert_eq!(
+        asked["request"]["authority"]["explicitProjectConfirmed"],
+        false
+    );
+    let id = asked["requestId"].as_str().unwrap();
+    let mut grant = permission_record(&demo["projectId"]);
+    for key in ["identity", "revision", "authority", "returnRoute"] {
+        grant.as_object_mut().unwrap().remove(key);
+    }
+    grant["explicitProjectConfirmed"] = json!(true);
+    grant["expiresAt"] = json!("2099-01-01T00:00:00Z");
+    grant["changeSummary"] = json!("Now a grant");
+    fs::write(root.join("grant.json"), grant.to_string()).unwrap();
+    let revised = run(
+        cli(root).args([
+            "revise",
+            id,
+            "--expected-revision",
+            "1",
+            "--file",
+            "grant.json",
+        ]),
+        0,
+    );
+    let fetched = run(cli(root).args(["get", id]), 0);
+    assert_eq!(
+        fetched["request"]["authority"]["kind"], "explicitGrant",
+        "{revised}"
+    );
+    assert_eq!(
+        fetched["request"]["authority"]["explicitProjectConfirmed"],
+        true
+    );
+    task.abort();
+}
+
+#[test]
+fn check_rejects_invalid_standalone_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut manifest = run(cli(root).args(["example", "single_choice"]), 0);
+    for key in ["identity", "revision", "authority", "returnRoute"] {
+        manifest.as_object_mut().unwrap().remove(key);
+    }
+    manifest["standaloneOwnerId"] = json!("bad owner");
+    fs::write(root.join("owner.json"), manifest.to_string()).unwrap();
+    let checked = run(
+        cli(root).args(["check", "-p", "demo", "--file", "owner.json"]),
+        2,
+    );
+    assert_eq!(checked["pass"], false);
+    assert_eq!(checked["issues"][0]["path"], "/standaloneOwnerId");
+}
+
+#[test]
+fn check_rejects_invalid_t3_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut manifest = run(cli(root).args(["example", "single_choice"]), 0);
+    for key in ["identity", "revision", "authority", "returnRoute"] {
+        manifest.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(root.join("hook.json"), manifest.to_string()).unwrap();
+    let check = |hook: &str, code: i32| {
+        run(
+            t3_cli(root, "x").env("T3CODE_WEBHOOK_URL", hook).args([
+                "check",
+                "-p",
+                "demo",
+                "--file",
+                "hook.json",
+            ]),
+            code,
+        )
+    };
+    let checked = check("not-a-url", 2);
+    assert_eq!(checked["pass"], false);
+    assert_eq!(checked["issues"][0]["path"], "/returnRoute/webhookUrl");
+    assert_eq!(check("http://127.0.0.1:1/x", 0)["routeReady"], true);
 }

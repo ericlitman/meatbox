@@ -160,10 +160,10 @@ impl AccountStore {
     /// `AlreadyExists` when `record` would reuse a webhook that another T3 thread owns. A binding
     /// stays with its thread.
     pub fn reserve_t3_webhook(&self, record: &RouteRecord) -> io::Result<()> {
-        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
         let Some(url) = record.webhook()? else {
             return Ok(());
         };
+        let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
         let link = match record.route.transport {
             Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
             _ => None,
