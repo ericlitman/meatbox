@@ -16,12 +16,32 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
 
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: VStack {
-            Text(MeatboxRuntime.appName).font(.title)
-            Text("Schema \(MeatboxRuntime.schemaVersion)")
-            Text(verbatim: MeatboxRuntime.defaultEndpoint)
-        })
+        window.rootViewController = UIHostingController(rootView: HealthView())
         self.window = window
         window.makeKeyAndVisible()
+    }
+}
+
+private struct HealthView: View {
+    @State private var health: MeatboxRuntime.LocalHealth?
+
+    var body: some View {
+        VStack {
+            if let health {
+                Text(health.app).font(.title)
+                Text("Schema \(health.schemaVersion)")
+                Text(verbatim: health.endpoint)
+                Text("Connected")
+            } else {
+                Text("Unavailable").font(.title)
+                Text(verbatim: MeatboxRuntime.defaultEndpoint)
+            }
+            Button("Refresh") { Task { await refresh() } }
+        }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        health = try? await MeatboxRuntime.fetchHealth()
     }
 }

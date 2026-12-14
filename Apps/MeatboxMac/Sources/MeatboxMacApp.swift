@@ -8,14 +8,34 @@ struct MeatboxMacApp: App {
 
     var body: some Scene {
         Window(MeatboxRuntime.appName, id: "main") {
-            VStack {
-                Text(MeatboxRuntime.appName).font(.title)
-                Text("Schema \(MeatboxRuntime.schemaVersion)")
-                Text(verbatim: MeatboxRuntime.defaultEndpoint)
-            }
-            .padding()
+            HealthView()
         }
         .windowResizability(.contentSize)
+    }
+}
+
+private struct HealthView: View {
+    @State private var health: MeatboxRuntime.LocalHealth?
+
+    var body: some View {
+        VStack {
+            if let health {
+                Text(health.app).font(.title)
+                Text("Schema \(health.schemaVersion)")
+                Text(verbatim: health.endpoint)
+                Text("Connected")
+            } else {
+                Text("Unavailable").font(.title)
+                Text(verbatim: MeatboxRuntime.defaultEndpoint)
+            }
+            Button("Refresh") { Task { await refresh() } }
+        }
+        .padding()
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        health = try? await MeatboxRuntime.fetchHealth()
     }
 }
 

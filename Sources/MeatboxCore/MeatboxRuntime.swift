@@ -5,16 +5,18 @@ public enum MeatboxRuntime {
     public static let schemaVersion = 1
     public static let defaultEndpoint = "http://127.0.0.1:7420"
 
-    public static func endpointURL(_ address: String) -> URL? {
-        guard let parts = URLComponents(string: address, encodingInvalidCharacters: false),
-              parts.scheme == "http" || parts.scheme == "https",
-              let host = parts.host, !host.isEmpty,
-              parts.port.map({ (1 ... 65535).contains($0) }) ?? true,
-              parts.user == nil, parts.password == nil,
-              parts.path.isEmpty || parts.path == "/",
-              parts.query == nil, parts.fragment == nil
-        else { return nil }
+    public struct LocalHealth: Decodable, Equatable, Sendable {
+        public let app: String
+        public let schemaVersion: Int
+        public let endpoint: String
+    }
 
-        return parts.url
+    public static func fetchHealth() async throws -> LocalHealth {
+        let url = URL(string: "\(defaultEndpoint)/health")!
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(LocalHealth.self, from: data)
     }
 }

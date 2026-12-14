@@ -24,9 +24,11 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
 
 ## Live proof
 
-Run `cargo run -p meatbox-cli -- serve --check`. Expect schema 1 at `http://127.0.0.1:7420`.
-Append `--bind invalid` and confirm exit 2. Launch each app as described in `README.md`.
-Check the name, schema and endpoint against the CLI output.
+Run `cargo run -p meatbox-cli -- serve` and expect schema 1 at `http://127.0.0.1:7420`.
+`curl http://127.0.0.1:7420/health` returns the app name, schema and endpoint as JSON.
+`serve --check --bind invalid` exits 2. Launch each app as described in `README.md` and
+confirm it shows the server's name, schema, endpoint and `Connected`. Stop the server,
+relaunch or refresh each app, and confirm it shows `Unavailable`.
 
 ## Review and merge
 
