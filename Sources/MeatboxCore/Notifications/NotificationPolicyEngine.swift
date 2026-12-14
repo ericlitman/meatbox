@@ -14,7 +14,8 @@ public struct NotificationPolicyEngine: Sendable {
     @discardableResult
     public mutating func observe(_ event: NotificationEvent) -> Bool {
         if let previous = latest[event.accountId]?[event.requestId] {
-            guard previous.revision <= event.revision, previous.eventSeq < event.eventSeq
+            guard previous.revision <= event.revision, previous.eventSeq < event.eventSeq,
+                  previous.revision < event.revision || previous.updatedAt < event.updatedAt
             else { return false }
         }
         latest[event.accountId, default: [:]][event.requestId] = event
@@ -29,9 +30,10 @@ public struct NotificationPolicyEngine: Sendable {
               let request = cache.requests[event.requestId],
               request.authority.recipientId == activeAccountId,
               request.revision.revision == event.revision,
+              request.revision.updatedAt == event.updatedAt,
               let cursor = cache.cursor, cursor >= event.eventSeq,
               state.enabled, state.permission == .authorized || state.permission == .provisional,
-              request.revision.state == .open, InteractionKind(request.interaction) != .artifact,
+              let body = Self.genericCopy(for: request, state: state),
               !cache.muted.contains(request.identity.projectId),
               (cache.snoozed[event.requestId] ?? .distantPast) <= now,
               (request.revision.expiresAt?.date ?? .distantFuture) > now,
@@ -41,8 +43,18 @@ public struct NotificationPolicyEngine: Sendable {
             return nil
         }
         guard observe(event) else { return nil }
-        return NotificationAlert(event: event,
-                                 body: state.previewMode == .generic ? "New decision waiting" : nil)
+        return NotificationAlert(event: event, body: state.previewMode == .generic ? body : nil)
+    }
+
+    private static func genericCopy(
+        for request: DecisionRequest, state: NotificationState
+    ) -> String? {
+        switch (request.revision.state, InteractionKind(request.interaction)) {
+        case (.reference, .artifact): state.quietArtifactsMuted ? nil : "New update ready"
+        case (.open, .artifact): nil
+        case (.open, _): "New decision waiting"
+        default: nil
+        }
     }
 
     public static func reconciliation(
@@ -51,9 +63,9 @@ public struct NotificationPolicyEngine: Sendable {
     ) -> (badge: Int?, remove: [String]) {
         let projection = InboxOrdering.project(cache, freshness: freshness, now: now)
         guard case let .live(count) = projection.globalActionableCount else { return (nil, []) }
-        let active = Dictionary(uniqueKeysWithValues: projection.rows.filter(\.actionable).map {
-            ($0.id, $0.expectedRevision)
-        })
+        let active = Dictionary(uniqueKeysWithValues: projection.rows.filter {
+            $0.actionable || $0.group == .reference
+        }.map { ($0.id, $0.expectedRevision) })
         return (count, delivered.compactMap { key, event in
             guard event.accountId == accountId, event.eventSeq <= (cache.cursor ?? 0) else {
                 return nil

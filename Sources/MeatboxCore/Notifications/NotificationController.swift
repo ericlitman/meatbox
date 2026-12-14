@@ -17,12 +17,14 @@ open class NotificationController: NSObject {
     public private(set) var state = NotificationState()
     public private(set) var route: NotificationRoute?
     private let transport: any PushInboxTransport
+    private let transportFor: @MainActor (AccountId) -> (any PushInboxTransport)?
     private let center: any NotificationCenterClient
     private let deviceId: DeviceId
     private let platform: PushPlatform
     private let environment: PushEnvironment
     private let preferences: UserDefaults
     private let preferenceKey: String
+    private let removals: PushRemovalRegistry
     private var activeAccountId: AccountId?
     private var token: Data?
     private var policy = NotificationPolicyEngine()
@@ -30,21 +32,21 @@ open class NotificationController: NSObject {
     private var writes: Task<Void, Never>?
     private var registrationGeneration = 0
     private var tapGeneration = 0
-    private var removalKey: String {
-        preferenceKey + ".removing"
-    }
 
     public init(
         transport: any PushInboxTransport, center: any NotificationCenterClient,
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
-        preferences: UserDefaults = .standard
+        preferences: UserDefaults = .standard,
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil }
     ) {
         self.transport = transport
+        self.transportFor = transportFor
         self.center = center
         self.deviceId = deviceId
         self.platform = platform
         self.environment = environment
         self.preferences = preferences
+        removals = PushRemovalRegistry(preferences: preferences, deviceId: deviceId)
         activeAccountId = transport.accountId
         let account = transport.accountId?.stringValue ?? ""
         preferenceKey = "notifications.\(account).\(deviceId.stringValue)"
@@ -52,6 +54,8 @@ open class NotificationController: NSObject {
         state.enabled = preferences.bool(forKey: preferenceKey)
         state.previewMode = preferences.string(forKey: preferenceKey + ".preview")
             .flatMap(NotificationPreview.init(rawValue:)) ?? .generic
+        state.quietArtifactsMuted = preferences.object(forKey: preferenceKey + ".quietArtifacts")
+            as? Bool ?? true
         center.attach(self)
     }
 
@@ -70,7 +74,15 @@ open class NotificationController: NSObject {
         state.previewMode = mode
         preferences.set(mode.rawValue, forKey: preferenceKey + ".preview")
         if let token {
-            await didRegister(token)
+            await register(token, refreshed: false)
+        }
+    }
+
+    public func setQuietArtifactsMuted(_ muted: Bool) async {
+        state.quietArtifactsMuted = muted
+        preferences.set(muted, forKey: preferenceKey + ".quietArtifacts")
+        if let token {
+            await register(token, refreshed: false)
         }
     }
 
@@ -86,20 +98,26 @@ open class NotificationController: NSObject {
     }
 
     public func didRegister(_ token: Data) async {
+        await register(token, refreshed: true)
+    }
+
+    private func register(_ token: Data, refreshed: Bool) async {
         guard state.enabled, activeAccountId != nil, !token.isEmpty,
               state.permission == .authorized || state.permission == .provisional
         else { return }
         self.token = token
         let registration = PushRegistration(deviceId: deviceId, platform: platform,
                                             environment: environment, token: token,
-                                            previewMode: state.previewMode)
+                                            previewMode: state.previewMode,
+                                            quietArtifactsMuted: state.quietArtifactsMuted,
+                                            tokenRefreshed: refreshed)
         let generation = registrationGeneration
         await serialize {
             guard generation == self.registrationGeneration else { return }
             do {
                 try await self.transport.registerPush(registration)
                 guard generation == self.registrationGeneration else { return }
-                self.preferences.removeObject(forKey: self.removalKey)
+                self.removals.remove(self.transport.accountId)
                 self.state.registration = .registered
             } catch {
                 guard generation == self.registrationGeneration else { return }
@@ -138,7 +156,6 @@ open class NotificationController: NSObject {
     }
 
     public func disconnect() async {
-        preferences.set(true, forKey: removalKey)
         preferences.set(false, forKey: preferenceKey)
         activeAccountId = nil
         state.enabled = false
@@ -151,12 +168,12 @@ open class NotificationController: NSObject {
         token = nil
         state.review = nil
         state.registration = .removalPending
-        preferences.set(true, forKey: removalKey)
+        removals.insert(transport.accountId)
         await serialize {
             try? await self.transport.setActiveReview(nil, ttlSeconds: 120)
             do {
                 try await self.transport.deletePush()
-                self.preferences.removeObject(forKey: self.removalKey)
+                self.removals.remove(self.transport.accountId)
                 self.state.registration = .disabled
                 self.state.capability = nil
             } catch {
@@ -169,9 +186,7 @@ open class NotificationController: NSObject {
     }
 
     public func reconnect() async {
-        if preferences.bool(forKey: removalKey) {
-            await removeRegistration()
-        }
+        await retryRemovals()
         guard activeAccountId != nil else { return }
         if state.enabled {
             await requestRegistration(prompt: false)
@@ -181,6 +196,16 @@ open class NotificationController: NSObject {
         state.capability = try? await transport.notificationStatus()
         guard let refreshed = await refreshedCache() else { return }
         await reconcile(refreshed, freshness: .live)
+    }
+
+    private func retryRemovals() async {
+        if let account = transport.accountId, removals.contains(account) {
+            await removeRegistration()
+        }
+        await serialize {
+            await self.removals.retry(excluding: self.transport.accountId,
+                                      transportFor: self.transportFor)
+        }
     }
 
     private func refreshedCache() async -> InboxCache? {
@@ -214,11 +239,11 @@ open class NotificationController: NSObject {
     }
 
     public func foregroundSync(_ change: SyncChange, cache current: InboxCache) async {
-        guard let account = activeAccountId, let event = NotificationEvent(change: change),
-              (current.cursor ?? 0) >= (cache.cursor ?? 0),
+        guard let account = activeAccountId else { return }
+        await reconcile(current, freshness: .live)
+        guard account == activeAccountId, let event = NotificationEvent(change: change),
               let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: current, state: state) else { return }
-        cache = current
+                                       cache: cache, state: state) else { return }
         await center.present(alert)
     }
 

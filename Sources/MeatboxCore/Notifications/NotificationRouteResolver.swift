@@ -14,7 +14,7 @@ public enum NotificationRouteResolver {
     @MainActor
     public static func resolve(
         _ event: NotificationEvent, transport: any PushInboxTransport,
-        activeAccountId: () -> AccountId?, now: Date = Date()
+        activeAccountId: () -> AccountId?, now: () -> Date = Date.init
     ) async -> NotificationRoute {
         guard event.accountId == activeAccountId(), transport.accountId == event.accountId
         else { return .unavailable(.wrongAccount) }
@@ -32,7 +32,7 @@ public enum NotificationRouteResolver {
                     return .unavailable(.refreshFailed)
                 }
                 guard revision.state == .superseded else {
-                    return destination(for: request, now: now)
+                    return destination(for: request, now: now())
                 }
                 guard let next = try await transport.replacementRequestId(for: current),
                       cache.requests[next]?.identity.projectId == request.identity.projectId
@@ -55,12 +55,9 @@ public enum NotificationRouteResolver {
         case .answered: return .receipt(current)
         case .expired: return .unavailable(.expired)
         case .cancelled, .handledElsewhere: return .unavailable(.cancelled)
-        case .open:
+        case .open, .reference:
             guard (revision.expiresAt?.date ?? .distantFuture) > now else {
                 return .unavailable(.expired)
-            }
-            guard InteractionKind(request.interaction) != .artifact else {
-                return .unavailable(.noLongerActive)
             }
             return .review(current, revision: revision.revision)
         default: return .unavailable(.noLongerActive)

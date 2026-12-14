@@ -266,7 +266,6 @@ fn agent(policy: Webhooks) -> Agent {
     let config = Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
-                .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )

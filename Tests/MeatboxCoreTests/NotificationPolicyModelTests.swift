@@ -9,7 +9,7 @@ actor PushFixture: PushInboxTransport {
     var replacement: RequestId?
     private(set) var refreshes = 0
     private(set) var leases: [RequestId?] = []
-    private(set) var tokens: [String] = []
+    private(set) var registrations: [PushRegistration] = []
     private(set) var deletes = 0
     private var holdingRegistrations = false
     private var holdingSnapshot = false
@@ -19,6 +19,10 @@ actor PushFixture: PushInboxTransport {
     init(_ initial: SyncSnapshot, account: AccountId) {
         accountId = account
         current = initial
+    }
+
+    var tokens: [String] {
+        registrations.map(\.tokenHex)
     }
 
     func update(_ snapshot: SyncSnapshot, replacement: RequestId? = nil) {
@@ -69,7 +73,7 @@ actor PushFixture: PushInboxTransport {
     }
 
     func registerPush(_ registration: PushRegistration) async {
-        tokens.append(registration.tokenHex)
+        registrations.append(registration)
         if holdingRegistrations {
             await hold()
         }
@@ -208,7 +212,7 @@ private struct NotificationModel {
         try context.assert(changes.remove.isEmpty == (eligible && current))
         let server = PushFixture(live, account: account)
         let route = await NotificationRouteResolver.resolve(
-            event, transport: server, activeAccountId: { active }, now: now
+            event, transport: server, activeAccountId: { active }, now: { now }
         )
         let refreshes = await server.refreshes
         try context.assert(refreshes == (switched ? 0 : 1))

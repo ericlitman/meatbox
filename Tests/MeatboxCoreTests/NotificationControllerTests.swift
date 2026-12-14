@@ -8,7 +8,7 @@ private struct ControllerHarness {
     let server: PushFixture
     let center = NotificationFixture()
     let defaults: UserDefaults
-    let key: String
+    let removals: PushRemovalRegistry
     let controller: NotificationController
 
     init(_ requests: [DecisionRequest] = [], cursor: UInt64 = 1) throws {
@@ -18,7 +18,7 @@ private struct ControllerHarness {
                              account: account)
         let name = UUID().uuidString
         defaults = try #require(UserDefaults(suiteName: name))
-        key = "notifications.\(account.stringValue).test"
+        removals = try PushRemovalRegistry(preferences: defaults, deviceId: DeviceId("test"))
         controller = try NotificationController(
             transport: server, center: center, deviceId: DeviceId("test"),
             platform: .ios, environment: .sandbox, preferences: defaults
@@ -55,12 +55,12 @@ private func liveState() -> NotificationState {
     await harness.server.release()
     await registering.value
     await removing.value
-    #expect(harness.defaults.bool(forKey: harness.key + ".removing"))
+    #expect(harness.removals.contains(harness.request.authority.recipientId))
     #expect(controller.state.registration == .removalPending)
     await harness.server.failDeletes(false)
     await controller.reconnect()
     #expect(await harness.server.deletes == 2)
-    #expect(!harness.defaults.bool(forKey: harness.key + ".removing"))
+    #expect(harness.removals.accounts.isEmpty)
 }
 
 @Test @MainActor func offlineDisconnectRetriesServerRemoval() async throws {
@@ -70,12 +70,12 @@ private func liveState() -> NotificationState {
     await harness.server.failDeletes(true)
     await controller.disconnect()
     #expect(controller.state.registration == .removalPending)
-    #expect(!harness.defaults.bool(forKey: harness.key))
+    #expect(!controller.state.enabled)
     await harness.server.failDeletes(false)
     await controller.reconnect()
     #expect(await harness.server.deletes == 2)
     #expect(controller.state.registration == .disabled)
-    #expect(!harness.defaults.bool(forKey: harness.key + ".removing"))
+    #expect(harness.removals.accounts.isEmpty)
 }
 
 @Test func stagedEvaluationDoesNotSuppressPublication() throws {
@@ -101,8 +101,9 @@ private func liveState() -> NotificationState {
     let first = NotificationEvent(request: open, eventSeq: 1)
     #expect(policy.alert(for: first, activeAccountId: account, cache: cache,
                          state: liveState()) != nil)
-    try cache.reset(snapshot([open], cursor: 3), account: account)
-    let reopened = NotificationEvent(request: open, eventSeq: 3)
+    let replied = try open.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
+    try cache.reset(snapshot([replied], cursor: 3), account: account)
+    let reopened = NotificationEvent(request: replied, eventSeq: 3)
     #expect(policy.alert(for: reopened, activeAccountId: account, cache: cache,
                          state: liveState()) != nil)
     #expect(policy.alert(for: reopened, activeAccountId: account, cache: cache,
@@ -152,8 +153,136 @@ private func liveState() -> NotificationState {
                                              body: "New decision waiting"))
     #expect(harness.center.alerts.map(\.body) == [nil])
     await controller.setPreview(.generic)
-    let generic = NotificationEvent(request: harness.request, eventSeq: 2)
+    let replied = try harness.request.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
+    await harness.server.update(snapshot([replied], cursor: 2))
+    let generic = NotificationEvent(request: replied, eventSeq: 2)
     #expect(await controller.foregroundPush(generic, title: "Meatbox",
                                             body: "New decision waiting"))
     #expect(harness.center.alerts.count == 1)
+}
+
+private func change(_ request: DecisionRequest, seq: UInt64) -> SyncChange {
+    SyncChange(seq: seq, request: .supported(request), deliveryState: nil, draft: nil)
+}
+
+private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> InboxCache {
+    var cache = InboxCache()
+    try cache.reset(snapshot(requests, cursor: cursor), account: requests[0].authority.recipientId)
+    return cache
+}
+
+@Test @MainActor func foregroundSyncClearsAlertsClosedElsewhere() async throws {
+    let harness = try ControllerHarness()
+    await harness.enable()
+    harness.center.events = ["open": NotificationEvent(request: harness.request, eventSeq: 1)]
+    let answered = harness.request.updating(.answered)
+    try await harness.controller.foregroundSync(change(answered, seq: 2),
+                                                cache: cache([answered], cursor: 2))
+    #expect(harness.center.events.isEmpty)
+    #expect(harness.center.badge == 0)
+}
+
+@Test @MainActor func stagedDeltaInPageAlertsOnce() async throws {
+    let harness = try ControllerHarness()
+    await harness.enable()
+    let open = harness.request
+    let page = try cache([open], cursor: 3)
+    await harness.controller.foregroundSync(change(open.updating(.staged), seq: 2), cache: page)
+    await harness.controller.foregroundSync(change(open, seq: 3), cache: page)
+    #expect(harness.center.alerts.count == 1)
+}
+
+@Test @MainActor func routeOnlyUpdateDoesNotAlertAgain() async throws {
+    let harness = try ControllerHarness()
+    await harness.enable()
+    let open = harness.request
+    try await harness.controller.foregroundSync(
+        change(open, seq: 1),
+        cache: cache([open], cursor: 1)
+    )
+    try await harness.controller.foregroundSync(
+        change(open, seq: 2),
+        cache: cache([open], cursor: 2)
+    )
+    #expect(harness.center.alerts.count == 1)
+    let replied = try open.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
+    try await harness.controller.foregroundSync(change(replied, seq: 3),
+                                                cache: cache([replied], cursor: 3))
+    #expect(harness.center.alerts.count == 2)
+}
+
+@Test @MainActor func deadlinePassingDuringRefreshExpiresTheRoute() async throws {
+    let base = try mixedRequests()[1]
+    let formatter = ISO8601DateFormatter()
+    let expiring = try altered(base, field: "revision", key: "expiresAt",
+                               value: .string(formatter.string(from: Date().addingTimeInterval(2))))
+    let deadline = try #require(expiring.revision.expiresAt?.date)
+    let server = PushFixture(snapshot([expiring]), account: base.authority.recipientId)
+    await server.holdNextSnapshot()
+    let event = NotificationEvent(request: expiring, eventSeq: 1)
+    let resolving = Task {
+        await NotificationRouteResolver.resolve(event, transport: server,
+                                                activeAccountId: { event.accountId })
+    }
+    while await server.refreshes == 0 {
+        await Task.yield()
+    }
+    while Date() <= deadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    await server.release()
+    #expect(await resolving.value == .unavailable(.expired))
+}
+
+@Test @MainActor func unmutedReferenceArtifactAlertsAndRoutes() async throws {
+    let artifact = try #require(try mixedRequests().first {
+        InteractionKind($0.interaction) == .artifact
+    }).updating(.reference)
+    let account = artifact.authority.recipientId
+    let event = NotificationEvent(request: artifact, eventSeq: 1)
+    let current = try cache([artifact], cursor: 1)
+    var state = liveState()
+    var policy = NotificationPolicyEngine()
+    #expect(policy.alert(for: event, activeAccountId: account, cache: current, state: state) == nil)
+    state.quietArtifactsMuted = false
+    let alert = policy.alert(for: event, activeAccountId: account, cache: current, state: state)
+    #expect(alert?.body == "New update ready")
+    let server = PushFixture(snapshot([artifact]), account: account)
+    let route = await NotificationRouteResolver.resolve(event, transport: server,
+                                                        activeAccountId: { account })
+    #expect(route == .review(artifact.identity.requestId, revision: artifact.revision.revision))
+    let kept = NotificationPolicyEngine.reconciliation(
+        cache: current, freshness: .live, accountId: account, delivered: ["artifact": event]
+    )
+    #expect(kept.remove.isEmpty)
+}
+
+@Test @MainActor func onlyAFreshTokenRefreshesTheRegistration() async throws {
+    let harness = try ControllerHarness()
+    await harness.enable()
+    await harness.controller.setPreview(.hidden)
+    await harness.controller.setQuietArtifactsMuted(false)
+    let sent = await harness.server.registrations
+    #expect(sent.map(\.tokenRefreshed) == [true, false, false])
+    #expect(sent.map(\.quietArtifactsMuted) == [true, true, false])
+}
+
+@Test @MainActor func offlineDisconnectRetriesAfterAccountSwitch() async throws {
+    let harness = try ControllerHarness()
+    await harness.enable()
+    await harness.server.failDeletes(true)
+    await harness.controller.disconnect()
+    await harness.server.failDeletes(false)
+    let first = harness.request.authority.recipientId
+    let firstServer = harness.server
+    let second = try PushFixture(snapshot([]), account: AccountId("second"))
+    let switched = try NotificationController(
+        transport: second, center: harness.center, deviceId: DeviceId("test"),
+        platform: .ios, environment: .sandbox, preferences: harness.defaults,
+        transportFor: { $0 == first ? firstServer : nil }
+    )
+    await switched.reconnect()
+    #expect(await firstServer.deletes == 2)
+    #expect(await second.deletes == 0)
+    #expect(harness.removals.accounts.isEmpty)
 }

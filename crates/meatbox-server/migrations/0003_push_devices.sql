@@ -9,6 +9,7 @@ CREATE TABLE push_registrations (
     preview_mode TEXT NOT NULL DEFAULT 'generic' CHECK(preview_mode IN ('generic','hidden')),
     quiet_artifacts_muted INTEGER NOT NULL DEFAULT 1,
     rotated_at INTEGER NOT NULL,
+    registered_at INTEGER NOT NULL,
     revoked_at INTEGER,
     last_apns_accepted_at INTEGER,
     last_apns_status INTEGER,
@@ -40,6 +41,7 @@ CREATE VIEW actionable_requests AS
            OR julianday(request_json->>'$.revision.expiresAt') > julianday('now'));
 CREATE VIEW notifiable_requests AS
     SELECT request_id, account_id, current_revision,
+        request_json->>'$.revision.updatedAt' AS updated_at,
         request_json->>'$.interaction.kind'='artifact' AS artifact
     FROM active_requests
     WHERE request_json->>'$.revision.state' IN ('open','reference')

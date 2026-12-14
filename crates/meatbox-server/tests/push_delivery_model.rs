@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    future::Future,
     sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use support::*;
 use tokio::sync::Notify;
@@ -19,6 +21,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct MockPushProvider {
     pause: Option<(Notify, Notify)>,
+    stall: Mutex<Option<Arc<Notify>>>,
     responses: Mutex<VecDeque<Delivery>>,
     pending: Mutex<Vec<(String, Value)>>,
 }
@@ -30,6 +33,10 @@ impl PushProvider for MockPushProvider {
                 .lock()
                 .unwrap()
                 .push((job.token_hex.clone(), job.payload.clone()));
+            let stall = self.stall.lock().unwrap().take();
+            if let Some(release) = stall {
+                release.notified().await;
+            }
             if let Some((started, resume)) = &self.pause {
                 started.notify_one();
                 resume.notified().await;
@@ -230,7 +237,8 @@ async fn generic_badge_cursor_and_reordered_delivery() {
     assert_eq!(
         first,
         json!({"accountId":account,"requestId":rid,"revision":1,
-        "eventSeq":snapshot["cursor"],"aps":{"alert":{"title":"Meatbox",
+        "eventSeq":snapshot["cursor"],
+        "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],"aps":{"alert":{"title":"Meatbox",
         "body":"New decision waiting"},"badge":2,"interruption-level":"active"}})
     );
     assert!(provider.drain(&inbox).await.is_empty());
@@ -481,6 +489,7 @@ async fn artifact_alerts_follow_quiet_artifacts_preference() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "aa");
     assert_eq!(sent[0].1["requestId"], rid);
+    assert_eq!(sent[0].1["aps"]["alert"]["body"], "New update ready");
 }
 
 #[tokio::test]
@@ -587,4 +596,107 @@ async fn unregistered_before_rotation_keeps_the_registration() {
     let gone = owner.status().await;
     assert_eq!(gone["registered"], false);
     assert_eq!(gone["lastApnsStatus"], 410);
+}
+
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_dispatches_send_a_queued_push_once() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    inbox.owner.register("aa").await;
+    inbox.owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let second = async {
+        started.notified().await;
+        inbox.service.dispatch_pending_pushes().await.unwrap();
+        resume.notify_one();
+    };
+    let (first, ()) =
+        within(async { tokio::join!(inbox.service.dispatch_pending_pushes(), second) }).await;
+    first.unwrap();
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+}
+
+#[tokio::test]
+async fn stalled_send_does_not_block_other_devices() {
+    let release = Arc::new(Notify::new());
+    let provider = Arc::new(MockPushProvider {
+        stall: Mutex::new(Some(release.clone())),
+        ..Default::default()
+    });
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (other, _) = owner.issue("owner_device").await;
+    owner.register("aa").await;
+    other.register("bb").await;
+    owner.create().await;
+    let accepted = || async {
+        let mut count = 0;
+        for client in [owner, &other] {
+            count += usize::from(client.status().await["lastApnsStatus"] == 200);
+        }
+        count
+    };
+    let unblocked = async {
+        while accepted().await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(accepted().await, 1);
+        release.notify_one();
+    };
+    within(async { tokio::join!(provider.drain(&inbox), unblocked) }).await;
+    assert_eq!(accepted().await, 2);
+}
+
+#[tokio::test]
+async fn fresh_same_token_registration_outlives_an_older_unregistered_response() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let refresh = async {
+        started.notified().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let invalidated = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        owner
+            .register_with("aa", json!({"tokenRefreshed":true}))
+            .await;
+        provider
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(Delivery::Unregistered {
+                timestamp_ms: Some(invalidated.as_millis() as i64),
+            });
+        resume.notify_one();
+    };
+    within(async { tokio::join!(provider.drain(&inbox), refresh) }).await;
+    let status = owner.status().await;
+    assert_eq!(status["registered"], true);
+    assert!(status["lastApnsStatus"].is_null());
+}
+
+#[tokio::test]
+async fn destination_change_resets_delivery_status() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    assert_eq!(owner.status().await["lastApnsStatus"], 200);
+    owner
+        .register_with("aa", json!({"environment":"production"}))
+        .await;
+    let status = owner.status().await;
+    assert!(status["lastApnsStatus"].is_null());
+    assert!(status["lastApnsAcceptedAt"].is_null());
 }

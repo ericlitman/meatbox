@@ -243,6 +243,7 @@ mod tests {
                     payload: Value::Null,
                     credential_id: String::new(),
                     rotated_at: 0,
+                    registered_at: 0,
                     event_seq: 0,
                 })
                 .unwrap();

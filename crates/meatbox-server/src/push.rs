@@ -1,6 +1,12 @@
 use super::*;
 use axum::routing::put;
-use futures_util::future::BoxFuture;
+use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, PoisonError},
+};
+
+pub(super) type InFlight = Mutex<HashSet<(String, String)>>;
 
 pub trait PushProvider: Send + Sync {
     fn available(&self) -> bool {
@@ -37,6 +43,7 @@ pub struct Notification {
     pub payload: Value,
     pub(crate) credential_id: String,
     pub(crate) rotated_at: i64,
+    pub(crate) registered_at: i64,
     pub(crate) event_seq: i64,
 }
 
@@ -57,6 +64,7 @@ struct Registration {
     push_enabled: Option<bool>,
     preview_mode: Option<String>,
     quiet_artifacts_muted: Option<bool>,
+    token_refreshed: Option<bool>,
 }
 
 async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Response> {
@@ -86,25 +94,40 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
                 owner.credential_id
             ],
         )?;
+        let same_destination = conn
+            .query_row(
+                "SELECT (token_hex,platform,environment) IS (?3,?4,?5) FROM push_registrations
+                 WHERE account_id=?1 AND credential_id=?2",
+                params![
+                    account.account_id,
+                    owner.credential_id,
+                    token,
+                    input.platform,
+                    input.environment
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         conn.execute(
             "INSERT INTO push_registrations(account_id,credential_id,device_id,platform,environment,
-             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?)
+             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at,registered_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
              ON CONFLICT(account_id,credential_id) DO UPDATE SET
              device_id=excluded.device_id,platform=excluded.platform,
              environment=excluded.environment,
              token_hex=excluded.token_hex,push_enabled=excluded.push_enabled,
              preview_mode=excluded.preview_mode,
-             quiet_artifacts_muted=excluded.quiet_artifacts_muted,
-             rotated_at=CASE WHEN (token_hex,platform,environment)
-                IS (excluded.token_hex,excluded.platform,excluded.environment)
-                THEN rotated_at ELSE excluded.rotated_at END,revoked_at=NULL,
-             last_apns_status=CASE WHEN token_hex=excluded.token_hex THEN last_apns_status END,
-             last_apns_accepted_at=CASE WHEN token_hex=excluded.token_hex
-                THEN last_apns_accepted_at END",
+             quiet_artifacts_muted=excluded.quiet_artifacts_muted,revoked_at=NULL,
+             rotated_at=CASE WHEN ?11 THEN rotated_at ELSE excluded.rotated_at END,
+             registered_at=CASE WHEN ?11 AND NOT ?12 THEN registered_at
+                ELSE excluded.registered_at END,
+             last_apns_status=CASE WHEN ?11 THEN last_apns_status END,
+             last_apns_accepted_at=CASE WHEN ?11 THEN last_apns_accepted_at END",
             params![account.account_id,owner.credential_id,input.device_id,input.platform,
                 input.environment,token,enabled,preview,input.quiet_artifacts_muted.unwrap_or(true),
-                OffsetDateTime::now_utc().unix_timestamp_nanos() as i64],
+                OffsetDateTime::now_utc().unix_timestamp_nanos() as i64,same_destination,
+                input.token_refreshed.unwrap_or(false)],
         )?;
         if !enabled {
             conn.execute(
@@ -219,28 +242,55 @@ pub(super) fn enqueue(
     Ok(())
 }
 
-fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
-    loop {
-        let next = conn
-            .query_row(
-                "SELECT credential_id,request_id,event_seq FROM push_deliveries
-                 ORDER BY rowid LIMIT 1",
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((credential_id, request_id, seq)) = next else {
-            return Ok(None);
-        };
-        let job = conn
-            .query_row(
-                "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,r.current_revision,
+struct Claim {
+    db: App,
+    key: (String, String),
+}
+
+impl Claim {
+    fn take(db: &App, credential_id: &str, request_id: &str) -> Option<Self> {
+        let key = (credential_id.to_owned(), request_id.to_owned());
+        let mut pushes = db.pushes.lock().unwrap_or_else(PoisonError::into_inner);
+        pushes.insert(key.clone()).then(|| Self {
+            db: db.clone(),
+            key,
+        })
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut pushes = self
+            .db
+            .pushes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        pushes.remove(&self.key);
+    }
+}
+
+fn queued(conn: &Connection, account: &str) -> Result<Vec<(String, String, i64)>> {
+    let mut rows = conn.prepare(
+        "SELECT credential_id,request_id,event_seq FROM push_deliveries
+         WHERE account_id=? ORDER BY rowid",
+    )?;
+    let queued = rows
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(queued)
+}
+
+fn job(
+    conn: &Connection,
+    account: &Account,
+    credential_id: &str,
+    request_id: &str,
+    seq: i64,
+) -> Result<Option<Notification>> {
+    Ok(conn
+        .query_row(
+            "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,p.registered_at,
+             r.current_revision,r.updated_at,r.artifact,
              (SELECT count(*) FROM actionable_requests WHERE account_id=?1),p.preview_mode
              FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
              JOIN notifiable_requests r USING(account_id)
@@ -250,32 +300,52 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
              AND NOT (r.artifact AND p.quiet_artifacts_muted)
              AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
                 AND a.credential_id=?2 AND a.request_id=?3 AND a.lease_expires_at>?4)",
-                params![account.account_id, credential_id, request_id, now()],
-                |r| {
-                    let mut alert = json!({"title":"Meatbox"});
-                    if r.get::<_, String>(6)? == "generic" {
-                        alert["body"] = json!("New decision waiting");
-                    }
-                    Ok(Notification {
-                        platform: r.get(0)?,
-                        environment: r.get(1)?,
-                        token_hex: r.get(2)?,
-                        rotated_at: r.get(3)?,
-                        payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(5)?,
-                        "interruption-level":"active"},"accountId":account.account_id,
-                        "requestId":request_id,"revision":r.get::<_,u32>(4)?,"eventSeq":seq}),
-                        request_id: request_id.clone(),
-                        credential_id: credential_id.clone(),
-                        event_seq: seq,
-                    })
-                },
-            )
-            .optional()?;
-        if job.is_some() {
-            return Ok(job);
-        }
-        dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?;
-    }
+            params![account.account_id, credential_id, request_id, now()],
+            |r| {
+                let mut alert = json!({"title":"Meatbox"});
+                if r.get::<_, String>(9)? == "generic" {
+                    alert["body"] = json!(if r.get(7)? {
+                        "New update ready"
+                    } else {
+                        "New decision waiting"
+                    });
+                }
+                Ok(Notification {
+                    platform: r.get(0)?,
+                    environment: r.get(1)?,
+                    token_hex: r.get(2)?,
+                    rotated_at: r.get(3)?,
+                    registered_at: r.get(4)?,
+                    payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(8)?,
+                    "interruption-level":"active"},"accountId":account.account_id,
+                    "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
+                    "updatedAt":r.get::<_,String>(6)?}),
+                    request_id: request_id.to_owned(),
+                    credential_id: credential_id.to_owned(),
+                    event_seq: seq,
+                })
+            },
+        )
+        .optional()?)
+}
+
+async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
+    let pushes = db.clone();
+    db.clone()
+        .transaction(Access::Write, move |conn, account| {
+            let mut claimed = Vec::new();
+            for (credential_id, request_id, seq) in queued(conn, &account.account_id)? {
+                let Some(claim) = Claim::take(&pushes, &credential_id, &request_id) else {
+                    continue;
+                };
+                match job(conn, account, &credential_id, &request_id, seq)? {
+                    Some(job) => claimed.push((job, claim)),
+                    None => dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?,
+                }
+            }
+            Ok((claimed, true))
+        })
+        .await
 }
 
 fn dequeue(conn: &Connection, account: &str, credential: &str, rid: &str, seq: i64) -> Result<()> {
@@ -287,54 +357,66 @@ fn dequeue(conn: &Connection, account: &str, credential: &str, rid: &str, seq: i
     Ok(())
 }
 
-async fn drain(db: &App) -> Result<()> {
-    while let Some(job) = db
-        .clone()
-        .transaction(Access::Write, |conn, account| {
-            Ok((claim(conn, account)?, true))
-        })
-        .await?
-    {
-        let (status, unregistered_at) = match db.provider.send(&job).await {
-            Delivery::Disabled => (None, None),
-            Delivery::Unavailable => (Some(0), None),
-            Delivery::Response(code) => (Some(code.as_u16()), None),
-            Delivery::Unregistered { timestamp_ms } => (Some(410), timestamp_ms),
-        };
-        db.clone()
-            .transaction(Access::Write, move |conn, account| {
-                let account = &account.account_id;
-                dequeue(
-                    conn,
-                    account,
-                    &job.credential_id,
-                    &job.request_id,
-                    job.event_seq,
-                )?;
-                if let Some(status) = status {
-                    conn.execute(
-                        "UPDATE push_registrations SET last_apns_status=?1,
+async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
+    let (status, unregistered_at) = match db.provider.send(&job).await {
+        Delivery::Disabled => (None, None),
+        Delivery::Unavailable => (Some(0), None),
+        Delivery::Response(code) => (Some(code.as_u16()), None),
+        Delivery::Unregistered { timestamp_ms } => (Some(410), timestamp_ms),
+    };
+    let claim = db
+        .transaction(Access::Write, move |conn, account| {
+            let account = &account.account_id;
+            dequeue(
+                conn,
+                account,
+                &job.credential_id,
+                &job.request_id,
+                job.event_seq,
+            )?;
+            if let Some(status) = status {
+                conn.execute(
+                    "UPDATE push_registrations SET last_apns_status=?1,
                  last_apns_accepted_at=CASE WHEN ?1=200 THEN ?2 ELSE last_apns_accepted_at END,
                  token_hex=CASE WHEN ?1!=410 THEN token_hex END,
                  push_enabled=CASE WHEN ?1=410 THEN 0 ELSE push_enabled END,
                  revoked_at=CASE WHEN ?1=410 THEN ?2 END
                  WHERE account_id=?3 AND credential_id=?4 AND rotated_at=?5
-                 AND (?6 IS NULL OR rotated_at/1000000<=?6)",
-                        params![
-                            status,
-                            now(),
-                            account,
-                            job.credential_id,
-                            job.rotated_at,
-                            unregistered_at
-                        ],
-                    )?;
-                }
-                Ok(((), true))
-            })
-            .await?;
-    }
+                 AND (?1!=410 OR (?6 IS NULL AND registered_at=?7)
+                    OR registered_at/1000000<=?6)",
+                    params![
+                        status,
+                        now(),
+                        account,
+                        job.credential_id,
+                        job.rotated_at,
+                        unregistered_at,
+                        job.registered_at
+                    ],
+                )?;
+            }
+            Ok((claim, true))
+        })
+        .await?;
+    drop(claim);
     Ok(())
+}
+
+async fn drain(db: &App) -> Result<()> {
+    let mut sends = FuturesUnordered::new();
+    loop {
+        let changed = db.changed.notified();
+        for (job, claim) in claim(db).await? {
+            sends.push(deliver(db.clone(), job, claim));
+        }
+        if sends.is_empty() {
+            return Ok(());
+        }
+        tokio::select! {
+            Some(sent) = sends.next() => sent?,
+            () = changed => {}
+        }
+    }
 }
 
 pub(super) async fn dispatch(db: App) {
