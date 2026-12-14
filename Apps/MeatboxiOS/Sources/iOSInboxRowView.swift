@@ -5,10 +5,12 @@ struct IOSInboxRowView: View {
     let row: PendingDecisionSummary
     let request: DecisionRequest?
     let files: AttachmentStore?
+    let refreshes: Int
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var size
     @State private var showProject = false
     @State private var image: UIImage?
+    @State private var imageDigest: ContentDigest?
 
     var body: some View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
@@ -49,7 +51,9 @@ struct IOSInboxRowView: View {
             .accessibilityElement(children: .combine)
         }
         .padding(.vertical, 8)
-        .task(id: thumbnail) { await loadThumbnail() }
+        .task(id: [thumbnail?.id.stringValue, media?.digest.stringValue, String(refreshes)]) {
+            await loadThumbnail()
+        }
         .onDisappear { image = nil }
     }
 
@@ -61,14 +65,24 @@ struct IOSInboxRowView: View {
         }
     }
 
+    private var media: PresentMedia? {
+        guard case let .present(media)? = thumbnail?.availability else { return nil }
+        return media
+    }
+
     private func loadThumbnail() async {
-        image = nil
-        guard let files, case let .present(media)? = thumbnail?.availability,
+        let digest = media?.digest
+        if imageDigest != digest {
+            image = nil
+            imageDigest = nil
+        }
+        guard image == nil, let files, let media,
               let file = try? await files.file(for: media),
               let decoded = await IOSAttachmentView.thumbnail(file, edge: 128),
               !Task.isCancelled
         else { return }
         image = UIImage(cgImage: decoded)
+        imageDigest = digest
     }
 
     private var received: some View {
@@ -97,7 +111,11 @@ struct IOSInboxRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel(thumbnail?.accessibleDescription ?? "Image")
             } else {
-                Label("Image", systemImage: "photo")
+                Image(systemName: "photo")
+                    .frame(width: 64, height: 64)
+                    .background(.fill.secondary)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel(thumbnail?.accessibleDescription ?? "Image")
             }
         case .waiting, nil: EmptyView()
         }

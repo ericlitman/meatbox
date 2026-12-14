@@ -79,7 +79,8 @@ public extension DecisionRequest {
             return notes.ids(after: ["tie:", "broken:", "rank:"]).enumerated()
                 .compactMap { index, id in
                     rankResult(id, notes) { ids in
-                        blinded ? Self.anonymousSamples(ids) : ids.joined(separator: ", ")
+                        blinded ? "Ranked in revision \(notes.draft.baseRevision)"
+                            : ids.joined(separator: ", ")
                     }.map { "Previous set \(blinded ? String(index + 1) : id) · \($0)" }
                 }
         }
@@ -91,13 +92,6 @@ public extension DecisionRequest {
                 }.joined(separator: ", ")
             }.map { "Set \(index + 1) · \($0)" }
         }
-    }
-
-    private static func anonymousSamples(_ ids: [String]) -> String {
-        let distinct = Set(ids.map { Array($0.utf8) }).sorted { $0.lexicographicallyPrecedes($1) }
-        return ids.compactMap { id in
-            distinct.firstIndex(of: Array(id.utf8)).map { "Previous sample \($0 + 1)" }
-        }.joined(separator: ", ")
     }
 
     private func rankResult(
@@ -116,21 +110,39 @@ public extension DecisionRequest {
     }
 
     private func rateLines(_ spec: RateSpec, _ notes: SavedNotes) -> [String] {
-        spec.items.enumerated().compactMap { index, item in
+        guard current(notes) else {
+            var replaced = 0
+            return notes.ids(after: ["rating:", "reason:"]).compactMap { id in
+                guard let result = rating(notes["rating:\(id)"], reason: notes["reason:\(id)"])
+                else { return nil }
+                let index = spec.items.firstIndex { item in
+                    item.id.utf8.elementsEqual(id.utf8)
+                        && notes.draft.item("rating:\(id)", digest: item.attachmentDigest) != nil
+                }
+                if let index {
+                    return "\(sampleLabel(spec.items[index], index: index)) · \(result)"
+                }
+                replaced += 1
+                return "\(blinded ? "Replaced sample \(replaced)" : id) · \(result)"
+            }
+        }
+        return spec.items.enumerated().compactMap { index, item in
             let choice = notes.draft.item("rating:\(item.id)", digest: item.attachmentDigest)?
                 .note ?? ""
             let reason = notes.draft.item("reason:\(item.id)", digest: item.attachmentDigest)?
                 .note ?? ""
-            let result: String? = switch choice {
-            case "skip": "Skipped as negative"
-            case "broken": reason.isEmpty ? "Broken" : "Broken · \(reason)"
-            default: StudyRating.score(choice).map { id in
-                    let label = notes.draft.baseRevision == revision.revision
-                        ? spec.scale.first { $0.id.utf8.elementsEqual(id.utf8) }?.label : nil
-                    return label ?? "Score · \(id)"
-                }
+            return rating(choice, reason: reason, scale: spec.scale)
+                .map { "\(sampleLabel(item, index: index)) · \($0)" }
+        }
+    }
+
+    private func rating(_ choice: String, reason: String, scale: [ScaleValue] = []) -> String? {
+        switch choice {
+        case "skip": "Skipped as negative"
+        case "broken": reason.isEmpty ? "Broken" : "Broken · \(reason)"
+        default: StudyRating.score(choice).map { id in
+                scale.first { $0.id.utf8.elementsEqual(id.utf8) }?.label ?? "Score · \(id)"
             }
-            return result.map { "\(sampleLabel(item, index: index)) · \($0)" }
         }
     }
 

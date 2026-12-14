@@ -34,6 +34,30 @@ public final class DraftFileStore: Sendable {
         return try revisions.sorted(by: >).compactMap { try load(id, revision: $0) }
     }
 
+    public func remember(_ request: DecisionRequest) throws {
+        let url = requestFile(request.identity.requestId, revision: request.revision.revision)
+        try account.access {
+            guard !FileManager.default.fileExists(atPath: url.path) else { return }
+            try account.write(request, to: url)
+        }
+    }
+
+    public func request(_ id: RequestId, revision: UInt32) throws -> DecisionRequest? {
+        try account.access {
+            let file = requestFile(id, revision: revision)
+            guard let saved = try account.load(DecisionRequest.self, at: file) else { return nil }
+            guard saved.identity.requestId == id, saved.revision.revision == revision,
+                  saved.authority.recipientId == account.accountId
+            else { throw InboxError.wrongAccount }
+            return saved
+        }
+    }
+
+    private func requestFile(_ id: RequestId, revision: UInt32) -> URL {
+        account.draft(id, revision: revision).deletingLastPathComponent()
+            .appending(component: "request.json")
+    }
+
     @discardableResult
     public func edit(
         _ draft: DraftDocument,

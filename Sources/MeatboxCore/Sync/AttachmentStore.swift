@@ -85,9 +85,8 @@ public actor AttachmentStore {
             do {
                 try link(blob, export)
             } catch {
-                let total = try evict(in: blob.deletingLastPathComponent(),
-                                      reserving: media.byteSize.value, keeping: blob)
-                guard total <= byteLimit else { throw InboxError.invalidMedia }
+                try evict(in: blob.deletingLastPathComponent(),
+                          reserving: media.byteSize.value, keeping: blob)
                 try manager.copyItem(at: blob, to: export)
             }
         }
@@ -137,23 +136,15 @@ public actor AttachmentStore {
         else { throw InboxError.invalidMedia }
     }
 
-    @discardableResult
     private func evict(
         in folder: URL, reserving size: UInt64, keeping kept: URL? = nil
-    ) throws -> UInt64 {
+    ) throws {
         let manager = FileManager.default
         let exports = account.directory.appending(path: "exports")
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         let files = try manager.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: Array(keys)
         )
-        let names = Set(files.map(\.lastPathComponent))
-        let orphans = try Self.contents(of: exports).filter {
-            !names.contains($0.lastPathComponent)
-        }
-        for orphan in orphans {
-            try manager.removeItem(at: orphan)
-        }
         let entries = try files.map { file in
             let values = try file.resourceValues(forKeys: keys)
             let export = exports.appending(component: file.lastPathComponent)
@@ -163,6 +154,17 @@ public actor AttachmentStore {
                 values.contentModificationDate ?? .distantPast,
                 UInt64(values.fileSize ?? 0) + Self.copiedBytes(in: export, besides: file)
             )
+        }
+        let keptBytes = entries.first { $0.0.lastPathComponent == kept?.lastPathComponent }?.3 ?? 0
+        guard keptBytes <= byteLimit, size <= byteLimit - keptBytes else {
+            throw InboxError.invalidMedia
+        }
+        let names = Set(files.map(\.lastPathComponent))
+        let orphans = try Self.contents(of: exports).filter {
+            !names.contains($0.lastPathComponent)
+        }
+        for orphan in orphans {
+            try manager.removeItem(at: orphan)
         }
         var total = entries.reduce(size) { $0 + $1.3 }
         let removable = entries.sorted { $0.2 < $1.2 }
@@ -177,7 +179,6 @@ public actor AttachmentStore {
             }
             total -= bytes
         }
-        return total
     }
 
     private static func contents(of folder: URL) throws -> [URL] {

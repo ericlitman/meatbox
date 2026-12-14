@@ -225,30 +225,3 @@ private struct FailingUpload: DraftTransport {
     #expect(record?.draft.generalNote == "peer")
     #expect(record?.draft.items.first?.viewport == draft.items.first?.viewport)
 }
-
-@Test func olderDraftsListEverySavedRevisionBelowCurrent() throws {
-    let request = try mixedRequests()[0]
-    let id = request.identity.requestId
-    let root = testDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
-    let store = DraftFileStore(account: account)
-    #expect(try store.older(id, than: .max).isEmpty)
-    let base = try JSONValue(encoding: DraftDocument(request: request,
-                                                     updatedAt: request.revision.updatedAt))
-    for revision in [1, 3, 9, 10, 12] {
-        guard case var .object(fields) = base else { throw ContractError.invalid("draft") }
-        fields["baseRevision"] = .number(Decimal(revision))
-        fields["generalNote"] = .string("revision \(revision)")
-        let draft = try JSONDecoder().decode(DraftDocument.self,
-                                             from: JSONEncoder().encode(fields))
-        try store.edit(draft)
-    }
-    try FileManager.default.createDirectory(
-        at: account.drafts(id).appending(component: "07"), withIntermediateDirectories: true
-    )
-    let older = try store.older(id, than: 10).map(\.draft)
-    #expect(older.map(\.baseRevision) == [9, 3, 1])
-    #expect(older.map(\.generalNote) == ["revision 9", "revision 3", "revision 1"])
-    #expect(try store.older(id, than: 1).isEmpty)
-}

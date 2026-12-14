@@ -107,9 +107,13 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     ) throws {
         self.account = account
         self.credentials = credentials
-        token = try account.access { try credentials.token(for: account.accountId) }
+        let token = try account.access { try credentials.token(for: account.accountId) }
+        self.token = token
         key = try Data(base64URL: publicKeyEd25519)
-        destination = try Self.saved(account, publicKeyEd25519: publicKeyEd25519)
+        let saved = try token.map { account.endpointFile(for: $0) }.flatMap { file in
+            try account.access { try account.load(Destination.self, at: file) }
+        }
+        destination = try saved.flatMap { $0.publicKeyEd25519 == publicKeyEd25519 ? $0 : nil }
             ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
                            publicKeyEd25519: publicKeyEd25519)
         session = URLSession(configuration: .ephemeral)
@@ -167,7 +171,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard request.value(forHTTPHeaderField: "Authorization") != nil else { return http }
-        guard let account, let key,
+        guard let account, let key, let token,
               http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
               .stringValue
         else { throw InboxError.wrongAccount }
@@ -184,8 +188,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
                         sequence: move.seq,
                         publicKeyEd25519: destination.publicKeyEd25519
                     )
-                    try account.write(next, to: account.directory
-                        .appending(component: "endpoint.json"))
+                    try account.write(next, to: account.endpointFile(for: token))
                     destination = next
                 }
             }
@@ -347,20 +350,20 @@ public extension HTTPInboxTransport {
     nonisolated var tokenHash: String? {
         token.map { SHA256.hash(data: Data($0.utf8)).hex }
     }
-}
 
-extension HTTPInboxTransport {
-    private static func saved(
-        _ account: AccountDirectory, publicKeyEd25519: String
-    ) throws -> Destination? {
-        let file = account.directory.appending(component: "endpoint.json")
-        let saved = try account.access { try account.load(Destination.self, at: file) }
-        return saved?.publicKeyEd25519 == publicKeyEd25519 ? saved : nil
-    }
-
-    static func migratedEndpoint(
-        _ account: AccountDirectory, publicKeyEd25519: String
-    ) throws -> URL? {
-        try saved(account, publicKeyEd25519: publicKeyEd25519)?.url
+    static func authorize(
+        _ token: String,
+        at endpoint: URL,
+        key: String,
+        account: AccountDirectory,
+        credentials: any CredentialStore
+    ) throws {
+        _ = try Data(base64URL: key)
+        let destination = try Destination(url: EndpointMigration.normalized(endpoint),
+                                          sequence: 0, publicKeyEd25519: key)
+        try account.access {
+            try account.write(destination, to: account.endpointFile(for: token))
+            try credentials.setToken(token, for: account.accountId)
+        }
     }
 }

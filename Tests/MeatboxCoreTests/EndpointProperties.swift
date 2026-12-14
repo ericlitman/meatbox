@@ -60,28 +60,119 @@ import Testing
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     let previous = Data(repeating: 1, count: 32).base64URL
     let current = Data(repeating: 2, count: 32).base64URL
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("token", for: account.accountId)
     try account.write(JSONValue.object([
         "url": .string("https://moved.example.invalid"), "sequence": .number(5),
         "publicKeyEd25519": .string(previous),
-    ]), to: account.directory.appending(component: "endpoint.json"))
+    ]), to: account.endpointFile(for: "token"))
     let saved = [(current, paired.absoluteString), (previous, "https://moved.example.invalid")]
     for (key, expected) in saved {
         let transport = try HTTPInboxTransport(endpoint: paired, account: account,
-                                               publicKeyEd25519: key,
-                                               credentials: InMemoryCredentialStore())
+                                               publicKeyEd25519: key, credentials: credentials)
         #expect(await transport.endpoint.absoluteString == expected)
+    }
+    credentials.setToken("other-token", for: account.accountId)
+    let unbound = try HTTPInboxTransport(endpoint: paired, account: account,
+                                         publicKeyEd25519: previous, credentials: credentials)
+    #expect(await unbound.endpoint.absoluteString == paired.absoluteString)
+}
+
+private func writeMovedEndpoint(_ account: AccountDirectory, token: String, key: String) throws {
+    try account.write(JSONValue.object([
+        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
+        "publicKeyEd25519": .string(key),
+    ]), to: account.endpointFile(for: token))
+}
+
+@MainActor @Test func repairingBindsTokenToItsOwnEndpoint() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 2, count: 32).base64URL
+    let account = AccountDirectory(root: root, accountId: id)
+    try writeMovedEndpoint(account, token: "old-token", key: key)
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("old-token", for: id)
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
+
+    try HTTPInboxTransport.authorize("new-token", at: paired, key: key, account: account,
+                                     credentials: credentials)
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(credentials.token(for: id) == "new-token")
+    #expect(await sessions.transport?.endpoint.absoluteString == paired.absoluteString)
+
+    credentials.setToken("old-token", for: id)
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
+    try sessions.close()
+}
+
+private struct Refused: Error {}
+
+private final class RefusingCredentialStore: CredentialStore {
+    func token(for _: AccountId) -> String? {
+        "old-token"
+    }
+
+    func setToken(_: String?, for _: AccountId) throws {
+        throw Refused()
     }
 }
 
-final class StubServer: Sendable {
+@MainActor @Test func refusedTokenWriteChangesNothing() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 2, count: 32).base64URL
+    let credentials = RefusingCredentialStore()
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    try await sessions.activate(id, endpoint: paired, key: key)
+    try sessions.close()
+    let account = AccountDirectory(root: root, accountId: id)
+    let inbox = account.directory.appending(component: "inbox.json")
+    let cached = try Data(contentsOf: inbox)
+
+    #expect(throws: Refused.self) {
+        try HTTPInboxTransport.authorize("new-token", at: paired, key: key, account: account,
+                                         credentials: credentials)
+    }
+    #expect(credentials.token(for: id) == "old-token")
+    #expect(try Data(contentsOf: inbox) == cached)
+}
+
+@Test func unwritableEndpointsBlockTokenChange() throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 2, count: 32).base64URL
+    let account = AccountDirectory(root: root, accountId: id)
+    let endpoints = account.directory.appending(path: "endpoints")
+    try FileManager.default.createDirectory(at: endpoints, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: endpoints.path)
+    defer {
+        try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: endpoints.path)
+    }
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("old-token", for: id)
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+
+    #expect(throws: (any Error).self) {
+        try HTTPInboxTransport.authorize("new-token", at: paired, key: key, account: account,
+                                         credentials: credentials)
+    }
+    #expect(credentials.token(for: id) == "old-token")
+}
+
+private final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())
 
-    convenience init(responding response: String) throws {
-        try self.init { _ in response }
-    }
-
-    init(routing route: @escaping @Sendable (String) -> String?) throws {
+    init(responding response: String) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -90,12 +181,6 @@ final class StubServer: Sendable {
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 received.withLock { $0.append(data ?? Data()) }
-                let line = (data.flatMap { String(bytes: $0, encoding: .utf8) } ?? "")
-                    .prefix { $0 != "\r" && $0 != "\n" }
-                guard let response = route(String(line)) else {
-                    connection.cancel()
-                    return
-                }
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
                     connection.cancel()
                 })
@@ -126,7 +211,7 @@ final class StubServer: Sendable {
     }
 }
 
-func pairedTransport(
+private func pairedTransport(
     _ endpoint: URL,
     root: URL,
     credentials: InMemoryCredentialStore
@@ -252,69 +337,6 @@ func pairedTransport(
     let reused = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
                                 transport: ReplayTransport(snapshot([kept]), token: "b"))
     #expect(try await reused.current().0.requests.count == 1)
-}
-
-@MainActor @Test func pairingRecognizesSavedAndMigratedEndpoints() throws {
-    let root = testDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let id = try AccountId("synthetic")
-    let account = AccountDirectory(root: root, accountId: id)
-    let key = Data(repeating: 1, count: 32).base64URL
-    let other = Data(repeating: 2, count: 32).base64URL
-    try account.write(JSONValue.object([
-        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
-        "publicKeyEd25519": .string(key),
-    ]), to: account.directory.appending(component: "endpoint.json"))
-    let sessions = AccountSessionManager(root: root, credentials: InMemoryCredentialStore())
-    let saved = try #require(URL(string: "https://paired.example.invalid"))
-    func recognizes(_ text: String, key: String) throws -> Bool {
-        try sessions.recognizes(#require(URL(string: text)), for: id, saved: saved, key: key)
-    }
-    #expect(try recognizes("https://paired.example.invalid", key: key))
-    #expect(try recognizes("https://MOVED.example.invalid:443/", key: key))
-    #expect(try !recognizes("https://moved.example.invalid", key: other))
-    #expect(try recognizes("https://paired.example.invalid/", key: other))
-    #expect(try !recognizes("https://elsewhere.example.invalid", key: key))
-}
-
-@MainActor @Test func prepareProbesSavedEndpointAndLeavesLiveAccount() async throws {
-    let id = try AccountId("synthetic")
-    let key = Data(repeating: 9, count: 32).base64URL
-    let dead = try #require(URL(string: "http://127.0.0.1:9"))
-    for migrated in [true, false] {
-        let root = testDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let server = try StubServer(responding: "HTTP/1.1 401 Unauthorized\r\n" +
-            "Content-Length: 0\r\n\r\n")
-        let probed = try await server.start()
-        let live = AccountDirectory(root: root, accountId: id)
-        let saved = live.directory.appending(component: "endpoint.json")
-        if migrated {
-            try live.write(JSONValue.object([
-                "url": .string(probed.absoluteString), "sequence": .number(3),
-                "publicKeyEd25519": .string(key),
-            ]), to: saved)
-        }
-        let before = try? Data(contentsOf: saved)
-        let credentials = InMemoryCredentialStore()
-        credentials.setToken("old-token", for: id)
-        let sessions = AccountSessionManager(root: root, credentials: credentials)
-        try await sessions.activate(id, endpoint: migrated ? dead : probed, key: key)
-        let inbox = try #require(sessions.inbox)
-        let paired = migrated ? dead : probed
-        await #expect(throws: (any Error).self) {
-            try await sessions.prepare(id, endpoint: paired, key: key, token: "new-token")
-        }
-        let received = server.received.withLock { $0 }
-        #expect(received.count == 1, "migrated \(migrated)")
-        #expect(received.allSatisfy { $0.range(of: Data("new-token".utf8)) != nil })
-        #expect(credentials.token(for: id) == "old-token")
-        #expect(sessions.inbox === inbox)
-        #expect((try? Data(contentsOf: saved)) == before)
-        #expect(try live.access { true })
-        try await inbox.reload()
-        try sessions.close()
-    }
 }
 
 @Test func typedFileExportsInsideAccount() async throws {

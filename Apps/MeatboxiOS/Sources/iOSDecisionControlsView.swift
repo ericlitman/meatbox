@@ -24,7 +24,9 @@ struct IOSDecisionControlsView: View {
     @ViewBuilder private func choices(_ spec: ChoiceSpec) -> some View {
         let pairs = spec.comparisonManifest?.pairs ?? []
         let paired = pairs.flatMap(\.attachmentIds)
-        ForEach(pairs, id: \.id) { comparison($0) }
+        ForEach(Array(pairs.enumerated()), id: \.element.id) {
+            comparison($0.element, at: $0.offset)
+        }
         ForEach(spec.choices, id: \.id) { choice in
             let chosen = draft.document.selectedChoiceId == choice.id
             Button {
@@ -50,8 +52,12 @@ struct IOSDecisionControlsView: View {
         }
     }
 
-    @ViewBuilder private func comparison(_ pair: ComparisonPair) -> some View {
-        Text(pair.name).font(.headline)
+    private func pairTitle(_ pair: ComparisonPair, at index: Int) -> String {
+        pair.name.isEmpty ? "Pair \(index + 1)" : "Pair \(index + 1) · \(pair.name)"
+    }
+
+    @ViewBuilder private func comparison(_ pair: ComparisonPair, at index: Int) -> some View {
+        Text(pairTitle(pair, at: index)).font(.headline)
         if pair.isException {
             Label(pair.exceptionSummary ?? "Exception", systemImage: "exclamationmark.triangle")
         }
@@ -59,17 +65,17 @@ struct IOSDecisionControlsView: View {
         ForEach(roles, id: \.0) { role, id in
             if let attachment = shown(id) {
                 Text(role).font(.subheadline.weight(.medium))
-                evidence(attachment, label: "\(pair.name) · \(role)")
+                evidence(attachment, label: "\(pairTitle(pair, at: index)) · \(role)")
             }
         }
     }
 
     private func roles(_ ids: [AttachmentId], in pairs: [ComparisonPair]) -> [String] {
         ids.flatMap { id in
-            pairs.flatMap { pair in
+            pairs.enumerated().flatMap { index, pair in
                 [("Before", pair.beforeAttachmentId), ("After", pair.afterAttachmentId)]
                     .filter { $0.1 == id }
-                    .map { "\(pair.name) · \($0.0)" }
+                    .map { "\(pairTitle(pair, at: index)) · \($0.0)" }
             }
         }
     }

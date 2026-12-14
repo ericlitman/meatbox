@@ -119,39 +119,26 @@ final class IOSAppCoordinator {
               paired.publicKeyEd25519 == offer.publicKeyEd25519,
               paired.credentialKind == offer.credentialKind
         else { throw InboxError.wrongAccount }
-        let known = accounts.first { $0.id == paired.accountId }
-        if let known {
+        if let known = accounts.first(where: { $0.id == paired.accountId }) {
             guard known.key == paired.publicKeyEd25519,
-                  try sessions.recognizes(paired.publicUrl, for: known.id,
-                                          saved: known.endpoint, key: known.key)
+                  try await sessions.recognizes(paired.publicUrl, for: known.id,
+                                                saved: known.endpoint, key: known.key)
             else { throw InboxError.wrongAccount }
         }
-        let prepared = try await sessions.prepare(paired.accountId, endpoint: paired.publicUrl,
-                                                  key: paired.publicKeyEd25519,
-                                                  token: paired.token)
         guard epoch == accountEpoch else { throw CancellationError() }
-        accountEpoch += 1
-        let committed = accountEpoch
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: paired.publicUrl, key: paired.publicKeyEd25519)
-        let existed = known != nil || sessions.stored(account.id)
+        try HTTPInboxTransport.authorize(
+            paired.token, at: account.endpoint, key: account.key,
+            account: AccountDirectory(root: .applicationSupportDirectory, accountId: account.id),
+            credentials: credentials
+        )
+        accountEpoch += 1
         foreground?.cancel()
-        path = []
-        demo = nil
-        unsupported = []
-        do {
-            try await sessions.commit(prepared, endpoint: account.endpoint, key: account.key) {
-                try adopt(account, epoch: committed)
-            }
-        } catch {
-            if !existed {
-                try? sessions.revoke(account.id)
-            }
-            if let current = accounts.first {
-                try? await activate(current)
-            }
-            throw error
-        }
+        try await activate(account)
+        accounts = [account] + accounts.filter { $0.id != account.id }
+        try persist()
+        settings = pairingURL != nil
     }
 
     func select(_ account: InboxAccount) async throws {
@@ -206,8 +193,6 @@ extension IOSAppCoordinator {
         case InboxError.wrongAccount:
             "This code is for a different account or server than the one saved here."
         case URLError.timedOut: "This pairing code expired. Create a new one."
-        case InboxError.invalidAction("endpoint moved"):
-            "The server moved while pairing. Nothing on this iPhone changed. Pair again."
         case InboxError.rejected(401, _), InboxError.rejected(403, _),
              URLError.userAuthenticationRequired:
             "The server didn’t accept this pairing. Nothing on this iPhone changed."

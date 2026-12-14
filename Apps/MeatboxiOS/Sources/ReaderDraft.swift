@@ -19,6 +19,7 @@ final class ReaderDraft {
 
     func load() {
         store.editHere(document.requestId, surface: surface)
+        try? store.engine.drafts.remember(request)
         do {
             let drafts = store.engine.drafts
             let revision = document.baseRevision
@@ -29,7 +30,9 @@ final class ReaderDraft {
             }
             let older = try drafts.older(document.requestId, than: revision)
             recovered = RecoveredDraft.branches(of: saved) + older.flatMap {
-                [RecoveredDraft(id: "\($0.draft.baseRevision)", draft: $0.draft)]
+                [RecoveredDraft(id: "\($0.draft.baseRevision)", draft: $0.draft,
+                                request: try? drafts.request($0.draft.requestId,
+                                                             revision: $0.draft.baseRevision))]
                     + RecoveredDraft.branches(of: $0)
             }
         } catch { issue = "Couldn’t read the saved draft." }
@@ -308,10 +311,11 @@ extension ReaderDraft {
 struct RecoveredDraft: Identifiable {
     let id: String
     let draft: DraftDocument
+    let request: DecisionRequest?
 
     static func branches(of record: LocalDraftRecord?) -> [Self] {
         (record?.conflictBranches ?? []).map {
-            Self(id: "\($0.draft.baseRevision):\($0.branchId)", draft: $0.draft)
+            Self(id: "\($0.draft.baseRevision):\($0.branchId)", draft: $0.draft, request: nil)
         }
     }
 }

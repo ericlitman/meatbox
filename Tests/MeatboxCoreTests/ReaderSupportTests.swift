@@ -55,7 +55,7 @@ import Testing
     }
 }
 
-private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> ItemDraft {
+func note(_ key: String, _ digest: ContentDigest, _ text: String) -> ItemDraft {
     ItemDraft(itemId: key, attachmentDigest: digest, note: text, pins: [], viewport: nil,
               playheadMs: nil, ratingDraft: nil)
 }
@@ -101,13 +101,8 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
         "Set 2 · Broken · Silent clip",
         "Feedback · Stopped at set 2",
     ])
-    let distinct = Set(ordered.variants.map { Array($0.id.utf8) })
-        .sorted { $0.lexicographicallyPrecedes($1) }
-    let anonymous = ordered.variants.reversed().compactMap { variant in
-        distinct.firstIndex(of: Array(variant.id.utf8)).map { "Previous sample \($0 + 1)" }
-    }
     #expect(newer.recoveryLines(saved) == [
-        "Previous set 1 · \(anonymous.joined(separator: ", "))",
+        "Previous set 1 · Ranked in revision 1",
         "Previous set 2 · Broken · Silent clip",
         "Feedback · Stopped at set 2",
     ])
@@ -248,13 +243,12 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
     defer { try? FileManager.default.removeItem(at: root) }
     let bodies = ["one!", "two!"]
     let digests = bodies.map { SHA256.hash(data: Data($0.utf8)).hex }
-    let server = try StubServer { line in
+    let server = try RoutingServer { line in
         guard let index = digests.firstIndex(where: { line.contains($0) }) else { return nil }
         return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
             + "X-Meatbox-Account-Id: synthetic\r\n\r\n\(bodies[index])"
     }
-    let transport = try await pairedTransport(server.start(), root: root,
-                                              credentials: InMemoryCredentialStore())
+    let transport = try await server.transport(root: root)
     let attachments = try AttachmentStore(transport: transport, byteLimit: 4)
     let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
     let exports = account.directory.appending(path: "exports")
@@ -304,13 +298,12 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
     for limit: UInt64 in [4, 8] {
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let server = try StubServer { line in
+        let server = try RoutingServer { line in
             guard line.contains(digest) else { return nil }
             return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
                 + "X-Meatbox-Account-Id: synthetic\r\n\r\n\(body)"
         }
-        let transport = try await pairedTransport(server.start(), root: root,
-                                                  credentials: InMemoryCredentialStore())
+        let transport = try await server.transport(root: root)
         let attachments = try AttachmentStore(transport: transport, byteLimit: limit) { _, _ in
             throw CocoaError(.fileWriteNoPermission)
         }
@@ -338,4 +331,42 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
         #expect(sizes.reduce(0, +) <= limit, "limit \(limit)")
         #expect(sizes.count == (limit < 8 ? 1 : 2), "limit \(limit)")
     }
+}
+
+private func textAttachment(_ body: String) throws -> MeatboxCore.Attachment {
+    let digest = SHA256.hash(data: Data(body.utf8)).hex
+    return try JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(
+        JSONValue.object([
+            "id": .string("note\(body.utf8.count)"), "mediaType": .string("text/plain"),
+            "label": .string("Note"), "accessibleDescription": .string("Note"),
+            "blindSafe": .bool(true),
+            "availability": .object([
+                "kind": .string("present"), "digest": .string("sha256:" + digest),
+                "byteSize": .number(Decimal(body.utf8.count)),
+            ]),
+        ])
+    ))
+}
+
+@Test func infeasibleExportKeepsCachedFiles() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bodies = ["ab", "cdefgh"]
+    let server = try RoutingServer { line in
+        bodies.first { line.contains(SHA256.hash(data: Data($0.utf8)).hex) }.map {
+            "HTTP/1.1 200 OK\r\nContent-Length: \($0.utf8.count)\r\n"
+                + "X-Meatbox-Account-Id: synthetic\r\n\r\n\($0)"
+        }
+    }
+    let transport = try await server.transport(root: root)
+    let attachments = try AttachmentStore(transport: transport, byteLimit: 8) { _, _ in
+        throw CocoaError(.fileWriteNoPermission)
+    }
+    let (small, large) = try (textAttachment(bodies[0]), textAttachment(bodies[1]))
+    guard case let .present(media) = small.availability else { throw InboxError.invalidMedia }
+    let cached = try await attachments.file(for: media)
+    await #expect(throws: InboxError.invalidMedia) {
+        try await attachments.typedFile(for: large, label: "Note")
+    }
+    #expect(try String(contentsOf: cached, encoding: .utf8) == bodies[0])
 }

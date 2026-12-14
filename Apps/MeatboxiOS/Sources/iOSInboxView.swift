@@ -37,6 +37,7 @@ struct IOSInboxView: View {
     @State private var scrolling = false
     @State private var shown: InboxSnapshot?
     @State private var returned: RequestId?
+    @State private var refreshes = 0
 
     var body: some View {
         NavigationStack(path: $app.path) {
@@ -73,6 +74,7 @@ struct IOSInboxView: View {
             }
             .refreshable {
                 try? await store.refresh()
+                refreshes += 1
                 if !scrolling {
                     applyLive()
                 }
@@ -264,8 +266,10 @@ struct IOSInboxView: View {
 
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
         ForEach(rows) { row in
-            let request = try? store.request(for: row)
-            IOSInboxRowView(row: row, request: request, files: app.attachments) {
+            let request = shown?.cache.requests[row.id]
+                .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
+            let files = app.attachments
+            IOSInboxRowView(row: row, request: request, files: files, refreshes: refreshes) {
                 guard (try? store.request(for: row)) != nil else {
                     app.error = "This request changed. Apply updates to see the new revision."
                     return

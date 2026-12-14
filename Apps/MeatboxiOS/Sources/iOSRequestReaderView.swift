@@ -256,15 +256,15 @@ extension IOSRequestReaderView {
             .frame(minHeight: 44)
         }
         if store.cache.conflicts[id] != nil, !editable {
-            recovery(draft.document)
+            recovery(draft.document, labels: request)
         }
-        ForEach(draft.recovered) { recovery($0.draft) }
+        ForEach(draft.recovered) { recovery($0.draft, labels: $0.request ?? request) }
     }
 
-    private func recovery(_ saved: DraftDocument) -> some View {
+    private func recovery(_ saved: DraftDocument, labels: DecisionRequest) -> some View {
         DisclosureGroup("Saved draft · Revision \(saved.baseRevision)") {
             VStack(alignment: .leading) {
-                let lines = request.recoveryLines(saved)
+                let lines = labels.recoveryLines(saved)
                 ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
                 if editable, saved.baseRevision == request.revision.revision {
                     Button("Use this draft") { draft.restore(saved) }
