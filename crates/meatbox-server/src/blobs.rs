@@ -1,0 +1,390 @@
+use super::*;
+use axum::{body::Body, http::header, routing::put};
+use futures_util::{stream, StreamExt};
+use meatbox_core::{Availability, ContentDigest, DecisionRequest};
+use std::{
+    fs,
+    io::{ErrorKind, Seek, SeekFrom},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/v1/uploads/init", post(init))
+        .route("/v1/uploads/{upload_id}", put(upload).delete(abort))
+        .route("/v1/blobs/{sha256_hex}", get(download))
+}
+
+impl Account {
+    fn blob(&self, hex: &str) -> PathBuf {
+        self.blobs.join(&self.account_id).join(&hex[..2]).join(hex)
+    }
+    fn part(&self, upload: &str) -> PathBuf {
+        self.blobs.join(".tmp").join(format!("{upload}.part"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileSpec {
+    digest: ContentDigest,
+    byte_size: i64,
+    media_type: String,
+}
+
+async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let operation = input["operationKind"].as_str().ok_or(INVALID)?;
+        let project = inbox::resolve(conn, account, caller, &input, operation)?;
+        let files: Vec<FileSpec> =
+            serde_json::from_value(input["files"].clone()).map_err(|_| INVALID)?;
+        let mut uploads = Vec::new();
+        let expires = now() + 3600;
+        for file in files {
+            if file.byte_size < 0 || file.media_type.trim().is_empty() {
+                return Err(INVALID);
+            }
+            let hex = &file.digest.as_str()[7..];
+            let present = visible_size(conn, account, caller, hex)?;
+            if present.is_some_and(|n| n != file.byte_size) {
+                return Err(INVALID);
+            }
+            let upload = id("upl")?;
+            let mut entry = json!({"digest":file.digest,"expiresAt":timestamp(expires)?,
+                "status":"alreadyPresent"});
+            if present.is_none() {
+                entry["status"] = json!("uploadRequired");
+                entry["uploadId"] = json!(upload);
+            }
+            conn.execute(
+                "INSERT INTO staged_uploads VALUES (?,?,?,?,?,?,?,?)",
+                params![
+                    upload,
+                    account.account_id,
+                    project.project_id,
+                    caller.credential_id,
+                    hex,
+                    file.byte_size,
+                    if present.is_some() {
+                        "uploaded"
+                    } else {
+                        "pending"
+                    },
+                    expires
+                ],
+            )?;
+            uploads.push(entry);
+        }
+        Ok(Json(json!({"resolvedProjectId":project.project_id,"uploads":uploads})).into_response())
+    })
+    .await
+}
+
+fn pending(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    upload: &str,
+) -> Result<(String, u64)> {
+    let (hex, size, project): (String, i64, String) = conn
+        .query_row(
+            "SELECT sha256_hex,byte_size,project_id FROM staged_uploads
+            WHERE account_id=? AND credential_id=? AND upload_id=? AND
+            status='pending' AND expires_at>?",
+            params![account.account_id, caller.credential_id, upload, now()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(MISSING)?;
+    caller.project(&project)?;
+    Ok((hex, size as u64))
+}
+
+async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
+    let headers = auth.headers.clone();
+    let uid = upload.clone();
+    let (hex, size) = auth
+        .db
+        .clone()
+        .transaction(false, move |conn, account| {
+            let caller = credentials::authenticate(conn, account, &headers)?;
+            Ok((pending(conn, account, &caller, &uid)?, true))
+        })
+        .await?;
+    let part = auth.db.account.part(&upload);
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&part)
+        .await
+        .map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                Error::new(StatusCode::CONFLICT, "upload_in_progress")
+            } else {
+                e.into()
+            }
+        })?;
+    let result = async {
+        let mut bytes = body.into_data_stream();
+        let mut hash = Sha256::new();
+        let mut remaining = size;
+        while let Some(chunk) = bytes.next().await {
+            let chunk = chunk.map_err(|_| INVALID)?;
+            remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "upload_too_large",
+            ))?;
+            hash.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
+        if remaining != 0 || hex::encode(hash.finalize()) != hex {
+            return Err(Error::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "digest_mismatch",
+            ));
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        auth.run(move |conn, account, caller| {
+            pending(conn, account, caller, &upload)?;
+            let path = account.blob(&hex);
+            let dir = path.parent().ok_or(INTERNAL)?;
+            fs::create_dir_all(dir)?;
+            fs::rename(account.part(&upload), &path)?;
+            fs::File::open(dir)?.sync_all()?;
+            conn.execute(
+                "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
+                params![account.account_id, hex, size as i64],
+            )?;
+            conn.execute(
+                "UPDATE staged_uploads SET status='uploaded' WHERE upload_id=?",
+                [upload],
+            )?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        })
+        .await
+    }
+    .await;
+    if !result.as_ref().is_ok_and(|r| r.status().is_success()) {
+        let _ = tokio::fs::remove_file(part).await;
+    }
+    result
+}
+
+async fn abort(auth: Auth, Path(upload): Path<String>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        if conn.execute(
+            "UPDATE staged_uploads SET status='aborted',expires_at=?
+            WHERE account_id=? AND credential_id=? AND upload_id=? AND
+            status!='attached'",
+            params![now(), account.account_id, caller.credential_id, upload],
+        )? == 0
+        {
+            return Err(MISSING);
+        }
+        remove(account.part(&upload))?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+fn remove(path: PathBuf) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+impl Service {
+    pub async fn gc_expired_uploads(&self) -> std::result::Result<(), ServiceError> {
+        self.db
+            .clone()
+            .transaction(true, |conn, account| {
+                let cutoff = now();
+                let mut stmt = conn.prepare(
+                    "SELECT upload_id,sha256_hex FROM staged_uploads
+                WHERE account_id=? AND expires_at<=?",
+                )?;
+                let mut rows = stmt.query(params![account.account_id, cutoff])?;
+                while let Some(row) = rows.next()? {
+                    remove(account.part(&row.get::<_, String>(0)?))?;
+                    let hex: String = row.get(1)?;
+                    let pinned: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM staged_uploads
+            WHERE account_id=?1 AND sha256_hex=?2 AND expires_at>?3 AND status IN
+            ('pending','uploaded'))
+            OR EXISTS(SELECT 1 FROM request_revision_blobs WHERE account_id=?1 AND
+            sha256_hex=?2)",
+                        params![account.account_id, hex, cutoff],
+                        |r| r.get(0),
+                    )?;
+                    if !pinned {
+                        conn.execute(
+                            "DELETE FROM blobs WHERE account_id=? AND sha256_hex=?",
+                            params![account.account_id, hex],
+                        )?;
+                        remove(account.blob(&hex))?;
+                    }
+                }
+                conn.execute(
+                    "DELETE FROM staged_uploads WHERE account_id=? AND expires_at<=?",
+                    params![account.account_id, cutoff],
+                )?;
+                Ok(((), true))
+            })
+            .await
+            .map_err(|e| e.1.into())
+    }
+}
+
+pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
+    let account = request.authority.recipient_id.as_str();
+    let project = request.identity.project_id.as_str();
+    for file in &request.evidence.attachments {
+        let Availability::Present(media) = &file.availability else {
+            continue;
+        };
+        let hex = &media.digest.as_str()[7..];
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs
+            WHERE account_id=?1 AND sha256_hex=?2 AND byte_size=?3 AND
+            (EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND
+            sha256_hex=?2
+            AND project_id=?4 AND credential_id=?5 AND status='uploaded' AND
+            expires_at>?6)
+            OR EXISTS(SELECT 1 FROM request_revision_blobs JOIN requests
+            USING(account_id,request_id)
+            WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4)))",
+            params![
+                account,
+                hex,
+                media.byte_size as i64,
+                project,
+                request.authority.publisher_id.as_str(),
+                now()
+            ],
+            |r| r.get(0),
+        )?;
+        if !valid {
+            return Err(Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob"));
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO request_revision_blobs VALUES (?,?,?,?)",
+            params![
+                request.identity.request_id.as_str(),
+                request.revision.revision,
+                account,
+                hex
+            ],
+        )?;
+        conn.execute(
+            "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND
+            sha256_hex=?
+            AND project_id=? AND credential_id=? AND status='uploaded'",
+            params![
+                account,
+                hex,
+                project,
+                request.authority.publisher_id.as_str()
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
+    let last = size.checked_sub(1)?;
+    if start.is_empty() {
+        let suffix: u64 = end.parse().ok()?;
+        return (suffix > 0).then_some((size.saturating_sub(suffix), last));
+    }
+    let first = start.parse().ok()?;
+    let last = if end.is_empty() {
+        last
+    } else {
+        last.min(end.parse().ok()?)
+    };
+    (first <= last).then_some((first, last))
+}
+
+fn visible_size(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    hex: &str,
+) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
+         AND (?3 OR EXISTS(
+             SELECT 1 FROM request_revision_blobs JOIN requests USING(request_id,account_id)
+             WHERE account_id=?1 AND sha256_hex=?2
+             AND project_id IN (SELECT value FROM json_each(?4)))
+         OR EXISTS(
+             SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
+             AND credential_id=?5 AND status='uploaded' AND expires_at>?6
+             AND project_id IN (SELECT value FROM json_each(?4))))",
+            params![
+                account.account_id,
+                hex,
+                caller.grants.allow_all_projects,
+                serde_json::to_string(&caller.grants.allowed_project_ids)?,
+                caller.credential_id,
+                now()
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
+    let headers = auth.headers.clone();
+    auth.run(move |conn, account, caller| {
+        format!("sha256:{hex}")
+            .parse::<ContentDigest>()
+            .map_err(|_| MISSING)?;
+        let size = visible_size(conn, account, caller, &hex)?.ok_or(MISSING)? as u64;
+        let tag = format!("\"{hex}\"");
+        let mut response = Response::builder()
+            .header(header::ETAG, &tag)
+            .header(header::ACCEPT_RANGES, "bytes");
+        if headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|v| v == &tag || v == "*")
+        {
+            return response
+                .status(304)
+                .body(Body::empty())
+                .map_err(|_| INTERNAL);
+        }
+        let mut file = fs::File::open(account.blob(&hex))?;
+        let length = if let Some(value) = headers.get(header::RANGE) {
+            let Some((start, end)) = value.to_str().ok().and_then(|s| range(s, size)) else {
+                return response
+                    .status(416)
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                    .body(Body::empty())
+                    .map_err(|_| INTERNAL);
+            };
+            file.seek(SeekFrom::Start(start))?;
+            response = response
+                .status(206)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            end - start + 1
+        } else {
+            size
+        };
+        let reader = tokio::fs::File::from_std(file).take(length);
+        let stream = stream::try_unfold(reader, |mut reader| async move {
+            let mut chunk = Vec::with_capacity(65536);
+            let n = reader.read_buf(&mut chunk).await?;
+            Ok::<_, std::io::Error>((n > 0).then_some((chunk, reader)))
+        });
+        response
+            .header(header::CONTENT_LENGTH, length)
+            .body(Body::from_stream(stream))
+            .map_err(|_| INTERNAL)
+    })
+    .await
+}

@@ -15,6 +15,7 @@ pub(super) struct Database {
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    pub changed: tokio::sync::Notify,
     _lock: File,
 }
 
@@ -27,6 +28,8 @@ pub(super) struct Account {
     pub public_key_ed25519: String,
     #[serde(skip)]
     pub key: SigningKey,
+    #[serde(skip)]
+    pub blobs: PathBuf,
 }
 
 impl Account {
@@ -101,6 +104,15 @@ impl Database {
         )?;
         let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("../migrations/0001_identity_and_projects.sql"))?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=2)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0002_inbox_and_delivery.sql"))?;
+        }
+        let blobs = dir.join("blobs");
+        std::fs::create_dir_all(blobs.join(".tmp"))?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts)", [], |r| {
             r.get::<_, bool>(0)
         })? {
@@ -129,6 +141,7 @@ impl Database {
                     public_url: url,
                     public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
                     key,
+                    blobs,
                 })
             },
         )?;
@@ -152,17 +165,18 @@ impl Database {
                 writer: Mutex::new(writer),
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
+                changed: Default::default(),
                 _lock: lock,
             }),
             bootstrap_token,
         })
     }
 
-    pub async fn transaction(
+    pub async fn transaction<T: Send + 'static>(
         self: Arc<Self>,
         write: bool,
-        action: impl FnOnce(&Connection, &Account) -> Result<(Response, bool)> + Send + 'static,
-    ) -> Result<Response> {
+        action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)> + Send + 'static,
+    ) -> Result<T> {
         tokio::task::spawn_blocking(move || {
             let (conn, mode) = if write {
                 (&self.writer, TransactionBehavior::Immediate)
@@ -170,10 +184,14 @@ impl Database {
                 (&self.reader, TransactionBehavior::Deferred)
             };
             let mut conn = conn.lock().map_err(|_| INTERNAL)?;
+            let changes = conn.total_changes();
             let tx = conn.transaction_with_behavior(mode)?;
             let (response, commit) = action(&tx, &self.account)?;
             if commit {
                 tx.commit()?;
+                if write && changes != conn.total_changes() {
+                    self.changed.notify_waiters();
+                }
             }
             Ok(response)
         })

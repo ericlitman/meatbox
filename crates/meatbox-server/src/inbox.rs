@@ -1,0 +1,854 @@
+use super::*;
+use meatbox_core::{
+    self as core,
+    routing::{Project, Target},
+    AnswerCorrection, AnswerRecord, AnswerSubmission, DecisionRequest, InteractionSpec,
+    RequestState, TerminalOutcome, Timestamp,
+};
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/v1/requests", post(create).get(list))
+        .route("/v1/requests/{id}", get(detail))
+        .route("/v1/requests/{id}/publish", post(publish))
+        .route("/v1/requests/{id}/revisions", get(revisions).post(revise))
+        .route("/v1/requests/{id}/revisions/{rev}", get(revision))
+        .route("/v1/requests/{id}/cancel", post(cancel))
+        .route("/v1/requests/{id}/answer", post(answer))
+        .route("/v1/requests/{id}/correct", post(correct))
+        .route("/v1/requests/{id}/clarifications", post(ask))
+        .route(
+            "/v1/requests/{id}/clarifications/{event}/reply",
+            post(reply),
+        )
+        .route("/v1/search", get(search))
+}
+
+impl Credential {
+    pub fn project(&self, project: &str) -> Result<()> {
+        if self.grants.allow_all_projects
+            || self.grants.allowed_project_ids.iter().any(|p| p == project)
+        {
+            Ok(())
+        } else {
+            Err(FORBIDDEN)
+        }
+    }
+
+    pub fn operation(&self, kind: &str) -> Result<()> {
+        if self
+            .grants
+            .allowed_operations
+            .iter()
+            .any(|op| op == "*" || op == kind || op == "publish")
+        {
+            Ok(())
+        } else {
+            Err(FORBIDDEN)
+        }
+    }
+
+    fn publisher(&self, r: &DecisionRequest) -> Result<()> {
+        if self.credential_id != r.authority.publisher_id.as_str() {
+            return Err(FORBIDDEN);
+        }
+        self.operation(json!(r.interaction)["kind"].as_str().ok_or(INVALID)?)
+    }
+}
+
+pub(super) fn resolve(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    input: &Value,
+    kind: &str,
+) -> Result<Project> {
+    caller.operation(kind)?;
+    let directory = projects::directory(conn, account, &Grants::owner())?;
+    let sources = match input.get("provenance") {
+        Some(v) if v.is_array() => serde_json::from_value(v.clone()).map_err(|_| INVALID)?,
+        Some(v) if v.get("sources").is_some() => {
+            serde_json::from_value(v["sources"].clone()).map_err(|_| INVALID)?
+        }
+        _ => Vec::new(),
+    };
+    let resolution = directory
+        .resolve(
+            Target {
+                explicit: input["explicitProject"].as_str(),
+                project: input["project"].as_str(),
+                sources: &sources,
+                permission: kind == "permission",
+                ..Default::default()
+            },
+            |pid| caller.project(pid).is_ok(),
+        )
+        .map_err(|e| {
+            Error(
+                if e.code == "project_forbidden" {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                e.code,
+                json!(e),
+            )
+        })?;
+    directory
+        .projects
+        .into_iter()
+        .find(|p| p.project_id == resolution.project_id)
+        .ok_or(MISSING)
+}
+
+fn clock() -> Result<Timestamp> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|_| INTERNAL)?
+        .parse()
+        .map_err(|_| INTERNAL)
+}
+
+pub(super) fn load(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: &str,
+) -> Result<DecisionRequest> {
+    let raw: String = conn
+        .query_row(
+            "SELECT request_json FROM active_requests WHERE account_id=? AND
+            request_id=?",
+            params![account.account_id, rid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(MISSING)?;
+    let request: DecisionRequest = serde_json::from_str(&raw)?;
+    caller.project(request.identity.project_id.as_str())?;
+    Ok(request)
+}
+
+fn conflict(code: &'static str, request: &DecisionRequest) -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        code,
+        json!({"currentRevision":request.revision.revision}),
+    )
+}
+
+fn check_revision(r: &DecisionRequest, revision: &Value) -> Result<()> {
+    if revision != r.revision.revision {
+        return Err(conflict("stale_revision", r));
+    }
+    if r.revision.state.is_terminal() {
+        return Err(conflict("already_terminal", r));
+    }
+    let at = clock()?;
+    if r.revision.expires_at.is_some_and(|end| at >= end) {
+        return Err(conflict("expired", r));
+    }
+    Ok(())
+}
+
+struct Replay<'a> {
+    account: &'a str,
+    project: &'a str,
+    caller: &'a str,
+    operation: &'a str,
+    key: &'a str,
+    digest: Vec<u8>,
+}
+impl<'a> Replay<'a> {
+    fn new(
+        account: &'a Account,
+        project: &'a str,
+        caller: &'a Credential,
+        operation: &'a str,
+        key: &'a Value,
+        input: &Value,
+    ) -> Result<Self> {
+        let key = key.as_str().ok_or(INVALID)?;
+        key.parse::<core::IdempotencyKey>().map_err(|_| INVALID)?;
+        Ok(Self {
+            account: &account.account_id,
+            project,
+            caller: &caller.credential_id,
+            operation,
+            key,
+            digest: Sha256::digest(core::canonical_json(input)).to_vec(),
+        })
+    }
+    fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Response>> {
+        let found = conn
+            .query_row(
+                "SELECT digest,result_json FROM idempotency_keys WHERE
+            account_id=? AND project_id=? AND caller_scope=? AND operation_kind=?
+            AND idempotency_key=?",
+                params![
+                    self.account,
+                    self.project,
+                    self.caller,
+                    self.operation,
+                    self.key
+                ],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((digest, raw)) = found else {
+            return Ok(None);
+        };
+        if self.digest != digest {
+            return Err(Error::new(StatusCode::CONFLICT, "idempotency_key_conflict"));
+        }
+        let mut data: Value = serde_json::from_str(&raw)?;
+        data[flag] = json!(true);
+        Ok(Some(Json(data).into_response()))
+    }
+    fn save(&self, conn: &Connection, result: Value) -> Result<Response> {
+        conn.execute(
+            "INSERT INTO idempotency_keys VALUES (?,?,?,?,?,?,?)",
+            params![
+                self.account,
+                self.project,
+                self.caller,
+                self.operation,
+                self.key,
+                self.digest,
+                result.to_string()
+            ],
+        )?;
+        Ok(Json(result).into_response())
+    }
+}
+
+fn published_state(kind: &Value) -> RequestState {
+    if kind == "artifact" {
+        RequestState::Reference
+    } else {
+        RequestState::Open
+    }
+}
+
+fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest> {
+    let display = raw["presentation"]["projectDisplay"].clone();
+    raw["presentation"] = input["presentation"].clone();
+    if raw["presentation"].is_object() && raw["presentation"]["projectDisplay"].is_null() {
+        raw["presentation"]["projectDisplay"] = display;
+    }
+    raw["interaction"] = input["interaction"].clone();
+    raw["evidence"] = input["evidence"].clone();
+    raw["requiredFeatures"] = input.get("requiredFeatures").cloned().unwrap_or(json!([]));
+    raw["authority"]["kind"] = json!(match input["interaction"]["kind"].as_str() {
+        Some("permission") => "explicitGrant",
+        Some("artifact") => "informational",
+        _ => "advisoryDecision",
+    });
+    raw["authority"]["explicitProjectConfirmed"] = json!(input["explicitProjectConfirmed"] == true);
+    let revision = &mut raw["revision"];
+    revision["updatedAt"] = json!(at);
+    revision["contentDigest"] = input
+        .get("contentDigest")
+        .cloned()
+        .unwrap_or_else(|| json!(format!("sha256:{}", "0".repeat(64))));
+    for key in ["expiresAt", "changeSummary", "invalidatedIds"] {
+        if let Some(value) = input.get(key).or_else(|| input["revision"].get(key)) {
+            revision[key] = value.clone()
+        }
+    }
+    let mut request: DecisionRequest = core::decode_write(&raw).map_err(Error::validation)?;
+    if input.get("contentDigest").is_none() {
+        if let Some(digest) = core::canonical_content_digest(&request) {
+            request.revision.content_digest = digest;
+        }
+    }
+    let issues = core::validate_publish(&json!(request), at);
+    if !issues.is_empty() {
+        return Err(Error::validation(issues));
+    }
+    Ok(request)
+}
+
+pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+    conn.execute(
+        "INSERT INTO request_revisions VALUES (?,?,?)
+            ON CONFLICT(request_id,revision) DO UPDATE SET
+            request_json=excluded.request_json",
+        params![
+            r.identity.request_id.as_str(),
+            r.revision.revision,
+            serde_json::to_string(r)?
+        ],
+    )?;
+    if r.revision.state == RequestState::Open {
+        conn.execute(
+            "INSERT OR REPLACE INTO notification_intents VALUES (?,?)",
+            params![r.identity.request_id.as_str(), r.revision.revision],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM notification_intents WHERE request_id=?",
+            [r.identity.request_id.as_str()],
+        )?;
+    }
+    sync::log(
+        conn,
+        r.authority.recipient_id.as_str(),
+        json!({"requests":[r]}),
+    )
+}
+
+fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+    save(conn, r)?;
+    blobs::attach(conn, r)?;
+    let rid = r.identity.request_id.as_str();
+    let labels = r
+        .evidence
+        .attachments
+        .iter()
+        .filter_map(|a| a.label.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ");
+    conn.execute("DELETE FROM requests_fts WHERE request_id=?", [rid])?;
+    conn.execute(
+        "INSERT INTO requests_fts VALUES (?,?,?,?,?,?,?)",
+        params![
+            rid,
+            r.authority.recipient_id.as_str(),
+            r.identity.project_id.as_str(),
+            r.presentation.title,
+            r.presentation.summary,
+            r.presentation.question,
+            labels
+        ],
+    )?;
+    Ok(())
+}
+
+fn receipt(r: &DecisionRequest) -> Value {
+    json!({"requestId":r.identity.request_id,"projectId":r.identity.project_id,
+        "conversationId":r.identity.conversation_id,"revision":r.revision.revision,
+        "contentDigest":r.revision.content_digest,"state":r.revision.state,
+        "published":r.revision.state!=RequestState::Staged,"replayed":false,"request":r})
+}
+
+fn check_key(auth: &Auth, input: &Value) -> Result<()> {
+    if let Some(key) = auth.headers.get("idempotency-key") {
+        if input["idempotencyKey"].as_str() != Some(key.to_str().map_err(|_| INVALID)?) {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
+    check_key(&auth, &input)?;
+    auth.run(move |conn, account, caller| {
+        let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
+        let project = resolve(conn, account, caller, &input, kind)?;
+        let replay = Replay::new(
+            account,
+            &project.project_id,
+            caller,
+            "create",
+            &input["idempotencyKey"],
+            &input,
+        )?;
+        if let Some(response) = replay.read(conn, "replayed")? {
+            return Ok(response);
+        }
+        let state = match input["mode"].as_str() {
+            Some("staged") => RequestState::Staged,
+            Some("publish") => published_state(&input["interaction"]["kind"]),
+            _ => return Err(INVALID),
+        };
+        let rid = id("req")?;
+        let conversation = input["conversationId"]
+            .as_str()
+            .or(input["standaloneOwnerId"].as_str())
+            .unwrap_or(&rid);
+        let route = events::route(
+            conn,
+            account,
+            caller,
+            conversation,
+            &input["returnRoute"],
+            false,
+        )?;
+        let at = clock()?;
+        let raw = json!({"schemaVersion":SCHEMA_VERSION,"identity":{"requestId":rid,
+            "workspaceId":account.account_id,"projectId":project.project_id,
+            "conversationId":conversation},
+            "revision":{"revision":1,"receivedAt":at,"state":state},
+            "authority":{"recipientId":account.account_id,"publisherId":caller.credential_id},
+            "presentation":{"projectDisplay":project.display_name},"returnRoute":route});
+        let request = build(raw, &input, at)?;
+        conn.execute(
+            "INSERT INTO
+            requests(request_id,account_id,project_id,publisher_id,conversation_id,current_revision)
+            VALUES (?,?,?,?,?,1)",
+            params![
+                rid,
+                account.account_id,
+                project.project_id,
+                caller.credential_id,
+                conversation
+            ],
+        )?;
+        store_revision(conn, &request)?;
+        replay.save(conn, receipt(&request))
+    })
+    .await
+}
+
+async fn publish(
+    auth: Auth,
+    Path(rid): Path<String>,
+    Json(input): Json<Value>,
+) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let mut r = load(conn, account, caller, &rid)?;
+        caller.publisher(&r)?;
+        check_revision(&r, &input["revision"])?;
+        if r.revision.state != RequestState::Staged {
+            return Err(conflict("not_staged", &r));
+        }
+        r.return_route = events::route(
+            conn,
+            account,
+            caller,
+            r.identity.conversation_id.as_str(),
+            &input["returnRoute"],
+            false,
+        )?;
+        r.revision.state = published_state(&json!(r.interaction)["kind"]);
+        r.revision.updated_at = clock()?;
+        let issues = r.validate(r.revision.updated_at);
+        if !issues.is_empty() {
+            return Err(Error::validation(issues));
+        }
+        save(conn, &r)?;
+        Ok(Json(receipt(&r)).into_response())
+    })
+    .await
+}
+
+async fn detail(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let r = load(conn, account, caller, &rid)?;
+        let delivery: Option<String> = conn.query_row(
+            "SELECT delivery_state FROM active_requests WHERE request_id=?",
+            [rid],
+            |r| r.get(0),
+        )?;
+        Ok(Json(
+            json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
+            "clarifications":r.clarifications}),
+        )
+        .into_response())
+    })
+    .await
+}
+
+async fn revisions(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        load(conn, account, caller, &rid)?;
+        let revisions = sync::values(
+            conn,
+            "SELECT request_json FROM request_revisions WHERE request_id=? ORDER BY
+            revision",
+            [rid],
+        )?;
+        Ok(Json(json!({"revisions":revisions})).into_response())
+    })
+    .await
+}
+
+async fn revision(auth: Auth, Path((rid, rev)): Path<(String, u32)>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        load(conn, account, caller, &rid)?;
+        let raw: String = conn
+            .query_row(
+                "SELECT request_json FROM request_revisions WHERE request_id=? AND
+            revision=?",
+                params![rid, rev],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(MISSING)?;
+        Ok(Json(json!({"request":serde_json::from_str::<Value>(&raw)?})).into_response())
+    })
+    .await
+}
+
+async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let mut r = load(conn, account, caller, &rid)?;
+        caller.publisher(&r)?;
+        check_revision(&r, &input["expectedRevision"])?;
+        let payload = &input["payload"];
+        let kind = &payload["interaction"]["kind"];
+        caller.operation(kind.as_str().ok_or(INVALID)?)?;
+        let at = clock()?;
+        let mut raw = json!(r);
+        let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
+        let state = if r.revision.state == RequestState::Staged {
+            RequestState::Staged
+        } else {
+            published_state(kind)
+        };
+        raw["revision"] =
+            json!({"revision":next,"state":state,"receivedAt":r.revision.received_at});
+        if let Some(event) = input["replyToEventId"].as_str() {
+            if r.revision.state != RequestState::WaitingForReply {
+                return Err(INVALID);
+            }
+            record_reply(
+                conn,
+                &mut r,
+                event,
+                payload["changeSummary"].as_str().ok_or(INVALID)?,
+            )?;
+            raw["clarifications"] = json!(r.clarifications);
+        } else if r.revision.state == RequestState::WaitingForReply {
+            return Err(conflict("reply_required", &r));
+        }
+        let replacement = build(raw, payload, at)?;
+        r.revise(
+            core::RevisionUpdate {
+                request_id: r.identity.request_id.clone(),
+                base_revision: r.revision.revision,
+                replacement,
+            },
+            at,
+        )
+        .map_err(Error::validation)?;
+        conn.execute(
+            "UPDATE requests SET current_revision=? WHERE request_id=?",
+            params![next, rid],
+        )?;
+        store_revision(conn, &r)?;
+        Ok(Json(receipt(&r)).into_response())
+    })
+    .await
+}
+
+async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let mut r = load(conn, account, caller, &rid)?;
+        if caller.require_owner().is_err() {
+            caller.publisher(&r)?
+        }
+        check_revision(&r, &input["baseRevision"])?;
+        let reason = text(&input["reason"])?;
+        r.cancel(
+            &core::CancellationRequest {
+                request_id: r.identity.request_id.clone(),
+                base_revision: r.revision.revision,
+                reason: reason.into(),
+            },
+            clock()?,
+        )
+        .map_err(Error::validation)?;
+        if let Some(replacement) = input["replacementRequestId"].as_str() {
+            if replacement == rid
+                || load(conn, account, caller, replacement)?
+                    .identity
+                    .project_id
+                    != r.identity.project_id
+            {
+                return Err(INVALID);
+            }
+            r.outcome = Some(TerminalOutcome::Superseded);
+            r.revision.state = RequestState::Superseded;
+        } else if input["handledElsewhere"] == true {
+            r.outcome = Some(TerminalOutcome::HandledElsewhere);
+            r.revision.state = RequestState::HandledElsewhere;
+        }
+        events::retire(conn, &rid, None)?;
+        save(conn, &r)?;
+        Ok(Json(json!({"request":r,"outcome":r.outcome})).into_response())
+    })
+    .await
+}
+
+async fn answer(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    commit_answer(auth, rid, input, false).await
+}
+async fn correct(
+    auth: Auth,
+    Path(rid): Path<String>,
+    Json(input): Json<Value>,
+) -> Result<Response> {
+    commit_answer(auth, rid, input, true).await
+}
+
+async fn commit_answer(
+    auth: Auth,
+    rid: String,
+    input: Value,
+    correction: bool,
+) -> Result<Response> {
+    check_key(
+        &auth,
+        if correction {
+            &input["submission"]
+        } else {
+            &input
+        },
+    )?;
+    auth.run(move |conn, account, caller| {
+        caller.require_owner()?;
+        let mut r = load(conn, account, caller, &rid)?;
+        if correction && matches!(r.interaction, InteractionSpec::Permission(_)) {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "permission_not_correctable",
+            ));
+        }
+        let raw = if correction {
+            &input["submission"]
+        } else {
+            &input
+        };
+        if raw["requestId"].as_str().is_some_and(|v| v != rid) {
+            return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
+        }
+        let submission: AnswerSubmission = core::decode_write(raw).map_err(Error::validation)?;
+        let project = r.identity.project_id.as_str().to_owned();
+        let replay = Replay::new(
+            account,
+            &project,
+            caller,
+            if correction { "correct" } else { "answer" },
+            &raw["idempotencyKey"],
+            &input,
+        )?;
+        if let Some(response) = replay.read(conn, "replay")? {
+            return Ok(response);
+        }
+        let rev = r.revision.revision;
+        if !correction && r.revision.state == RequestState::Answered {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "already_answered",
+                json!({"winningOutcome":r.outcome,"currentRevision":rev}),
+            ));
+        }
+        if submission.base_revision != rev {
+            return Err(conflict("stale_revision", &r));
+        }
+        let at = clock()?;
+        if r.revision.expires_at.is_some_and(|end| at >= end) {
+            return Err(conflict("expired", &r));
+        }
+        let eid = id("evt")?;
+        let event_id = eid.parse().map_err(|_| INTERNAL)?;
+        let event = if correction {
+            let change: AnswerCorrection = core::decode_write(&input).map_err(Error::validation)?;
+            let mut stmt =
+                conn.prepare("SELECT event_id FROM delivery_events WHERE request_id=?")?;
+            let prior: Vec<core::EventId> = stmt
+                .query_map([&rid], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter_map(|raw| raw.parse().ok())
+                .collect();
+            let event = r
+                .correct(change, event_id, &prior, at)
+                .map_err(Error::validation)?;
+            events::retire(conn, &rid, input["supersedesEventId"].as_str())?;
+            event
+        } else {
+            let issues = core::validate_answer(&json!(r), raw, at);
+            if !issues.is_empty() {
+                return Err(Error::validation(issues));
+            }
+            let record = Box::new(AnswerRecord {
+                event_id: event_id.clone(),
+                answered_at: at,
+                submission,
+            });
+            r.revision.state = RequestState::Answered;
+            r.revision.updated_at = at;
+            r.outcome = Some(TerminalOutcome::Answered(record.clone()));
+            core::EventEnvelope {
+                event_id,
+                owner_consumer_id: r.return_route.owner_consumer_id.clone(),
+                conversation_id: r.identity.conversation_id.clone(),
+                supersedes_event_id: None,
+                delivery: core::DeliveryState::Saved,
+                payload: core::EventPayload::Answer(record),
+            }
+        };
+        if conn.execute(
+            "UPDATE requests SET outcome_event_id=? WHERE request_id=? AND
+             current_revision=? AND outcome_event_id IS ?",
+            params![eid, rid, rev, input["supersedesEventId"].as_str()],
+        )? != 1
+        {
+            return Err(conflict("already_answered", &r));
+        }
+        save(conn, &r)?;
+        events::insert(
+            conn,
+            &r,
+            &eid,
+            &json!(event.payload),
+            event.supersedes_event_id.as_ref().map(|v| v.as_str()),
+        )?;
+        replay.save(
+            conn,
+            json!({"status":"committed","replay":false,"outcome":r.outcome,
+            "event":event,"currentRevision":rev}),
+        )
+    })
+    .await
+}
+
+fn text(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(INVALID)
+}
+
+async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        caller.require_owner()?;
+        let mut r = load(conn, account, caller, &rid)?;
+        check_revision(&r, &input["baseRevision"])?;
+        if r.revision.state != RequestState::Open {
+            return Err(conflict("not_open", &r));
+        }
+        let question = core::ClarificationQuestion {
+            request_id: r.identity.request_id.clone(),
+            base_revision: r.revision.revision,
+            text: text(&input["text"])?.into(),
+        };
+        let eid = id("evt")?;
+        let mut payload = json!(core::EventPayload::ClarificationQuestion(question.clone()));
+        if let Some(anchors) = input.get("anchors") {
+            payload["anchors"] = anchors.clone()
+        }
+        events::insert(conn, &r, &eid, &payload, None)?;
+        conn.execute(
+            "INSERT INTO clarifications(question_event_id,request_id) VALUES (?,?)",
+            params![eid, rid],
+        )?;
+        r.clarifications
+            .get_or_insert_with(Vec::new)
+            .push(core::Clarification {
+                question,
+                reply: None,
+            });
+        r.revision.state = RequestState::WaitingForReply;
+        r.revision.updated_at = clock()?;
+        save(conn, &r)?;
+        Ok(Json(json!({"request":r,"event":events::get_event(conn,&eid)?})).into_response())
+    })
+    .await
+}
+
+fn record_reply(conn: &Connection, r: &mut DecisionRequest, event: &str, body: &str) -> Result<()> {
+    let reply = core::ClarificationReply {
+        question_event_id: event.parse().map_err(|_| INVALID)?,
+        text: body.into(),
+    };
+    if conn.execute(
+        "UPDATE clarifications SET reply_json=? WHERE request_id=? AND
+            question_event_id=? AND reply_json IS NULL",
+        params![
+            serde_json::to_string(&reply)?,
+            r.identity.request_id.as_str(),
+            event
+        ],
+    )? != 1
+    {
+        return Err(MISSING);
+    }
+    r.clarifications
+        .as_mut()
+        .and_then(|items| items.last_mut())
+        .ok_or(INTERNAL)?
+        .reply = Some(reply);
+    r.revision.state = RequestState::Open;
+    r.revision.updated_at = clock()?;
+    Ok(())
+}
+
+async fn reply(
+    auth: Auth,
+    Path((rid, eid)): Path<(String, String)>,
+    Json(input): Json<Value>,
+) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let mut r = load(conn, account, caller, &rid)?;
+        caller.publisher(&r)?;
+        if r.revision.state != RequestState::WaitingForReply {
+            return Err(conflict("not_waiting", &r));
+        }
+        record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
+        save(conn, &r)?;
+        Ok(Json(json!({"request":r})).into_response())
+    })
+    .await
+}
+
+async fn list(auth: Auth) -> Result<Response> {
+    summaries(auth, None).await
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+}
+async fn search(
+    auth: Auth,
+    axum::extract::Query(query): axum::extract::Query<Search>,
+) -> Result<Response> {
+    let q = query
+        .q
+        .chars()
+        .take(1024)
+        .collect::<String>()
+        .replace('\0', " ");
+    let terms = q
+        .split_whitespace()
+        .take(32)
+        .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+        .collect::<Vec<_>>();
+    summaries(auth, Some(terms.join(" "))).await
+}
+
+async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let data = sync::values(
+            conn,
+            "SELECT json_object(
+            'requestId',request_id,'projectId',project_id,
+            'conversationId',conversation_id,'revision',current_revision,
+            'state',request_json->>'$.revision.state',
+            'title',request_json->>'$.presentation.title',
+            'summary',request_json->>'$.presentation.summary',
+            'question',request_json->>'$.presentation.question',
+            'receivedAt',request_json->>'$.revision.receivedAt',
+            'updatedAt',request_json->>'$.revision.updatedAt','deliveryState',delivery_state)
+            FROM active_requests WHERE account_id=?1 AND (?2 OR project_id IN
+            (SELECT value FROM json_each(?3)))
+            AND (?4 IS NULL OR request_id IN (SELECT request_id FROM requests_fts
+            WHERE account_id=?1 AND (?2 OR project_id IN (SELECT value FROM
+            json_each(?3)))
+            AND requests_fts MATCH coalesce(nullif(?4,''),'\"\"')))
+            AND ?4 IS NOT '' ORDER BY request_json->>'$.revision.updatedAt' DESC",
+            params![
+                account.account_id,
+                caller.grants.allow_all_projects,
+                serde_json::to_string(&caller.grants.allowed_project_ids)?,
+                query
+            ],
+        )?;
+        Ok(Json(json!({"requests":data})).into_response())
+    })
+    .await
+}

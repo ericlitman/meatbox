@@ -1,0 +1,443 @@
+use super::*;
+use axum::{extract::Query, routing::put};
+use meatbox_core::{DecisionRequest, ReturnRoute, Transport};
+use tokio::time::{timeout_at, Duration, Instant};
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/v1/events", get(list))
+        .route("/v1/events/{event_id}", get(detail))
+        .route("/v1/events/pull", post(pull))
+        .route("/v1/events/{event_id}/ack", post(ack))
+        .route("/v1/events/{event_id}/renew", post(renew))
+        .route("/v1/events/{event_id}/nack", post(nack))
+        .route("/v1/conversations/{conversation_id}/route", put(register))
+}
+
+pub(super) fn get_event(conn: &Connection, eid: &str) -> Result<Value> {
+    let raw: String = conn
+        .query_row(
+            "SELECT event_json FROM envelopes WHERE event_id=?",
+            [eid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(MISSING)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+pub(super) fn delta(conn: &Connection, eid: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO cursor_log(account_id,change_json)
+            SELECT account_id,json_object('deliveryStates',json_array(json_object(
+            'requestId',request_id,'eventId',event_id,'delivery',delivery)))
+            FROM delivery_events WHERE event_id=?",
+        [eid],
+    )?;
+    Ok(())
+}
+
+pub(super) fn insert(
+    conn: &Connection,
+    r: &DecisionRequest,
+    eid: &str,
+    payload: &Value,
+    previous: Option<&str>,
+) -> Result<()> {
+    if conn.execute(
+        "INSERT INTO
+            delivery_events(event_id,account_id,request_id,owner_consumer_id,
+            credential_id,conversation_id,supersedes_event_id,payload_json)
+            SELECT
+            ?,account_id,?,owner_consumer_id,credential_id,conversation_id,?,?
+            FROM conversation_routes WHERE account_id=? AND conversation_id=?",
+        params![
+            eid,
+            r.identity.request_id.as_str(),
+            previous,
+            payload.to_string(),
+            r.authority.recipient_id.as_str(),
+            r.identity.conversation_id.as_str()
+        ],
+    )? != 1
+    {
+        return Err(INTERNAL);
+    }
+    delta(conn, eid)
+}
+
+pub(super) fn retire(conn: &Connection, rid: &str, previous: Option<&str>) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "UPDATE delivery_events SET delivery='retired',lease_until=NULL
+        WHERE request_id=?1 AND (?2 IS NULL OR event_id=?2)
+        AND delivery IN ('saved','transportAccepted') RETURNING event_id",
+    )?;
+    let ids = stmt
+        .query_map(params![rid, previous], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for eid in ids {
+        delta(conn, &eid)?
+    }
+    Ok(())
+}
+
+fn authorize(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    eid: &str,
+    read: bool,
+) -> Result<Value> {
+    let (credential, project): (String, String) = conn
+        .query_row(
+            "SELECT credential_id,project_id FROM envelopes WHERE account_id=? AND
+            event_id=?",
+            params![account.account_id, eid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or(MISSING)?;
+    caller.project(&project)?;
+    if credential != caller.credential_id && !(read && caller.require_owner().is_ok()) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "consumer_ownership_mismatch",
+        ));
+    }
+    get_event(conn, eid)
+}
+
+async fn detail(auth: Auth, Path(eid): Path<String>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        Ok(Json(authorize(conn, account, caller, &eid, true)?).into_response())
+    })
+    .await
+}
+
+#[derive(Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Filter {
+    state: Option<String>,
+    conversation_id: Option<String>,
+    request_id: Option<String>,
+    project_id: Option<String>,
+    owner_consumer_id: Option<String>,
+    limit: Option<u32>,
+    wait_seconds: Option<u64>,
+    lease_seconds: Option<u64>,
+}
+async fn list(auth: Auth, Query(filter): Query<Filter>) -> Result<Response> {
+    poll(auth, filter, false).await
+}
+async fn pull(auth: Auth, Json(filter): Json<Filter>) -> Result<Response> {
+    poll(auth, filter, true).await
+}
+
+async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
+    let wait = filter.wait_seconds.unwrap_or(0);
+    if wait > 30
+        || filter.limit == Some(0)
+        || !matches!(
+            filter.state.as_deref(),
+            None | Some("pending" | "saved" | "transportAccepted" | "acknowledged" | "retired")
+        )
+    {
+        return Err(INVALID);
+    }
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let notified = auth.db.changed.notified();
+        let f = filter.clone();
+        let response = auth
+            .clone()
+            .run(move |conn, account, caller| {
+                let state = if lease {
+                    "pending"
+                } else {
+                    f.state.as_deref().unwrap_or("pending")
+                };
+                let mut items = sync::values(
+                    conn,
+                    "SELECT event_json FROM envelopes WHERE account_id=?1
+            AND (?2 OR credential_id=?3) AND (?4 OR project_id IN (SELECT value FROM
+            json_each(?5)))
+            AND (?6 IS NULL OR conversation_id=?6) AND (?7 IS NULL OR request_id=?7)
+            AND (?8 IS NULL OR owner_consumer_id=?8) AND (?9 IS NULL OR
+            project_id=?9)
+            AND (delivery=?10 OR (?10='pending' AND delivery IN
+            ('saved','transportAccepted')))
+            AND (NOT ?11 OR lease_until IS NULL OR lease_until<=?12) ORDER BY seq
+            LIMIT ?13",
+                    params![
+                        account.account_id,
+                        !lease && caller.require_owner().is_ok(),
+                        caller.credential_id,
+                        caller.grants.allow_all_projects,
+                        serde_json::to_string(&caller.grants.allowed_project_ids)?,
+                        f.conversation_id,
+                        f.request_id,
+                        f.owner_consumer_id,
+                        f.project_id,
+                        state,
+                        lease,
+                        now(),
+                        f.limit.unwrap_or(50)
+                    ],
+                )?;
+                if lease {
+                    let until = expires_at(now(), f.lease_seconds.unwrap_or(30))?;
+                    for event in &mut items {
+                        conn.execute(
+                            "UPDATE delivery_events SET lease_until=? WHERE event_id=?",
+                            params![until, event["eventId"].as_str()],
+                        )?;
+                        event["leaseUntil"] = json!(timestamp(until)?);
+                    }
+                }
+                let empty = items.is_empty();
+                let mut response = Json(json!({"events":items})).into_response();
+                response.extensions_mut().insert(empty);
+                Ok(response)
+            })
+            .await?;
+        if response.extensions().get::<bool>() != Some(&true) || Instant::now() >= deadline {
+            return Ok(response);
+        }
+        let _ = timeout_at(deadline, notified).await;
+    }
+}
+
+async fn ack(auth: Auth, Path(eid): Path<String>, input: Option<Json<Value>>) -> Result<Response> {
+    change(auth, eid, input, "ack").await
+}
+async fn nack(auth: Auth, Path(eid): Path<String>, input: Option<Json<Value>>) -> Result<Response> {
+    change(auth, eid, input, "nack").await
+}
+async fn renew(
+    auth: Auth,
+    Path(eid): Path<String>,
+    input: Option<Json<Value>>,
+) -> Result<Response> {
+    change(auth, eid, input, "renew").await
+}
+async fn change(
+    auth: Auth,
+    eid: String,
+    input: Option<Json<Value>>,
+    action: &'static str,
+) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let event = authorize(conn, account, caller, &eid, false)?;
+        let input = input.map(|Json(v)| v).unwrap_or(Value::Null);
+        for field in ["eventId", "ownerConsumerId", "conversationId"] {
+            if input.get(field).is_some_and(|v| *v != event[field]) {
+                return Err(Error::new(
+                    StatusCode::FORBIDDEN,
+                    "consumer_ownership_mismatch",
+                ));
+            }
+        }
+        match action {
+            "ack" => {
+                if conn.execute(
+                    "UPDATE delivery_events SET delivery='acknowledged',lease_until=NULL
+            WHERE event_id=? AND delivery IN ('saved','transportAccepted')",
+                    [&eid],
+                )? != 0
+                {
+                    delta(conn, &eid)?
+                }
+            }
+            "renew" => {
+                let until = expires_at(now(), input["leaseSeconds"].as_u64().unwrap_or(30))?;
+                if conn.execute(
+                    "UPDATE delivery_events SET lease_until=? WHERE event_id=? AND
+            lease_until>?",
+                    params![until, eid, now()],
+                )? != 1
+                {
+                    return Err(Error::new(StatusCode::CONFLICT, "lease_expired"));
+                }
+            }
+            _ => {
+                conn.execute(
+                    "UPDATE delivery_events SET lease_until=NULL WHERE event_id=?",
+                    [&eid],
+                )?;
+            }
+        }
+        Ok(Json(get_event(conn, &eid)?).into_response())
+    })
+    .await
+}
+
+async fn register(
+    auth: Auth,
+    Path(cid): Path<String>,
+    Json(input): Json<Value>,
+) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        caller.operation("route")?;
+        let route = route(conn, account, caller, &cid, &input, true)?;
+        let mut result = json!(route);
+        result["routeVersion"] = json!(route.route_revision);
+        result["conversationId"] = json!(cid);
+        Ok(Json(result).into_response())
+    })
+    .await
+}
+
+pub(super) fn route(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    cid: &str,
+    input: &Value,
+    register: bool,
+) -> Result<ReturnRoute> {
+    cid.parse::<meatbox_core::ConversationId>()
+        .map_err(|_| INVALID)?;
+    let old = conn
+        .query_row(
+            "SELECT route_version,owner_consumer_id,credential_id,transport,
+            verified_conversation_link,webhook_url FROM conversation_routes WHERE
+            account_id=? AND conversation_id=?",
+            params![account.account_id, cid],
+            |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let mut version = 1;
+    let mut credential = caller.credential_id.clone();
+    let mut owner = input["ownerConsumerId"]
+        .as_str()
+        .unwrap_or(&credential)
+        .to_owned();
+    let mut transport = input["transport"].as_str().unwrap_or("pollOnly").to_owned();
+    let mut link = input["verifiedConversationLink"]
+        .as_str()
+        .map(str::to_owned);
+    let mut url = input["webhookUrl"].as_str().map(str::to_owned);
+    let handoff = input["handoff"] == true;
+    if let Some((prior, consumer, principal, kind, verified, webhook)) = old {
+        if principal != caller.credential_id && caller.require_owner().is_err() {
+            return Err(FORBIDDEN);
+        }
+        credential = principal;
+        if input.get("ownerConsumerId").is_none() {
+            owner = consumer.clone()
+        }
+        if input.get("transport").is_none() {
+            transport = kind.clone()
+        }
+        if link.is_none() {
+            link = verified.clone()
+        }
+        if url.is_none() && transport == kind && owner == consumer {
+            url = webhook.clone()
+        }
+        if owner != consumer && !(register && handoff) {
+            return Err(FORBIDDEN);
+        }
+        if !handoff && owner == consumer && kind == transport && verified == link && webhook == url
+        {
+            return Ok(ReturnRoute {
+                route_revision: prior,
+                owner_consumer_id: consumer.parse().map_err(|_| INTERNAL)?,
+                transport: serde_json::from_value(json!(kind))?,
+                verified_conversation_link: verified,
+            });
+        }
+        if !register && kind != "pollOnly" {
+            return Err(Error::new(StatusCode::CONFLICT, "route_conflict"));
+        }
+        version = prior.checked_add(1).ok_or(INVALID)?;
+    } else if handoff {
+        return Err(MISSING);
+    }
+    if owner.starts_with("cred_") && owner != credential {
+        if !(handoff && register) && caller.require_owner().is_err() {
+            return Err(FORBIDDEN);
+        }
+        credential = conn
+            .query_row(
+                "SELECT credential_id FROM credentials WHERE account_id=? AND
+            credential_id=?
+            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)",
+                params![account.account_id, owner, now()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(FORBIDDEN)?;
+    }
+    let route = ReturnRoute {
+        route_revision: version,
+        owner_consumer_id: owner.parse().map_err(|_| INVALID)?,
+        transport: serde_json::from_value(json!(transport)).map_err(|_| INVALID)?,
+        verified_conversation_link: link,
+    };
+    if let Some(target) = &url {
+        webhook::validate(target)?
+    }
+    if route.transport == Transport::Webhook && url.is_none() {
+        return Err(INVALID);
+    }
+    conn.execute(
+        "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(account_id,conversation_id) DO UPDATE SET
+            route_version=excluded.route_version,
+            owner_consumer_id=excluded.owner_consumer_id,credential_id=excluded.credential_id,
+            transport=excluded.transport,
+            verified_conversation_link=excluded.verified_conversation_link,
+            webhook_url=excluded.webhook_url",
+        params![
+            account.account_id,
+            cid,
+            version,
+            owner,
+            credential,
+            transport,
+            route.verified_conversation_link,
+            url
+        ],
+    )?;
+    if version > 1 {
+        conn.execute(
+            "UPDATE delivery_events SET
+            owner_consumer_id=?,credential_id=?,lease_until=NULL,
+            next_retry_at=0,attempt_count=0,last_error=NULL,
+            delivery='saved',transport_accepted_at=NULL
+            WHERE account_id=? AND conversation_id=? AND delivery IN
+            ('saved','transportAccepted')",
+            params![owner, credential, account.account_id, cid],
+        )?;
+        for raw in sync::values(
+            conn,
+            "SELECT request_json FROM active_requests WHERE account_id=? AND
+            conversation_id=?",
+            params![account.account_id, cid],
+        )? {
+            let mut r: DecisionRequest = serde_json::from_value(raw)?;
+            caller.project(r.identity.project_id.as_str())?;
+            r.return_route = route.clone();
+            inbox::save(conn, &r)?;
+        }
+        for event in sync::values(
+            conn,
+            "SELECT event_json FROM envelopes WHERE account_id=? AND
+            conversation_id=? AND delivery='saved'",
+            params![account.account_id, cid],
+        )? {
+            delta(conn, event["eventId"].as_str().ok_or(INTERNAL)?)?;
+        }
+    }
+    Ok(route)
+}

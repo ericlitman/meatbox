@@ -43,7 +43,11 @@ pub(super) fn visible(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn directory(conn: &Connection, account: &Account, grants: &Grants) -> Result<Directory> {
+pub(super) fn directory(
+    conn: &Connection,
+    account: &Account,
+    grants: &Grants,
+) -> Result<Directory> {
     let projects = visible(conn, account, grants)?;
     let ids = serde_json::to_string(&projects.iter().map(|p| &p.project_id).collect::<Vec<_>>())?;
     let aliases: Vec<Alias> = conn

@@ -1,8 +1,13 @@
+mod blobs;
 mod credentials;
 mod db;
 pub mod endpoint;
+mod events;
+mod inbox;
 mod pairing;
 mod projects;
+mod sync;
+mod webhook;
 
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -39,23 +44,43 @@ pub fn describe_startup(addr: SocketAddr) -> String {
 }
 
 #[derive(Debug)]
-struct Error(StatusCode, &'static str);
+struct Error(StatusCode, &'static str, Value);
+impl Error {
+    const fn new(status: StatusCode, code: &'static str) -> Self {
+        Self(status, code, Value::Null)
+    }
+    fn validation(issues: Vec<meatbox_core::ValidationIssue>) -> Self {
+        Self(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+            json!({"issues":issues}),
+        )
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        eprintln!("File: {error}");
+        INTERNAL
+    }
+}
 type Result<T> = std::result::Result<T, Error>;
-const INVALID: Error = Error(StatusCode::BAD_REQUEST, "invalid_request");
-const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, "forbidden");
-const MISSING: Error = Error(StatusCode::NOT_FOUND, "not_found");
-const INTERNAL: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+const INVALID: Error = Error::new(StatusCode::BAD_REQUEST, "invalid_request");
+const FORBIDDEN: Error = Error::new(StatusCode::FORBIDDEN, "forbidden");
+const MISSING: Error = Error::new(StatusCode::NOT_FOUND, "not_found");
+const INTERNAL: Error = Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"code":self.1}))).into_response()
+        let mut data = self.2;
+        data["code"] = json!(self.1);
+        (self.0, Json(data)).into_response()
     }
 }
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
-            return Error(StatusCode::CONFLICT, "conflict");
+            return Error::new(StatusCode::CONFLICT, "conflict");
         }
         eprintln!("SQLite: {error}");
         INTERNAL
@@ -140,6 +165,10 @@ impl Service {
                 "/v1/projects/{id}/bindings/{binding_id}",
                 delete(projects::delete_binding),
             )
+            .merge(blobs::routes())
+            .merge(inbox::routes())
+            .merge(events::routes())
+            .merge(sync::routes())
             .merge(pairing::routes(self.db.clone()))
             .with_state(self.db.clone())
     }
@@ -149,6 +178,8 @@ impl Service {
         listener: tokio::net::TcpListener,
     ) -> std::result::Result<(), ServiceError> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        self.gc_expired_uploads().await?;
+        let worker = tokio::spawn(webhook::dispatch(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
             listener,
@@ -167,8 +198,13 @@ impl Service {
             tokio::time::sleep(Duration::from_secs(5)).await;
         };
         tokio::select! {
-            result = server.into_future() => result?,
-            () = drain => (),
+            result = server.into_future() => {
+                worker.abort();
+                result?;
+            }
+            () = drain => {
+                worker.abort();
+            }
         }
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
         Ok(())
@@ -180,6 +216,7 @@ async fn health(State(db): State<App>) -> Json<Value> {
                 "endpoint":db.account.public_url, "status":"ok"}))
 }
 
+#[derive(Clone)]
 struct Auth {
     db: App,
     headers: HeaderMap,
@@ -197,7 +234,7 @@ impl FromRequestParts<App> for Auth {
             .and_then(|h| h.to_str().ok())
             != Some("1")
         {
-            return Err(Error(
+            return Err(Error::new(
                 StatusCode::UPGRADE_REQUIRED,
                 "unsupported_schema_version",
             ));
@@ -293,3 +330,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/rollback.rs"]
+mod rollback;

@@ -16,7 +16,10 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle = "=2.6.1"
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+hex = "=0.4.3"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "platform-verifier", "gzip", "json"] }
 url.workspace = true
 
 [dev-dependencies]

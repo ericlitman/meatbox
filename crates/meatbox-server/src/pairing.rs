@@ -27,7 +27,7 @@ async fn limit(
         });
         let times = attempts.entry(addr.ip()).or_default();
         if times.len() >= 10 {
-            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+            return Err(Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         times.push(charged);
     }
@@ -135,13 +135,13 @@ impl Proof {
         let mut rows = stmt.query(params![account.account_id, token, code])?;
         let row = rows
             .next()?
-            .ok_or(Error(StatusCode::NOT_FOUND, "pairing_token_invalid"))?;
+            .ok_or(Error::new(StatusCode::NOT_FOUND, "pairing_token_invalid"))?;
         if row.get::<_, Option<i64>>(3)?.is_some() {
-            return Err(Error(StatusCode::CONFLICT, "pairing_token_used"));
+            return Err(Error::new(StatusCode::CONFLICT, "pairing_token_used"));
         }
         let expires = row.get(2)?;
         if expires <= now() {
-            return Err(Error(StatusCode::GONE, "pairing_token_expired"));
+            return Err(Error::new(StatusCode::GONE, "pairing_token_expired"));
         }
         Ok(Pending {
             id: row.get(0)?,
