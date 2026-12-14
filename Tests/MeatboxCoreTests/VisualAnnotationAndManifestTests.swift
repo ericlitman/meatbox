@@ -359,8 +359,8 @@ private func review(
     let picture = try image("shot")
     let evidence = Evidence(declaredItemCount: 1, attachments: [picture])
     let pair = ComparisonPair(id: "home", name: "Home", beforeAttachmentId: picture.id,
-                                  afterAttachmentId: nil, isException: false,
-                                  exceptionSummary: nil)
+                              afterAttachmentId: nil, isException: false,
+                              exceptionSummary: nil)
     #expect(try request(spec([choice("a", [picture.id])]), evidence).reviewsVisually)
     #expect(try request(spec([choice("a", [])], pairs: [pair]), evidence).reviewsVisually)
     #expect(try !request(spec([choice("a", [])]), evidence).reviewsVisually)
