@@ -1,40 +1,33 @@
 # Meatbox
 
-Meatbox has native macOS and iOS apps and a Rust command-line tool. The CLI serves a local
-instance, and each app shows that instance's health.
+Send a decision from the CLI, review the evidence on macOS or iOS, and collect the answer
+from the same conversation. A single `meatbox` binary runs the server and the CLI client.
 
-## Clone
-
-Set `REPO_URL` to the clone URL from GitHub.
-
-```sh
-git clone "$REPO_URL" meatbox
-cd meatbox
-```
+- [Try a decision and restore it from backup](fixtures/synthetic/walkthrough/README.md)
+- [Host the service on macOS or Linux](docs/self-hosting.md)
+- [Build, sign and package the apps](docs/signing-and-packaging.md)
+- [Upgrade, back up, move or retire an instance](docs/operations.md)
 
 ## Run a local instance
 
-Install [rustup](https://rustup.rs/). The workspace selects Rust 1.90.0.
+Install [rustup](https://rustup.rs/) and a native build toolchain. Run these commands from
+the repository root. The workspace selects Rust 1.90.0.
 
 ```sh
-cargo test --workspace
-cargo run -p meatbox-cli -- serve
+cargo install --path crates/meatbox-cli --locked
+meatbox serve
 ```
 
-Expect `Meatbox schema 1 at http://127.0.0.1:7420`. The server runs until you press Control-C.
-Leave it running and check it from a second terminal:
+Leave the server running and check it from a second terminal.
 
 ```sh
-curl http://127.0.0.1:7420/health
+curl -fsS http://127.0.0.1:7420/health
 ```
 
-Expect `{"app":"Meatbox","schemaVersion":1,"endpoint":"http://127.0.0.1:7420"}`.
-The apps connect to `http://127.0.0.1:7420`, so keep the default address while you run them.
-To validate a different address without starting a server, run
-`cargo run -p meatbox-cli -- serve --check --bind 127.0.0.1:8080`.
-Use a numeric IP and a port from 1 to 65535.
-Webhook routes reach only public addresses. Add `--allow-private-webhooks` to deliver to
-loopback, private or tailnet hosts that you operate.
+Expect `{"app":"Meatbox","endpoint":"http://127.0.0.1:7420","schemaVersion":1,"status":"ok"}`.
+The Mac and iPhone simulator can check this address before pairing. Stop the server with
+Control-C before starting the [walkthrough](fixtures/synthetic/walkthrough/README.md).
+The walkthrough uses separate data and credentials.
 
 ## Decision contract
 
@@ -79,8 +72,8 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
 open DerivedData/Build/Products/Debug/MeatboxMac.app
 ```
 
-With the local instance running, the window shows `Meatbox`, `Schema 1`, the endpoint and
-`Connected`. Stop the server and click Refresh to see `Unavailable`.
+Before pairing, the window shows `Meatbox`, `Schema 1`, the endpoint and `Connected` while the
+server runs. Stop the server and click Refresh to see `Unavailable`.
 
 ## Run on an iPhone simulator
 
@@ -99,15 +92,7 @@ xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/Me
 xcrun simctl launch "$UDID" com.meatbox.ios
 ```
 
-The simulator shares the Mac's loopback address, so the app reaches the same local instance
-and shows the same health as the Mac app.
-
-## Local signing
-
-The default Mac and simulator builds need no development team. For a signed build, copy
-`Apps/Config/LocalSigning.xcconfig.example` to `Apps/Config/LocalSigning.xcconfig` and replace
-the two placeholders with your team and bundle prefix. The signed build uses the push
-entitlements in `MeatboxMacPush.entitlements` and `MeatboxiOSPush.entitlements`, so the bundle
-identifiers need the Push Notifications capability. Select the target device in Xcode.
-Use your new prefix in place of `com.meatbox` when launching with `simctl`.
-Keep local signing settings out of Git.
+In **Pair inbox**, check **Local server**. The simulator shares the Mac's loopback address.
+Use **Refresh** to check the connection after stopping or restarting the server. A physical
+iPhone needs a [reachable service URL](docs/self-hosting.md). If you change the signing
+prefix, substitute your bundle ID for `com.meatbox.ios` in the launch command.

@@ -1,0 +1,93 @@
+# Signing and packaging
+
+Use Xcode 16 or later with the macOS 15 and iOS 18 SDKs or later. Run builds from the
+repository root. Each distributor supplies their own Apple team, app identifiers,
+certificates and provisioning profiles.
+
+## Builds without a team
+
+Leave `Apps/Config/LocalSigning.xcconfig` absent for CI. The
+[base settings](../Apps/Config/Base.xcconfig) default to local signing on Mac and disable
+device signing. To check compilation without signing either app, run these commands.
+
+```sh
+xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
+  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+Use the [local run instructions](../README.md#run-on-mac) to launch the apps. A simulator
+build cannot be installed on an iPhone.
+
+## Sign for your own devices
+
+Add your Apple account to Xcode. Make this copy once and edit only the ignored file.
+
+```sh
+cp Apps/Config/LocalSigning.xcconfig.example Apps/Config/LocalSigning.xcconfig
+```
+
+Replace `YOUR_TEAM_ID` in `DEVELOPMENT_TEAM` and change `MEATBOX_BUNDLE_PREFIX` from
+`com.example.meatbox` to a unique prefix you control. The targets append `.mac`, `.ios`
+and `.ios.widgets`. Register the identifiers with your team. The example enables automatic
+Apple Development signing and allows signing on iPhone. Select your Mac or a registered
+iPhone as the destination in Xcode.
+
+For push, enable Push Notifications for the two app IDs and refresh their profiles. Keep
+these settings from the example.
+
+```xcconfig
+MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
+MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPush.entitlements
+```
+
+The files request the development environment with `com.apple.developer.aps-environment`
+on macOS and `aps-environment` on iOS. Check the signed entitlements after export. The
+provisioning profile and distribution method determine which environment the build can use.
+
+For signed builds without push, replace those two lines in the local file.
+
+```xcconfig
+MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements
+MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements
+```
+
+## Configure APNs
+
+Create an APNs signing key in your Apple developer account. Store the downloaded P-256
+PKCS#8 PEM key outside the repository, app bundles and web root. The service must be able
+to read the regular file. Set its owner to the service user and its mode to exactly 0600.
+Protect the parent directory and keep a separate encrypted backup of the key.
+
+Supply these five environment variables to the **server process** through its supervisor.
+
+| Variable | Value |
+| --- | --- |
+| `MEATBOX_APNS_KEY_PATH` | Absolute path to the private `.p8` file |
+| `MEATBOX_APNS_TEAM_ID` | Apple team ID for the key |
+| `MEATBOX_APNS_KEY_ID` | Apple key ID |
+| `MEATBOX_APNS_IOS_TOPIC` | Signed iOS app ID, e.g. `com.example.meatbox.ios` |
+| `MEATBOX_APNS_MAC_TOPIC` | Signed Mac app ID, e.g. `com.example.meatbox.mac` |
+
+Use the exact bundle identifiers for the topics. Restart the service. If the key path is
+unset, Meatbox disables APNs. If set, the provider requires all four other values, including
+both topics. Allow outbound HTTPS with HTTP/2 to Apple's sandbox and production APNs hosts.
+Pair the signed app, allow notifications and test delivery with a new request on each device.
+
+## Archive and export
+
+1. On the build Mac, run `cargo build --release -p meatbox-cli` with the default target
+   directory. The Mac target copies `target/release/meatbox`, falls back to
+   `target/debug/meatbox` and omits the helper if neither exists. Build for the Macs you
+   intend to support. The copy phase does not sign the helper. For distribution, sign the
+   executable with the appropriate identity before Xcode signs the enclosing app.
+2. In `Apps/Meatbox.xcodeproj`, choose **MeatboxMac** and a Mac destination. Use
+   **Product → Archive**. In Organizer, choose **Distribute App** and export the signed
+   `.app`. For direct distribution, use Developer ID, hardened runtime and notarization.
+   Verify the exported app signature and the nested `Contents/Helpers/meatbox` signature.
+3. Archive **MeatboxiOS** for a generic iOS device. In Organizer, export an `.ipa` for
+   registered devices with matching app and widget profiles, or upload to App Store Connect
+   for TestFlight. Install on a provisioned phone and check pairing.
+4. Distribute only the intended exports. Inspect the packages for signing overrides, private
+   keys, CLI profiles, databases, logs and uploads. Keep archives and signing assets private.
