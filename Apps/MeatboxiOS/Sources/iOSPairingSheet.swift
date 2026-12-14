@@ -15,7 +15,6 @@ struct IOSPairingSheet: View {
     @State private var inspection: PairingPreview?
     @State private var removing: InboxAccount?
     @State private var busy = false
-    @State private var issue: String?
     @State private var health: MeatboxRuntime.LocalHealth?
 
     var body: some View {
@@ -32,7 +31,7 @@ struct IOSPairingSheet: View {
             if busy {
                 ProgressView()
             }
-            if let issue {
+            if let issue = app.pairingIssue {
                 Text(issue).foregroundStyle(.red)
             }
         }
@@ -186,7 +185,7 @@ struct IOSPairingSheet: View {
             .disabled(offer.expiresAt.instant <= Date())
             Button("Cancel", role: .cancel) {
                 inspection = nil
-                issue = nil
+                app.pairingIssue = nil
                 Task { await client.stop() }
             }
         }
@@ -195,14 +194,28 @@ struct IOSPairingSheet: View {
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
-        issue = nil
+        app.pairingIssue = nil
         Task {
             defer { busy = false }
             do {
                 try await action()
             } catch {
-                issue = "Couldn’t connect. Check the server, account and code."
+                app.pairingIssue = Self.message(error)
             }
+        }
+    }
+
+    private static func message(_ error: Error) -> String {
+        switch error {
+        case InboxError.wrongAccount:
+            "This code is for a different account or server than the one saved here."
+        case URLError.timedOut: "This pairing code expired. Create a new one."
+        case InboxError.rejected(401, _), InboxError.rejected(403, _),
+             URLError.userAuthenticationRequired:
+            "The server didn’t accept this pairing. Nothing on this iPhone changed."
+        case let InboxError.rejected(status, code):
+            "The server refused this pairing (\(status) \(code))."
+        default: "Couldn’t connect. \(error.localizedDescription)"
         }
     }
 }

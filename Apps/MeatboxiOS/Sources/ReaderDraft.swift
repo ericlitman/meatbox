@@ -9,7 +9,7 @@ final class ReaderDraft {
     private var viewport = DraftViewport()
     private(set) var document: DraftDocument
     private(set) var branches: [DraftBranch] = []
-    private(set) var previous: DraftDocument?
+    private(set) var previous: [DraftDocument] = []
     var issue: String?
 
     init(store: InboxStore, request: DecisionRequest) {
@@ -28,19 +28,9 @@ final class ReaderDraft {
                 viewport = saved.viewport
                 branches = saved.conflictBranches
             }
-            for older in (1 ..< max(revision, 1)).reversed() {
-                if let saved = try drafts.load(document.requestId, revision: older) {
-                    previous = saved.draft
-                    break
-                }
-            }
+            previous = try drafts.older(document.requestId, than: revision).map(\.draft)
         } catch { issue = "Couldn’t read the saved draft." }
-        let id = document.requestId
-        let asked = store.cache.requests[id]?.clarifications.map(\.question.text) ?? []
-        let queued = store.cache.journal.contains { $0.requestId == id }
-        if let question = document.askBackDraft, !queued, asked.contains(question) {
-            edit { $0.askBackDraft = nil }
-        }
+        settleAskBack()
     }
 
     func close() {
@@ -145,6 +135,27 @@ final class ReaderDraft {
         }
     }
 
+    func tie(_ set: RankSet) -> Binding<Bool> {
+        let field = flag("tie:\(set.id)")
+        return Binding(get: { field.wrappedValue }, set: { enabled in
+            field.wrappedValue = enabled
+            if enabled {
+                self.flag("broken:\(set.id)").wrappedValue = false
+            }
+        })
+    }
+
+    func broken(_ set: RankSet) -> Binding<Bool> {
+        let field = flag("broken:\(set.id)")
+        return Binding(get: { field.wrappedValue }, set: { enabled in
+            field.wrappedValue = enabled
+            if enabled {
+                self.flag("tie:\(set.id)").wrappedValue = false
+                self.value("rank:\(set.id)").wrappedValue = ""
+            }
+        })
+    }
+
     func picks(_ set: RankSet) -> [String] {
         let text = value("rank:\(set.id)").wrappedValue
         return (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
@@ -160,6 +171,7 @@ final class ReaderDraft {
         do {
             let order = try JSONValue(encoding: ids).canonicalJSON()
             value("rank:\(set.id)").wrappedValue = order
+            flag("broken:\(set.id)").wrappedValue = false
         } catch { issue = "Couldn’t save the ranking." }
     }
 
@@ -214,14 +226,18 @@ extension ReaderDraft {
                 guard !reason.isBlank else { return nil }
                 evaluation = .object(["kind": .string("broken"), "reason": .string(reason)])
             default:
-                evaluation = .object([
-                    "kind": .string("rated"), "valueId": .string(String(choice.dropFirst())),
-                ])
+                guard let score = Self.score(choice) else { return nil }
+                evaluation = .object(["kind": .string("rated"), "valueId": .string(score)])
             }
             rows.append(.object(["itemId": .string(item.id), "evaluation": evaluation]))
         }
         let partial = spec.completion == .allowEarlyStop
         return try study("rate", rows: rows, total: spec.items.count, partial: partial)
+    }
+
+    nonisolated static func score(_ choice: String) -> String? {
+        guard choice.unicodeScalars.first == "#" else { return nil }
+        return String(choice.unicodeScalars.dropFirst())
     }
 
     private func study(
@@ -235,7 +251,7 @@ extension ReaderDraft {
                 "feedback": .string(feedback),
             ])
         } else {
-            guard rows.count == total || partial && !rows.isEmpty else { return nil }
+            guard rows.count == total || partial else { return nil }
             result = .object([
                 "kind": .string("complete"), kind == "rate" ? "ratings" : "rankings": .array(rows),
             ])
@@ -263,6 +279,59 @@ extension ReaderDraft {
             "observedBuild": .string(build), "checks": .array(rows),
             "disposition": .string(disposition),
         ]))
+    }
+}
+
+extension ReaderDraft {
+    private static let askBackAnchors = "askBack:anchors"
+    private static let askBackPending = "askBack:pending"
+
+    var anchors: [AttachmentId] {
+        let text = value(Self.askBackAnchors).wrappedValue
+        return (try? JSONDecoder().decode([AttachmentId].self, from: Data(text.utf8))) ?? []
+    }
+
+    func anchor(_ id: AttachmentId, selected: Bool) {
+        var ids = anchors.filter { $0 != id }
+        if selected {
+            ids.append(id)
+        }
+        do {
+            value(Self.askBackAnchors).wrappedValue = try JSONValue(encoding: ids).canonicalJSON()
+        } catch { issue = "Couldn’t save the shared evidence." }
+    }
+
+    func askBackSent() {
+        let id = document.requestId
+        let queued = store.cache.journal.first {
+            guard case .askBack = $0.operation else { return false }
+            return $0.requestId == id
+        }
+        if let queued {
+            value(Self.askBackPending).wrappedValue = queued.key.stringValue
+        } else if store.cache.conflicts[id] == nil {
+            clearAskBack()
+        }
+    }
+
+    private func settleAskBack() {
+        let key = value(Self.askBackPending).wrappedValue
+        let cache = store.cache
+        guard !key.isEmpty, !cache.journal.contains(where: { $0.key.stringValue == key })
+        else { return }
+        if cache.conflicts[document.requestId] == nil {
+            clearAskBack()
+        } else {
+            value(Self.askBackPending).wrappedValue = ""
+        }
+    }
+
+    private func clearAskBack() {
+        let keys = [Self.askBackAnchors, Self.askBackPending]
+        edit { draft in
+            draft.askBackDraft = nil
+            draft.items.removeAll { keys.contains($0.itemId) }
+        }
     }
 }
 

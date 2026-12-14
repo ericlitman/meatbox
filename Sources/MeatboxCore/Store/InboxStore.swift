@@ -132,6 +132,38 @@
             try await store.reload()
         }
 
+        public func recognizes(
+            _ endpoint: URL, for id: AccountId, saved: URL, key: String
+        ) throws -> Bool {
+            let account = AccountDirectory(root: root, accountId: id)
+            let migrated = try HTTPInboxTransport.migratedEndpoint(account, publicKeyEd25519: key)
+            let known = try [saved, migrated].compactMap(\.self).map(EndpointMigration.normalized)
+            return try known.contains(EndpointMigration.normalized(endpoint))
+        }
+
+        public func verify(
+            _ id: AccountId, endpoint: URL, key: String, token: String
+        ) async throws {
+            let scratch = FileManager.default.temporaryDirectory
+                .appending(component: UUID().uuidString)
+            let account = AccountDirectory(root: scratch, accountId: id)
+            defer {
+                account.invalidate {}
+                try? FileManager.default.removeItem(at: scratch)
+            }
+            let credentials = InMemoryCredentialStore()
+            credentials.setToken(token, for: id)
+            let probe = try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                               publicKeyEd25519: key, credentials: credentials)
+            do {
+                _ = try await probe.sessionInfo()
+            } catch {
+                await probe.stop()
+                throw error
+            }
+            await probe.stop()
+        }
+
         public func close() throws {
             try inbox?.close()
             inbox = nil

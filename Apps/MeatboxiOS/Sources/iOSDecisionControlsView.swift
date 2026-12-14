@@ -134,8 +134,8 @@ struct IOSDecisionControlsView: View {
             let set = spec.sets[index]
             let order = draft.order(set)
             let picks = draft.picks(set)
-            let tie = draft.flag("tie:\(set.id)")
-            let broken = draft.flag("broken:\(set.id)")
+            let tie = draft.tie(set)
+            let broken = draft.broken(set)
             Text("Set \(index + 1)").font(.headline)
             if spec.allowNoPreference {
                 Toggle("No preference", isOn: tie).frame(minHeight: 44)
@@ -211,7 +211,7 @@ struct IOSDecisionControlsView: View {
 
     @ViewBuilder private func checks(_ spec: BuildCheckSpec) -> some View {
         Text("Required build \(spec.requiredBuild)").font(.headline)
-        if let link = buildLink(spec) {
+        if let link = spec.appLink {
             Link("Open build", destination: link).frame(minHeight: 44)
         }
         if let previous = spec.previousLaterFromBuild {
@@ -237,18 +237,19 @@ struct IOSDecisionControlsView: View {
         option("Later", "later", disposition)
     }
 
-    private func buildLink(_ spec: BuildCheckSpec) -> URL? {
-        guard let url = spec.appLinkUrl.flatMap(URL.init(string:)), url.host() != nil,
-              ["https", "itms-beta"].contains(url.scheme?.lowercased()) else { return nil }
-        return url
+    @ViewBuilder private func sample(_ item: StudyItem, label: String) -> some View {
+        if let attachment = shown(item.attachmentId) {
+            IOSAttachmentView(attachment: attachment, files: files, label: label)
+            if let transcript = shown(attachment.transcriptAttachmentId) {
+                IOSAttachmentView(attachment: transcript, files: files,
+                                  label: "\(label) transcript")
+            }
+        }
     }
 
-    @ViewBuilder private func sample(_ item: StudyItem, label: String) -> some View {
-        if draft.request.blinded, let attachment = draft.request.evidence.attachments.first(where: {
-            $0.id == item.attachmentId && $0.blindSafe
-        }) {
-            IOSAttachmentView(attachment: attachment, files: files, label: label)
-        }
+    private func shown(_ id: AttachmentId?) -> Attachment? {
+        let blind = draft.request.blinded
+        return draft.request.evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
     }
 
     private func option(_ label: String, _ key: String, _ selection: Binding<String>) -> some View {

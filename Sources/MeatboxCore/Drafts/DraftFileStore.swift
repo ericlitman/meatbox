@@ -19,6 +19,21 @@ public final class DraftFileStore: Sendable {
         }
     }
 
+    public func older(_ id: RequestId, than revision: UInt32) throws -> [LocalDraftRecord] {
+        let folder = account.drafts(id)
+        let names = try account.access {
+            do {
+                return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            } catch CocoaError.fileReadNoSuchFile {
+                return []
+            }
+        }
+        let revisions = names.compactMap { name in
+            UInt32(name).flatMap { String($0) == name && $0 < revision ? $0 : nil }
+        }
+        return try revisions.sorted(by: >).compactMap { try load(id, revision: $0) }
+    }
+
     @discardableResult
     public func edit(
         _ draft: DraftDocument,

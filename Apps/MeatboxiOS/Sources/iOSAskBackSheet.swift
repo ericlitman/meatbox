@@ -4,12 +4,11 @@ import SwiftUI
 struct IOSAskBackSheet: View {
     let draft: ReaderDraft
     let request: DecisionRequest
-    @State private var anchors: [AttachmentId] = []
     @State private var sending = false
     @Environment(\.dismiss) private var dismiss
 
     private var message: AskBackComposerModel {
-        AskBackComposerModel(text: draft.document.askBackDraft ?? "", anchors: anchors)
+        AskBackComposerModel(text: draft.document.askBackDraft ?? "", anchors: draft.anchors)
     }
 
     var body: some View {
@@ -23,13 +22,8 @@ struct IOSAskBackSheet: View {
                     Section("Share with question") {
                         ForEach(request.evidence.attachments, id: \.id) { item in
                             Toggle(item.label ?? item.accessibleDescription, isOn: Binding(
-                                get: { anchors.contains(item.id) },
-                                set: { selected in
-                                    anchors.removeAll { $0 == item.id }
-                                    if selected {
-                                        anchors.append(item.id)
-                                    }
-                                }
+                                get: { draft.anchors.contains(item.id) },
+                                set: { draft.anchor(item.id, selected: $0) }
                             ))
                         }
                     }
@@ -66,11 +60,7 @@ struct IOSAskBackSheet: View {
                     return
                 }
             }
-            let id = draft.document.requestId
-            let cache = draft.store.cache
-            if cache.conflicts[id] == nil, !cache.journal.contains(where: { $0.requestId == id }) {
-                draft.edit { $0.askBackDraft = nil }
-            }
+            draft.askBackSent()
             dismiss()
         }
     }

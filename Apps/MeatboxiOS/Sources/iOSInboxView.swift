@@ -65,7 +65,7 @@ struct IOSInboxView: View {
                 guard let deadline else { return }
                 try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
                 if !Task.isCancelled {
-                    buffer.update(store.projection.rows, holding: false)
+                    buffer.update(store.projection.rows, holding: scrolling)
                 }
             }
             .navigationDestination(for: RequestId.self) { id in
@@ -88,11 +88,15 @@ struct IOSInboxView: View {
 
     private var unsupported: [UnsupportedEnvelope] {
         let term = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let project = store.filter.project?.stringValue
         let cached = store.cache.unsupported.sorted { $0.key < $1.key }.map(\.value)
         return (app.unsupported + cached).filter { envelope in
-            term.isEmpty || [envelope.title, envelope.summary].contains {
+            let owner = envelope.raw["identity"]?["projectId"]?.string
+            return (project == nil || owner == project) && (term.isEmpty || [
+                envelope.title, envelope.summary,
+            ].contains {
                 $0?.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            }
+            })
         }
     }
 

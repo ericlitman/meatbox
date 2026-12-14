@@ -177,6 +177,11 @@ extension RateSpec {
 }
 
 extension BuildCheckSpec {
+    public var appLink: URL? {
+        guard let appLinkUrl, Self.validAppLink(appLinkUrl) else { return nil }
+        return URL(string: appLinkUrl)
+    }
+
     private static func validAppLink(_ link: String) -> Bool {
         guard let url = URLComponents(string: link, encodingInvalidCharacters: false),
               ["https", "itms-beta"].contains(url.scheme?.lowercased()),

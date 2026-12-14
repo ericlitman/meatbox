@@ -243,3 +243,26 @@ private func pairedTransport(
                                 transport: ReplayTransport(snapshot([kept]), token: "b"))
     #expect(try await reused.current().0.requests.count == 1)
 }
+
+@MainActor @Test func pairingRecognizesSavedAndMigratedEndpoints() throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let account = AccountDirectory(root: root, accountId: id)
+    let key = Data(repeating: 1, count: 32).base64URL
+    let other = Data(repeating: 2, count: 32).base64URL
+    try account.write(JSONValue.object([
+        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
+        "publicKeyEd25519": .string(key),
+    ]), to: account.directory.appending(component: "endpoint.json"))
+    let sessions = AccountSessionManager(root: root, credentials: InMemoryCredentialStore())
+    let saved = try #require(URL(string: "https://paired.example.invalid"))
+    func recognizes(_ text: String, key: String) throws -> Bool {
+        try sessions.recognizes(#require(URL(string: text)), for: id, saved: saved, key: key)
+    }
+    #expect(try recognizes("https://paired.example.invalid", key: key))
+    #expect(try recognizes("https://MOVED.example.invalid:443/", key: key))
+    #expect(try !recognizes("https://moved.example.invalid", key: other))
+    #expect(try recognizes("https://paired.example.invalid/", key: other))
+    #expect(try !recognizes("https://elsewhere.example.invalid", key: key))
+}

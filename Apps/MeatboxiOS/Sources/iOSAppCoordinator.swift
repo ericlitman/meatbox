@@ -20,10 +20,15 @@ final class IOSAppCoordinator {
     var path: [RequestId] = []
     var settings = false
     var pairingURL: URL?
+    var pairingIssue: String?
     var error: String?
 
     var inbox: InboxStore? {
         demo ?? sessions.inbox
+    }
+
+    var strandedPairing: Bool {
+        pairingURL != nil && inbox != nil && !settings
     }
 
     var attachments: AttachmentStore? {
@@ -94,14 +99,19 @@ final class IOSAppCoordinator {
     func join(_ paired: PairedAccount, offer: PairingOffer) async throws {
         guard paired.accountId == offer.accountId, paired.publicUrl == offer.publicUrl,
               paired.publicKeyEd25519 == offer.publicKeyEd25519,
-              paired.credentialKind == offer.credentialKind,
-              !accounts.contains(where: {
-                  $0.id == paired.accountId
-                      && ($0.key != paired.publicKeyEd25519 || $0.endpoint != paired.publicUrl)
-              }) else { throw InboxError.wrongAccount }
+              paired.credentialKind == offer.credentialKind
+        else { throw InboxError.wrongAccount }
+        let known = accounts.first { $0.id == paired.accountId }
+        if let known {
+            guard known.key == paired.publicKeyEd25519,
+                  try sessions.recognizes(paired.publicUrl, for: known.id,
+                                          saved: known.endpoint, key: known.key)
+            else { throw InboxError.wrongAccount }
+        }
+        try await sessions.verify(paired.accountId, endpoint: paired.publicUrl,
+                                  key: paired.publicKeyEd25519, token: paired.token)
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: paired.publicUrl, key: paired.publicKeyEd25519)
-        let known = accounts.contains { $0.id == account.id }
         foreground?.cancel()
         try sessions.close()
         try credentials.setToken(paired.token, for: account.id)
@@ -110,7 +120,7 @@ final class IOSAppCoordinator {
             try await sessions.inbox?.refresh()
             try adopt(account)
         } catch {
-            if known {
+            if known != nil {
                 try? sessions.close()
             } else {
                 try? sessions.revoke(account.id)

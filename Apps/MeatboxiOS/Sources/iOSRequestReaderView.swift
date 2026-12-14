@@ -15,6 +15,7 @@ struct IOSRequestReaderView: View {
     @State private var snoozing = false
     @State private var until = Date()
     @State private var expired = false
+    @State private var refreshes = 0
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.openURL) private var openURL
 
@@ -75,9 +76,12 @@ struct IOSRequestReaderView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { menu }
-        .refreshable { try? await store.refresh()
+        .refreshable {
+            try? await store.refresh()
             draft.load()
+            refreshes += 1
         }
+        .environment(\.attachmentRefreshes, refreshes)
         .onAppear { draft.load() }
         .onDisappear { draft.close() }
         .onReceive(notifications.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -186,10 +190,10 @@ extension IOSRequestReaderView {
                 "Queued on this iPhone")
         } else if case let .answered(record) = request.outcome {
             receipt(record)
-        } else if request.revision.state == .waitingForReply {
-            Label("Waiting for reply", systemImage: "hourglass")
         } else if expired || request.revision.state == .expired {
             Text("Expired")
+        } else if request.revision.state == .waitingForReply {
+            Label("Waiting for reply", systemImage: "hourglass")
         } else if request.revision.state.isTerminal {
             Text(request.revision.state == .handledElsewhere ? "Handled elsewhere" :
                 request.revision.state.rawValue.capitalized)
@@ -235,7 +239,9 @@ extension IOSRequestReaderView {
 
     @ViewBuilder private var details: some View {
         if !request.blinded {
-            ForEach(request.evidence.attachments, id: \.id) { item in
+            let inline = editable ? request.studyAttachments : []
+            let shown = request.evidence.attachments.filter { !inline.contains($0.id) }
+            ForEach(shown, id: \.id) { item in
                 Text(item.accessibleDescription)
                 IOSAttachmentView(attachment: item, files: files, label: item.accessibleDescription)
             }
@@ -253,9 +259,7 @@ extension IOSRequestReaderView {
         if store.cache.conflicts[id] != nil, !editable {
             recovery(draft.document)
         }
-        if let previous = draft.previous {
-            recovery(previous)
-        }
+        ForEach(draft.previous, id: \.baseRevision) { recovery($0) }
         ForEach(draft.branches, id: \.branchId) { branch in recovery(branch.draft) }
     }
 
@@ -272,9 +276,13 @@ extension IOSRequestReaderView {
                     Text(question)
                 }
                 ForEach(saved.scopeExtensions, id: \.self) { Text($0) }
-                ForEach(saved.items.indices, id: \.self) { index in
-                    if let note = saved.items[index].note, !request.blinded {
-                        Text(note)
+                if request.blinded {
+                    ForEach(request.studyLines(saved), id: \.self) { Text($0) }
+                } else {
+                    ForEach(saved.items.indices, id: \.self) { index in
+                        if let note = saved.items[index].note {
+                            Text(note)
+                        }
                     }
                 }
                 if editable, saved.baseRevision == request.revision.revision {
