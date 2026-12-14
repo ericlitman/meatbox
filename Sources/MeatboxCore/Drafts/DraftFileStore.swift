@@ -31,7 +31,18 @@ public final class DraftFileStore: Sendable {
         let revisions = names.compactMap { name in
             UInt32(name).flatMap { String($0) == name && $0 < revision ? $0 : nil }
         }
-        return try revisions.sorted(by: >).compactMap { try load(id, revision: $0) }
+        return revisions.sorted(by: >).compactMap { try? load(id, revision: $0) }
+    }
+
+    public func recovered(
+        _ id: RequestId, below revision: UInt32, saved: LocalDraftRecord?
+    ) throws -> [RecoveredDraft] {
+        try RecoveredDraft.branches(of: saved, request: nil) + older(id, than: revision).flatMap {
+            let base = $0.draft.baseRevision
+            let stored = try? request(id, revision: base)
+            return [RecoveredDraft(id: "\(base)", draft: $0.draft, request: stored)]
+                + RecoveredDraft.branches(of: $0, request: stored)
+        }
     }
 
     public func remember(_ request: DecisionRequest) throws {

@@ -112,12 +112,14 @@ public extension DecisionRequest {
     private func rateLines(_ spec: RateSpec, _ notes: SavedNotes) -> [String] {
         guard current(notes) else {
             var replaced = 0
-            return notes.ids(after: ["rating:", "reason:"]).compactMap { id in
-                guard let result = rating(notes["rating:\(id)"], reason: notes["reason:\(id)"])
+            return notes.entries(after: ["rating:", "reason:"]).compactMap { id, digest in
+                let saved = { (field: String) in
+                    notes.draft.item("\(field):\(id)", digest: digest)?.note ?? ""
+                }
+                guard let result = rating(saved("rating"), reason: saved("reason"))
                 else { return nil }
                 let index = spec.items.firstIndex { item in
-                    item.id.utf8.elementsEqual(id.utf8)
-                        && notes.draft.item("rating:\(id)", digest: item.attachmentDigest) != nil
+                    item.id.utf8.elementsEqual(id.utf8) && item.attachmentDigest == digest
                 }
                 if let index {
                     return "\(sampleLabel(spec.items[index], index: index)) · \(result)"
@@ -179,11 +181,19 @@ private struct SavedNotes {
 
     func ids(after prefixes: [String]) -> [String] {
         var seen: Set<String> = []
+        return entries(after: prefixes).map(\.id).filter { seen.insert($0).inserted }
+    }
+
+    func entries(after prefixes: [String]) -> [(id: String, digest: ContentDigest)] {
+        var seen: Set<[String]> = []
         return draft.items.compactMap { item in
             let id = prefixes.lazy.compactMap { prefix in
                 item.itemId.hasPrefix(prefix) ? String(item.itemId.dropFirst(prefix.count)) : nil
             }.first
-            return id.flatMap { seen.insert($0).inserted ? $0 : nil }
+            return id.flatMap { id in
+                seen.insert([id, item.attachmentDigest.stringValue]).inserted
+                    ? (id, item.attachmentDigest) : nil
+            }
         }
     }
 }

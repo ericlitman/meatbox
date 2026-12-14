@@ -128,3 +128,77 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
         "Sample 1 · Score · \(clear)", "Replaced sample 1 · Score · \(soft)",
     ])
 }
+
+@Test func blankAskBackNeverReplacesUnsentQuestion() throws {
+    let request = try mixedRequests()[0]
+    let digest = request.revision.contentDigest
+    var current = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    current.write(\.askBackDraft, "Which build?")
+    current.write(\.askBackDraft, " \n")
+    #expect(current.askBackDraft == nil)
+    current.write(\.askBackDraft, "Which build?")
+    let anchors = [note(DraftDocument.askBackAnchors, digest, #"["evidence"]"#)]
+    current.items = anchors
+    for blank in ["", "  "] {
+        var conflict = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        conflict.askBackDraft = blank
+        conflict.generalNote = "conflict"
+        var restored = current
+        restored.restore(conflict)
+        #expect(restored.askBackDraft == "Which build?")
+        #expect(restored.items == anchors)
+        #expect(restored.generalNote == "conflict")
+    }
+}
+
+@Test func olderConflictCopyUsesRememberedRequest() throws {
+    let (request, drafts) = try twoSampleRankings()
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = draftStore(for: request, root: root)
+    try store.remember(request)
+    try store.receive(RemoteDraft(draftVersion: 1, draft: drafts[0], conflictBranches: [
+        DraftBranch(branchId: "other", draft: drafts[1]),
+    ]))
+    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
+    let recovered = try store.recovered(request.identity.requestId, below: 2, saved: nil)
+    #expect(recovered.map(\.id) == ["1", "1:other"])
+    #expect(recovered.map { ($0.request ?? newer).recoveryLines($0.draft) } == [
+        ["Set 1 · Sample 2, Sample 1"], ["Set 1 · Sample 1, Sample 2"],
+    ])
+}
+
+@Test func olderSkipsUnreadableRevision() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let base = try JSONValue(encoding: DraftDocument(request: request,
+                                                     updatedAt: request.revision.updatedAt))
+    for revision in [3, 5] {
+        guard case var .object(fields) = base else { throw ContractError.invalid("draft") }
+        fields["baseRevision"] = .number(Decimal(revision))
+        try store.edit(JSONDecoder().decode(DraftDocument.self,
+                                            from: JSONEncoder().encode(fields)))
+    }
+    try Data("{".utf8).write(to: account.draft(id, revision: 5))
+    #expect(try store.older(id, than: 10).map(\.draft.baseRevision) == [3])
+}
+
+@Test func fallbackRateReadsScoreFromMatchingDigest() throws {
+    let request = try mixedRequests()[6]
+    guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
+    let (sample, other) = (spec.items[0], spec.items[1])
+    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
+    let (stale, fresh) = (spec.scale[0].id, spec.scale[1].id)
+    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    saved.items = [
+        note("rating:\(sample.id)", other.attachmentDigest, "#\(stale)"),
+        note("rating:\(sample.id)", sample.attachmentDigest, "#\(fresh)"),
+    ]
+    #expect(newer.recoveryLines(saved) == [
+        "Replaced sample 1 · Score · \(stale)", "Sample 1 · Score · \(fresh)",
+    ])
+}

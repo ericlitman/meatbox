@@ -28,13 +28,7 @@ final class ReaderDraft {
                 document = saved.draft
                 viewport = saved.viewport
             }
-            let older = try drafts.older(document.requestId, than: revision)
-            recovered = RecoveredDraft.branches(of: saved) + older.flatMap {
-                [RecoveredDraft(id: "\($0.draft.baseRevision)", draft: $0.draft,
-                                request: try? drafts.request($0.draft.requestId,
-                                                             revision: $0.draft.baseRevision))]
-                    + RecoveredDraft.branches(of: $0)
-            }
+            recovered = try drafts.recovered(document.requestId, below: revision, saved: saved)
         } catch { issue = "Couldn’t read the saved draft." }
     }
 
@@ -61,7 +55,7 @@ final class ReaderDraft {
 
     func text(_ field: WritableKeyPath<DraftDocument, String?>) -> Binding<String> {
         Binding(get: { self.document[keyPath: field] ?? "" }, set: { value in
-            self.edit { $0[keyPath: field] = value }
+            self.edit { $0.write(field, value) }
         })
     }
 
@@ -294,38 +288,10 @@ extension ReaderDraft {
     }
 
     func restore(_ saved: DraftDocument) {
-        edit { current in
-            let anchored = { (item: ItemDraft) in
-                item.itemId.utf8.elementsEqual(DraftDocument.askBackAnchors.utf8)
-            }
-            let asking = saved.askBackDraft != nil || saved.items.contains(where: anchored)
-            let kept = asking ? saved : current
-            current = saved
-            current.clearAskBack()
-            current.askBackDraft = kept.askBackDraft
-            current.items += kept.items.filter(anchored)
-        }
-    }
-}
-
-struct RecoveredDraft: Identifiable {
-    let id: String
-    let draft: DraftDocument
-    let request: DecisionRequest?
-
-    static func branches(of record: LocalDraftRecord?) -> [Self] {
-        (record?.conflictBranches ?? []).map {
-            Self(id: "\($0.draft.baseRevision):\($0.branchId)", draft: $0.draft, request: nil)
-        }
+        edit { $0.restore(saved) }
     }
 }
 
 func decodeFields<T: Decodable>(_ fields: [String: JSONValue]) throws -> T {
     try JSONDecoder().decode(T.self, from: JSONEncoder().encode(fields))
-}
-
-extension String {
-    var isBlank: Bool {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }

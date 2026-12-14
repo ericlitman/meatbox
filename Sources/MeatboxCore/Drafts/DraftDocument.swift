@@ -41,6 +41,21 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         items.removeAll { $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8) }
     }
 
+    public mutating func write(_ field: WritableKeyPath<Self, String?>, _ text: String) {
+        self[keyPath: field] = text.isBlank ? nil : text
+    }
+
+    public mutating func restore(_ saved: Self) {
+        let anchored = { (item: ItemDraft) in
+            item.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8)
+        }
+        let kept = saved.askBackDraft?.isBlank == false ? saved : self
+        self = saved
+        clearAskBack()
+        askBackDraft = kept.askBackDraft
+        items += kept.items.filter(anchored)
+    }
+
     var askBackAnchorIds: [AttachmentId] {
         get throws {
             guard let note = items.first(where: {
@@ -77,6 +92,24 @@ extension ItemDraft {
     func viewing(_ viewport: NormalizedPoint?) -> Self {
         Self(itemId: itemId, attachmentDigest: attachmentDigest, note: note,
              pins: pins, viewport: viewport, playheadMs: playheadMs, ratingDraft: ratingDraft)
+    }
+}
+
+public struct RecoveredDraft: Identifiable {
+    public let id: String
+    public let draft: DraftDocument
+    public let request: DecisionRequest?
+
+    static func branches(of record: LocalDraftRecord?, request: DecisionRequest?) -> [Self] {
+        (record?.conflictBranches ?? []).map {
+            Self(id: "\($0.draft.baseRevision):\($0.branchId)", draft: $0.draft, request: request)
+        }
+    }
+}
+
+public extension String {
+    var isBlank: Bool {
+        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 
