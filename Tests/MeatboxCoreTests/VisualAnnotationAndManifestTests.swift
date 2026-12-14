@@ -38,7 +38,8 @@ private func baseRequest() throws -> DecisionRequest {
 }
 
 private func request(
-    _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil
+    _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil,
+    features: [String] = [], expiresAt: Timestamp? = nil
 ) throws -> DecisionRequest {
     let base = try baseRequest()
     let current = base.revision
@@ -48,10 +49,11 @@ private func request(
                       explicitProjectConfirmed: base.authority.explicitProjectConfirmed)
     } ?? base.authority
     return DecisionRequest(
-        schemaVersion: 1, requiredFeatures: [], identity: base.identity,
+        schemaVersion: 1, requiredFeatures: features, identity: base.identity,
         revision: Revision(revision: revision ?? current.revision, state: current.state,
                            receivedAt: current.receivedAt, updatedAt: current.updatedAt,
-                           expiresAt: current.expiresAt, contentDigest: current.contentDigest,
+                           expiresAt: expiresAt ?? current.expiresAt,
+                           contentDigest: current.contentDigest,
                            changeSummary: nil, invalidatedIds: nil),
         presentation: base.presentation, evidence: evidence, authority: authority,
         returnRoute: base.returnRoute, interaction: .choice(options),
@@ -336,4 +338,19 @@ private func review(
     let source = try #require(store.source(candidateId: "a", attachmentId: first.id))
     store.placePin(on: source, at: point)
     #expect(store.pins.first?.point == point)
+}
+
+@Test func acceptsOnlyWritableUnexpiredRequests() throws {
+    let first = try image("image-a")
+    let evidence = Evidence(declaredItemCount: 1, attachments: [first])
+    let options = spec([choice("a", [first.id])])
+    let store = try annotations(options, evidence)
+    let now = try Timestamp("2026-06-11T12:00:00Z")
+    let deadline = try Timestamp("2026-06-11T12:00:01Z")
+    let open = try request(options, evidence, expiresAt: deadline)
+    #expect(open.revision.state == .open)
+    #expect(store.accepts(open, at: now.date))
+    #expect(try !store.accepts(request(options, evidence, features: ["future-feature"]),
+                               at: now.date))
+    #expect(!store.accepts(open, at: deadline.date))
 }

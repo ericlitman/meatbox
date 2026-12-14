@@ -4,6 +4,11 @@ import Testing
 
 private struct TestImage: OrientedImage {
     let orientedSize: PixelSize
+    var raster = 2048
+
+    func scaled(maxPixelSize: Int) -> Self {
+        Self(orientedSize: orientedSize, raster: min(raster, maxPixelSize))
+    }
 }
 
 private actor Gate {
@@ -36,9 +41,9 @@ private actor Script {
         self.outcomes = outcomes
     }
 
-    func next() throws -> TestImage {
+    func next(_ limit: Int = 2048) throws -> TestImage {
         guard !outcomes.isEmpty, outcomes.removeFirst() else { throw InboxError.invalidMedia }
-        return TestImage(orientedSize: imageSize)
+        return TestImage(orientedSize: imageSize, raster: limit)
     }
 }
 
@@ -152,25 +157,60 @@ private actor LimitLog {
     }
 }
 
+@MainActor private func pixels(_ cache: VerifiedImageCache<TestImage>) -> Int {
+    cache.images.values.reduce(0) { $0 + $1.raster * $1.raster }
+}
+
+private let pixelBudget = 4096 * 4096
+
 @MainActor @Test func retainedRastersShareOnePixelBudget() async throws {
-    let log = LimitLog()
-    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _, limit in
-        await log.record(limit)
-        return TestImage(orientedSize: imageSize)
-    })
+    for flipped in [1, 2] {
+        let log = LimitLog()
+        let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize },
+                                                  loader: { _, limit in
+                                                      await log.record(limit)
+                                                      return TestImage(orientedSize: imageSize,
+                                                                       raster: limit)
+                                                  })
+        let media = try media()
+        let ids = try (0 ..< 40).map { try AttachmentId("image-\($0)") }
+        cache.retain(only: Set(ids.prefix(flipped)))
+        for id in ids.prefix(flipped) {
+            await cache.load(id, media: media)
+            await cache.load(id, media: media)
+        }
+        #expect(cache.images.values.map(\.raster) == Array(repeating: 2048, count: flipped))
+        cache.retain(only: Set(ids))
+        #expect(pixels(cache) <= pixelBudget)
+        for id in ids {
+            await cache.load(id, media: media)
+            #expect(pixels(cache) <= pixelBudget)
+        }
+        let limits = await log.limits
+        #expect(limits.count == 40)
+        #expect(Array(limits.prefix(flipped)) == Array(repeating: 2048, count: flipped))
+        let shared = try #require(limits.last)
+        #expect(Set(limits.dropFirst(flipped)) == [shared])
+        #expect(Set(cache.images.values.map(\.raster)) == [shared])
+        #expect(ids.count * shared * shared <= pixelBudget)
+    }
+}
+
+@MainActor @Test func failedUpgradeKeepsWorkingRaster() async throws {
+    let script = Script([true, true, true, true, true, false])
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize },
+                                              loader: { _, limit in try await script.next(limit) })
     let media = try media()
-    let ids = try (0 ..< 40).map { try AttachmentId("image-\($0)") }
-    cache.retain(only: [ids[0]])
-    await cache.load(ids[0], media: media)
-    await cache.load(ids[0], media: media)
+    let ids = try (0 ..< 5).map { try AttachmentId("image-\($0)") }
     cache.retain(only: Set(ids))
     for id in ids {
         await cache.load(id, media: media)
     }
-    let limits = await log.limits
-    #expect(limits.count == 41)
-    #expect(limits.first == 2048)
-    let shared = try #require(limits.last)
-    #expect(Set(limits.dropFirst()) == [shared])
-    #expect(ids.count * shared * shared * 4 <= 64 << 20)
+    let columns = try #require(cache.images[ids[0]]?.raster)
+    #expect(columns < 2048)
+    cache.retain(only: [ids[0]])
+    await cache.load(ids[0], media: media)
+    #expect(cache.images[ids[0]]?.raster == columns)
+    #expect(cache.failed.isEmpty)
+    #expect(cache.settled(ids[0]))
 }

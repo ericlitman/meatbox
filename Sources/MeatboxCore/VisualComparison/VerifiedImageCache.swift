@@ -3,6 +3,7 @@ import Observation
 
 public protocol OrientedImage: Sendable {
     var orientedSize: PixelSize { get }
+    func scaled(maxPixelSize: Int) -> Self
 }
 
 @MainActor @Observable
@@ -48,8 +49,14 @@ public final class VerifiedImageCache<Image: OrientedImage> {
 
     public func retain(only ids: Set<AttachmentId>) {
         retained = ids
-        images = images.filter { ids.contains($0.key) }
+        let limit = rasterLimit
+        var kept = images.filter { ids.contains($0.key) }
         limits = limits.filter { ids.contains($0.key) }
+        for (id, image) in kept where limits[id, default: 0] > limit {
+            kept[id] = image.scaled(maxPixelSize: limit)
+            limits[id] = limit
+        }
+        images = kept
     }
 
     public func verify(_ id: AttachmentId, media: PresentMedia) async {
@@ -83,14 +90,13 @@ public final class VerifiedImageCache<Image: OrientedImage> {
             guard current(ticket, for: id) else { return }
             dimensions[id] = image.orientedSize
             if retained.contains(id) {
-                images[id] = image
-                limits[id] = limit
+                let fitted = min(limit, rasterLimit)
+                images[id] = limit > fitted ? image.scaled(maxPixelSize: fitted) : image
+                limits[id] = fitted
             }
             failed.remove(id)
         } catch {
-            guard current(ticket, for: id) else { return }
-            images[id] = nil
-            limits[id] = nil
+            guard current(ticket, for: id), images[id] == nil else { return }
             failed.insert(id)
         }
     }

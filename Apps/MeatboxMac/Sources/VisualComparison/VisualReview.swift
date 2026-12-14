@@ -176,8 +176,8 @@ final class VisualReview {
         peeking = held
     }
 
-    func accepts(_ request: DecisionRequest) -> Bool {
-        request.revision.state == .open && annotations.reviews(request)
+    func accepts(_ request: DecisionRequest, at now: Date = Date()) -> Bool {
+        annotations.accepts(request, at: now)
     }
 
     func reset() {
@@ -281,6 +281,7 @@ private struct ReviewBody: View {
     let onSend: (ChoiceAnswer) -> Void
     let onAskBack: () -> Void
     @State private var review: VisualReview
+    @State private var now = Date()
 
     init(
         request: DecisionRequest, annotations: VisualAnnotationStore,
@@ -311,7 +312,17 @@ private struct ReviewBody: View {
             ReviewFooter(review: review, request: request, onSend: onSend)
         }
         .id(ObjectIdentifier(review))
-        .disabled(!review.accepts(request))
+        .disabled(!review.accepts(request, at: now))
+        .task(id: request.revision.expiresAt) {
+            now = Date()
+            guard let deadline = request.revision.expiresAt?.date else { return }
+            while now < deadline {
+                try? await Task.sleep(for: .seconds(deadline.timeIntervalSince(now)))
+                guard !Task.isCancelled else { return }
+                now = Date()
+            }
+            review.annotations.endNoteEdit()
+        }
         .task(id: request) {
             if !review.annotations.reviews(request) {
                 var annotations = review.annotations

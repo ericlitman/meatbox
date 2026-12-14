@@ -55,6 +55,12 @@ public struct VisualAnnotationStore: Sendable {
             && evidence == request.evidence
     }
 
+    public func accepts(_ request: DecisionRequest, at now: Date) -> Bool {
+        request.revision.state == .open && reviews(request)
+            && ContractCompatibility.checkWriteSupport(request).isEmpty
+            && request.revision.expiresAt.map { now < $0.date } != false
+    }
+
     private func drafts(for request: DecisionRequest) -> Bool {
         accountId == request.authority.recipientId && requestId == request.identity.requestId
     }

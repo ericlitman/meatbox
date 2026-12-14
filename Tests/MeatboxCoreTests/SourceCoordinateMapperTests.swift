@@ -170,3 +170,19 @@ private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
     }
     #expect(wide.panning(focus, from: start, by: .zero) == focus)
 }
+
+@Test func dragBackToStartRestoresStartOnPannableAxis() throws {
+    let mapper = try focused(PixelSize(width: 1000, height: 1000), zoom: 2,
+                             focus: NormalizedPoint(x: 0.5, y: 0.5))
+    let start = mapper.viewportCenter
+    let down = mapper.panning(start, from: start, by: ViewportPoint(x: 0, y: 64))
+    #expect(abs(down.vertical - (start.vertical - 64 / mapper.imageSize.height)) < 1e-9)
+    let across = mapper.panning(down, from: start, by: ViewportPoint(x: -64, y: 0))
+    #expect(across.vertical == start.vertical)
+    #expect(abs(across.horizontal - (start.horizontal + 64 / mapper.imageSize.width)) < 1e-9)
+
+    let shared = try NormalizedPoint(x: 0.5, y: 0.25)
+    let wide = try focused(PixelSize(width: 1000, height: 100), zoom: 2, focus: shared)
+    let panned = wide.panning(shared, from: wide.viewportCenter, by: ViewportPoint(x: -64, y: 0))
+    #expect(panned.vertical == shared.vertical)
+}

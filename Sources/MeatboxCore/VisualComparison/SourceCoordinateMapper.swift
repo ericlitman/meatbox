@@ -123,7 +123,7 @@ public struct SourceCoordinateMapper: Sendable {
         func axis(
             _ focus: Double, _ start: Double, _ delta: Double, _ image: Double, _ viewport: Double
         ) -> Double {
-            image > viewport && delta != 0 ? start - delta / image : focus
+            image > viewport ? start - delta / image : focus
         }
         return NormalizedPoint(
             clampingX: axis(focus.horizontal, start.horizontal, translation.horizontal,

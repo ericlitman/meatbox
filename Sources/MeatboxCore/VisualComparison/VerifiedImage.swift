@@ -26,6 +26,24 @@ public struct VerifiedImage: OrientedImage {
         }
         return Self(pixels: pixels, sourceSize: header.size, orientation: header.orientation)
     }
+
+    public func scaled(maxPixelSize: Int) -> Self {
+        let longest = max(pixels.width, pixels.height)
+        guard longest > maxPixelSize else { return self }
+        let scale = Double(maxPixelSize) / Double(longest)
+        let width = max(1, Int((Double(pixels.width) * scale).rounded()))
+        let height = max(1, Int((Double(pixels.height) * scale).rounded()))
+        let space = pixels.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+            ?? CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return self }
+        context.interpolationQuality = .high
+        context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = context.makeImage() else { return self }
+        return Self(pixels: scaled, sourceSize: sourceSize, orientation: orientation)
+    }
 }
 
 private struct Header {
