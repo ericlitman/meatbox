@@ -1,0 +1,250 @@
+import MeatboxCore
+import SwiftUI
+
+extension Color {
+    static let meatbox = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+            return NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
+        }
+        return NSColor(srgbRed: 99 / 255, green: 75 / 255, blue: 198 / 255, alpha: 1)
+    })
+}
+
+struct MacInboxSplitView: View {
+    let surface: MacSurface
+    @Environment(\.colorScheme) private var scheme
+    private var workspace: MacWorkspace {
+        surface.workspace
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let message = workspace.message {
+                HStack {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    Button("Dismiss") { workspace.message = nil }
+                }.padding()
+            }
+            if let store = workspace.store {
+                GeometryReader { geometry in
+                    if geometry.size.width < 700 {
+                        if surface.selection != nil {
+                            detail(back: true)
+                        } else {
+                            sidebar(store)
+                        }
+                    } else {
+                        NavigationSplitView {
+                            sidebar(store).navigationSplitViewColumnWidth(min: 270, ideal: 340)
+                        } detail: { detail(back: false) }
+                    }
+                }.id(ObjectIdentifier(store))
+            } else if workspace.unsupported.isEmpty {
+                ConnectionView(workspace: workspace)
+            } else {
+                List { unsupported }
+            }
+        }.background(Color(nsColor: .windowBackgroundColor)).tint(.meatbox)
+    }
+
+    private func sidebar(_ store: InboxStore) -> some View {
+        VStack(spacing: 0) {
+            MacQueueView(store: store, surface: surface, compact: false)
+            Divider()
+            HStack {
+                ConnectionStatus(workspace: workspace)
+                Spacer()
+                Button("Settings", systemImage: "gearshape") { workspace.coordinator?.settings() }
+                    .labelStyle(.iconOnly)
+            }.buttonStyle(.borderless).padding(12)
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+        .foregroundStyle(scheme == .dark ? Color(white: 0.93) : Color(white: 0.10))
+    }
+
+    private func detail(back: Bool) -> some View {
+        VStack(spacing: 0) {
+            if let id = surface.selection {
+                HStack {
+                    if back {
+                        Button("Inbox", systemImage: "chevron.left") { surface.select(nil) }
+                    }
+                    Spacer()
+                    Button("Detach", systemImage: "macwindow.on.rectangle") {
+                        workspace.coordinator?.detach(id)
+                    }
+                }.padding(12)
+                Divider()
+                MacReaderDestination(surface: surface)
+            } else {
+                ContentUnavailableView("Select a request", systemImage: "tray")
+            }
+        }
+    }
+
+    private var unsupported: some View {
+        ForEach(workspace.unsupported.indices, id: \.self) { index in
+            UnsupportedRow(envelope: workspace.unsupported[index])
+        }
+    }
+}
+
+private struct UnsupportedRow: View {
+    let envelope: UnsupportedEnvelope
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(envelope.title ?? "Unsupported request").font(.headline)
+            if let summary = envelope.summary {
+                Text(summary)
+            }
+            Text(envelope.unsupportedReason).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private enum QueueFilter: String, CaseIterable {
+    case all = "All", open = "Open", waiting = "Waiting", reference = "For reference"
+    case answered = "Answered", history = "History"
+
+    func includes(_ row: PendingDecisionSummary) -> Bool {
+        switch self {
+        case .all: true
+        case .open: row.section == .needsYou
+        case .waiting: row.section == .waiting
+        case .reference: row.group == .reference
+        case .answered: row.group == .answered
+        case .history: row.group == .history
+        }
+    }
+}
+
+extension InboxSection {
+    var label: String {
+        switch self {
+        case .needsYou: "Needs you"
+        case .waiting: "Waiting"
+        case .forReference: "For reference"
+        case .outcomes: "Outcomes"
+        }
+    }
+}
+
+struct MacQueueView: View {
+    @Bindable var store: InboxStore
+    let surface: MacSurface
+    let compact: Bool
+    @State private var filter = QueueFilter.all
+    @State private var compactFilter = InboxFilter()
+    @State private var buffer = HitTargetStabilityBuffer()
+    @State private var hovering = false
+    @State private var scrolling = false
+    @State private var stale = false
+    @FocusState private var navigating: Bool
+
+    private var criteria: Binding<InboxFilter> {
+        compact ? $compactFilter : $store.filter
+    }
+
+    private var rows: [PendingDecisionSummary] {
+        InboxOrdering.project(store.cache, freshness: store.freshness,
+                              filter: criteria.wrappedValue, unsynced: store.unsynced)
+            .rows.filter(filter.includes)
+    }
+
+    private var projects: [ProjectId] {
+        Set(store.cache.requests.values.map(\.identity.projectId)).sorted {
+            $0.stringValue < $1.stringValue
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            filters
+            List(selection: Binding(get: { surface.selection }, set: select)) {
+                ForEach(InboxSection.allCases, id: \.self) { section in
+                    let items = buffer.rows.filter { $0.section == section }
+                    if !items.isEmpty {
+                        Section(section.label) {
+                            ForEach(items) { row in
+                                MacInboxRow(row: row,
+                                            expiry: store.cache.requests[row.id]?.revision
+                                                .expiresAt)
+                                    .tag(row.id)
+                            }
+                        }
+                    }
+                }
+                let unsupported = surface.workspace.unsupported
+                ForEach(unsupported.indices, id: \.self) { index in
+                    UnsupportedRow(envelope: unsupported[index])
+                }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            .focused($navigating)
+            .onHover { hovering = $0 }
+            .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
+            .onChange(of: rows, initial: true) { _, next in
+                let hold = !buffer.rows.isEmpty && (hovering || scrolling || navigating)
+                buffer.update(next, holding: hold)
+            }
+            .onChange(of: filter) { buffer.update(rows, holding: false) }
+            .onChange(of: criteria.wrappedValue) { buffer.update(rows, holding: false) }
+            .overlay {
+                if buffer.rows.isEmpty, surface.workspace.unsupported.isEmpty {
+                    ContentUnavailableView("No requests", systemImage: "tray")
+                }
+            }
+        }
+    }
+
+    private var filters: some View {
+        VStack(spacing: 10) {
+            HStack {
+                TextField("Search", text: criteria.search).textFieldStyle(.roundedBorder)
+                if stale || buffer.updateCount > 0 {
+                    Button(stale ? "Reload" : "\(buffer.updateCount) updates") {
+                        buffer.update(rows, holding: false)
+                        stale = false
+                    }
+                }
+            }
+            HStack {
+                Menu(criteria.wrappedValue.project.map(projectName) ?? "All projects") {
+                    Picker("Project", selection: criteria.project) {
+                        Text("All projects").tag(ProjectId?.none)
+                        ForEach(projects, id: \.self) { id in
+                            Text(projectName(id)).tag(Optional(id))
+                        }
+                    }.pickerStyle(.inline)
+                }
+                Spacer()
+                Menu(filter.rawValue) {
+                    Picker("Section", selection: $filter) {
+                        ForEach(QueueFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.inline)
+                }.fixedSize()
+            }.menuStyle(.borderlessButton)
+        }.padding(12)
+    }
+
+    private func projectName(_ id: ProjectId) -> String {
+        let request = store.cache.requests.values.first { $0.identity.projectId == id }
+        return request?.presentation.projectDisplay ?? id.stringValue
+    }
+
+    private func select(_ id: RequestId?) {
+        guard let id, let row = buffer.rows.first(where: { $0.id == id }) else { return }
+        guard let request = try? store.request(for: row) else {
+            stale = true
+            return
+        }
+        if compact, !request.compact {
+            surface.workspace.coordinator?.open(id)
+        } else {
+            surface.select(id)
+        }
+    }
+}

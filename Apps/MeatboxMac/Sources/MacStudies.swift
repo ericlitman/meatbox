@@ -1,0 +1,182 @@
+import AVKit
+import MeatboxCore
+import SwiftUI
+
+struct MacRankingView: View {
+    let editor: MacEditor
+    let spec: RankSpec
+
+    var body: some View {
+        ForEach(spec.sets.indices, id: \.self) { index in
+            let group = spec.sets[index]
+            let order = editor.selections.orders[group.id].or([])
+            let none = editor.selections.noPreference.contains(group.id)
+            Divider()
+            Text("Set \(index + 1) of \(spec.sets.count)").font(.headline)
+            ForEach(group.variants.indices, id: \.self) { position in
+                let item = group.variants[position]
+                StudySample(editor: editor, item: item, index: position)
+                if let place = order.wrappedValue.firstIndex(of: item.id) {
+                    Label("Rank \(place + 1)", systemImage: "checkmark.circle")
+                } else {
+                    Button("Rank \(order.wrappedValue.count + 1)") {
+                        none.wrappedValue = false
+                        order.wrappedValue.append(item.id)
+                    }
+                }
+            }
+            HStack {
+                Button("Undo Last Pick") { _ = order.wrappedValue.popLast() }
+                    .disabled(order.wrappedValue.isEmpty)
+                if spec.allowNoPreference {
+                    Toggle("No preference", isOn: Binding(get: { none.wrappedValue }, set: {
+                        none.wrappedValue = $0
+                        if $0 {
+                            order.wrappedValue = []
+                        }
+                    }))
+                }
+            }
+        }
+        if spec.completion == .allowEarlyStop {
+            EarlyStopView(editor: editor)
+        }
+    }
+}
+
+struct MacRatingView: View {
+    let editor: MacEditor
+    let spec: RateSpec
+
+    var body: some View {
+        ForEach(spec.items.indices, id: \.self) { index in
+            let item = spec.items[index]
+            let evaluation = editor.selections.ratings[item.id]
+            Divider()
+            StudySample(editor: editor, item: item, index: index)
+            Picker("Rating", selection: evaluation) {
+                Text("Unrated").tag(MacSelections.RatingChoice?.none)
+                ForEach(spec.scale, id: \.id) { value in
+                    Text("\(value.label) · \(value.meaning)")
+                        .tag(MacSelections.RatingChoice.score(value.id))
+                }
+                if spec.allowNegativeSkip {
+                    Text("Skip as negative").tag(MacSelections.RatingChoice.negative)
+                }
+                if spec.permittedExceptions.contains("broken") {
+                    Text("Broken").tag(MacSelections.RatingChoice.broken)
+                }
+            }
+            if evaluation.wrappedValue == .broken {
+                TextField("Reason", text: editor.selections.reasons[item.id].text)
+            }
+        }
+        if spec.completion == .allowEarlyStop {
+            EarlyStopView(editor: editor)
+        }
+    }
+}
+
+private struct EarlyStopView: View {
+    let editor: MacEditor
+
+    var body: some View {
+        Toggle("Stop early with feedback", isOn: editor.selections.stopEarly)
+        if editor.review.selections.stopEarly {
+            TextField("Feedback", text: editor.selections.feedback, axis: .vertical)
+        }
+    }
+}
+
+private struct StudySample: View {
+    let editor: MacEditor
+    let item: StudyItem
+    let index: Int
+
+    var body: some View {
+        let blind = editor.request.blinded
+        Text(blind ? "Sample \(index + 1)" : item.displayLabel).font(.headline)
+        if let attachment = editor.request.evidence.attachments.first(where: {
+            $0.id == item.attachmentId
+        }), case let .present(media) = attachment.availability,
+        media.digest == item.attachmentDigest, !blind || attachment.blindSafe {
+            MacEvidenceView(item: attachment, media: editor.surface.workspace.media, blind: blind)
+        } else {
+            Label("Missing evidence", systemImage: "exclamationmark.triangle")
+        }
+    }
+}
+
+struct MacEvidenceView: View {
+    let item: Attachment
+    let media: AttachmentStore?
+    var blind = false
+    @State private var file: URL?
+    @State private var failure = false
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !blind {
+                Text(item.label ?? item.accessibleDescription).font(.headline)
+                if let date = item.asOf {
+                    Text("As of \(date.local)").font(.caption)
+                }
+            }
+            switch item.availability {
+            case let .missing(reason):
+                Label(
+                    blind ? "Missing evidence" : reason.reason,
+                    systemImage: "exclamationmark.triangle"
+                )
+            case let .present(content):
+                if let file {
+                    evidence(file)
+                } else if failure || media == nil {
+                    Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
+                } else {
+                    ProgressView().task(id: content.digest) { await load(content) }
+                }
+            }
+        }.onDisappear { player?.pause() }
+    }
+
+    private func load(_ content: PresentMedia) async {
+        do {
+            let location = try await media?.file(for: content)
+            try Task.checkCancellation()
+            let type = item.mediaType
+            if let location, type.hasPrefix("audio/") || type.hasPrefix("video/") {
+                player = AVPlayer(url: location)
+            }
+            file = location
+        } catch {
+            if !Task.isCancelled {
+                failure = true
+            }
+        }
+    }
+
+    @ViewBuilder private func evidence(_ file: URL) -> some View {
+        if item.mediaType.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
+            Image(nsImage: image).resizable().scaledToFit()
+                .accessibilityLabel(blind ? "Sample" : item.accessibleDescription)
+        } else if item.mediaType.hasPrefix("text/"), let text = try? String(
+            contentsOf: file,
+            encoding: .utf8
+        ) {
+            Text(verbatim: text).textSelection(.enabled)
+        } else if let player {
+            if blind {
+                HStack {
+                    Button("Play") { player.play() }
+                    Button("Pause") { player.pause() }
+                }
+            } else {
+                VideoPlayer(player: player).frame(minHeight: 140)
+            }
+        } else {
+            Text("Preview unavailable")
+        }
+    }
+}
