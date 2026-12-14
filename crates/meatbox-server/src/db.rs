@@ -1,0 +1,191 @@
+use super::*;
+use ed25519_dalek::SigningKey;
+use rusqlite::{OpenFlags, TransactionBehavior};
+use std::{
+    collections::HashMap,
+    fs::{DirBuilder, File, OpenOptions},
+    net::IpAddr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+pub(super) struct Database {
+    pub account: Account,
+    writer: Mutex<Connection>,
+    reader: Mutex<Connection>,
+    pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    _lock: File,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Account {
+    pub account_id: String,
+    pub account_display_name: String,
+    pub public_url: String,
+    pub public_key_ed25519: String,
+    #[serde(skip)]
+    pub key: SigningKey,
+}
+
+impl Account {
+    pub fn version(&self, conn: &Connection) -> Result<i64> {
+        Ok(conn.query_row(
+            "SELECT config_version FROM accounts WHERE account_id=?",
+            [&self.account_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn add_headers(
+        &self,
+        conn: &Connection,
+        origin: &endpoint::Origin,
+        response: &mut Response,
+    ) -> Result<()> {
+        let (version, moved): (i64, Option<String>) = conn.query_row(
+            "SELECT config_version, endpoint_migration_json FROM accounts WHERE account_id=?",
+            [&self.account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let headers = response.headers_mut();
+        headers.insert(
+            "x-meatbox-account-id",
+            self.account_id.parse().map_err(|_| INTERNAL)?,
+        );
+        headers.insert("x-meatbox-config-version", version.into());
+        if let Some(moved) = moved {
+            let record: endpoint::Record = serde_json::from_str(&moved)?;
+            if record.expires_at > now()
+                && origin.serves(&record.from_endpoint, &self.public_url)
+                && !origin.serves(&record.to_endpoint, &self.public_url)
+            {
+                headers.insert(
+                    "x-meatbox-endpoint-moved",
+                    record.header.parse().map_err(|_| INTERNAL)?,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Database {
+    pub fn open(
+        dir: PathBuf,
+        url: String,
+        bootstrap: bool,
+    ) -> std::result::Result<Service, ServiceError> {
+        let url = endpoint::normalize(&url).ok_or("invalid public URL")?;
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(dir.join("meatbox.lock"))?;
+        lock.try_lock()
+            .map_err(|e| format!("Cannot lock data directory: {e}"))?;
+        let path = dir.join("meatbox.sqlite3");
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut writer = Connection::open(&path)?;
+        writer.busy_timeout(Duration::from_secs(5))?;
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        )?;
+        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("../migrations/0001_identity_and_projects.sql"))?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts)", [], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            let mut seed = [0; 32];
+            getrandom::fill(&mut seed).map_err(|_| "key generation failed")?;
+            let account_id = id("acct").map_err(|_| "account generation failed")?;
+            tx.execute(
+                "INSERT INTO accounts(account_id,display_name,signing_key,public_url)
+                        VALUES (?,'Meatbox',?,?)",
+                params![account_id, seed, url],
+            )?;
+        }
+        tx.execute(
+            "UPDATE accounts SET public_url=?1,config_version=config_version+1
+                    WHERE public_url<>?1",
+            [&url],
+        )?;
+        let account = tx.query_row(
+            "SELECT account_id,display_name,signing_key FROM accounts",
+            [],
+            |row| {
+                let key = SigningKey::from_bytes(&row.get(2)?);
+                Ok(Account {
+                    account_id: row.get(0)?,
+                    account_display_name: row.get(1)?,
+                    public_url: url,
+                    public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
+                    key,
+                })
+            },
+        )?;
+        tx.commit()?;
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(Duration::from_secs(5))?;
+        reader.execute_batch("PRAGMA foreign_keys=ON")?;
+        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bootstrap_token = if bootstrap
+            && !tx.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |r| {
+                r.get::<_, bool>(0)
+            })? {
+            Some(Grants::owner().issue(&tx, &account).map_err(|e| e.1)?.1)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(Service {
+            db: Arc::new(Self {
+                account,
+                writer: Mutex::new(writer),
+                reader: Mutex::new(reader),
+                attempts: Mutex::default(),
+                _lock: lock,
+            }),
+            bootstrap_token,
+        })
+    }
+
+    pub async fn transaction(
+        self: Arc<Self>,
+        write: bool,
+        action: impl FnOnce(&Connection, &Account) -> Result<(Response, bool)> + Send + 'static,
+    ) -> Result<Response> {
+        tokio::task::spawn_blocking(move || {
+            let (conn, mode) = if write {
+                (&self.writer, TransactionBehavior::Immediate)
+            } else {
+                (&self.reader, TransactionBehavior::Deferred)
+            };
+            let mut conn = conn.lock().map_err(|_| INTERNAL)?;
+            let tx = conn.transaction_with_behavior(mode)?;
+            let (response, commit) = action(&tx, &self.account)?;
+            if commit {
+                tx.commit()?;
+            }
+            Ok(response)
+        })
+        .await
+        .map_err(|_| INTERNAL)?
+    }
+
+    pub fn checkpoint(&self) -> std::result::Result<(), ServiceError> {
+        self.writer
+            .lock()
+            .map_err(|_| "writer unavailable")?
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        Ok(())
+    }
+}

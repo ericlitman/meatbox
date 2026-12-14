@@ -19,10 +19,25 @@ public actor AttachmentStore {
         for media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws -> URL {
+        try await stored(media, progress: progress) { $0 }
+    }
+
+    public func data(for media: PresentMedia) async throws -> Data {
+        try await stored(media, progress: { _ in }, read: { try Data(contentsOf: $0) })
+    }
+
+    private func stored<Value: Sendable>(
+        _ media: PresentMedia,
+        progress: @escaping @Sendable (Int64) -> Void,
+        read: (URL) throws -> Value
+    ) async throws -> Value {
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
         let blob = account.blob(media.digest)
-        if try account.access({ try Self.cached(blob, size: media.byteSize.value) }) {
-            return blob
+        let hit = try account.access {
+            try Self.cached(blob, size: media.byteSize.value) ? read(blob) : nil
+        }
+        if let hit {
+            return hit
         }
         let key = TransferKey(account: account.key, digest: media.digest,
                               byteSize: media.byteSize.value)
@@ -32,7 +47,8 @@ public actor AttachmentStore {
         let transfer = Transfer.join(key, waiter: waiter, progress: progress) {
             try await fetch.run($0)
         }
-        return try await transfer.wait(waiter)
+        let file = try await transfer.wait(waiter)
+        return try account.access { try read(file) }
     }
 
     public func playable(

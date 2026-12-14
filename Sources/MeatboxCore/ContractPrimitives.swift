@@ -128,6 +128,13 @@ public struct NormalizedPoint: Codable, Equatable, Sendable {
         self.vertical = vertical + 0.0
     }
 
+    public init(clampingX horizontal: Double, y vertical: Double) {
+        self.horizontal = min(1, max(0, horizontal)) + 0.0
+        self.vertical = min(1, max(0, vertical)) + 0.0
+    }
+
+    public static let center = Self(clampingX: 0.5, y: 0.5)
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(x: container.decode(Double.self, forKey: .horizontal),
