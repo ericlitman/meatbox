@@ -1,5 +1,10 @@
 import Foundation
 
+struct AskBackSettlement: Codable, Equatable, Sendable {
+    let question: ClarificationQuestion
+    let anchors: [AttachmentId]
+}
+
 public struct InboxCache: Codable, Sendable {
     public private(set) var cursor: UInt64?
     public private(set) var configVersion: UInt64?
@@ -12,6 +17,12 @@ public struct InboxCache: Codable, Sendable {
     public internal(set) var muted: Set<ProjectId> = []
     public internal(set) var snoozed: [RequestId: Date] = [:]
     public private(set) var tokenHash: String?
+    private var askBackSettlements: [AskBackSettlement]?
+
+    var pendingAskBackSettlements: [AskBackSettlement] {
+        get { askBackSettlements ?? [] }
+        set { askBackSettlements = newValue.isEmpty ? nil : newValue }
+    }
 
     mutating func reset(_ snapshot: SyncSnapshot, account: AccountId) throws {
         cursor = snapshot.cursor

@@ -101,9 +101,21 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
         "Set 2 · Broken · Silent clip",
         "Feedback · Stopped at set 2",
     ])
+    let distinct = Set(ordered.variants.map { Array($0.id.utf8) })
+        .sorted { $0.lexicographicallyPrecedes($1) }
+    let anonymous = ordered.variants.reversed().compactMap { variant in
+        distinct.firstIndex(of: Array(variant.id.utf8)).map { "Previous sample \($0 + 1)" }
+    }
     #expect(newer.recoveryLines(saved) == [
-        "Previous set · ranking saved for revision 1",
-        "Previous set · Broken · Silent clip",
+        "Previous set 1 · \(anonymous.joined(separator: ", "))",
+        "Previous set 2 · Broken · Silent clip",
+        "Feedback · Stopped at set 2",
+    ])
+    let open = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
+    #expect(open.recoveryLines(saved) == [
+        "Previous set \(ordered.id) · "
+            + ordered.variants.reversed().map(\.id).joined(separator: ", "),
+        "Previous set \(broken.id) · Broken · Silent clip",
         "Feedback · Stopped at set 2",
     ])
     saved.items = [
@@ -113,8 +125,48 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
     ]
     #expect(request.recoveryLines(saved) == ["Set 1 · No preference"])
     #expect(newer.recoveryLines(saved) == [
-        "Previous set · No preference", "Previous set · Broken · Old clip",
+        "Previous set 1 · No preference", "Previous set 2 · Broken · Old clip",
     ])
+}
+
+@Test func rankRecoveryCompletesTheAutomaticallyPlacedSample() throws {
+    let request = try mixedRequests()[5]
+    guard case let .rank(spec) = request.interaction else { throw ContractError.invalid("rank") }
+    let variants = spec.sets[0].variants + spec.sets[1].variants.prefix(1)
+    let set = try JSONValue.object([
+        "id": .string(spec.sets[0].id),
+        "variants": JSONValue(encoding: variants),
+    ])
+    let widened = try altered(request, field: "interaction", key: "sets", value: .array([set]))
+    let whole = request.revision.contentDigest
+    let picks = try JSONValue(encoding: [variants[0].id, variants[2].id]).canonicalJSON()
+    var saved = DraftDocument(request: widened, updatedAt: request.revision.updatedAt)
+    saved.items = [note("rank:\(spec.sets[0].id)", whole, picks)]
+    #expect(widened.recoveryLines(saved) == ["Set 1 · Sample 1, Sample 2, Sample 3"])
+}
+
+@Test func olderRecoveryNamesSavedIdsInsteadOfCurrentLabels() throws {
+    let requests = try mixedRequests()
+    let (choice, subset, check) = (requests[0], requests[4], requests[7])
+    guard case let .choice(choices) = choice.interaction,
+          case let .subset(items) = subset.interaction,
+          case let .buildCheck(checks) = check.interaction
+    else { throw ContractError.invalid("interaction") }
+    func newer(_ request: DecisionRequest) throws -> DecisionRequest {
+        try altered(request, field: "revision", key: "revision", value: .number(2))
+    }
+    var picked = DraftDocument(request: choice, updatedAt: choice.revision.updatedAt)
+    picked.selectedChoiceId = choices.choices[0].id
+    #expect(try newer(choice).recoveryLines(picked) == ["Choice · \(choices.choices[0].id)"])
+    var scoped = DraftDocument(request: subset, updatedAt: subset.revision.updatedAt)
+    scoped.scopeExtensions = [items.items[0].id]
+    #expect(try newer(subset).recoveryLines(scoped) == ["Recheck · \(items.items[0].id)"])
+    let whole = check.revision.contentDigest
+    let id = checks.checks[0].id
+    var tested = DraftDocument(request: check, updatedAt: check.revision.updatedAt)
+    tested.items = [note("check:\(id)", whole, "fail"), note("note:\(id)", whole, "Crashes")]
+    #expect(check.recoveryLines(tested) == ["\(checks.checks[0].label) · Fail · Crashes"])
+    #expect(try newer(check).recoveryLines(tested) == ["\(id) · Fail · Crashes"])
 }
 
 @Test func rateRecoveryKeepsUnlistedAndOlderScores() throws {
@@ -233,4 +285,57 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
             }
     }
     #expect(Set(stored).count * 4 <= 4)
+}
+
+@Test func copiedExportStaysWithinAttachmentBudget() async throws {
+    let body = "one!"
+    let digest = SHA256.hash(data: Data(body.utf8)).hex
+    let attachment = try JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(
+        JSONValue.object([
+            "id": .string("note"), "mediaType": .string("text/plain"),
+            "label": .string("Note"), "accessibleDescription": .string("Note"),
+            "blindSafe": .bool(true),
+            "availability": .object([
+                "kind": .string("present"), "digest": .string("sha256:" + digest),
+                "byteSize": .number(4),
+            ]),
+        ])
+    ))
+    for limit: UInt64 in [4, 8] {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try StubServer { line in
+            guard line.contains(digest) else { return nil }
+            return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+                + "X-Meatbox-Account-Id: synthetic\r\n\r\n\(body)"
+        }
+        let transport = try await pairedTransport(server.start(), root: root,
+                                                  credentials: InMemoryCredentialStore())
+        let attachments = try AttachmentStore(transport: transport, byteLimit: limit) { _, _ in
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        if limit < 8 {
+            await #expect(throws: InboxError.invalidMedia) {
+                try await attachments.typedFile(for: attachment, label: "Note")
+            }
+        } else {
+            let export = try await attachments.typedFile(for: attachment, label: "Note")
+            #expect(try String(contentsOf: export, encoding: .utf8) == body)
+        }
+        let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+        let folders = [account.directory.appending(path: "blobs"),
+                       account.directory.appending(path: "exports")]
+        let sizes = try folders.flatMap { folder in
+            try ((try? FileManager.default.subpathsOfDirectory(atPath: folder.path)) ?? [])
+                .compactMap { path -> UInt64? in
+                    let attributes = try FileManager.default
+                        .attributesOfItem(atPath: folder.appending(path: path).path)
+                    guard attributes[.type] as? FileAttributeType == .typeRegular
+                    else { return nil }
+                    return (attributes[.size] as? NSNumber)?.uint64Value
+                }
+        }
+        #expect(sizes.reduce(0, +) <= limit, "limit \(limit)")
+        #expect(sizes.count == (limit < 8 ? 1 : 2), "limit \(limit)")
+    }
 }

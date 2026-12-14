@@ -112,7 +112,10 @@
     public struct PreparedPairing: Sendable {
         public let accountId: AccountId
         let token: String
-        let endpointRecord: Data?
+        let tokenHash: String
+        let expectedLiveEndpoint: Data?
+        let verifiedEndpoint: Data?
+        let verifiedSnapshot: SyncSnapshot
     }
 
     @MainActor @Observable
@@ -162,27 +165,36 @@
                 account.invalidate {}
                 try? FileManager.default.removeItem(at: scratch)
             }
-            let saved = try contents(of: "endpoint.json", in: AccountDirectory(root: root,
-                                                                               accountId: id))
-            if let saved {
+            let expected = try contents(of: "endpoint.json", in: AccountDirectory(root: root,
+                                                                                  accountId: id))
+            if let expected {
                 try FileManager.default.createDirectory(at: account.directory,
                                                         withIntermediateDirectories: true)
-                try saved.write(to: account.directory.appending(component: "endpoint.json"))
+                try expected.write(to: account.directory.appending(component: "endpoint.json"))
             }
             let credentials = InMemoryCredentialStore()
             credentials.setToken(token, for: id)
             let probe = try HTTPInboxTransport(endpoint: endpoint, account: account,
                                                publicKeyEd25519: key, credentials: credentials)
+            let snapshot: SyncSnapshot
             do {
                 _ = try await probe.sessionInfo()
-                var verified = InboxCache()
-                try await verified.reset(probe.snapshot(), account: id)
+                snapshot = try await probe.snapshot()
             } catch {
                 await probe.stop()
                 throw error
             }
             await probe.stop()
-            return PreparedPairing(accountId: id, token: token, endpointRecord: saved)
+            var verified = InboxCache()
+            try verified.reset(snapshot, account: id)
+            guard let hash = probe.tokenHash,
+                  snapshot.drafts.allSatisfy({ $0.draft.accountId == id })
+            else { throw InboxError.wrongAccount }
+            return try PreparedPairing(accountId: id, token: token, tokenHash: hash,
+                                       expectedLiveEndpoint: expected,
+                                       verifiedEndpoint: contents(of: "endpoint.json",
+                                                                  in: account),
+                                       verifiedSnapshot: snapshot)
         }
 
         public func commit(
@@ -192,23 +204,39 @@
             try close()
             let id = prepared.accountId
             let live = AccountDirectory(root: root, accountId: id)
-            guard try contents(of: "endpoint.json", in: live) == prepared.endpointRecord else {
-                throw InboxError.invalidAction("endpoint moved")
-            }
+            guard try contents(of: "endpoint.json", in: live) == prepared.expectedLiveEndpoint
+            else { throw InboxError.invalidAction("endpoint moved") }
             let token = try credentials.token(for: id)
             let cached = try contents(of: "inbox.json", in: live)
             do {
+                try restore(prepared.verifiedEndpoint, as: "endpoint.json", in: live)
+                try install(prepared.verifiedSnapshot, hash: prepared.tokenHash, in: live)
                 try credentials.setToken(prepared.token, for: id)
                 try await activate(id, endpoint: endpoint, key: key)
-                try await inbox?.refresh()
                 try adopt()
             } catch {
                 try? close()
                 try? credentials.setToken(token, for: id)
-                try? restore(cached, as: "inbox.json", in: AccountDirectory(root: root,
-                                                                            accountId: id))
+                let restored = AccountDirectory(root: root, accountId: id)
+                try? restore(cached, as: "inbox.json", in: restored)
+                try? restore(prepared.expectedLiveEndpoint, as: "endpoint.json", in: restored)
                 throw error
             }
+        }
+
+        private func install(
+            _ snapshot: SyncSnapshot, hash: String, in account: AccountDirectory
+        ) throws {
+            let file = account.directory.appending(component: "inbox.json")
+            var next = try account.access { try account.load(InboxCache.self, at: file) }
+                ?? InboxCache()
+            next.rescope(to: hash)
+            try next.reset(snapshot, account: account.accountId)
+            let drafts = DraftFileStore(account: account)
+            for draft in snapshot.drafts {
+                try drafts.receive(draft)
+            }
+            try account.access { try account.write(next, to: file) }
         }
 
         private func contents(of name: String, in account: AccountDirectory) throws -> Data? {

@@ -165,3 +165,53 @@ private func askable() throws -> [DecisionRequest] {
     #expect(saved?.draft.askBackDraft == "Which scale?")
     #expect(try saved?.draft.askBackAnchorIds == shared)
 }
+
+@Test func persistedSettlementClearsAcceptedDraftLater() async throws {
+    let requests = try Array(askable().prefix(2))
+    try #require(requests.count == 2)
+    let owner = requests[0].authority.recipientId
+    for reopen in [true, false] {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = ClarifyingTransport(requests, drops: 0)
+        var engine = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                    transport: server)
+        try await engine.synchronize()
+        var saved: [(URL, Data)] = []
+        for (request, text) in zip(requests, ["Which scale?", "Which unit?"]) {
+            var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+            draft.askBackDraft = text
+            draft.items = [ItemDraft(itemId: DraftDocument.askBackAnchors,
+                                     attachmentDigest: request.revision.contentDigest,
+                                     note: "[]", pins: [], viewport: nil, playheadMs: nil,
+                                     ratingDraft: nil)]
+            try engine.drafts.edit(draft)
+            let file = engine.drafts.account.draft(request.identity.requestId,
+                                                   revision: request.revision.revision)
+            try saved.append((file, Data(contentsOf: file)))
+            try Data("{".utf8).write(to: file)
+            try await InboxActionController(engine: engine)
+                .askBack(AskBackComposerModel(text: "Which scale?"), for: request)
+        }
+        try await engine.synchronize()
+        let accepted = try await engine.current().0
+        #expect(accepted.journal.isEmpty)
+        #expect(accepted.pendingAskBackSettlements.count == 2)
+        for (file, data) in saved {
+            try data.write(to: file)
+        }
+        if reopen {
+            engine.drafts.close()
+            engine = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                    transport: server)
+        } else {
+            try await engine.synchronize()
+        }
+        #expect(try await engine.current().0.pendingAskBackSettlements.isEmpty, "\(reopen)")
+        let drafts = try requests.map {
+            try engine.drafts.load($0.identity.requestId, revision: $0.revision.revision)
+        }
+        #expect(drafts[0]?.draft.askBackDraft == nil, "reopen \(reopen)")
+        #expect(drafts[1]?.draft.askBackDraft == "Which unit?", "reopen \(reopen)")
+    }
+}

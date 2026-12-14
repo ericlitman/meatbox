@@ -6,12 +6,24 @@ public actor AttachmentStore {
     private let account: AccountDirectory
     private let transport: HTTPInboxTransport
     private let byteLimit: UInt64
+    private let link: @Sendable (URL, URL) throws -> Void
 
     public init(transport: HTTPInboxTransport, byteLimit: UInt64) throws {
+        try self.init(transport: transport, byteLimit: byteLimit) {
+            try FileManager.default.linkItem(at: $0, to: $1)
+        }
+    }
+
+    init(
+        transport: HTTPInboxTransport,
+        byteLimit: UInt64,
+        link: @escaping @Sendable (URL, URL) throws -> Void
+    ) throws {
         guard let account = transport.account else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
         self.byteLimit = byteLimit
+        self.link = link
     }
 
     public func file(
@@ -71,10 +83,12 @@ public actor AttachmentStore {
                 try manager.removeItem(at: export)
             }
             do {
-                try manager.linkItem(at: blob, to: export)
+                try link(blob, export)
             } catch {
+                let total = try evict(in: blob.deletingLastPathComponent(),
+                                      reserving: media.byteSize.value, keeping: blob)
+                guard total <= byteLimit else { throw InboxError.invalidMedia }
                 try manager.copyItem(at: blob, to: export)
-                try evict(in: blob.deletingLastPathComponent(), reserving: 0, keeping: blob)
             }
         }
         return export
@@ -123,7 +137,10 @@ public actor AttachmentStore {
         else { throw InboxError.invalidMedia }
     }
 
-    private func evict(in folder: URL, reserving size: UInt64, keeping kept: URL? = nil) throws {
+    @discardableResult
+    private func evict(
+        in folder: URL, reserving size: UInt64, keeping kept: URL? = nil
+    ) throws -> UInt64 {
         let manager = FileManager.default
         let exports = account.directory.appending(path: "exports")
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
@@ -148,7 +165,9 @@ public actor AttachmentStore {
             )
         }
         var total = entries.reduce(size) { $0 + $1.3 }
-        for (blob, export, _, bytes) in entries.sorted(by: { $0.2 < $1.2 }) where blob != kept {
+        let removable = entries.sorted { $0.2 < $1.2 }
+            .filter { $0.0.lastPathComponent != kept?.lastPathComponent }
+        for (blob, export, _, bytes) in removable {
             if total <= byteLimit {
                 break
             }
@@ -158,6 +177,7 @@ public actor AttachmentStore {
             }
             total -= bytes
         }
+        return total
     }
 
     private static func contents(of folder: URL) throws -> [URL] {

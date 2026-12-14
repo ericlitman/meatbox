@@ -30,7 +30,8 @@ struct IOSDecisionControlsView: View {
             Button {
                 draft.edit { $0.selectedChoiceId = chosen ? nil : choice.id }
             } label: {
-                card(choice, chosen: chosen, recommended: choice.id == spec.recommendedChoiceId)
+                card(choice, chosen: chosen, recommended: choice.id == spec.recommendedChoiceId,
+                     pairs: roles(choice.attachmentIds, in: pairs))
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(chosen ? .isSelected : [])
@@ -63,7 +64,19 @@ struct IOSDecisionControlsView: View {
         }
     }
 
-    private func card(_ choice: Choice, chosen: Bool, recommended: Bool) -> some View {
+    private func roles(_ ids: [AttachmentId], in pairs: [ComparisonPair]) -> [String] {
+        ids.flatMap { id in
+            pairs.flatMap { pair in
+                [("Before", pair.beforeAttachmentId), ("After", pair.afterAttachmentId)]
+                    .filter { $0.1 == id }
+                    .map { "\(pair.name) · \($0.0)" }
+            }
+        }
+    }
+
+    private func card(
+        _ choice: Choice, chosen: Bool, recommended: Bool, pairs: [String]
+    ) -> some View {
         let layout = size.isAccessibilitySize ?
             AnyLayout(VStackLayout(alignment: .leading)) :
             AnyLayout(HStackLayout(alignment: .top, spacing: 12))
@@ -82,6 +95,10 @@ struct IOSDecisionControlsView: View {
                         )
                 }
                 Text(choice.effect)
+                ForEach(pairs, id: \.self) { role in
+                    Label(role, systemImage: "rectangle.split.2x1")
+                        .font(.subheadline.weight(.medium))
+                }
                 if let estimate = choice.nonBindingEstimate {
                     let terms = [estimate.priceRange, estimate.timeEstimate,
                                  estimate.tradeoff].compactMap(\.self)

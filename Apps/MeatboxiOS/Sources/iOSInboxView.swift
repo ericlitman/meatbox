@@ -64,7 +64,11 @@ struct IOSInboxView: View {
             }
             .onChange(of: scrolling) { _, active in
                 if !active {
-                    advance()
+                    if buffer.rows.isEmpty {
+                        applyLive()
+                    } else {
+                        advance()
+                    }
                 }
             }
             .refreshable {
@@ -74,14 +78,14 @@ struct IOSInboxView: View {
                 }
             }
             .onChange(of: store.projection.rows, initial: true) { _, rows in
-                if buffer.rows.isEmpty {
+                if appliesLive {
                     applyLive()
                 } else {
                     buffer.update(rows, holding: true)
                 }
             }
             .onChange(of: store.cache.unsupported) {
-                if buffer.rows.isEmpty {
+                if appliesLive {
                     applyLive()
                 }
             }
@@ -111,6 +115,10 @@ struct IOSInboxView: View {
                 }
             }
         }
+    }
+
+    private var appliesLive: Bool {
+        buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
     }
 
     private func applyLive() {
@@ -257,7 +265,7 @@ struct IOSInboxView: View {
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
         ForEach(rows) { row in
             let request = try? store.request(for: row)
-            IOSInboxRowView(row: row, expiry: request?.revision.expiresAt) {
+            IOSInboxRowView(row: row, request: request, files: app.attachments) {
                 guard (try? store.request(for: row)) != nil else {
                     app.error = "This request changed. Apply updates to see the new revision."
                     return

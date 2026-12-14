@@ -3,10 +3,12 @@ import SwiftUI
 
 struct IOSInboxRowView: View {
     let row: PendingDecisionSummary
-    let expiry: Timestamp?
+    let request: DecisionRequest?
+    let files: AttachmentStore?
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var size
     @State private var showProject = false
+    @State private var image: UIImage?
 
     var body: some View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
@@ -47,6 +49,26 @@ struct IOSInboxRowView: View {
             .accessibilityElement(children: .combine)
         }
         .padding(.vertical, 8)
+        .task(id: thumbnail) { await loadThumbnail() }
+        .onDisappear { image = nil }
+    }
+
+    private var thumbnail: Attachment? {
+        guard case let .thumbnail(digest) = row.cue else { return nil }
+        return request?.evidence.attachments.first { attachment in
+            guard case let .present(media) = attachment.availability else { return false }
+            return attachment.mediaType.hasPrefix("image/") && media.digest == digest
+        }
+    }
+
+    private func loadThumbnail() async {
+        image = nil
+        guard let files, case let .present(media)? = thumbnail?.availability,
+              let file = try? await files.file(for: media),
+              let decoded = await IOSAttachmentView.thumbnail(file, edge: 128),
+              !Task.isCancelled
+        else { return }
+        image = UIImage(cgImage: decoded)
     }
 
     private var received: some View {
@@ -66,10 +88,20 @@ struct IOSInboxRowView: View {
         case .missingEvidence: Label("Missing evidence", systemImage: "exclamationmark.triangle")
         case let .study(count): Text(row.kind == .rank ? "\(count) sets" : "\(count) items")
         case let .duration(milliseconds): Text("\(milliseconds) ms")
-        case .thumbnail: Label("Image", systemImage: "photo")
+        case .thumbnail:
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel(thumbnail?.accessibleDescription ?? "Image")
+            } else {
+                Label("Image", systemImage: "photo")
+            }
         case .waiting, nil: EmptyView()
         }
-        if let expiry, row.group == .open {
+        if let expiry = request?.revision.expiresAt, row.group == .open {
             Label {
                 Text("Expires in \(expiry.instant, style: .relative)")
             } icon: { Image(systemName: "clock") }

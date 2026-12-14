@@ -1,20 +1,21 @@
 import CryptoKit
 import Foundation
 @testable import MeatboxCore
+import os
 import Testing
 
 private struct PairingServer {
     let id: AccountId
     let key: String
 
-    func reply(_ status: String, _ body: some Encodable) throws -> String {
+    func reply(_ status: String, _ body: some Encodable, headers: String = "") throws -> String {
         let data = try JSONEncoder().encode(body)
         return "HTTP/1.1 \(status)\r\nContent-Length: \(data.count)\r\n"
-            + "X-Meatbox-Account-Id: \(id.stringValue)\r\n\r\n"
+            + "X-Meatbox-Account-Id: \(id.stringValue)\r\n\(headers)\r\n"
             + (String(bytes: data, encoding: .utf8) ?? "")
     }
 
-    func session() throws -> String {
+    func session(headers: String = "") throws -> String {
         try reply("200 OK", JSONValue.object([
             "accountId": .string(id.stringValue), "accountDisplayName": .string("Synthetic"),
             "publicUrl": .string("https://paired.example.invalid"),
@@ -23,7 +24,7 @@ private struct PairingServer {
             "allowAllProjects": .bool(true), "allowedProjectIds": .array([]),
             "allowedOperations": .array([]), "configVersion": .number(1),
             "serverTime": .string("2026-06-10T12:00:00Z"),
-        ]))
+        ]), headers: headers)
     }
 }
 
@@ -132,6 +133,88 @@ private struct PairingServer {
             #expect(sessions.inbox == nil)
         }
         #expect(adopted == !moved)
+        try sessions.close()
+    }
+}
+
+private struct MovedServers {
+    let origin: StubServer
+    let target: StubServer
+    let endpoint: URL
+    let moved: URL
+
+    var calls: Int {
+        origin.received.withLock(\.count) + target.received.withLock(\.count)
+    }
+}
+
+private func movedServers(
+    _ stub: PairingServer, signer: Curve25519.Signing.PrivateKey, requests: [DecisionRequest]
+) async throws -> MovedServers {
+    let target = try StubServer { line in
+        line.contains("/v1/sync/snapshot") ? try? stub.reply("200 OK", snapshot(requests)) : nil
+    }
+    let moved = try await target.start()
+    let header = OSAllocatedUnfairLock(initialState: "")
+    let origin = try StubServer { line in
+        if line.contains("/v1/session") {
+            return try? stub.session(headers: header.withLock { $0 })
+        }
+        return try? stub.reply("500 Error", JSONValue.object([:]))
+    }
+    let endpoint = try await origin.start()
+    let stamp = ISO8601DateFormatter()
+    let move = try EndpointMigration(
+        accountId: stub.id, fromEndpoint: EndpointMigration.normalized(endpoint).absoluteString,
+        toEndpoint: moved.absoluteString, issuedAt: stamp.string(from: Date()),
+        expiresAt: stamp.string(from: Date().addingTimeInterval(600)), seq: 4
+    )
+    let body = try Data(JSONValue(encoding: move).canonicalJSON().utf8)
+    let signature = try signer.signature(for: Data("meatbox-endpoint-migration-v1\n".utf8) + body)
+    header.withLock {
+        $0 = "X-Meatbox-Endpoint-Moved: \(body.base64URL).\(signature.base64URL)\r\n"
+    }
+    return MovedServers(origin: origin, target: target, endpoint: endpoint, moved: moved)
+}
+
+@MainActor @Test func commitInstallsVerifiedMoveOfflineAndRollsBackEveryFile() async throws {
+    let requests = try mixedRequests()
+    let id = requests[0].authority.recipientId
+    let signer = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 9,
+                                                                           count: 32))
+    let key = signer.publicKey.rawRepresentation.base64URL
+    for adopts in [true, false] {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let servers = try await movedServers(PairingServer(id: id, key: key), signer: signer,
+                                             requests: requests)
+        let endpoint = servers.endpoint
+        let (sessions, credentials) = try await seededAccount(requests, root: root,
+                                                              endpoint: endpoint, key: key)
+        let live = AccountDirectory(root: root, accountId: id)
+        let files = ["endpoint.json", "inbox.json"].map { live.directory.appending(component: $0) }
+        let before = try files.map { try Data(contentsOf: $0) }
+        let prepared = try await sessions.prepare(id, endpoint: endpoint, key: key,
+                                                  token: "new-token")
+        #expect(try files.map { try Data(contentsOf: $0) } == before)
+        let calls = servers.calls
+        let label = "adopts \(adopts)"
+        do {
+            try await sessions.commit(prepared, endpoint: endpoint, key: key) {
+                guard adopts else { throw CancellationError() }
+            }
+            #expect(adopts, "\(label)")
+            #expect(credentials.token(for: id) == "new-token")
+            let current = try #require(sessions.transport)
+            #expect(try await current.endpoint == EndpointMigration.normalized(servers.moved))
+            #expect(sessions.inbox?.cache.requests.count == requests.count)
+        } catch is CancellationError {
+            #expect(!adopts, "\(label)")
+            #expect(credentials.token(for: id) == "old-token")
+            #expect(try files.map { try Data(contentsOf: $0) } == before)
+            #expect(sessions.inbox == nil)
+        }
+        #expect(servers.calls == calls, "\(label)")
         try sessions.close()
     }
 }

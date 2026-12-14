@@ -83,7 +83,12 @@ struct IOSAttachmentView: View {
             player?.seek(to: .zero)
         }
         .onReceive(playbackFailures) { _ in fallBack() }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            player?.pause()
+            if case .image = content {
+                content = .loading
+            }
+        }
         .quickLookPreview($previewURL)
     }
 
@@ -166,7 +171,7 @@ struct IOSAttachmentView: View {
         return .file(typed)
     }
 
-    private nonisolated static func thumbnail(_ file: URL, edge: CGFloat) async -> CGImage? {
+    nonisolated static func thumbnail(_ file: URL, edge: CGFloat) async -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceThumbnailMaxPixelSize: edge,

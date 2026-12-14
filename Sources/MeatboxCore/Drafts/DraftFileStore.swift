@@ -85,6 +85,10 @@ public final class DraftFileStore: Sendable {
         }
     }
 
+    func settle(_ pending: [AskBackSettlement]) -> [AskBackSettlement] {
+        pending.filter { (try? settle($0.question, anchors: $0.anchors)) != nil }
+    }
+
     func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
         guard sent?.matches(remote.draft) != false,
               remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })

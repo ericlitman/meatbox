@@ -178,13 +178,7 @@ final class ReaderDraft {
     }
 
     func order(_ set: RankSet) -> [String] {
-        let ids = picks(set)
-        guard ids.count == set.variants.count - 1 else { return ids }
-        let remaining = set.variants.map(\.id).filter { !ids.contains($0) }
-        if set.variants.count == 3 {
-            return Array(ids.prefix(1)) + remaining + Array(ids.suffix(1))
-        }
-        return ids + remaining
+        set.completed(picks(set))
     }
 }
 

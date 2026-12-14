@@ -105,6 +105,8 @@ final class IOSAppCoordinator {
                 guard offer.expiresAt.instant > Date() else { throw URLError(.timedOut) }
                 let paired = try await client.exchange(code, deviceName: UIDevice.current.name)
                 try await commit(paired, offer: offer, epoch: epoch)
+                let inbox = sessions.inbox
+                foreground = Task { try? await inbox?.refresh() }
                 await client.stop()
             } catch {
                 pairingIssue = Self.pairingMessage(error)
