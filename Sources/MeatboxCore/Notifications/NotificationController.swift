@@ -28,6 +28,11 @@ open class NotificationController: NSObject {
     private var policy = NotificationPolicyEngine()
     private var cache = InboxCache()
     private var writes: Task<Void, Never>?
+    private var registrationGeneration = 0
+    private var tapGeneration = 0
+    private var removalKey: String {
+        preferenceKey + ".removing"
+    }
 
     public init(
         transport: any PushInboxTransport, center: any NotificationCenterClient,
@@ -88,12 +93,16 @@ open class NotificationController: NSObject {
         let registration = PushRegistration(deviceId: deviceId, platform: platform,
                                             environment: environment, token: token,
                                             previewMode: state.previewMode)
+        let generation = registrationGeneration
         await serialize {
+            guard generation == self.registrationGeneration else { return }
             do {
                 try await self.transport.registerPush(registration)
-                self.preferences.removeObject(forKey: self.preferenceKey + ".removing")
+                guard generation == self.registrationGeneration else { return }
+                self.preferences.removeObject(forKey: self.removalKey)
                 self.state.registration = .registered
             } catch {
+                guard generation == self.registrationGeneration else { return }
                 self.state.registration = .unavailable
             }
         }
@@ -129,6 +138,8 @@ open class NotificationController: NSObject {
     }
 
     public func disconnect() async {
+        preferences.set(true, forKey: removalKey)
+        preferences.set(false, forKey: preferenceKey)
         activeAccountId = nil
         state.enabled = false
         route = nil
@@ -136,15 +147,16 @@ open class NotificationController: NSObject {
     }
 
     private func removeRegistration() async {
+        registrationGeneration += 1
         token = nil
         state.review = nil
         state.registration = .removalPending
-        preferences.set(true, forKey: preferenceKey + ".removing")
+        preferences.set(true, forKey: removalKey)
         await serialize {
             try? await self.transport.setActiveReview(nil, ttlSeconds: 120)
             do {
                 try await self.transport.deletePush()
-                self.preferences.removeObject(forKey: self.preferenceKey + ".removing")
+                self.preferences.removeObject(forKey: self.removalKey)
                 self.state.registration = .disabled
                 self.state.capability = nil
             } catch {
@@ -157,10 +169,10 @@ open class NotificationController: NSObject {
     }
 
     public func reconnect() async {
-        guard activeAccountId != nil else { return }
-        if preferences.bool(forKey: preferenceKey + ".removing") {
+        if preferences.bool(forKey: removalKey) {
             await removeRegistration()
         }
+        guard activeAccountId != nil else { return }
         if state.enabled {
             await requestRegistration(prompt: false)
         } else {
@@ -210,16 +222,24 @@ open class NotificationController: NSObject {
         await center.present(alert)
     }
 
-    func foregroundPush(_ event: NotificationEvent) async -> Bool {
+    func foregroundPush(_ event: NotificationEvent, title: String, body: String) async -> Bool {
         guard let account = activeAccountId, event.accountId == account,
               let refreshed = await refreshedCache(),
               activeAccountId == account else { return false }
-        cache = refreshed
-        return policy.alert(for: event, activeAccountId: account,
-                            cache: cache, state: state) != nil
+        await reconcile(refreshed, freshness: .live)
+        guard activeAccountId == account,
+              let alert = policy.alert(for: event, activeAccountId: account,
+                                       cache: cache, state: state) else { return false }
+        if alert.title == title, alert.body ?? "" == body {
+            return true
+        }
+        await center.present(alert)
+        return false
     }
 
     func tapped(_ event: NotificationEvent) async {
+        tapGeneration += 1
+        let generation = tapGeneration
         if event.accountId == activeAccountId {
             policy.observe(event)
             state.clientObservedAt = Date()
@@ -227,7 +247,7 @@ open class NotificationController: NSObject {
         let result = await NotificationRouteResolver.resolve(
             event, transport: transport, activeAccountId: { self.activeAccountId }
         )
-        guard activeAccountId != nil else { return }
+        guard generation == tapGeneration, activeAccountId != nil else { return }
         route = result
     }
 }

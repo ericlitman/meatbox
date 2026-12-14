@@ -25,6 +25,7 @@ impl PushProvider for NoopPushProvider {
 pub enum Delivery {
     Disabled,
     Response(StatusCode),
+    Unregistered { timestamp_ms: Option<i64> },
     Unavailable,
 }
 
@@ -36,6 +37,7 @@ pub struct Notification {
     pub payload: Value,
     pub(crate) credential_id: String,
     pub(crate) rotated_at: i64,
+    pub(crate) event_seq: i64,
 }
 
 pub(super) fn routes() -> Router<App> {
@@ -94,7 +96,9 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
              token_hex=excluded.token_hex,push_enabled=excluded.push_enabled,
              preview_mode=excluded.preview_mode,
              quiet_artifacts_muted=excluded.quiet_artifacts_muted,
-             rotated_at=excluded.rotated_at,revoked_at=NULL,
+             rotated_at=CASE WHEN (token_hex,platform,environment)
+                IS (excluded.token_hex,excluded.platform,excluded.environment)
+                THEN rotated_at ELSE excluded.rotated_at END,revoked_at=NULL,
              last_apns_status=CASE WHEN token_hex=excluded.token_hex THEN last_apns_status END,
              last_apns_accepted_at=CASE WHEN token_hex=excluded.token_hex
                 THEN last_apns_accepted_at END",
@@ -116,10 +120,12 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
 async fn remove(auth: Auth) -> Result<Response> {
     auth.run(|conn, account, owner| {
         owner.require_owner()?;
-        conn.execute(
-            "DELETE FROM push_registrations WHERE account_id=? AND credential_id=?",
-            params![account.account_id, owner.credential_id],
-        )?;
+        for table in ["push_registrations", "push_active_reviews"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE account_id=? AND credential_id=?"),
+                params![account.account_id, owner.credential_id],
+            )?;
+        }
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
@@ -128,22 +134,30 @@ async fn remove(auth: Auth) -> Result<Response> {
 async fn review(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, owner| {
         owner.require_owner()?;
-        let (rid, end) = match input.get("requestId") {
-            Some(Value::Null) => (None, None),
+        match input.get("requestId") {
+            Some(Value::Null) => conn.execute(
+                "DELETE FROM push_active_reviews WHERE account_id=? AND credential_id=?",
+                params![account.account_id, owner.credential_id],
+            )?,
             Some(Value::String(rid)) if !rid.is_empty() => {
                 let ttl = input["ttlSeconds"]
                     .as_u64()
                     .filter(|s| (1..=120).contains(s))
                     .ok_or(INVALID)?;
-                (Some(rid), Some(expires_at(now(), ttl)?))
+                conn.execute(
+                    "INSERT INTO push_active_reviews VALUES (?,?,?,?)
+                     ON CONFLICT(account_id,credential_id) DO UPDATE SET
+                     request_id=excluded.request_id,lease_expires_at=excluded.lease_expires_at",
+                    params![
+                        account.account_id,
+                        owner.credential_id,
+                        rid,
+                        expires_at(now(), ttl)?
+                    ],
+                )?
             }
             _ => return Err(INVALID),
         };
-        conn.execute(
-            "UPDATE push_registrations SET active_request_id=?,active_lease_expires_at=?
-             WHERE account_id=? AND credential_id=?",
-            params![rid, end, account.account_id, owner.credential_id],
-        )?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
@@ -186,13 +200,21 @@ async fn status(auth: Auth) -> Result<Response> {
     .await
 }
 
-pub(super) fn enqueue(conn: &Connection, account: &str, rid: &str, seq: i64) -> Result<()> {
+pub(super) fn enqueue(
+    conn: &Connection,
+    account: &str,
+    rid: &str,
+    seq: i64,
+    artifact: bool,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO push_deliveries
-         SELECT account_id, credential_id, ?2, ?3 FROM push_registrations
+         SELECT account_id, credential_id, ?2, ?3 FROM push_registrations p
          WHERE account_id=?1 AND push_enabled AND token_hex IS NOT NULL AND revoked_at IS NULL
-         AND (active_request_id IS NOT ?2 OR active_lease_expires_at<=?4)",
-        params![account, rid, seq, now()],
+         AND NOT (?5 AND quiet_artifacts_muted)
+         AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
+            AND a.credential_id=p.credential_id AND a.request_id=?2 AND a.lease_expires_at>?4)",
+        params![account, rid, seq, now(), artifact],
     )?;
     Ok(())
 }
@@ -201,8 +223,8 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
     loop {
         let next = conn
             .query_row(
-                "DELETE FROM push_deliveries WHERE rowid=(SELECT min(rowid) FROM push_deliveries)
-             RETURNING credential_id,request_id,event_seq",
+                "SELECT credential_id,request_id,event_seq FROM push_deliveries
+                 ORDER BY rowid LIMIT 1",
                 [],
                 |r| {
                     Ok((
@@ -221,11 +243,13 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
                 "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,r.current_revision,
              (SELECT count(*) FROM actionable_requests WHERE account_id=?1),p.preview_mode
              FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
-             JOIN actionable_requests r USING(account_id)
+             JOIN notifiable_requests r USING(account_id)
              WHERE p.account_id=?1 AND p.credential_id=?2 AND r.request_id=?3
              AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?4)
              AND p.revoked_at IS NULL AND p.push_enabled AND p.token_hex IS NOT NULL
-             AND (p.active_request_id IS NOT ?3 OR p.active_lease_expires_at<=?4)",
+             AND NOT (r.artifact AND p.quiet_artifacts_muted)
+             AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
+                AND a.credential_id=?2 AND a.request_id=?3 AND a.lease_expires_at>?4)",
                 params![account.account_id, credential_id, request_id, now()],
                 |r| {
                     let mut alert = json!({"title":"Meatbox"});
@@ -242,6 +266,7 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
                         "requestId":request_id,"revision":r.get::<_,u32>(4)?,"eventSeq":seq}),
                         request_id: request_id.clone(),
                         credential_id: credential_id.clone(),
+                        event_seq: seq,
                     })
                 },
             )
@@ -249,7 +274,17 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Notification>> {
         if job.is_some() {
             return Ok(job);
         }
+        dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?;
     }
+}
+
+fn dequeue(conn: &Connection, account: &str, credential: &str, rid: &str, seq: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=? AND request_id=?
+         AND event_seq=?",
+        params![account, credential, rid, seq],
+    )?;
+    Ok(())
 }
 
 async fn drain(db: &App) -> Result<()> {
@@ -260,28 +295,41 @@ async fn drain(db: &App) -> Result<()> {
         })
         .await?
     {
-        let status = match db.provider.send(&job).await {
-            Delivery::Disabled => continue,
-            Delivery::Unavailable => 0,
-            Delivery::Response(code) => code.as_u16(),
+        let (status, unregistered_at) = match db.provider.send(&job).await {
+            Delivery::Disabled => (None, None),
+            Delivery::Unavailable => (Some(0), None),
+            Delivery::Response(code) => (Some(code.as_u16()), None),
+            Delivery::Unregistered { timestamp_ms } => (Some(410), timestamp_ms),
         };
         db.clone()
             .transaction(Access::Write, move |conn, account| {
-                conn.execute(
-                    "UPDATE push_registrations SET last_apns_status=?1,
+                let account = &account.account_id;
+                dequeue(
+                    conn,
+                    account,
+                    &job.credential_id,
+                    &job.request_id,
+                    job.event_seq,
+                )?;
+                if let Some(status) = status {
+                    conn.execute(
+                        "UPDATE push_registrations SET last_apns_status=?1,
                  last_apns_accepted_at=CASE WHEN ?1=200 THEN ?2 ELSE last_apns_accepted_at END,
                  token_hex=CASE WHEN ?1!=410 THEN token_hex END,
                  push_enabled=CASE WHEN ?1=410 THEN 0 ELSE push_enabled END,
                  revoked_at=CASE WHEN ?1=410 THEN ?2 END
-                 WHERE account_id=?3 AND credential_id=?4 AND rotated_at=?5",
-                    params![
-                        status,
-                        now(),
-                        account.account_id,
-                        job.credential_id,
-                        job.rotated_at
-                    ],
-                )?;
+                 WHERE account_id=?3 AND credential_id=?4 AND rotated_at=?5
+                 AND (?6 IS NULL OR rotated_at/1000000<=?6)",
+                        params![
+                            status,
+                            now(),
+                            account,
+                            job.credential_id,
+                            job.rotated_at,
+                            unregistered_at
+                        ],
+                    )?;
+                }
                 Ok(((), true))
             })
             .await?;

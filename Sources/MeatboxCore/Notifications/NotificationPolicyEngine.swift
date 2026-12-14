@@ -14,7 +14,7 @@ public struct NotificationPolicyEngine: Sendable {
     @discardableResult
     public mutating func observe(_ event: NotificationEvent) -> Bool {
         if let previous = latest[event.accountId]?[event.requestId] {
-            guard previous.revision < event.revision, previous.eventSeq < event.eventSeq
+            guard previous.revision <= event.revision, previous.eventSeq < event.eventSeq
             else { return false }
         }
         latest[event.accountId, default: [:]][event.requestId] = event
@@ -29,9 +29,8 @@ public struct NotificationPolicyEngine: Sendable {
               let request = cache.requests[event.requestId],
               request.authority.recipientId == activeAccountId,
               request.revision.revision == event.revision,
-              let cursor = cache.cursor, cursor >= event.eventSeq else { return nil }
-        guard observe(event) else { return nil }
-        guard state.enabled, state.permission == .authorized || state.permission == .provisional,
+              let cursor = cache.cursor, cursor >= event.eventSeq,
+              state.enabled, state.permission == .authorized || state.permission == .provisional,
               request.revision.state == .open, InteractionKind(request.interaction) != .artifact,
               !cache.muted.contains(request.identity.projectId),
               (cache.snoozed[event.requestId] ?? .distantPast) <= now,
@@ -41,6 +40,7 @@ public struct NotificationPolicyEngine: Sendable {
         if let review = state.review, review.requestId == event.requestId, review.expiresAt > now {
             return nil
         }
+        guard observe(event) else { return nil }
         return NotificationAlert(event: event,
                                  body: state.previewMode == .generic ? "New decision waiting" : nil)
     }

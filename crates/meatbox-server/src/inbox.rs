@@ -312,7 +312,7 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             )
         ],
     )?;
-    if r.revision.state != RequestState::Open {
+    if !notifies(r) {
         conn.execute(
             "DELETE FROM notification_intents WHERE request_id=?",
             [r.identity.request_id.as_str()],
@@ -382,11 +382,16 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     Ok(())
 }
 
+fn notifies(r: &DecisionRequest) -> bool {
+    matches!(
+        r.revision.state,
+        RequestState::Open | RequestState::Reference
+    )
+}
+
 fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     save(conn, r)?;
-    if r.revision.state == RequestState::Open
-        && !matches!(r.interaction, InteractionSpec::Artifact(_))
-    {
+    if notifies(r) {
         let seq = conn.last_insert_rowid();
         conn.execute(
             "INSERT OR REPLACE INTO notification_intents VALUES (?,?)",
@@ -397,6 +402,7 @@ fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             r.authority.recipient_id.as_str(),
             r.identity.request_id.as_str(),
             seq,
+            matches!(r.interaction, InteractionSpec::Artifact(_)),
         )?;
     }
     Ok(())
@@ -547,6 +553,7 @@ async fn detail(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
             [rid],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
         Ok(Json(
             json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
             "clarifications":r.clarifications,"replacementRequestId":replacement}),
@@ -970,7 +977,7 @@ async fn reply(
         }
         check_expiry(&r)?;
         record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
-        save(conn, &r)?;
+        save_publication(conn, &r)?;
         Ok(Json(json!({"request":r})).into_response())
     })
     .await

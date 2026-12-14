@@ -73,10 +73,12 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     public nonisolated func userNotificationCenter(
         _: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        guard let event = NotificationEvent(userInfo: notification.request.content.userInfo)
-        else { return [] }
+        let content = notification.request.content
+        guard let event = NotificationEvent(userInfo: content.userInfo) else { return [] }
         if notification.request.trigger is UNPushNotificationTrigger {
-            guard await controller?.foregroundPush(event) == true else { return [] }
+            let (title, body) = (content.title, content.body)
+            guard await controller?.foregroundPush(event, title: title, body: body) == true
+            else { return [] }
         }
         return [.banner, .list]
     }

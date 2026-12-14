@@ -3,7 +3,7 @@ import Foundation
 import TearPBT
 import Testing
 
-private actor PushFixture: PushInboxTransport {
+actor PushFixture: PushInboxTransport {
     nonisolated let accountId: AccountId?
     var current: SyncSnapshot
     var replacement: RequestId?
@@ -11,6 +11,10 @@ private actor PushFixture: PushInboxTransport {
     private(set) var leases: [RequestId?] = []
     private(set) var tokens: [String] = []
     private(set) var deletes = 0
+    private var holdingRegistrations = false
+    private var holdingSnapshot = false
+    private var failingDeletes = false
+    private var held: [CheckedContinuation<Void, Never>] = []
 
     init(_ initial: SyncSnapshot, account: AccountId) {
         accountId = account
@@ -22,9 +26,38 @@ private actor PushFixture: PushInboxTransport {
         self.replacement = replacement
     }
 
-    func snapshot() -> SyncSnapshot {
+    func holdRegistrations() {
+        holdingRegistrations = true
+    }
+
+    func holdNextSnapshot() {
+        holdingSnapshot = true
+    }
+
+    func failDeletes(_ failing: Bool) {
+        failingDeletes = failing
+    }
+
+    func release() {
+        holdingRegistrations = false
+        for continuation in held {
+            continuation.resume()
+        }
+        held = []
+    }
+
+    private func hold() async {
+        await withCheckedContinuation { held.append($0) }
+    }
+
+    func snapshot() async -> SyncSnapshot {
         refreshes += 1
-        return current
+        let captured = current
+        if holdingSnapshot {
+            holdingSnapshot = false
+            await hold()
+        }
+        return captured
     }
 
     func replacementRequestId(for _: RequestId) -> RequestId? {
@@ -35,12 +68,18 @@ private actor PushFixture: PushInboxTransport {
         leases.append(requestId)
     }
 
-    func registerPush(_ registration: PushRegistration) {
+    func registerPush(_ registration: PushRegistration) async {
         tokens.append(registration.tokenHex)
+        if holdingRegistrations {
+            await hold()
+        }
     }
 
-    func deletePush() {
+    func deletePush() throws {
         deletes += 1
+        if failingDeletes {
+            throw URLError(.notConnectedToInternet)
+        }
     }
 
     func notificationStatus() throws -> PushStatus {
@@ -65,7 +104,7 @@ private actor PushFixture: PushInboxTransport {
 }
 
 @MainActor
-private final class NotificationFixture: NotificationCenterClient {
+final class NotificationFixture: NotificationCenterClient {
     var events: [String: NotificationEvent] = [:]
     var alerts: [NotificationAlert] = []
     var badge: Int?
@@ -147,9 +186,12 @@ private struct NotificationModel {
         try cache.reset(live, account: account)
         let eligible = request.revision.state == .open
         let current = event.revision == request.revision.revision
-        let first = !switched && current && seen.insert(event).inserted
         let reading = (state.review?.expiresAt ?? .distantPast) > now
-        let expected = first && eligible && state.enabled && !reading
+        let expected = !switched && current && eligible && state.enabled && !reading
+            && !seen.contains(event)
+        if expected {
+            seen.insert(event)
+        }
         let alert = policy.alert(for: event, activeAccountId: active, cache: cache,
                                  state: state, now: now)
         try context.assert((alert != nil) == expected)
@@ -254,7 +296,8 @@ private struct NotificationModel {
     let change = SyncChange(seq: 1, request: .supported(request), deliveryState: nil, draft: nil)
     await controller.foregroundSync(change, cache: cache)
     #expect(center.alerts.count == 1)
-    #expect(await !controller.foregroundPush(event))
+    #expect(await !controller.foregroundPush(event, title: "Meatbox",
+                                             body: "New decision waiting"))
     center.events = ["one": event]
     await controller.reconnect()
     #expect(center.badge == 1 && controller.state.clientObservedAt != nil)

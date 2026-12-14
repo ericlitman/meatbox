@@ -11,7 +11,15 @@ use p256::{
     ecdsa::{signature::Signer, Signature, SigningKey},
     pkcs8::DecodePrivateKey,
 };
-use std::{env, fs::File, io::Read, os::unix::fs::PermissionsExt, path::Path, sync::Mutex};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{File, Metadata},
+    io::Read,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::Mutex,
+};
 use zeroize::Zeroizing;
 
 pub struct ApnsHttp2Provider {
@@ -25,16 +33,42 @@ pub struct ApnsHttp2Provider {
 }
 
 pub(super) fn configured_provider() -> std::result::Result<Arc<dyn PushProvider>, ServiceError> {
-    let Some(path) = env::var_os("MEATBOX_APNS_KEY_PATH") else {
+    provider_from(|name| env::var_os(name))
+}
+
+fn provider_from(
+    var: impl Fn(&str) -> Option<OsString>,
+) -> std::result::Result<Arc<dyn PushProvider>, ServiceError> {
+    let Some(path) = var("MEATBOX_APNS_KEY_PATH") else {
         return Ok(Arc::new(NoopPushProvider));
+    };
+    let setting = |name: &str| {
+        var(name)
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("missing {name}"))
     };
     Ok(Arc::new(ApnsHttp2Provider::load(
         Path::new(&path),
-        env::var("MEATBOX_APNS_TEAM_ID").map_err(|_| "missing APNs team ID")?,
-        env::var("MEATBOX_APNS_KEY_ID").map_err(|_| "missing APNs key ID")?,
-        env::var("MEATBOX_APNS_IOS_TOPIC").unwrap_or_else(|_| "com.meatbox.ios".into()),
-        env::var("MEATBOX_APNS_MAC_TOPIC").unwrap_or_else(|_| "com.meatbox.mac".into()),
+        setting("MEATBOX_APNS_TEAM_ID")?,
+        setting("MEATBOX_APNS_KEY_ID")?,
+        setting("MEATBOX_APNS_IOS_TOPIC")?,
+        setting("MEATBOX_APNS_MAC_TOPIC")?,
     )?))
+}
+
+fn private_key_file(metadata: &Metadata) -> std::result::Result<(), ServiceError> {
+    if !metadata.is_file() || metadata.permissions().mode() & 0o7777 != 0o600 {
+        return Err("APNs signing key must be a regular file with permissions 0600".into());
+    }
+    Ok(())
+}
+
+fn unregistered(body: &[u8]) -> Delivery {
+    let timestamp_ms = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|error| error["timestamp"].as_i64());
+    Delivery::Unregistered { timestamp_ms }
 }
 
 pub fn collapse_id(request_id: &str) -> String {
@@ -53,11 +87,10 @@ impl ApnsHttp2Provider {
         ios_topic: String,
         mac_topic: String,
     ) -> std::result::Result<Self, ServiceError> {
+        private_key_file(&std::fs::metadata(path)?)?;
         let mut file = File::open(path)?;
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.permissions().mode() & 0o7777 != 0o600 {
-            return Err("APNs signing key must be a regular file with permissions 0600".into());
-        }
+        private_key_file(&metadata)?;
         if [&team_id, &key_id, &ios_topic, &mac_topic].iter().any(|s| {
             s.is_empty()
                 || !s
@@ -135,9 +168,13 @@ impl PushProvider for ApnsHttp2Provider {
             let Ok(request) = self.request(job) else {
                 return Delivery::Unavailable;
             };
-            match tokio::time::timeout(Duration::from_secs(5), self.client.request(request)).await {
-                Ok(Ok(response)) => Delivery::Response(response.status()),
-                _ => Delivery::Unavailable,
+            match self.client.request(request).await {
+                Ok(response) if response.status() == StatusCode::GONE => {
+                    let body = axum::body::to_bytes(Body::new(response.into_body()), usize::MAX);
+                    unregistered(&body.await.unwrap_or_default())
+                }
+                Ok(response) => Delivery::Response(response.status()),
+                Err(_) => Delivery::Unavailable,
             }
         })
     }
@@ -206,6 +243,7 @@ mod tests {
                     payload: Value::Null,
                     credential_id: String::new(),
                     rotated_at: 0,
+                    event_seq: 0,
                 })
                 .unwrap();
             assert_eq!(request.version(), axum::http::Version::HTTP_2);
@@ -215,5 +253,63 @@ mod tests {
             assert_eq!(request.headers()["apns-push-type"], "alert");
             assert_eq!(request.headers()["apns-collapse-id"], "req");
         }
+    }
+
+    #[test]
+    fn configured_provider_requires_explicit_topics() {
+        for missing in ["MEATBOX_APNS_IOS_TOPIC", "MEATBOX_APNS_MAC_TOPIC"] {
+            let error = provider_from(|name| (name != missing).then(|| "value".into()))
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), format!("missing {missing}"));
+        }
+        let empty =
+            provider_from(|name| Some(if name.ends_with("TOPIC") { "" } else { "v" }.into()));
+        assert_eq!(
+            empty.err().unwrap().to_string(),
+            "missing MEATBOX_APNS_IOS_TOPIC"
+        );
+        assert!(!provider_from(|_| None).unwrap().available());
+    }
+
+    #[test]
+    fn unregistered_reads_the_apns_timestamp() {
+        for (body, expected) in [
+            (
+                &br#"{"reason":"Unregistered","timestamp":1700000000123}"#[..],
+                Some(1700000000123),
+            ),
+            (&br#"{"reason":"Unregistered"}"#[..], None),
+            (&b""[..], None),
+        ] {
+            let Delivery::Unregistered { timestamp_ms } = unregistered(body) else {
+                panic!("expected an unregistered outcome");
+            };
+            assert_eq!(timestamp_ms, expected);
+        }
+    }
+
+    #[test]
+    fn fifo_key_is_rejected_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.p8");
+        let made = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (sender, loaded) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = ApnsHttp2Provider::load(
+                &path,
+                "team".into(),
+                "key".into(),
+                "custom.ios".into(),
+                "custom.mac".into(),
+            );
+            sender.send(result.is_err()).unwrap();
+        });
+        assert!(loaded.recv_timeout(Duration::from_secs(5)).unwrap());
     }
 }
