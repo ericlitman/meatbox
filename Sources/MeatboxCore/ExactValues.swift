@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Timestamp: ContractString, Comparable {
+public struct Timestamp: ContractString, Comparable, Hashable {
     public let unixSeconds: Int64
     public let nanoseconds: UInt32
 
