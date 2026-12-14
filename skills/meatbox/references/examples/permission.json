@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-permission",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "expiresAt": "2026-04-01T13:00:00Z",
+    "contentDigest": "sha256:3bc1c2552515dc706dc9b32012b24fe8d5669cc283307428c2fff4b6bb0d1dbe"
+  },
+  "presentation": {
+    "question": "May the print worker order two proof sheets for up to USD 6.00 total?",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "a",
+        "mediaType": "image/svg+xml",
+        "accessibleDescription": "A blue line rises, dips, then reaches its peak at the fourth reading.",
+        "widthPx": 240,
+        "heightPx": 96,
+        "blindSafe": true,
+        "availability": {
+          "kind": "present",
+          "digest": "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35",
+          "byteSize": 238
+        }
+      }
+    ]
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "explicitGrant",
+    "explicitProjectConfirmed": true
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "permission",
+    "action": "Print two copies of chart A",
+    "executorId": "proof-printer",
+    "batchId": "proofs",
+    "batchRevision": 1,
+    "batchDigest": "sha256:b82e970c8b4b2b0865d3bbf6d9db37256339c8fc597384d8bce59e27081b86a7",
+    "payer": "Demo studio",
+    "vendor": "Example Print",
+    "unit": "sheet",
+    "quantity": 2,
+    "immutableInputs": [
+      "sha256:2dca767b3f73f91b6480bd7a0fae27cf4c5305b0cffc3c2b1431e9028da85c35"
+    ],
+    "perItemCap": {
+      "currency": "USD",
+      "amount": "3.00"
+    },
+    "totalCap": {
+      "currency": "USD",
+      "amount": "6.00"
+    },
+    "feesIncluded": true,
+    "maxRetries": 0,
+    "refusalOutcome": "Keep the digital proof only."
+  }
+}
