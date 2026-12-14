@@ -1,0 +1,220 @@
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		B00000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = B00000000000000000000006;
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = B00000000000000000000002;
+			packageReferences = (B00000000000000000000005);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = B00000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (B00000000000000000000064, B000000000000000000000C8);
+		};
+		B00000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				B00000000000000000000065,
+				B000000000000000000000C9,
+				B00000000000000000000004,
+				B00000000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		B00000000000000000000003 = {
+			isa = PBXGroup;
+			children = (B00000000000000000000066, B000000000000000000000CA);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000004 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = Config/Base.xcconfig;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000005 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "..";
+		};
+		B00000000000000000000006 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B00000000000000000000007, B00000000000000000000008);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00000000000000000000007 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B00000000000000000000004;
+			buildSettings = {
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ONLY_ACTIVE_ARCH = YES;
+			};
+			name = Debug;
+		};
+		B00000000000000000000008 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B00000000000000000000004;
+			buildSettings = {
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		B00000000000000000000064 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B0000000000000000000006E;
+			buildPhases = (B00000000000000000000067, B00000000000000000000068);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B00000000000000000000065);
+			name = MeatboxMac;
+			packageProductDependencies = (B00000000000000000000069);
+			productName = MeatboxMac;
+			productReference = B00000000000000000000066;
+			productType = "com.apple.product-type.application";
+		};
+		B00000000000000000000065 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = MeatboxMac;
+			path = MeatboxMac/Sources;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000066 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = MeatboxMac.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		B00000000000000000000067 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000068 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B0000000000000000000006A);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000069 = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00000000000000000000005;
+			productName = MeatboxCore;
+		};
+		B0000000000000000000006A = {
+			isa = PBXBuildFile;
+			productRef = B00000000000000000000069;
+		};
+		B0000000000000000000006E = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B0000000000000000000006F, B00000000000000000000070);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B0000000000000000000006F = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				INFOPLIST_FILE = MeatboxMac/Info.plist;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		B00000000000000000000070 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				INFOPLIST_FILE = MeatboxMac/Info.plist;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		B000000000000000000000C8 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B000000000000000000000D2;
+			buildPhases = (B000000000000000000000CB, B000000000000000000000CC);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B000000000000000000000C9);
+			name = MeatboxiOS;
+			packageProductDependencies = (B000000000000000000000CD);
+			productName = MeatboxiOS;
+			productReference = B000000000000000000000CA;
+			productType = "com.apple.product-type.application";
+		};
+		B000000000000000000000C9 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = MeatboxiOS;
+			path = MeatboxiOS/Sources;
+			sourceTree = "<group>";
+		};
+		B000000000000000000000CA = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = MeatboxiOS.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		B000000000000000000000CB = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B000000000000000000000CC = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B000000000000000000000CE);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B000000000000000000000CD = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00000000000000000000005;
+			productName = MeatboxCore;
+		};
+		B000000000000000000000CE = {
+			isa = PBXBuildFile;
+			productRef = B000000000000000000000CD;
+		};
+		B000000000000000000000D2 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B000000000000000000000D3, B000000000000000000000D4);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B000000000000000000000D3 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				INFOPLIST_FILE = MeatboxiOS/Info.plist;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B000000000000000000000D4 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				INFOPLIST_FILE = MeatboxiOS/Info.plist;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = B00000000000000000000001;
+}

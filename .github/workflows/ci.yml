@@ -23,3 +23,22 @@ jobs:
           docker run --rm -e MASTRA_TELEMETRY_DISABLED -v "$PWD:$PWD" -w "$PWD"
           ghcr.io/realm/swiftlint:0.65.1@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057
           lint --strict
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+  apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: xcodebuild -version && swift --version
+      - run: swift test
+      - run: >-
+          xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac
+          -destination 'platform=macOS' build
+      - run: >-
+          xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS
+          -destination 'generic/platform=iOS Simulator' build

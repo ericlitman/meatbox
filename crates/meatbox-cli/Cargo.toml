@@ -1,0 +1,13 @@
+[package]
+name = "meatbox-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "meatbox"
+path = "src/main.rs"
+
+[dependencies]
+meatbox-core = { path = "../meatbox-core" }
+meatbox-server = { path = "../meatbox-server" }

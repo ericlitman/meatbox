@@ -1,1 +1,1 @@
-{ "wait_for": ["format", "lint"] }
+{ "wait_for": ["format", "lint", "rust", "apple"] }

@@ -17,3 +17,5 @@ merge_protections:
       - check-success = @unfret-eal/Unfret
       - check-success = format
       - check-success = lint
+      - check-success = rust
+      - check-success = apple

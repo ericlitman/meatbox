@@ -1,0 +1,48 @@
+# Meatbox workflow
+
+## Setup
+
+Run commands from the repository root. Use Xcode 16 or later with the macOS 15 and iOS 18
+SDKs or later, an iPhone simulator, and rustup. The workspace pins Rust 1.90.0 with rustfmt
+and Clippy. CI pins SwiftFormat 0.63.0 and SwiftLint 0.65.1.
+Leave local signing overrides out of verification builds.
+
+## Gate
+
+```sh
+swiftformat --lint .
+swiftlint lint --strict
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+swift test
+xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
+  -destination 'platform=macOS' -derivedDataPath DerivedData build
+xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData build
+```
+
+## Live proof
+
+Run `cargo run -p meatbox-cli -- serve` and expect schema 1 at `http://127.0.0.1:7420`.
+`curl http://127.0.0.1:7420/health` returns the app name, schema and endpoint as JSON.
+`serve --check --bind invalid` exits 2. Launch each app as described in `README.md` and
+confirm it shows the server's name, schema, endpoint and `Connected`. Stop the server,
+relaunch or refresh each app, and confirm it shows `Unavailable`.
+
+## Review and merge
+
+Open a ready PR with the Linear issue and proof. Follow `.agents/babysit-pr.md`.
+Mergify merges once the required checks and Unfret pass.
+
+## Deploy or release
+
+This repository has no deployment or release step.
+
+## Ticket states after merge
+
+Keep unverified work In Progress. Move the issue to Done after merge and live proof.
+
+## Closeout
+
+Record the merge, check results, live proof and any gaps. Remove the worktree you created.
