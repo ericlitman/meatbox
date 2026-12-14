@@ -225,6 +225,10 @@ pub(super) async fn revoke(auth: Auth, Path(id): Path<String>) -> Result<Respons
             )
             .optional()?
             .ok_or(MISSING)?;
+        conn.execute(
+            "DELETE FROM push_registrations WHERE account_id=? AND credential_id=?",
+            params![account.account_id, id],
+        )?;
         let owners: i64 = conn.query_row(
             "SELECT count(*) FROM credentials WHERE account_id=? AND kind='owner_device'
              AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)

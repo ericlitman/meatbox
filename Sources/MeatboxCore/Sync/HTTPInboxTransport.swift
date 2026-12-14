@@ -123,7 +123,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         session.invalidateAndCancel()
     }
 
-    private func request(
+    func request(
         _ path: String,
         method: String = "GET",
         body: Data? = nil,
@@ -199,7 +199,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return http
     }
 
-    private func send(
+    func send(
         _ request: URLRequest, accepting: Set<Int> = [200]
     ) async throws -> (Data, HTTPURLResponse) {
         let origin = destination

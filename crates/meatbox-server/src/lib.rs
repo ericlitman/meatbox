@@ -1,3 +1,4 @@
+pub mod apns;
 mod blobs;
 mod credentials;
 mod db;
@@ -6,6 +7,7 @@ mod events;
 mod inbox;
 mod pairing;
 mod projects;
+pub mod push;
 mod sync;
 mod webhook;
 
@@ -170,8 +172,21 @@ impl Service {
         bootstrap: bool,
         webhooks: Webhooks,
     ) -> std::result::Result<Self, ServiceError> {
-        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap, webhooks))
-            .await?
+        let provider = tokio::task::spawn_blocking(apns::configured_provider).await??;
+        Self::open_with_push_provider(dir, public_url, bootstrap, webhooks, provider).await
+    }
+
+    pub async fn open_with_push_provider(
+        dir: PathBuf,
+        public_url: String,
+        bootstrap: bool,
+        webhooks: Webhooks,
+        provider: Arc<dyn push::PushProvider>,
+    ) -> std::result::Result<Self, ServiceError> {
+        tokio::task::spawn_blocking(move || {
+            Database::open(dir, public_url, bootstrap, webhooks, provider)
+        })
+        .await?
     }
 
     pub fn router(&self) -> Router {
@@ -198,6 +213,7 @@ impl Service {
                 "/v1/projects/{id}/bindings/{binding_id}",
                 delete(projects::delete_binding),
             )
+            .merge(push::routes())
             .merge(blobs::routes())
             .merge(inbox::routes())
             .merge(events::routes())
@@ -216,6 +232,7 @@ impl Service {
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(webhook::dispatch(self.db.clone()));
         tasks.spawn(blobs::collect(self.db.clone()));
+        tasks.spawn(push::dispatch(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
             listener,
