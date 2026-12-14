@@ -12,7 +12,7 @@ public final class AccountDirectory: Sendable {
     public let accountId: AccountId
     public let directory: URL
     private let active: OSAllocatedUnfairLock<Bool>
-    private let livenessKey: String
+    let key: String
     private static let liveness = OSAllocatedUnfairLock(
         initialState: [String: OSAllocatedUnfairLock<Bool>]()
     )
@@ -21,7 +21,7 @@ public final class AccountDirectory: Sendable {
         self.accountId = accountId
         directory = root.appending(path: "accounts").appending(component: Self.slug(accountId))
         let key = Self.canonicalPath(directory)
-        livenessKey = key
+        self.key = key
         active = Self.liveness.withLock { locks in
             if let shared = locks[key] {
                 return shared
@@ -32,7 +32,7 @@ public final class AccountDirectory: Sendable {
         }
     }
 
-    private static func canonicalPath(_ url: URL) -> String {
+    static func canonicalPath(_ url: URL) -> String {
         var existing = url.standardizedFileURL
         var missing: [String] = []
         while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
@@ -80,7 +80,7 @@ public final class AccountDirectory: Sendable {
         try active.withLockUnchecked { live in
             try flush()
             if live {
-                Self.liveness.withLock { $0[livenessKey] = nil }
+                Self.liveness.withLock { $0[key] = nil }
             }
             live = false
         }
