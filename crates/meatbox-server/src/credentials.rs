@@ -26,14 +26,7 @@ pub(super) struct Credential {
 
 impl Credential {
     pub fn require_owner(&self) -> Result<()> {
-        if self.grants.credential_kind == "owner_device"
-            && self.grants.allow_all_projects
-            && self
-                .grants
-                .allowed_operations
-                .iter()
-                .any(|op| op == "*" || op == "manage")
-        {
+        if self.grants.manages() {
             Ok(())
         } else {
             Err(FORBIDDEN)
@@ -42,6 +35,15 @@ impl Credential {
 }
 
 impl Grants {
+    pub fn manages(&self) -> bool {
+        self.credential_kind == "owner_device"
+            && self.allow_all_projects
+            && self
+                .allowed_operations
+                .iter()
+                .any(|op| op == "*" || op == "manage")
+    }
+
     pub fn owner() -> Self {
         Self {
             credential_kind: "owner_device".into(),

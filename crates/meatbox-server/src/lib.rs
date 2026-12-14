@@ -6,7 +6,11 @@ mod projects;
 
 use axum::{
     extract::{FromRequestParts, Path, State},
-    http::{request::Parts, HeaderMap, Method, StatusCode},
+    http::{
+        header::{CACHE_CONTROL, VARY},
+        request::Parts,
+        HeaderMap, HeaderValue, Method, StatusCode,
+    },
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
     Json, Router,
@@ -218,6 +222,9 @@ impl Auth {
                 let result = action(conn, account, &credential);
                 let commit = result.is_ok();
                 let mut response = result.unwrap_or_else(IntoResponse::into_response);
+                let headers = response.headers_mut();
+                headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                headers.insert(VARY, HeaderValue::from_static("Authorization"));
                 account.add_headers(conn, &self.origin, &mut response)?;
                 Ok((response, commit))
             })

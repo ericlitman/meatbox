@@ -60,7 +60,6 @@ pub struct Target<'a> {
     pub explicit: Option<&'a str>,
     pub project: Option<&'a str>,
     pub sources: &'a [Source],
-    pub alias: Option<&'a str>,
     pub permission: bool,
     pub current_project_id: Option<&'a str>,
 }
@@ -140,8 +139,6 @@ impl Directory {
                 return Err(reject("project_ambiguous"));
             }
             ids.pop_first().unwrap()
-        } else if let Some(alias) = target.alias {
-            named(alias)?
         } else {
             let mut choices = allowed();
             let only = choices.next().ok_or_else(|| reject("project_unknown"))?;

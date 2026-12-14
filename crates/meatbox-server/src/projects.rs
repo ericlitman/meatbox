@@ -1,8 +1,5 @@
 use super::*;
-use axum::http::{
-    header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH, VARY},
-    HeaderValue,
-};
+use axum::http::header::{ETAG, IF_NONE_MATCH};
 use meatbox_core::routing::{Alias, Binding, BindingKind, Directory, Project, Source};
 use serde::Deserializer;
 
@@ -117,13 +114,6 @@ fn matches(candidates: &[HeaderValue], etag: &str) -> bool {
         })
 }
 
-fn private(mut response: Response) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-    headers.insert(VARY, HeaderValue::from_static("Authorization"));
-    response
-}
-
 pub(super) async fn config(auth: Auth) -> Result<Response> {
     let cached: Vec<_> = auth
         .headers
@@ -139,11 +129,11 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
             grants,
             account.version(conn)?
         );
-        let mut response = private(if matches(&cached, &etag) {
+        let mut response = if matches(&cached, &etag) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
             Json(configuration(conn, account, &credential.grants)?).into_response()
-        });
+        };
         response
             .headers_mut()
             .insert(ETAG, etag.parse().map_err(|_| INTERNAL)?);
@@ -154,9 +144,7 @@ pub(super) async fn config(auth: Auth) -> Result<Response> {
 
 pub(super) async fn list(auth: Auth) -> Result<Response> {
     auth.run(|conn, account, credential| {
-        Ok(private(
-            Json(directory(conn, account, &credential.grants)?).into_response(),
-        ))
+        Ok(Json(directory(conn, account, &credential.grants)?).into_response())
     })
     .await
 }

@@ -108,7 +108,7 @@ impl Origin {
         let Ok(url) = Url::parse(endpoint) else {
             return false;
         };
-        let scheme = self.scheme.as_deref().unwrap_or(url.scheme());
+        let scheme = self.scheme.as_deref().unwrap_or("http");
         Url::parse(&format!("{scheme}://{authority}"))
             .is_ok_and(|request| request.origin() == url.origin())
     }

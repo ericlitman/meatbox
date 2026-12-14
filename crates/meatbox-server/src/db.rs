@@ -132,6 +132,11 @@ impl Database {
                 })
             },
         )?;
+        tx.commit()?;
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(Duration::from_secs(5))?;
+        reader.execute_batch("PRAGMA foreign_keys=ON")?;
+        let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let bootstrap_token = if bootstrap
             && !tx.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |r| {
                 r.get::<_, bool>(0)
@@ -141,9 +146,6 @@ impl Database {
             None
         };
         tx.commit()?;
-        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        reader.busy_timeout(Duration::from_secs(5))?;
-        reader.execute_batch("PRAGMA foreign_keys=ON")?;
         Ok(Service {
             db: Arc::new(Self {
                 account,

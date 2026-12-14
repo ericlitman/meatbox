@@ -24,6 +24,7 @@ struct Profile {
     public_key_ed25519: String,
     public_url: String,
     credential_kind: String,
+    manages: bool,
     token: String,
     config: Value,
     #[serde(default)]
@@ -182,17 +183,23 @@ impl Client {
             match headers.get("x-meatbox-account-id") {
                 None if data.is_err() => {}
                 Some(id) if id.to_str().ok() == Some(saved.account_id.as_str()) => {
-                    if let Some(header) = headers.get("x-meatbox-endpoint-moved") {
-                        let moved = endpoint::verify(
-                            header.to_str()?,
-                            &saved.public_key_ed25519,
-                            &saved.account_id,
-                            &url,
-                            saved.last_migration_seq,
-                            OffsetDateTime::now_utc(),
-                        )
-                        .ok_or("invalid endpoint migration")?;
-                        saved.migrate(&self.state, moved)?;
+                    let moved = headers
+                        .get("x-meatbox-endpoint-moved")
+                        .and_then(|header| header.to_str().ok())
+                        .and_then(|header| {
+                            endpoint::verify(
+                                header,
+                                &saved.public_key_ed25519,
+                                &saved.account_id,
+                                &url,
+                                saved.last_migration_seq,
+                                OffsetDateTime::now_utc(),
+                            )
+                        });
+                    if let Some(moved) = moved {
+                        if let Err(error) = saved.migrate(&self.state, moved) {
+                            eprintln!("warning: failed to persist endpoint migration: {error}");
+                        }
                     }
                 }
                 _ => return Err("account mismatch".into()),
@@ -234,13 +241,10 @@ impl Client {
         if endpoint::normalize(field(&offered, "publicUrl")?).as_deref() != Some(url.as_str()) {
             return Err("pairing endpoint mismatch".into());
         }
+        let offered_manages = offered["manages"].as_bool().ok_or("missing manages")?;
         let (_lock, saved) = Profile::locked(&self.state, field(&offered, "accountId")?)?;
         tempfile::NamedTempFile::new_in(&self.state)?;
-        if saved
-            .as_ref()
-            .is_some_and(|saved| saved.credential_kind == "owner_device")
-            && field(&offered, "credentialKind")? != "owner_device"
-        {
+        if saved.is_some_and(|saved| saved.manages) && !offered_manages {
             return Err(
                 "account already has a saved owner credential in this state directory; \
                  use a separate --state-dir for non-owner credentials"
@@ -263,15 +267,10 @@ impl Client {
                 return Err("pairing mismatch".into());
             }
         }
-        let mut profile: Profile = serde_json::from_value(joined.clone())?;
-        if let Some(saved) = saved.filter(|saved| {
-            saved.public_key_ed25519 == profile.public_key_ed25519
-                && saved.last_migration_seq > profile.last_migration_seq
-        }) {
-            profile.public_url = saved.public_url;
-            profile.last_migration_seq = saved.last_migration_seq;
-            profile.config["publicUrl"] = json!(profile.public_url);
+        if joined["manages"] != offered["manages"] {
+            return Err("pairing mismatch".into());
         }
+        let profile: Profile = serde_json::from_value(joined.clone())?;
         let hash = profile.save(&self.state)?;
         save_file(&self.state, "active", hash.as_bytes())?;
         joined

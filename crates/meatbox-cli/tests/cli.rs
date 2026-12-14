@@ -1,7 +1,9 @@
 use serde_json::Value;
 use std::{
+    fs::Permissions,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -143,27 +145,39 @@ fn pairing_migration_and_shutdown() {
     let owned = saved();
     assert_eq!(owned["publicUrl"], "https://new.example");
 
-    let publisher = meatbox(&state, &owner, &["pair", "create", "--kind", "publisher"]);
-    let publisher = publisher["token"].as_str().unwrap();
-    let refused = meatbox(&state, &pairing, &["join", publisher]);
-    assert!(refused["error"]
-        .as_str()
-        .unwrap()
-        .contains("owner credential"));
-    let unused = meatbox(&state, &pairing, &["pair", "inspect", publisher]);
-    assert_eq!(unused["credentialKind"], "publisher");
-    assert_eq!(saved()["token"], owned["token"]);
+    for grant in [["--kind", "publisher"], ["-p", "alpha"]] {
+        let offer = meatbox(&state, &owner, &[&["pair", "create"][..], &grant].concat());
+        let offer = offer["token"].as_str().unwrap();
+        let refused = meatbox(&state, &pairing, &["join", "--", offer]);
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("owner credential")),
+            "{grant:?} {refused}"
+        );
+        let unused = meatbox(&state, &pairing, &["pair", "inspect", "--", offer]);
+        assert_eq!(unused["manages"], false, "{grant:?}");
+        assert_eq!(saved()["token"], owned["token"]);
+    }
 
     let again = meatbox(&state, &owner, &["pair", "create"]);
-    meatbox(
-        &state,
-        &pairing,
-        &["join", again["token"].as_str().unwrap()],
-    );
+    let again = again["token"].as_str().unwrap();
+    meatbox(&state, &pairing, &["join", "--", again]);
     let rejoined = saved();
     assert_ne!(rejoined["token"], owned["token"]);
-    assert_eq!(rejoined["publicUrl"], "https://new.example");
-    assert_eq!(rejoined["lastMigrationSeq"], 1);
+    assert_eq!(rejoined["publicUrl"], url.as_str());
+    assert_eq!(rejoined["lastMigrationSeq"], 0);
+    let account = profile.parent().unwrap();
+    let mode = |mode| std::fs::set_permissions(account, Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let issued = meatbox(&state, &[], &["token", "create"]);
+    mode(0o700);
+    assert!(issued["token"].is_string(), "{issued}");
+    assert_eq!(saved()["lastMigrationSeq"], 0);
+    meatbox(&state, &[], &["token", "revoke", "cred_missing"]);
+    let migrated = saved();
+    assert_eq!(migrated["publicUrl"], "https://new.example");
+    assert_eq!(migrated["lastMigrationSeq"], 1);
 
     let mut stalled = TcpStream::connect(&bind).unwrap();
     stalled

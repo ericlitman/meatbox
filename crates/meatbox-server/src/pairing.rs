@@ -160,6 +160,7 @@ async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Resp
         data["label"] = json!(offer.grants.label);
         data["allowedProjects"] = json!(projects::visible(conn, account, &offer.grants)?);
         data["allowedOperations"] = json!(offer.grants.allowed_operations);
+        data["manages"] = json!(offer.grants.manages());
         data["expiresAt"] = json!(timestamp(offer.expires)?);
         Ok((Json(data).into_response(), true))
     })
@@ -185,6 +186,7 @@ async fn exchange(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Res
         let mut data = json!(account);
         data["credentialId"] = json!(credential.credential_id);
         data["credentialKind"] = json!(credential.grants.credential_kind);
+        data["manages"] = json!(credential.grants.manages());
         data["token"] = json!(token);
         data["configVersion"] = json!(account.version(conn)?);
         data["config"] = projects::configuration(conn, account, &credential.grants)?;

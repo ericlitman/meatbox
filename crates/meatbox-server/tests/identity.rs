@@ -212,10 +212,13 @@ async fn owner_contracts() {
     )
     .await;
     let etag = config["etag"].to_str().unwrap().to_owned();
-    let listed = request("GET", "/v1/projects", owner);
-    let (_, listed, _) = send(router.clone(), listed, Value::Null).await;
-    assert_eq!(listed["cache-control"], "private, no-cache");
-    assert_eq!(listed["vary"], "Authorization");
+    for path in ["/v1/projects", "/v1/session", "/v1/credentials"] {
+        let (status, headers, _) =
+            send(router.clone(), request("GET", path, owner), Value::Null).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(headers["cache-control"], "private, no-cache", "{path}");
+        assert_eq!(headers["vary"], "Authorization", "{path}");
+    }
     for (candidates, status) in [
         (vec!["\"other\"", etag.as_str()], 304),
         (vec!["\"a,*,b\""], 200),
@@ -230,26 +233,27 @@ async fn owner_contracts() {
         assert_eq!(headers["vary"], "Authorization");
     }
 
+    let manager = json!({"credentialKind":"owner_device","label":"phone","ttlSeconds":60,
+        "allowedOperations":["*"],"allowAllProjects":true});
+    let (_, manager) = post(router.clone(), "/v1/pair/offers", owner, manager).await;
+    let inspect = json!({"token":manager["token"]});
+    let (_, inspected) = post(router.clone(), "/v1/pair/inspect", None, inspect).await;
+    assert_eq!(inspected["manages"], true);
     let offer = json!({"credentialKind":"publisher","label":"job","ttlSeconds":60,
         "includeShortCode":true});
     let (_, offer) = post(router.clone(), "/v1/pair/offers", owner, offer).await;
     for field in ["token", "shortCode"].repeat(6) {
         let inspect = json!({(field):offer[field]});
+        let (status, inspected) = post(router.clone(), "/v1/pair/inspect", None, inspect).await;
         assert_eq!(
-            post(router.clone(), "/v1/pair/inspect", None, inspect)
-                .await
-                .0,
-            200,
+            (status, &inspected["manages"]),
+            (200, &json!(false)),
             "{field}"
         );
     }
     let exchange = json!({"shortCode":offer["shortCode"],"deviceName":"job"});
-    assert_eq!(
-        post(router.clone(), "/v1/pair/exchange", None, exchange)
-            .await
-            .0,
-        200
-    );
+    let (status, joined) = post(router.clone(), "/v1/pair/exchange", None, exchange).await;
+    assert_eq!((status, &joined["manages"]), (200, &json!(false)));
     let guess = json!({"token":"guess"});
     for status in [404; 10].into_iter().chain([429]) {
         assert_eq!(
@@ -272,20 +276,23 @@ async fn owner_contracts() {
         .await
         .unwrap();
     for (host, forwarded, proto, notified) in [
-        ("inbox.example", None, "https", true),
-        ("new.example", None, "https", false),
-        ("inbox.example", None, "http", false),
-        ("127.0.0.1:7420", Some("inbox.example"), "https", true),
+        ("inbox.example", None, Some("https"), true),
+        ("new.example", None, Some("https"), false),
+        ("inbox.example", None, Some("http"), false),
+        ("inbox.example", None, None, false),
+        ("127.0.0.1:7420", Some("inbox.example"), Some("https"), true),
         (
             "127.0.0.1:7420",
             Some("new.example, proxy.example"),
-            "https",
+            Some("https"),
             false,
         ),
     ] {
-        let mut call = request("POST", "/v1/credentials/missing/revoke", owner)
-            .header("host", host)
-            .header("x-forwarded-proto", proto);
+        let mut call =
+            request("POST", "/v1/credentials/missing/revoke", owner).header("host", host);
+        if let Some(proto) = proto {
+            call = call.header("x-forwarded-proto", proto);
+        }
         if let Some(forwarded) = forwarded {
             call = call.header("x-forwarded-host", forwarded);
         }
