@@ -6,6 +6,27 @@ public enum PushPlatform: String, Codable, Sendable {
 
 public enum PushEnvironment: String, Codable, Sendable {
     case sandbox, production
+
+    public init?(apsEnvironment: String) {
+        switch apsEnvironment {
+        case "development": self = .sandbox
+        case "production": self = .production
+        default: return nil
+        }
+    }
+
+    public init?(provisioningProfile profile: Data) {
+        guard let start = profile.range(of: Data("<?xml".utf8)),
+              let end = profile.range(of: Data("</plist>".utf8),
+                                      in: start.lowerBound ..< profile.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: profile[start.lowerBound ..< end.upperBound], format: nil
+              ) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let value = entitlements["aps-environment"] as? String
+        else { return nil }
+        self.init(apsEnvironment: value)
+    }
 }
 
 public enum NotificationPreview: String, Codable, Sendable {
@@ -107,7 +128,7 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
         self.init(request: request, eventSeq: change.seq)
     }
 
-    init?(userInfo: [AnyHashable: Any]) {
+    public init?(userInfo: [AnyHashable: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: userInfo),
               let event = try? JSONDecoder().decode(Self.self, from: data)
         else { return nil }

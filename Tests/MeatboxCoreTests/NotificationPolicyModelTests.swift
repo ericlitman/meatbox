@@ -305,8 +305,9 @@ private struct NotificationModel {
     center.events = ["one": event]
     await controller.reconnect()
     #expect(center.badge == 1 && controller.state.clientObservedAt != nil)
-    await controller.setActiveReview(event.requestId)
-    await controller.readerDismissed()
+    let surface = UUID()
+    await controller.setActiveReview(event.requestId, surface: surface)
+    await controller.readerDismissed(surface: surface)
     #expect(await server.leases == [event.requestId, nil])
     await server.update(snapshot([request.updating(.answered)], cursor: 2))
     await controller.reconnect()

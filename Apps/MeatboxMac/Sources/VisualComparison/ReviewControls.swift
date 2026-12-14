@@ -74,15 +74,26 @@ struct ChoiceButton: View {
 
     var body: some View {
         let chosen = review.annotations.isSelected(choice.id)
-        Button {
-            review.annotations.select(choice.id)
-        } label: {
-            Label("\(chosen ? "Chosen" : "Select") \(choice.label)",
-                  systemImage: chosen ? "checkmark.circle.fill" : "circle")
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                review.annotations.select(choice.id)
+            } label: {
+                Label("\(chosen ? "Chosen" : "Select") \(choice.label)",
+                      systemImage: chosen ? "checkmark.circle.fill" : "circle")
+            }
+            .buttonStyle(.bordered)
+            .tint(chosen ? Color(red: 0.52, green: 0.3, blue: 0.87) : .primary)
+            .disabled(!review.editable || !review.canSelect(choice))
+            if review.annotations.spec.recommendedChoiceId == choice.id {
+                Text("Recommended").font(.caption.weight(.medium))
+            }
+            Text(choice.effect).fixedSize(horizontal: false, vertical: true)
+            if let estimate = choice.nonBindingEstimate {
+                let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]
+                Text(terms.compactMap(\.self).joined(separator: " · "))
+                    .foregroundStyle(.secondary)
+            }
         }
-        .buttonStyle(.bordered)
-        .tint(chosen ? Color(red: 0.52, green: 0.3, blue: 0.87) : .primary)
-        .disabled(!review.editable || !review.canSelect(choice))
     }
 }
 
@@ -180,12 +191,12 @@ struct ReviewFooter: View {
                     .textFieldStyle(.roundedBorder)
             }
             Button("Send") {
-                if review.editable, review.accepts(request), let answer = review.answer {
+                if review.editable, let answer = review.answer {
                     onSend(answer)
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!review.accepts(request) || review.answer == nil)
+            .disabled(review.answer == nil)
         }
         .disabled(!review.editable)
     }

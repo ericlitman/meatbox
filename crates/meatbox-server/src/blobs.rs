@@ -361,57 +361,76 @@ async fn gc(db: &App) -> Result<()> {
         .await
 }
 
-pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
-    let account = request.authority.recipient_id.as_str();
-    let project = request.identity.project_id.as_str();
-    for file in &request.evidence.attachments {
-        let Availability::Present(media) = &file.availability else {
-            continue;
-        };
-        let hex = &media.digest.as_str()[7..];
-        let valid: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blobs
-            WHERE account_id=?1 AND sha256_hex=?2 AND byte_size=?3 AND
-            (EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND
-            sha256_hex=?2
-            AND project_id=?4 AND credential_id=?5 AND status='uploaded' AND
-            expires_at>?6)
-            OR EXISTS(SELECT 1 FROM revision_blobs
-            WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4
-            AND (published OR publisher_id=?5))))",
-            params![
-                account,
-                hex,
-                media.byte_size as i64,
-                project,
-                request.authority.publisher_id.as_str(),
-                now()
-            ],
-            |r| r.get(0),
-        )?;
-        if !valid {
-            return Err(Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob"));
-        }
+struct Claimant<'a> {
+    account: &'a str,
+    project: &'a str,
+    credential: &'a str,
+    reads_unpublished: bool,
+}
+
+impl Claimant<'_> {
+    fn attachable_size(&self, conn: &Connection, hex: &str) -> Result<Option<i64>> {
+        Ok(conn
+            .query_row(
+                "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2 AND
+                (EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND
+                sha256_hex=?2 AND project_id=?3 AND credential_id=?4 AND status='uploaded'
+                AND expires_at>?5)
+                OR EXISTS(SELECT 1 FROM revision_blobs
+                WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?3
+                AND (published OR publisher_id=?4 OR ?6)))",
+                params![
+                    self.account,
+                    hex,
+                    self.project,
+                    self.credential,
+                    now(),
+                    self.reads_unpublished
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn claim(&self, conn: &Connection, request: &DecisionRequest, hex: &str) -> Result<()> {
         conn.execute(
             "INSERT OR IGNORE INTO request_revision_blobs VALUES (?,?,?,?)",
             params![
                 request.identity.request_id.as_str(),
                 request.revision.revision,
-                account,
+                self.account,
                 hex
             ],
         )?;
         conn.execute(
             "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND
-            sha256_hex=?
-            AND project_id=? AND credential_id=? AND status='uploaded'",
-            params![
-                account,
-                hex,
-                project,
-                request.authority.publisher_id.as_str()
-            ],
+            sha256_hex=? AND project_id=? AND credential_id=? AND status='uploaded'",
+            params![self.account, hex, self.project, self.credential],
         )?;
+        Ok(())
+    }
+}
+
+fn missing_blob() -> Error {
+    Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob")
+}
+
+pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
+    let claimant = Claimant {
+        account: request.authority.recipient_id.as_str(),
+        project: request.identity.project_id.as_str(),
+        credential: request.authority.publisher_id.as_str(),
+        reads_unpublished: false,
+    };
+    for file in &request.evidence.attachments {
+        let Availability::Present(media) = &file.availability else {
+            continue;
+        };
+        let hex = &media.digest.as_str()[7..];
+        if claimant.attachable_size(conn, hex)? != Some(media.byte_size as i64) {
+            return Err(missing_blob());
+        }
+        claimant.claim(conn, request, hex)?;
     }
     Ok(())
 }
@@ -428,26 +447,19 @@ pub(super) fn promote_screenshots(
     let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
         return Ok(());
     };
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: request.identity.project_id.as_str(),
+        credential: &caller.credential_id,
+        reads_unpublished: caller.require_owner().is_ok(),
+    };
     let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
     for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
         let hex = &digest.as_str()[7..];
-        if visible_size(conn, account, caller, hex)?.is_none() {
-            return Err(Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob"));
+        if claimant.attachable_size(conn, hex)?.is_none() {
+            return Err(missing_blob());
         }
-        conn.execute(
-            "INSERT OR IGNORE INTO request_revision_blobs VALUES (?,?,?,?)",
-            params![
-                request.identity.request_id.as_str(),
-                request.revision.revision,
-                account.account_id,
-                hex
-            ],
-        )?;
-        conn.execute(
-            "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND sha256_hex=?
-            AND credential_id=? AND status='uploaded'",
-            params![account.account_id, hex, caller.credential_id],
-        )?;
+        claimant.claim(conn, request, hex)?;
     }
     Ok(())
 }

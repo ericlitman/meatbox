@@ -90,7 +90,7 @@ struct IOSRequestReaderView: View {
         .toolbar { menu }
         .refreshable {
             try? await store.refresh()
-            draft.load()
+            reload()
             refreshes += 1
         }
         .environment(\.attachmentRefreshes, refreshes)
@@ -112,11 +112,11 @@ struct IOSRequestReaderView: View {
                 expired = true
             }
         }
-        .onChange(of: store.cache.cursor) { draft.load() }
-        .onChange(of: pending) { draft.load() }
+        .onChange(of: store.cache.cursor) { reload() }
+        .onChange(of: pending) { reload() }
         .onChange(of: store.unsynced.contains(id)) { _, unsynced in
             if !unsynced {
-                draft.load()
+                reload()
             }
         }
         .onChange(of: request) {
@@ -125,6 +125,11 @@ struct IOSRequestReaderView: View {
         }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
         .sheet(isPresented: $snoozing) { snoozeSheet }
+    }
+
+    private func reload() {
+        draft.load()
+        session?.reload()
     }
 
     private var footer: some View {
@@ -250,7 +255,10 @@ extension IOSRequestReaderView {
     @ViewBuilder private var details: some View {
         if !request.blinded {
             let inline = request.inlineAttachments
-            let shown = request.evidence.attachments.filter { !inline.contains($0.id) }
+            let comparing = embeds && kind == .choice
+            let shown = request.evidence.attachments.filter {
+                !inline.contains($0.id) || comparing && !$0.mediaType.hasPrefix("image/")
+            }
             ForEach(shown, id: \.id) { item in
                 if item.webBrief != nil, let files {
                     IOSBriefEvidence(request: request, item: item, files: files) {
@@ -288,7 +296,10 @@ extension IOSRequestReaderView {
                 let lines = labels.recoveryLines(saved)
                 ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
                 if editable, saved.baseRevision == request.revision.revision {
-                    Button("Use this draft") { draft.restore(saved) }
+                    Button("Use this draft") {
+                        draft.restore(saved)
+                        session?.reload()
+                    }
                 }
             }
             .textSelection(.enabled)

@@ -106,6 +106,8 @@ and shows the same health as the Mac app.
 
 The default Mac and simulator builds need no development team. For a signed build, copy
 `Apps/Config/LocalSigning.xcconfig.example` to `Apps/Config/LocalSigning.xcconfig` and replace
-the two placeholders with your team and bundle prefix. Select the target device in Xcode.
+the two placeholders with your team and bundle prefix. The signed build uses the push
+entitlements in `MeatboxMacPush.entitlements` and `MeatboxiOSPush.entitlements`, so the bundle
+identifiers need the Push Notifications capability. Select the target device in Xcode.
 Use your new prefix in place of `com.meatbox` when launching with `simctl`.
 Keep local signing settings out of Git.

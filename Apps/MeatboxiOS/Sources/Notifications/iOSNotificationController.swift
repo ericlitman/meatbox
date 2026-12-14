@@ -4,10 +4,16 @@ import UIKit
 
 @MainActor
 final class IOSNotificationController: NotificationController {
+    private static var environment: PushEnvironment {
+        Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap(PushEnvironment.init(provisioningProfile:)) ?? unsignedEnvironment
+    }
+
     #if DEBUG
-        private static let environment = PushEnvironment.sandbox
+        private static let unsignedEnvironment = PushEnvironment.sandbox
     #else
-        private static let environment = PushEnvironment.production
+        private static let unsignedEnvironment = PushEnvironment.production
     #endif
 
     init?(
@@ -38,10 +44,13 @@ final class IOSNotificationController: NotificationController {
     }
 
     @objc private func foreground(_: Notification) {
-        Task { await reconnect() }
+        Task {
+            await resumeReview()
+            await reconnect()
+        }
     }
 
     @objc private func background(_: Notification) {
-        Task { await setActiveReview(nil) }
+        Task { await suspendReview() }
     }
 }

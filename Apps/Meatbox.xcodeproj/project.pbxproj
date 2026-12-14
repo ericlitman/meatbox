@@ -126,7 +126,7 @@
 		B0000000000000000000006F = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -136,7 +136,7 @@
 		B00000000000000000000070 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -199,7 +199,7 @@
 		B000000000000000000000D3 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_IOS_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxiOS/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -211,7 +211,7 @@
 		B000000000000000000000D4 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_IOS_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxiOS/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -387,7 +387,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "helpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    exit 0\n  fi\ndone\n";
+			shellScript = "set -eu\nhelpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    break\n  fi\ndone\n";
 		};
 	};
 	rootObject = B00000000000000000000001;

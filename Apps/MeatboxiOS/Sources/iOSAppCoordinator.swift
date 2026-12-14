@@ -17,10 +17,14 @@ final class IOSAppCoordinator {
     private(set) var demo: InboxStore?
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var notifications: IOSNotificationController?
+    private(set) var attachments: AttachmentStore?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private var foreground: Task<Void, Never>?
     private(set) var joining = false
     private var accountEpoch: UInt64 = 0
+    private var launchTap: NotificationEvent?
+    private var followingRoutes = false
+    let readerSurface = UUID()
     var path: [RequestId] = []
     var settings = false
     var pairingURL: URL?
@@ -29,10 +33,6 @@ final class IOSAppCoordinator {
 
     var inbox: InboxStore? {
         demo ?? sessions.inbox
-    }
-
-    var attachments: AttachmentStore? {
-        sessions.transport.flatMap { try? AttachmentStore(transport: $0, byteLimit: .max) }
     }
 
     var accountId: AccountId? {
@@ -167,13 +167,26 @@ final class IOSAppCoordinator {
         demo = nil
         unsupported = []
         notifications = nil
+        attachments = nil
         try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
+        attachments = try sessions.transport.map {
+            try AttachmentStore(transport: $0, byteLimit: .max)
+        }
         notifications = try sessions.transport.flatMap { transport in
             try IOSNotificationController(
                 transport: transport, deviceId: .installed(),
                 transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
+        if let notifications, let tap = launchTap {
+            launchTap = nil
+            await notifications.tapped(tap)
+        }
+    }
+
+    func launched(from tap: NotificationEvent) {
+        guard notifications == nil else { return }
+        launchTap = tap
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -199,10 +212,21 @@ final class IOSAppCoordinator {
         }
     }
 
-    func follow(_ route: NotificationRoute) async {
+    func followRoutes() async {
+        guard !followingRoutes else { return }
+        followingRoutes = true
+        defer { followingRoutes = false }
+        while let route = notifications?.consumeRoute() {
+            await follow(route)
+        }
+    }
+
+    private func follow(_ route: NotificationRoute) async {
         switch route {
         case let .review(id, _), let .receipt(id):
+            let inbox = inbox
             try? await inbox?.refresh()
+            guard inbox != nil, inbox === self.inbox else { return }
             settings = false
             path = [id]
         case let .unavailable(reason):
@@ -218,6 +242,7 @@ final class IOSAppCoordinator {
             path = []
             await notifications?.disconnect()
             notifications = nil
+            attachments = nil
         }
         if let transport = pushTransports.removeValue(forKey: account.id) {
             await transport.stop()

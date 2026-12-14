@@ -1,6 +1,7 @@
 import MeatboxCore
 import SwiftUI
 import UIKit
+@preconcurrency import UserNotifications
 
 @main
 final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
@@ -34,6 +35,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let scene = scene as? UIWindowScene, let coordinator else { return }
         launchURL = options.urlContexts.first?.url
+        let tap = options.notificationResponse.flatMap { response in
+            response.actionIdentifier == UNNotificationDefaultActionIdentifier
+                ? NotificationEvent(userInfo: response.notification.request.content.userInfo) : nil
+        }
+        if let tap {
+            coordinator.launched(from: tap)
+        }
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: InboxRoot(app: coordinator))
         self.window = window
@@ -75,10 +83,8 @@ private struct InboxRoot: View {
         .sheet(isPresented: $app.settings) {
             NavigationStack { IOSPairingSheet(app: app) }
         }
-        .onChange(of: app.notifications?.route) {
-            if let route = app.notifications?.consumeRoute() {
-                Task { await app.follow(route) }
-            }
+        .onChange(of: app.notifications?.route, initial: true) {
+            Task { await app.followRoutes() }
         }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {

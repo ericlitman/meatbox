@@ -39,6 +39,16 @@ public final class DraftSession {
         save()
     }
 
+    public func check(
+        _ spec: BuildCheckSpec, _ edit: @escaping (inout DeviceCheckEngine) -> Void
+    ) {
+        update { document in
+            var engine = DeviceCheckEngine(spec: spec, document: document)
+            edit(&engine)
+            document = engine.document
+        }
+    }
+
     public func flush() async {
         if !pending.isEmpty {
             save()
@@ -54,6 +64,10 @@ public final class DraftSession {
                 status = "Saved on this device. Sync unavailable."
             }
         }
+        reload()
+    }
+
+    public func reload() {
         guard let record = try? store.load(document.requestId, revision: document.baseRevision)
         else { return }
         saved = record.draft

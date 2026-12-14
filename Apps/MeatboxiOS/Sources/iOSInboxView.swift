@@ -94,7 +94,9 @@ struct IOSInboxView: View {
             .onChange(of: store.filter) { applyLive() }
             .task(id: store.cache.cursor) { await app.synced(store) }
             .onChange(of: app.path) { old, next in
-                Task { await app.notifications?.setActiveReview(next.last) }
+                Task {
+                    await app.notifications?.setActiveReview(next.last, surface: app.readerSurface)
+                }
                 if next.isEmpty {
                     returned = old.last
                     applyLive()

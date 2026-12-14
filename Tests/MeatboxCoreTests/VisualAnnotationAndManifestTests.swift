@@ -3,7 +3,7 @@ import Foundation
 import TearPBT
 import Testing
 
-private func image(
+func image(
     _ id: String, hash: String = "a", missing: Bool = false
 ) throws -> MeatboxCore.Attachment {
     let digest = try ContentDigest("sha256:" + String(repeating: hash, count: 64))
@@ -17,12 +17,12 @@ private func image(
                                           : .present(present))
 }
 
-private func choice(_ id: String, _ ids: [AttachmentId], approval: Bool = false) -> Choice {
+func choice(_ id: String, _ ids: [AttachmentId], approval: Bool = false) -> Choice {
     Choice(id: id, label: id, effect: id, attachmentIds: ids, nonBindingEstimate: nil,
            requiresFullCoverage: approval)
 }
 
-private func spec(
+func spec(
     _ choices: [Choice], pairs: [ComparisonPair]? = nil, custom: Bool = false,
     scopes: [String] = ["cover"]
 ) -> ChoiceSpec {
@@ -61,7 +61,7 @@ private func request(
     )
 }
 
-private func annotations(
+func annotations(
     _ options: ChoiceSpec, _ evidence: Evidence
 ) throws -> VisualAnnotationStore {
     try #require(VisualAnnotationStore(request: request(options, evidence)))
@@ -138,7 +138,7 @@ private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) thro
     #expect(updated.candidateNotes == nil)
 }
 
-private func review(
+func manifestReview(
     count: Int = 23, missing: String? = nil, declared: UInt32 = 23
 ) throws -> VisualAnnotationStore {
     var attachments = [MeatboxCore.Attachment]()
@@ -156,7 +156,7 @@ private func review(
 }
 
 @Test func manifestStartsWithExceptionsAndGuardsEveryApproval() throws {
-    var store = try review()
+    var store = try manifestReview()
     #expect(store.manifest?.coverageStatus == .complete)
     #expect(store.manifest?.visiblePairs.map(\.id) == ["3"])
     store.manifest?.showingAll = true
@@ -169,7 +169,7 @@ private func review(
     try validate(store, answer: answer)
     try store.manifest?.setUnavailable([AttachmentId("before-9")])
     #expect(store.answer() == nil)
-    var missing = try review(missing: "before-14")
+    var missing = try manifestReview(missing: "before-14")
     #expect(missing.manifest?.visiblePairs.map(\.id) == ["3", "14"])
     #expect(missing.manifest?.coverageStatus == .incomplete(missingPairIds: ["14"]))
     missing.select("approve")
@@ -181,7 +181,7 @@ private func review(
 @Test func anyMissingSideOrCountMismatchBlocksApproval() throws {
     try checkProperty(Gen.int(in: 1 ... 50)) { context, count in
         for side in ["before", "after"] {
-            let store = try review(
+            let store = try manifestReview(
                 count: count,
                 missing: "\(side)-\(count)",
                 declared: UInt32(count)
@@ -189,7 +189,7 @@ private func review(
             try context.assert(!store.canSelect("approve"))
             try context.assert(store.manifest?.visiblePairs.last?.id == "\(count)")
         }
-        let mismatch = try review(count: count, declared: UInt32(count + 1))
+        let mismatch = try manifestReview(count: count, declared: UInt32(count + 1))
         try context.assert(!mismatch.canSelect("approve"))
     }
 }

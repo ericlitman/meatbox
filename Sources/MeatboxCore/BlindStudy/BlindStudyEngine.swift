@@ -42,7 +42,7 @@ public struct BlindStudyEngine: Equatable, Sendable {
     }
 
     public var feedback: String {
-        document.generalNote ?? ""
+        document.studyFeedback
     }
 
     private func entry(_ set: RankSet) -> SetEntry? {
@@ -112,7 +112,7 @@ public struct BlindStudyEngine: Equatable, Sendable {
     }
 
     public mutating func setFeedback(_ text: String) {
-        document.generalNote = text.isEmpty ? nil : text
+        document.setStudyFeedback(text)
     }
 
     public func answer(earlyStop feedback: String? = nil) -> RankAnswer? {

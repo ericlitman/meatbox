@@ -4,8 +4,10 @@ public extension DecisionRequest {
     func recoveryLines(_ saved: DraftDocument) -> [String] {
         let notes = SavedNotes(draft: saved)
         var lines: [String] = []
-        if let note = saved.generalNote, !note.isEmpty {
-            lines.append("\(studies ? "Feedback" : "Note") · \(note)")
+        if studies, !saved.studyFeedback.isEmpty {
+            lines.append("Feedback · \(saved.studyFeedback)")
+        } else if !studies, let note = saved.generalNote, !note.isEmpty {
+            lines.append("Note · \(note)")
         }
         if let question = saved.askBackDraft, !question.isEmpty {
             lines.append("Question · \(question)")

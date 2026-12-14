@@ -23,10 +23,11 @@ struct MacReaderDestination: View {
             }
         }
         .task(id: surface.selection) {
-            await surface.workspace.notifications?.setActiveReview(surface.selection)
+            await surface.workspace.notifications?.setActiveReview(surface.selection,
+                                                                   surface: surface.id)
         }
         .onDisappear {
-            Task { await surface.workspace.notifications?.readerDismissed() }
+            Task { await surface.workspace.notifications?.readerDismissed(surface: surface.id) }
         }
         .onChange(of: request, initial: true) { _, next in
             failure = nil
@@ -90,7 +91,7 @@ struct MacRequestReaderView: View {
                         if editor.embedsSubmission {
                             embedded
                         } else {
-                            choiceEvidence
+                            choiceEvidence(images: true)
                             interaction.disabled(!editor.writable)
                         }
                         clarifications
@@ -174,33 +175,37 @@ struct MacRequestReaderView: View {
         case .choice:
             if let media = workspace.media {
                 ComparisonReview(request: request, attachments: media, writable: editor.writable,
+                                 draft: editor.review.document.visualDraft,
+                                 save: { draft in editor.edit { $0.setVisualDraft(draft) } },
                                  onSend: { editor.submit(.choice($0)) },
                                  onAskBack: { asking = true })
             }
+            choiceEvidence(images: false)
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
-            SubsetSelectionMacView(spec: spec, selected: editor.subset,
+            SubsetSelectionMacView(spec: spec, selected: editor.subset, writable: editor.writable,
                                    recheck: { editor.submit(.subset($0)) })
-                .disabled(!editor.writable)
                 .containerRelativeFrame(.vertical)
         default:
-            if let session = editor.review.session, let media = workspace.media {
-                study(session, media: media).containerRelativeFrame(.vertical)
+            if let session = editor.review.session {
+                study(session, media: workspace.media).containerRelativeFrame(.vertical)
             } else {
                 Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
             }
         }
     }
 
-    @ViewBuilder private func study(_ session: DraftSession, media: AttachmentStore) -> some View {
+    @ViewBuilder private func study(_ session: DraftSession, media: AttachmentStore?) -> some View {
         switch request.interaction {
         case .rank:
             BlindStudyView(request: request, store: media, session: session,
-                           submit: { editor.submit($0) })
+                           writable: editor.writable, submit: { editor.submit($0) })
         case .rate:
             MediaReviewView(request: request, store: media, session: session,
-                            submit: { editor.submit($0) })
-        default: DeviceCheckMacView(request: request, session: session, store: media)
+                            writable: editor.writable, submit: { editor.submit($0) })
+        default:
+            DeviceCheckMacView(request: request, session: session, store: media,
+                               writable: editor.writable, submit: { editor.submit($0) })
         }
     }
 
@@ -220,14 +225,17 @@ struct MacRequestReaderView: View {
         }
     }
 
-    @ViewBuilder private var choiceEvidence: some View {
+    @ViewBuilder private func choiceEvidence(images: Bool) -> some View {
         if case let .choice(spec) = request.interaction {
             ForEach(spec.choices.indices, id: \.self) { index in
                 let choice = spec.choices[index]
-                if !choice.attachmentIds.isEmpty {
+                let ids = choice.attachmentIds.filter { id in
+                    images || request.viewable(id)?.mediaType.hasPrefix("image/") != true
+                }
+                if !ids.isEmpty {
                     Text(choice.label).font(.headline)
-                    ForEach(choice.attachmentIds.indices, id: \.self) { row in
-                        if let item = request.viewable(choice.attachmentIds[row]) {
+                    ForEach(ids.indices, id: \.self) { row in
+                        if let item = request.viewable(ids[row]) {
                             MacEvidenceView(item: item, workspace: workspace,
                                             blind: request.blinded)
                         } else {

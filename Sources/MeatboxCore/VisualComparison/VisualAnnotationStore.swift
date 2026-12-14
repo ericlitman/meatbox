@@ -236,3 +236,36 @@ public extension DecisionRequest {
             || spec.choices.contains { $0.attachmentIds.contains(where: images.contains) }
     }
 }
+
+public struct VisualDraft: Codable, Equatable, Sendable {
+    let selectedChoiceId: String?
+    let customResponse: String
+    let scopes: [String]
+    let pins: [AnchoredPin]
+    let candidateNotes: [CandidateNote]
+    let flaggedPairIds: [String]
+}
+
+public extension VisualAnnotationStore {
+    var draft: VisualDraft {
+        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: customResponse,
+                    scopes: scopes, pins: pins, candidateNotes: candidateNotes,
+                    flaggedPairIds: manifest?.flaggedPairIds ?? [])
+    }
+
+    mutating func restore(_ draft: VisualDraft) {
+        if let id = draft.selectedChoiceId {
+            select(id)
+        }
+        setCustomResponse(draft.customResponse)
+        for scope in draft.scopes {
+            setScope(scope, enabled: true)
+        }
+        pins = draft.pins
+        candidateNotes = draft.candidateNotes
+        nextNumber = pins.map(\.number).max().map { $0 < .max ? $0 + 1 : $0 } ?? 1
+        for id in draft.flaggedPairIds where manifest?.isFlagged(id) == false {
+            manifest?.toggleFlag(id)
+        }
+    }
+}

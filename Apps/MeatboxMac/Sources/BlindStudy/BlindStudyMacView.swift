@@ -3,8 +3,9 @@ import SwiftUI
 
 struct BlindStudyView: View {
     let request: DecisionRequest
-    let store: AttachmentStore
+    let store: AttachmentStore?
     let session: DraftSession
+    let writable: Bool
     let submit: (AnswerPayload) -> Void
     @State private var position: Int?
     @State private var viewed: String?
@@ -40,13 +41,13 @@ struct BlindStudyView: View {
                 }.pickerStyle(.menu)
                 variants(engine)
                 sample(engine)
-                ranking(engine)
+                ranking(engine).disabled(!writable)
                 Button("Next unrated set") {
                     position = engine.nextUnrated()
                     viewed = nil
                 }
                 Divider()
-                submission(engine)
+                submission(engine).disabled(!writable)
             }
             #if os(macOS)
             .frame(maxWidth: ("0" as NSString).size(withAttributes: [
@@ -81,7 +82,8 @@ struct BlindStudyView: View {
         if let index = engine.current.variants.firstIndex(where: { $0.id == viewed }) {
             let item = engine.current.variants[index]
             ReviewSample(item: item, sample: request.sample(for: item),
-                         title: label(engine, index), store: store, session: session)
+                         title: label(engine, index), store: store, session: session,
+                         writable: writable)
                 .id(SampleIdentity(item))
         }
     }
@@ -102,6 +104,7 @@ struct BlindStudyView: View {
         _ engine: BlindStudyEngine,
         _ edit: @escaping (inout BlindStudyEngine) -> Void
     ) {
+        guard writable else { return }
         let (spec, evidence, index) = (engine.spec, engine.evidence, engine.index)
         position = index
         session.update { document in
@@ -119,7 +122,7 @@ struct BlindStudyView: View {
     }
 
     private func send(_ answer: RankAnswer?) {
-        guard let answer, accepts(answer) else { return }
+        guard writable, let answer, accepts(answer) else { return }
         Task {
             await session.flush()
             submit(.rank(answer))

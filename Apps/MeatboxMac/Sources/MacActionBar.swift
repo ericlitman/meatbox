@@ -103,10 +103,9 @@ struct MacActionBar: View {
     private var correctable: Bool {
         guard request.revision.state == .answered, !editor.expired, !editor.review.busy
         else { return false }
-        switch request.interaction {
-        case .choice: return !editor.visual
-        case .response, .subset: return true
-        default: return false
+        switch InteractionKind(request.interaction) {
+        case .permission, .artifact, .unknown: return false
+        default: return true
         }
     }
 

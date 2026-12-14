@@ -3077,3 +3077,85 @@ async fn build_check_answer_rejects_an_unknown_screenshot() {
         )
         .await;
 }
+
+async fn build_check_in(inbox: &Inbox, project: &str) -> String {
+    let mut input = command();
+    input["project"] = json!(project);
+    input["idempotencyKey"] = json!(project);
+    input["interaction"] = json!({"kind":"buildCheck","requiredBuild":"12.4",
+        "checks":[{"id":"map","label":"Open map"}]});
+    inbox.owner.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn stage_screenshot(device: &Client, project: &str, png: &[u8]) -> String {
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(png)));
+    let files = json!([{"digest":digest,"byteSize":png.len(),"mediaType":"image/png"}]);
+    let staged = device
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":project,"operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await;
+    if let Some(upload) = staged["uploads"][0]["uploadId"].as_str() {
+        let path = format!("/uploads/{upload}");
+        assert_eq!(
+            device.raw("PUT", &path, Body::from(png.to_vec())).await.0,
+            204
+        );
+    }
+    digest
+}
+
+fn screenshot_answer(rid: &str, digest: &str) -> Value {
+    json!({"requestId":rid,"baseRevision":1,"idempotencyKey":rid,
+        "answer":{"kind":"buildCheck","observedBuild":"12.4","disposition":"approved",
+            "checks":[{"id":"map","result":"pass","attachmentIds":[digest]}]}})
+}
+
+#[tokio::test]
+async fn build_check_answer_rejects_a_screenshot_staged_for_another_project() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    inbox
+        .owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let digest = stage_screenshot(&phone, "demo", b"\x89PNG private to demo").await;
+    let rid = build_check_in(&inbox, "other").await;
+    let path = format!("/requests/{rid}/answer");
+    let error = phone
+        .call("POST", &path, screenshot_answer(&rid, &digest), 422)
+        .await;
+    assert_eq!(error["code"], "missing_blob");
+}
+
+#[tokio::test]
+async fn build_check_answer_keeps_another_projects_staged_screenshot() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    inbox
+        .owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let png = b"\x89PNG shared screenshot";
+    let digest = stage_screenshot(&phone, "demo", png).await;
+    stage_screenshot(&phone, "other", png).await;
+    let demo = build_check_in(&inbox, "demo").await;
+    let path = format!("/requests/{demo}/answer");
+    phone
+        .call("POST", &path, screenshot_answer(&demo, &digest), 200)
+        .await;
+    let uploaded = "SELECT COUNT(*) FROM staged_uploads s JOIN projects p USING(project_id)
+        WHERE p.slug='other' AND s.status='uploaded'";
+    assert_eq!(number(inbox.dir.path(), uploaded).await, 1);
+    let other = build_check_in(&inbox, "other").await;
+    let path = format!("/requests/{other}/answer");
+    phone
+        .call("POST", &path, screenshot_answer(&other, &digest), 200)
+        .await;
+}

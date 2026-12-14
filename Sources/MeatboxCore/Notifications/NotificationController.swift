@@ -32,12 +32,17 @@ open class NotificationController: NSObject {
     private var writes: Task<Void, Never>?
     private var registrationGeneration = 0
     private var tapGeneration = 0
+    private let leaseRenewal: Duration
+    private var reviews: [SurfaceReview] = []
+    private var reviewSuspended = false
+    private var renewal: Task<Void, Never>?
 
     public init(
         transport: any PushInboxTransport, center: any NotificationCenterClient,
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
         preferences: UserDefaults = .standard,
-        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil }
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil },
+        leaseRenewal: Duration = .seconds(60)
     ) {
         self.transport = transport
         self.transportFor = transportFor
@@ -46,6 +51,7 @@ open class NotificationController: NSObject {
         self.platform = platform
         self.environment = environment
         self.preferences = preferences
+        self.leaseRenewal = leaseRenewal
         removals = PushRemovalRegistry(preferences: preferences, deviceId: deviceId)
         activeAccountId = transport.accountId
         let account = transport.accountId?.stringValue ?? ""
@@ -143,21 +149,9 @@ open class NotificationController: NSObject {
         await task.value
     }
 
-    public func setActiveReview(_ requestId: RequestId?) async {
-        state.review = requestId.map { ActiveReview(requestId: $0,
-                                                    expiresAt: Date().addingTimeInterval(120)) }
-        await serialize {
-            try? await self.transport.setActiveReview(requestId, ttlSeconds: 120)
-        }
-    }
-
     public func consumeRoute() -> NotificationRoute? {
         defer { route = nil }
         return route
-    }
-
-    public func readerDismissed() async {
-        await setActiveReview(nil)
     }
 
     public func disconnect() async {
@@ -165,6 +159,8 @@ open class NotificationController: NSObject {
         activeAccountId = nil
         state.enabled = false
         route = nil
+        reviews = []
+        renewal?.cancel()
         await removeRegistration()
     }
 
@@ -267,7 +263,7 @@ open class NotificationController: NSObject {
         return false
     }
 
-    func tapped(_ event: NotificationEvent) async {
+    public func tapped(_ event: NotificationEvent) async {
         tapGeneration += 1
         let generation = tapGeneration
         if event.accountId == activeAccountId {
@@ -279,5 +275,59 @@ open class NotificationController: NSObject {
         )
         guard generation == tapGeneration, activeAccountId != nil else { return }
         route = result
+    }
+}
+
+private struct SurfaceReview {
+    let surface: UUID
+    let requestId: RequestId
+}
+
+public extension NotificationController {
+    func setActiveReview(_ requestId: RequestId?, surface: UUID) async {
+        reviews.removeAll { $0.surface == surface }
+        if let requestId {
+            reviews.append(SurfaceReview(surface: surface, requestId: requestId))
+        }
+        await assertReview()
+    }
+
+    func readerDismissed(surface: UUID) async {
+        await setActiveReview(nil, surface: surface)
+    }
+
+    func suspendReview() async {
+        reviewSuspended = true
+        await assertReview()
+    }
+
+    func resumeReview() async {
+        reviewSuspended = false
+        await assertReview()
+    }
+
+    private func assertReview() async {
+        let requestId = reviewSuspended ? nil : reviews.last?.requestId
+        renewal?.cancel()
+        renewal = requestId.map { renew($0) }
+        await sendLease(requestId)
+    }
+
+    private func renew(_ requestId: RequestId) -> Task<Void, Never> {
+        let interval = leaseRenewal
+        return Task { [weak self] in
+            while await (try? Task.sleep(for: interval)) != nil {
+                guard let self, !Task.isCancelled else { return }
+                await sendLease(requestId)
+            }
+        }
+    }
+
+    private func sendLease(_ requestId: RequestId?) async {
+        state.review = requestId.map { ActiveReview(requestId: $0,
+                                                    expiresAt: Date().addingTimeInterval(120)) }
+        await serialize {
+            try? await self.transport.setActiveReview(requestId, ttlSeconds: 120)
+        }
     }
 }

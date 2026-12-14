@@ -62,7 +62,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if let route = self.workspace.notifications?.consumeRoute() {
+                while let route = self.workspace.notifications?.consumeRoute() {
                     await self.follow(route)
                 }
                 self.followRoutes()
@@ -73,7 +73,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     private func follow(_ route: NotificationRoute) async {
         switch route {
         case let .review(id, _), let .receipt(id):
+            let store = workspace.store
             await workspace.refresh()
+            guard store != nil, workspace.store === store else { return }
             open(id)
         case let .unavailable(reason):
             workspace.message = reason.explanation

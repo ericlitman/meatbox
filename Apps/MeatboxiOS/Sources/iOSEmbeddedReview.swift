@@ -11,10 +11,9 @@ extension IOSRequestReaderView {
     }
 
     var correctable: Bool {
-        switch request.interaction {
-        case .choice: !embeds
-        case .response, .subset: true
-        default: false
+        switch InteractionKind(request.interaction) {
+        case .permission, .artifact, .unknown: false
+        default: true
         }
     }
 
@@ -23,13 +22,14 @@ extension IOSRequestReaderView {
         case .choice:
             if let files {
                 ComparisonReview(request: request, attachments: files, writable: editable,
+                                 draft: draft.document.visualDraft,
+                                 save: { visual in draft.edit { $0.setVisualDraft(visual) } },
                                  onSend: { submit(.choice($0)) }, onAskBack: { asking = true })
             }
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
-            SubsetSelectioniOSView(spec: spec, selected: selection(spec),
+            SubsetSelectioniOSView(spec: spec, selected: selection(spec), writable: editable,
                                    recheck: { submit(.subset($0)) })
-                .disabled(!editable)
                 .containerRelativeFrame(.vertical)
         default: study.containerRelativeFrame(.vertical)
         }
@@ -39,23 +39,15 @@ extension IOSRequestReaderView {
         if let session {
             switch request.interaction {
             case .buildCheck:
-                if let transport {
-                    DeviceCheckiOSView(request: request, session: session,
-                                       store: store.engine.drafts, transport: transport,
-                                       submit: { try await send($0) })
-                } else {
-                    Label("Pair an account to run device checks", systemImage: "iphone")
-                }
+                DeviceCheckiOSView(request: request, session: session,
+                                   store: store.engine.drafts, transport: transport,
+                                   writable: editable, submit: { try await settle($0) })
             case .rank:
-                if let files {
-                    BlindStudyView(request: request, store: files, session: session,
-                                   submit: { submit($0) })
-                }
+                BlindStudyView(request: request, store: files, session: session,
+                               writable: editable, submit: { submit($0) })
             default:
-                if let files {
-                    MediaReviewView(request: request, store: files, session: session,
-                                    submit: { submit($0) })
-                }
+                MediaReviewView(request: request, store: files, session: session,
+                                writable: editable, submit: { submit($0) })
             }
         } else {
             Label("Couldn’t open the saved draft.", systemImage: "exclamationmark.triangle")
@@ -93,6 +85,12 @@ extension IOSRequestReaderView {
             }
         }
         correcting = false
+    }
+
+    private func settle(_ answer: AnswerPayload) async throws -> Bool {
+        try await send(answer)
+        let id = request.identity.requestId
+        return store.cache.conflicts[id] == nil && store.cache.requests[id]?.revision.state != .open
     }
 
     private func submit(_ answer: AnswerPayload) {

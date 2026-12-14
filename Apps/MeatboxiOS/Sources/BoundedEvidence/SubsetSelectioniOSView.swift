@@ -4,6 +4,7 @@ import SwiftUI
 struct SubsetSelectioniOSView: View {
     let spec: SubsetSpec
     @Binding var selected: Set<String>
+    let writable: Bool
     let recheck: (SubsetAnswer) -> Void
 
     private var calculation: SubsetCalculationEngine? {
@@ -31,6 +32,7 @@ struct SubsetSelectioniOSView: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
+                    .disabled(!writable)
                 }
                 if let result = calculation {
                     let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
@@ -41,6 +43,7 @@ struct SubsetSelectioniOSView: View {
                         Label("Measurements may have changed", systemImage: "clock")
                     }
                     Button("Recheck selection") { recheck(result.answer) }
+                        .disabled(!writable)
                 } else {
                     Text("Invalid measurements or selection")
                 }
@@ -56,6 +59,7 @@ struct SubsetSelectioniOSView: View {
 
     private func selection(_ id: String) -> Binding<Bool> {
         Binding(get: { selected.contains(id) }, set: { enabled in
+            guard writable else { return }
             if enabled {
                 selected.insert(id)
             } else {

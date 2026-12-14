@@ -128,6 +128,7 @@ final class MacReview {
             viewport = record.viewport
             conflicts = record.conflictBranches
         }
+        session?.reload()
     }
 
     func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
@@ -267,6 +268,7 @@ struct MacEditor {
 
     func adopt(_ branch: DraftBranch) {
         guard edit({ $0 = branch.draft }) else { return }
+        review.session?.reload()
         if branch.draft.selectedChoiceId != nil, !review.selections.custom.isEmpty {
             change { $0.custom = "" }
         }

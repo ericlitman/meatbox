@@ -18,6 +18,8 @@ struct MacSelections: Codable, Equatable {
             wrapUp = value.wrapUp
         case let .subset(value):
             document.scopeExtensions = value.selectedItemIds
+        case .rank, .rate, .buildCheck:
+            break
         default:
             throw InboxError.invalidAction("This answer cannot be corrected here.")
         }

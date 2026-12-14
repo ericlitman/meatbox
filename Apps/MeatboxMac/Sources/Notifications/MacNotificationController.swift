@@ -1,14 +1,35 @@
 import AppKit
 import MeatboxCore
+import Security
 @preconcurrency import UserNotifications
 
 @MainActor
 final class MacNotificationController: NotificationController {
+    private static var environment: PushEnvironment {
+        signedEnvironment() ?? unsignedEnvironment
+    }
+
     #if DEBUG
-        private static let environment = PushEnvironment.sandbox
+        private static let unsignedEnvironment = PushEnvironment.sandbox
     #else
-        private static let environment = PushEnvironment.production
+        private static let unsignedEnvironment = PushEnvironment.production
     #endif
+
+    private static func signedEnvironment() -> PushEnvironment? {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(
+                  staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info
+              ) == errSecSuccess,
+              let signing = info as? [String: Any],
+              let entitlements = signing[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+              let value = entitlements["com.apple.developer.aps-environment"] as? String
+        else { return nil }
+        return PushEnvironment(apsEnvironment: value)
+    }
 
     init?(
         transport: any PushInboxTransport, deviceId: DeviceId,
@@ -38,10 +59,13 @@ final class MacNotificationController: NotificationController {
     }
 
     @objc private func foreground(_: Notification) {
-        Task { await reconnect() }
+        Task {
+            await resumeReview()
+            await reconnect()
+        }
     }
 
     @objc private func background(_: Notification) {
-        Task { await setActiveReview(nil) }
+        Task { await suspendReview() }
     }
 }

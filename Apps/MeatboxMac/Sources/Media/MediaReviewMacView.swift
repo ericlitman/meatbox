@@ -26,8 +26,9 @@ struct ReviewSample: View {
     let item: StudyItem
     let sample: Sample?
     let title: String
-    let store: AttachmentStore
+    let store: AttachmentStore?
     let session: DraftSession
+    let writable: Bool
     @AppStorage("playbackRate") private var rate = 1.0
     @State private var content: String?
     @State private var transcript: LoadedTranscript?
@@ -46,7 +47,7 @@ struct ReviewSample: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let sample {
+            if let sample, store != nil {
                 if failed || controller.failure {
                     Button("Retry loading") { attempt += 1 }
                 } else if let content {
@@ -90,6 +91,7 @@ struct ReviewSample: View {
     }
 
     private func remember(_ playheadMs: Int64) {
+        guard writable else { return }
         let item = item
         savedAt = Date()
         session.update { $0.remember(playheadMs: playheadMs, for: item) }
@@ -106,7 +108,7 @@ struct ReviewSample: View {
         transcript = nil
         failed = false
         controller.failure = false
-        guard let sample else { return }
+        guard let sample, let store else { return }
         do {
             received = 0
             let report: @Sendable (Int64) -> Void = { count in
@@ -146,14 +148,14 @@ struct ReviewSample: View {
     }
 
     private func read(_ source: SampleTranscript) async -> LoadedTranscript? {
-        guard let text = try? await store.text(for: source.media) else { return nil }
+        guard let text = try? await store?.text(for: source.media) else { return nil }
         return LoadedTranscript(source: source, text: text)
     }
 
     @ViewBuilder private func controls(_ sample: Sample) -> some View {
         if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("video/") {
             VideoSurface(player: controller.player) { point in
-                guard anchor == nil, !controller.state.isPlaying else { return }
+                guard writable, anchor == nil, !controller.state.isPlaying else { return }
                 capture(point)
             }
             .aspectRatio(16 / 9, contentMode: .fit)
@@ -240,6 +242,7 @@ struct ReviewSample: View {
             }
             TextField("Note", text: $note, axis: .vertical)
             Button("Save note") {
+                guard writable else { return }
                 let text = note
                 session.update { $0.addNote(text, at: anchor) }
                 note = ""
@@ -250,7 +253,7 @@ struct ReviewSample: View {
                 note = ""
                 self.anchor = nil
             }
-        } else {
+        } else if writable {
             Button(ready ? "Note at playhead" : "Add note") { capture() }
         }
     }
@@ -258,8 +261,9 @@ struct ReviewSample: View {
 
 struct MediaReviewView: View {
     let request: DecisionRequest
-    let store: AttachmentStore
+    let store: AttachmentStore?
     let session: DraftSession
+    let writable: Bool
     let submit: (AnswerPayload) -> Void
     @State private var position = 0
     @State private var reason = ""
@@ -283,19 +287,23 @@ struct MediaReviewView: View {
                 if spec.items.indices.contains(position) {
                     let item = spec.items[position]
                     ReviewSample(item: item, sample: request.sample(for: item),
-                                 title: label(spec, position), store: store, session: session)
+                                 title: label(spec, position), store: store, session: session,
+                                 writable: writable)
                         .id(SampleIdentity(item))
-                    ratings(item, engine)
+                    ratings(item, engine).disabled(!writable)
                 }
-                let complete = engine.answer()
-                Button("Submit ratings") { send(complete) }.disabled(!accepts(complete))
-                if spec.completion == .allowEarlyStop {
-                    TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
-                        change(spec) { $0.setFeedback(text) }
-                    }), axis: .vertical)
-                    let early = engine.answer(earlyStop: engine.feedback)
-                    Button("Stop early with feedback") { send(early) }.disabled(!accepts(early))
-                }
+                Group {
+                    let complete = engine.answer()
+                    Button("Submit ratings") { send(complete) }.disabled(!accepts(complete))
+                    if spec.completion == .allowEarlyStop {
+                        TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
+                            change(spec) { $0.setFeedback(text) }
+                        }), axis: .vertical)
+                        let early = engine.answer(earlyStop: engine.feedback)
+                        Button("Stop early with feedback") { send(early) }
+                            .disabled(!accepts(early))
+                    }
+                }.disabled(!writable)
             }.padding()
         }
         .safeAreaInset(edge: .bottom) {
@@ -316,6 +324,7 @@ struct MediaReviewView: View {
     }
 
     private func change(_ spec: RateSpec, _ edit: @escaping (inout MediaReviewEngine) -> Void) {
+        guard writable else { return }
         session.update { document in
             var engine = MediaReviewEngine(spec: spec, document: document)
             edit(&engine)
@@ -329,7 +338,7 @@ struct MediaReviewView: View {
     }
 
     private func send(_ answer: RateAnswer?) {
-        guard let answer, accepts(answer) else { return }
+        guard writable, let answer, accepts(answer) else { return }
         Task {
             await session.flush()
             submit(.rate(answer))
