@@ -168,7 +168,7 @@ private final class RefusingCredentialStore: CredentialStore {
     #expect(credentials.token(for: id) == "old-token")
 }
 
-private final class StubServer: Sendable {
+final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())
 
@@ -211,7 +211,7 @@ private final class StubServer: Sendable {
     }
 }
 
-private func pairedTransport(
+func pairedTransport(
     _ endpoint: URL,
     root: URL,
     credentials: InMemoryCredentialStore
@@ -337,4 +337,45 @@ private func pairedTransport(
     let reused = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
                                 transport: ReplayTransport(snapshot([kept]), token: "b"))
     #expect(try await reused.current().0.requests.count == 1)
+}
+
+@Test func typedFileExportsInsideAccount() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let digest = try ContentDigest("sha256:" + SHA256.hash(data: Data("blob".utf8)).hex)
+    let attachment = try JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(
+        JSONValue.object([
+            "id": .string("note"), "mediaType": .string("text/plain; charset=utf-8"),
+            "label": .string("a/b:c"), "accessibleDescription": .string("Note"),
+            "blindSafe": .bool(true),
+            "availability": .object([
+                "kind": .string("present"), "digest": .string(digest.stringValue),
+                "byteSize": .number(4),
+            ]),
+        ])
+    ))
+    let server = try StubServer(responding: """
+    HTTP/1.1 200 OK\r
+    Content-Length: 4\r
+    X-Meatbox-Account-Id: synthetic\r
+    \r
+    blob
+    """)
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: InMemoryCredentialStore())
+    let attachments = try AttachmentStore(transport: transport, byteLimit: 1024)
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let first = try await attachments.typedFile(for: attachment, label: "Sample 1: a/b")
+    let again = try await attachments.typedFile(for: attachment, label: "Sample 1: a/b")
+    let unnamed = try await attachments.typedFile(for: attachment, label: "  ")
+    let folder = account.directory.appending(path: "exports").appending(component: digest
+        .stringValue.suffix(64).description)
+    #expect(first.path == folder.appending(component: "Sample 1- a-b.txt").path)
+    #expect(again == first)
+    #expect(unnamed.lastPathComponent == "\(digest.stringValue.suffix(64).prefix(12)).txt")
+    #expect(try String(contentsOf: first, encoding: .utf8) == "blob")
+    let ids = try [first, account.blob(digest)].map {
+        try FileManager.default.attributesOfItem(atPath: $0.path)[.systemFileNumber] as? Int
+    }
+    #expect(ids[0] != nil && ids[0] == ids[1])
 }

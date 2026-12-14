@@ -33,6 +33,8 @@ The apps connect to `http://127.0.0.1:7420`, so keep the default address while y
 To validate a different address without starting a server, run
 `cargo run -p meatbox-cli -- serve --check --bind 127.0.0.1:8080`.
 Use a numeric IP and a port from 1 to 65535.
+Webhook routes reach only public addresses. Add `--allow-private-webhooks` to deliver to
+loopback, private or tailnet hosts that you operate.
 
 ## Decision contract
 

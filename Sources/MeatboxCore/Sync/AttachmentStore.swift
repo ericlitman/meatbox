@@ -3,16 +3,28 @@ import Foundation
 import os
 
 public actor AttachmentStore {
-    private let account: AccountDirectory
+    let account: AccountDirectory
     private let transport: HTTPInboxTransport
-    private let byteLimit: UInt64
+    let byteLimit: UInt64
+    let link: @Sendable (URL, URL) throws -> Void
     static let leases = OSAllocatedUnfairLock(initialState: [String: Int]())
 
     public init(transport: HTTPInboxTransport, byteLimit: UInt64) throws {
+        try self.init(transport: transport, byteLimit: byteLimit) {
+            try FileManager.default.linkItem(at: $0, to: $1)
+        }
+    }
+
+    init(
+        transport: HTTPInboxTransport,
+        byteLimit: UInt64,
+        link: @escaping @Sendable (URL, URL) throws -> Void
+    ) throws {
         guard let account = transport.account else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
         self.byteLimit = byteLimit
+        self.link = link
     }
 
     public func file(
@@ -37,7 +49,7 @@ public actor AttachmentStore {
         }
     }
 
-    private func leased(
+    func leased(
         _ media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws -> PlaybackLease {
@@ -154,9 +166,10 @@ public actor AttachmentStore {
         return true
     }
 
-    private static func evict(
+    static func evict(
         _ account: AccountDirectory,
         limit: UInt64,
+        reserving: UInt64 = 0,
         keeping kept: URL? = nil
     ) throws -> Bool {
         let reserved = Dictionary(
@@ -167,38 +180,65 @@ public actor AttachmentStore {
         )
         let protected = Set(leases.withLock { Array($0.keys) } + Array(reserved.keys)
             + [kept.map(AccountDirectory.canonicalPath)].compactMap(\.self))
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        var entries: [(url: URL, values: URLResourceValues)] = []
+        let entries = try Self.entries(account, reserved: reserved)
+        let isProtected = { (entry: Entry) in
+            protected.contains(AccountDirectory.canonicalPath(entry.url))
+        }
+        let protectedBytes = entries.filter(isProtected).reduce(UInt128(0)) { $0 + $1.bytes }
+        guard protectedBytes + UInt128(reserving) <= UInt128(limit) else { return false }
+        try pruneExports(account, besides: entries)
+        var total = entries.reduce(UInt128(reserving)) { $0 + $1.bytes }
+        let oldest = entries.sorted { $0.modified < $1.modified }
+        for entry in oldest where total > UInt128(limit) && !isProtected(entry) {
+            try FileManager.default.removeItem(at: entry.url)
+            if let export = entry.export, FileManager.default.fileExists(atPath: export.path) {
+                try FileManager.default.removeItem(at: export)
+            }
+            total -= entry.bytes
+        }
+        return total <= UInt128(limit)
+    }
+}
+
+extension AttachmentStore {
+    struct Entry {
+        let url: URL
+        let modified: Date
+        let bytes: UInt128
+        let export: URL?
+    }
+
+    static func entries(
+        _ account: AccountDirectory,
+        reserved: [String: UInt64]
+    ) throws -> [Entry] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let exports = account.directory.appending(path: "exports")
+        var entries: [Entry] = []
         for name in ["blobs", "partial", "playback"] {
             let folder = account.directory.appending(path: name)
-            let files: [URL]
-            do {
-                files = try FileManager.default.contentsOfDirectory(
-                    at: folder, includingPropertiesForKeys: keys
-                )
-            } catch CocoaError.fileReadNoSuchFile {
-                continue
+            for file in try contents(of: folder) {
+                let url = folder.appending(component: file.lastPathComponent)
+                let values = try file.resourceValues(forKeys: keys)
+                let size = UInt64(values.fileSize ?? 0)
+                let export = name == "blobs"
+                    ? exports.appending(component: file.lastPathComponent) : nil
+                let copied = try export.map { try copiedBytes(in: $0, besides: url) } ?? 0
+                let claimed = max(size, reserved[AccountDirectory.canonicalPath(url)] ?? size)
+                entries.append(Entry(url: url,
+                                     modified: values.contentModificationDate ?? .distantPast,
+                                     bytes: UInt128(claimed) + copied, export: export))
             }
-            for file in files {
-                try entries.append((folder.appending(component: file.lastPathComponent),
-                                    file.resourceValues(forKeys: Set(keys))))
-            }
         }
-        let sized = entries.map { entry in
-            let bytes = UInt64(entry.values.fileSize ?? 0)
-            return (entry, max(bytes, reserved[AccountDirectory.canonicalPath(entry.url)] ?? bytes))
+        return entries
+    }
+
+    static func pruneExports(_ account: AccountDirectory, besides entries: [Entry]) throws {
+        let names = Set(entries.compactMap(\.export?.lastPathComponent))
+        let exports = account.directory.appending(path: "exports")
+        for orphan in try contents(of: exports) where !names.contains(orphan.lastPathComponent) {
+            try FileManager.default.removeItem(at: orphan)
         }
-        var total = sized.reduce(0) { $0 + $1.1 }
-        let oldest = sized.sorted {
-            ($0.0.values.contentModificationDate ?? .distantPast)
-                < ($1.0.values.contentModificationDate ?? .distantPast)
-        }
-        for (entry, bytes) in oldest where total > limit {
-            guard !protected.contains(AccountDirectory.canonicalPath(entry.url)) else { continue }
-            try FileManager.default.removeItem(at: entry.url)
-            total -= bytes
-        }
-        return total <= limit
     }
 }
 

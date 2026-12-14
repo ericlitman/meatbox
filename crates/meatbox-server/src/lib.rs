@@ -1,13 +1,18 @@
+mod blobs;
 mod credentials;
 mod db;
 pub mod endpoint;
+mod events;
+mod inbox;
 mod pairing;
 mod projects;
+mod sync;
+mod webhook;
 
 use axum::{
     extract::{FromRequestParts, Path, State},
     http::{
-        header::{CACHE_CONTROL, VARY},
+        header::{CACHE_CONTROL, IF_NONE_MATCH, VARY},
         request::Parts,
         HeaderMap, HeaderValue, Method, StatusCode,
     },
@@ -17,14 +22,21 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use credentials::{Credential, Grants};
-use db::{Account, Database};
+use db::{Access, Account, Database};
 use meatbox_core::{APP_NAME, SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::IntoFuture,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+pub use webhook::Webhooks;
 
 pub fn parse_bind_addr(address: &str) -> std::result::Result<SocketAddr, &'static str> {
     address
@@ -39,23 +51,43 @@ pub fn describe_startup(addr: SocketAddr) -> String {
 }
 
 #[derive(Debug)]
-struct Error(StatusCode, &'static str);
+struct Error(StatusCode, &'static str, Value);
+impl Error {
+    const fn new(status: StatusCode, code: &'static str) -> Self {
+        Self(status, code, Value::Null)
+    }
+    fn validation(issues: Vec<meatbox_core::ValidationIssue>) -> Self {
+        Self(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_failed",
+            json!({"issues":issues}),
+        )
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        eprintln!("File: {error}");
+        INTERNAL
+    }
+}
 type Result<T> = std::result::Result<T, Error>;
-const INVALID: Error = Error(StatusCode::BAD_REQUEST, "invalid_request");
-const FORBIDDEN: Error = Error(StatusCode::FORBIDDEN, "forbidden");
-const MISSING: Error = Error(StatusCode::NOT_FOUND, "not_found");
-const INTERNAL: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+const INVALID: Error = Error::new(StatusCode::BAD_REQUEST, "invalid_request");
+const FORBIDDEN: Error = Error::new(StatusCode::FORBIDDEN, "forbidden");
+const MISSING: Error = Error::new(StatusCode::NOT_FOUND, "not_found");
+const INTERNAL: Error = Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"code":self.1}))).into_response()
+        let mut data = self.2;
+        data["code"] = json!(self.1);
+        (self.0, Json(data)).into_response()
     }
 }
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
-            return Error(StatusCode::CONFLICT, "conflict");
+            return Error::new(StatusCode::CONFLICT, "conflict");
         }
         eprintln!("SQLite: {error}");
         INTERNAL
@@ -89,6 +121,30 @@ fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
+pub(crate) fn until(unix_seconds: i64) -> Option<Duration> {
+    let end =
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(unix_seconds.try_into().ok()?))?;
+    end.duration_since(SystemTime::now())
+        .ok()
+        .filter(|left| !left.is_zero())
+}
+
+pub(crate) fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|list| {
+            let mut quoted = false;
+            list.split(|c| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            })
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+        })
+}
+
 fn expires_at(start: i64, ttl: u64) -> Result<i64> {
     let end = start
         .checked_add(ttl.try_into().map_err(|_| INVALID)?)
@@ -112,8 +168,10 @@ impl Service {
         dir: PathBuf,
         public_url: String,
         bootstrap: bool,
+        webhooks: Webhooks,
     ) -> std::result::Result<Self, ServiceError> {
-        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap)).await?
+        tokio::task::spawn_blocking(move || Database::open(dir, public_url, bootstrap, webhooks))
+            .await?
     }
 
     pub fn router(&self) -> Router {
@@ -140,6 +198,10 @@ impl Service {
                 "/v1/projects/{id}/bindings/{binding_id}",
                 delete(projects::delete_binding),
             )
+            .merge(blobs::routes())
+            .merge(inbox::routes())
+            .merge(events::routes())
+            .merge(sync::routes())
             .merge(pairing::routes(self.db.clone()))
             .with_state(self.db.clone())
     }
@@ -148,7 +210,12 @@ impl Service {
         self,
         listener: tokio::net::TcpListener,
     ) -> std::result::Result<(), ServiceError> {
+        let stop = Stopping(self.db.clone());
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        self.gc_expired_uploads().await?;
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(webhook::dispatch(self.db.clone()));
+        tasks.spawn(blobs::collect(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         let server = axum::serve(
             listener,
@@ -166,12 +233,22 @@ impl Service {
             let _ = stopped.await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         };
-        tokio::select! {
-            result = server.into_future() => result?,
-            () = drain => (),
-        }
+        let result = tokio::select! {
+            result = server.into_future() => result,
+            () = drain => Ok(()),
+        };
+        drop(stop);
+        tasks.shutdown().await;
+        result?;
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
         Ok(())
+    }
+}
+
+struct Stopping(App);
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 
@@ -180,11 +257,12 @@ async fn health(State(db): State<App>) -> Json<Value> {
                 "endpoint":db.account.public_url, "status":"ok"}))
 }
 
+#[derive(Clone)]
 struct Auth {
     db: App,
     headers: HeaderMap,
     origin: endpoint::Origin,
-    write: bool,
+    access: Access,
 }
 
 impl FromRequestParts<App> for Auth {
@@ -197,7 +275,7 @@ impl FromRequestParts<App> for Auth {
             .and_then(|h| h.to_str().ok())
             != Some("1")
         {
-            return Err(Error(
+            return Err(Error::new(
                 StatusCode::UPGRADE_REQUIRED,
                 "unsupported_schema_version",
             ));
@@ -206,7 +284,11 @@ impl FromRequestParts<App> for Auth {
             db: db.clone(),
             headers: parts.headers.clone(),
             origin: endpoint::Origin::of(parts),
-            write: !matches!(parts.method, Method::GET | Method::HEAD),
+            access: if matches!(parts.method, Method::GET | Method::HEAD) {
+                Access::Read
+            } else {
+                Access::Write
+            },
         })
     }
 }
@@ -217,7 +299,7 @@ impl Auth {
         F: FnOnce(&Connection, &Account, &Credential) -> Result<Response> + Send + 'static,
     {
         self.db
-            .transaction(self.write, move |conn, account| {
+            .transaction(self.access, move |conn, account| {
                 let credential = credentials::authenticate(conn, account, &self.headers)?;
                 let result = action(conn, account, &credential);
                 let commit = result.is_ok();
@@ -270,7 +352,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let url = format!("http://{}", meatbox_core::DEFAULT_BIND_ADDR);
-        let service = Service::open(dir.path().into(), url.clone(), false)
+        let service = Service::open(dir.path().into(), url.clone(), false, Webhooks::PublicOnly)
             .await
             .unwrap();
         let health = json!({"app":"Meatbox","schemaVersion":1,"endpoint":url,"status":"ok"});
@@ -293,3 +375,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/rollback.rs"]
+mod rollback;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;

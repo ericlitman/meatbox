@@ -139,6 +139,14 @@ pub(crate) fn distinct<'a>(mut values: impl Iterator<Item = &'a String>) -> bool
     values.all(|v| !v.trim().is_empty() && seen.insert(v))
 }
 impl DecisionRequest {
+    pub fn blind(&self) -> bool {
+        match &self.interaction {
+            InteractionSpec::Rank(spec) => spec.blind,
+            InteractionSpec::Rate(spec) => spec.blind,
+            _ => false,
+        }
+    }
+
     pub fn validate(&self, now: Timestamp) -> Issues {
         let mut issues = self.check_write_support();
         let revision = &self.revision;
@@ -195,11 +203,7 @@ impl DecisionRequest {
                 "Recompute the digest for this revision.",
             );
         }
-        let blind = match &self.interaction {
-            InteractionSpec::Rank(spec) => spec.blind,
-            InteractionSpec::Rate(spec) => spec.blind,
-            _ => false,
-        };
+        let blind = self.blind();
         let mut ids = HashSet::new();
         for (i, item) in self.evidence.attachments.iter().enumerate() {
             check(

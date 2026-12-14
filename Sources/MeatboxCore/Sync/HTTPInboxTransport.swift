@@ -1,45 +1,5 @@
 import CryptoKit
 import Foundation
-import os
-
-final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
-    private let received = OSAllocatedUnfairLock(initialState: Int64(0))
-    private let progress: @Sendable (Int64) -> Void
-
-    init(progress: @escaping @Sendable (Int64) -> Void = { _ in }) {
-        self.progress = progress
-    }
-
-    func urlSession(
-        _: URLSession,
-        task _: URLSessionTask,
-        willPerformHTTPRedirection _: HTTPURLResponse,
-        newRequest _: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didWriteData _: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite _: Int64
-    ) {
-        let count = received.withLock {
-            $0 = max($0, totalBytesWritten)
-            return $0
-        }
-        progress(count)
-    }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didFinishDownloadingTo _: URL
-    ) {}
-}
 
 private struct FailureBody: Decodable {
     let code: String
@@ -286,36 +246,6 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return try await read(call)
     }
 
-    public func draft(_ id: RequestId, revision: UInt32) async throws -> RemoteDraft {
-        try await read(resource(id, "drafts", query: [
-            URLQueryItem(name: "baseRevision", value: String(revision)),
-        ]))
-    }
-
-    public func putDraft(
-        _ draft: DraftDocument,
-        expectedVersion: UInt64
-    ) async throws -> RemoteDraft {
-        guard draft.accountId == account?.accountId else { throw InboxError.wrongAccount }
-        struct Update: Encodable {
-            let baseRevision: UInt32
-            let expectedVersion: UInt64
-            let draft: DraftDocument
-        }
-        let update = Update(baseRevision: draft.baseRevision, expectedVersion: expectedVersion,
-                            draft: draft.synced)
-        return try await read(resource(draft.requestId, "drafts", method: "PUT",
-                                       body: JSONEncoder().encode(update)))
-    }
-
-    public func deleteDraft(_ id: RequestId, revision: UInt32, branchId: String) async throws {
-        let call = try resource(id, "drafts", method: "DELETE", query: [
-            URLQueryItem(name: "baseRevision", value: String(revision)),
-            URLQueryItem(name: "branchId", value: branchId),
-        ])
-        _ = try await send(call, accepting: [200, 204])
-    }
-
     public func download(
         _ digest: ContentDigest,
         range: ClosedRange<UInt64>? = nil,
@@ -395,5 +325,44 @@ public extension HTTPInboxTransport {
             try account.write(destination, to: account.endpointFile(for: token))
             try credentials.setToken(token, for: account.accountId)
         }
+    }
+}
+
+public extension HTTPInboxTransport {
+    func draft(_ id: RequestId, revision: UInt32) async throws -> RemoteDraft {
+        try await read(resource(id, "drafts", query: [
+            URLQueryItem(name: "baseRevision", value: String(revision)),
+        ]))
+    }
+
+    func putDraft(
+        _ draft: DraftDocument,
+        expectedVersion: UInt64
+    ) async throws -> RemoteDraft {
+        guard draft.accountId == account?.accountId else { throw InboxError.wrongAccount }
+        struct Update: Encodable {
+            let baseRevision: UInt32
+            let expectedVersion: UInt64
+            let draft: DraftDocument
+        }
+        let update = Update(baseRevision: draft.baseRevision, expectedVersion: expectedVersion,
+                            draft: draft.synced)
+        return try await read(resource(draft.requestId, "drafts", method: "PUT",
+                                       body: JSONEncoder().encode(update)))
+    }
+
+    func deleteDraft(
+        _ id: RequestId,
+        revision: UInt32,
+        branchId: String,
+        expectedVersion: UInt64? = nil
+    ) async throws {
+        let call = try resource(id, "drafts", method: "DELETE", query: [
+            URLQueryItem(name: "baseRevision", value: String(revision)),
+            URLQueryItem(name: "branchId", value: branchId),
+        ] + (expectedVersion.map {
+            [URLQueryItem(name: "expectedVersion", value: String($0))]
+        } ?? []))
+        _ = try await send(call, accepting: [200, 204])
     }
 }

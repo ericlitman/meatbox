@@ -65,6 +65,10 @@ public final class AccountDirectory: Sendable {
         directory.appending(path: "drafts/\(Self.slug(id))/\(revision)/draft.json")
     }
 
+    func drafts(_ id: RequestId) -> URL {
+        directory.appending(path: "drafts").appending(component: Self.slug(id))
+    }
+
     func access<T>(_ operation: () throws -> T) throws -> T {
         try active.withLockUnchecked { live in
             guard live else { throw CancellationError() }

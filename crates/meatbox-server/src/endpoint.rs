@@ -76,6 +76,7 @@ pub(super) struct Record {
     pub header: String,
 }
 
+#[derive(Clone)]
 pub(super) struct Origin {
     scheme: Option<String>,
     authority: Option<String>,

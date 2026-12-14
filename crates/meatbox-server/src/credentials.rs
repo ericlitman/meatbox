@@ -1,7 +1,7 @@
 use super::*;
 use subtle::ConstantTimeEq;
 
-const UNAUTHORIZED: Error = Error(StatusCode::UNAUTHORIZED, "unauthorized");
+const UNAUTHORIZED: Error = Error::new(StatusCode::UNAUTHORIZED, "unauthorized");
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,7 +234,7 @@ pub(super) async fn revoke(auth: Auth, Path(id): Path<String>) -> Result<Respons
             |r| r.get(0),
         )?;
         if owners == 0 {
-            return Err(Error(StatusCode::CONFLICT, "last_owner_credential"));
+            return Err(Error::new(StatusCode::CONFLICT, "last_owner_credential"));
         }
         Ok(Json(json!({"credentialId":id,"revokedAt":revoked_at})).into_response())
     })

@@ -110,3 +110,42 @@ final class BlobDelegate: NSObject, URLSessionDataDelegate, Sendable {
         events.finish(throwing: error)
     }
 }
+
+final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
+    private let received = OSAllocatedUnfairLock(initialState: Int64(0))
+    private let progress: @Sendable (Int64) -> Void
+
+    init(progress: @escaping @Sendable (Int64) -> Void = { _ in }) {
+        self.progress = progress
+    }
+
+    func urlSession(
+        _: URLSession,
+        task _: URLSessionTask,
+        willPerformHTTPRedirection _: HTTPURLResponse,
+        newRequest _: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _: URLSession,
+        downloadTask _: URLSessionDownloadTask,
+        didWriteData _: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite _: Int64
+    ) {
+        let count = received.withLock {
+            $0 = max($0, totalBytesWritten)
+            return $0
+        }
+        progress(count)
+    }
+
+    func urlSession(
+        _: URLSession,
+        downloadTask _: URLSessionDownloadTask,
+        didFinishDownloadingTo _: URL
+    ) {}
+}
