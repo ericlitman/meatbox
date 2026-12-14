@@ -113,6 +113,11 @@ public actor SyncEngine {
         do {
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
+            if case let .askBack(question, _, _) = pending.operation {
+                var probe = cache
+                try probe.accept(receipt, for: pending)
+                try settle(question)
+            }
             try commit { try $0.accept(receipt, for: pending) }
             return nil
         } catch {
@@ -120,6 +125,13 @@ public actor SyncEngine {
             try commit { $0.reject(pending, code: code, winner: winner) }
             return error
         }
+    }
+
+    private func settle(_ question: ClarificationQuestion) throws {
+        guard let record = try drafts.load(question.requestId, revision: question.baseRevision),
+              record.draft.askBackDraft == question.text
+        else { return }
+        try drafts.edit(record.draft) { $0.clearAskBack() }
     }
 
     private static func permanentRejection(_ error: any Error) -> (String, TerminalOutcome?)? {

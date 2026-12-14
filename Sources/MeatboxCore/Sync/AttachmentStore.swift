@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+@preconcurrency import UniformTypeIdentifiers
 
 public actor AttachmentStore {
     private let account: AccountDirectory
@@ -43,6 +44,55 @@ public actor AttachmentStore {
             try FileManager.default.moveItem(at: staged, to: file)
         }
         return file
+    }
+
+    public func typedFile(
+        for attachment: Attachment,
+        label: String,
+        progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> URL {
+        guard case let .present(media) = attachment.availability else {
+            throw InboxError.invalidMedia
+        }
+        let blob = try await file(for: media, progress: progress)
+        let digest = blob.lastPathComponent
+        let export = account.directory.appending(path: "exports").appending(component: digest)
+            .appending(component: Self.exportName(label, digest: digest,
+                                                  mediaType: attachment.mediaType))
+        try account.access {
+            let manager = FileManager.default
+            let ids = [export, blob].map {
+                (try? manager.attributesOfItem(atPath: $0.path))?[.systemFileNumber] as? Int
+            }
+            guard ids[0] == nil || ids[0] != ids[1] else { return }
+            try manager.createDirectory(at: export.deletingLastPathComponent(),
+                                        withIntermediateDirectories: true)
+            if ids[0] != nil {
+                try manager.removeItem(at: export)
+            }
+            do {
+                try manager.linkItem(at: blob, to: export)
+            } catch {
+                try manager.copyItem(at: blob, to: export)
+            }
+        }
+        return export
+    }
+
+    static func exportName(_ label: String, digest: String, mediaType: String) -> String {
+        var stem = label.replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while stem.utf8.count > 200 {
+            stem.removeLast()
+        }
+        if stem.isEmpty {
+            stem = String(digest.prefix(12))
+        }
+        let type = mediaType.split(separator: ";").first.map(String.init) ?? mediaType
+        let suffix = UTType(mimeType: type.trimmingCharacters(in: .whitespaces).lowercased())?
+            .preferredFilenameExtension ?? "bin"
+        return "\(stem).\(suffix)"
     }
 
     private static func cached(_ file: URL, media: PresentMedia) throws -> Bool {
@@ -102,9 +152,10 @@ public struct TextPreview: Equatable, Sendable {
     public let truncated: Bool
 
     public init?(contentsOf file: URL, byteLimit: Int = byteLimit) throws {
+        guard byteLimit >= 0 else { throw InboxError.invalidMedia }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: byteLimit + 1) ?? Data()
+        let data = try handle.read(upToCount: byteLimit < .max ? byteLimit + 1 : .max) ?? Data()
         truncated = data.count > byteLimit
         var end = data.startIndex + min(data.count, byteLimit)
         while truncated, end > data.startIndex, data[end] & 0xC0 == 0x80 {

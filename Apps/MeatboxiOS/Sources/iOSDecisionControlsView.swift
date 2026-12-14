@@ -4,6 +4,7 @@ import SwiftUI
 struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
     let files: AttachmentStore?
+    let editable: Bool
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -26,50 +27,59 @@ struct IOSDecisionControlsView: View {
             Button {
                 draft.edit { $0.selectedChoiceId = chosen ? nil : choice.id }
             } label: {
-                let layout = size.isAccessibilitySize ?
-                    AnyLayout(VStackLayout(alignment: .leading)) :
-                    AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-                layout {
-                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(chosen ? Color.accentColor : .secondary)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(choice.label).font(.headline)
-                        if choice.id == spec.recommendedChoiceId {
-                            Text("Recommended")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 9).padding(.vertical, 4)
-                                .background(
-                                    .tint.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 12)
-                                )
-                        }
-                        Text(choice.effect)
-                        if let estimate = choice.nonBindingEstimate {
-                            let terms = [estimate.priceRange, estimate.timeEstimate,
-                                         estimate.tradeoff].compactMap(\.self)
-                            Text("Estimate · \(terms.joined(separator: " · "))")
-                                .font(.subheadline).monospacedDigit()
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .background(Color(uiColor: .secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 16))
-                .overlay {
-                    if chosen {
-                        RoundedRectangle(cornerRadius: 16).stroke(.tint, lineWidth: 2)
-                    }
-                }
+                card(choice, chosen: chosen, recommended: choice.id == spec.recommendedChoiceId)
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(chosen ? .isSelected : [])
+            .disabled(!editable)
+            ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
+                evidence(attachment, label: attachment.label ?? attachment.accessibleDescription)
+            }
         }
         if spec.allowCustomResponse {
             customResponse
         }
         ForEach(spec.optionalScopes, id: \.self) { scope in
             Toggle("Also include \(scope)", isOn: draft.selected(scope)).frame(minHeight: 44)
+                .disabled(!editable)
+        }
+    }
+
+    private func card(_ choice: Choice, chosen: Bool, recommended: Bool) -> some View {
+        let layout = size.isAccessibilitySize ?
+            AnyLayout(VStackLayout(alignment: .leading)) :
+            AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
+            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(chosen ? Color.accentColor : .secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(choice.label).font(.headline)
+                if recommended {
+                    Text("Recommended")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(
+                            .tint.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 12)
+                        )
+                }
+                Text(choice.effect)
+                if let estimate = choice.nonBindingEstimate {
+                    let terms = [estimate.priceRange, estimate.timeEstimate,
+                                 estimate.tradeoff].compactMap(\.self)
+                    Text("Estimate · \(terms.joined(separator: " · "))")
+                        .font(.subheadline).monospacedDigit()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(uiColor: .secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            if chosen {
+                RoundedRectangle(cornerRadius: 16).stroke(.tint, lineWidth: 2)
+            }
         }
     }
 
@@ -83,25 +93,29 @@ struct IOSDecisionControlsView: View {
         }), axis: .vertical)
             .draftField()
             .frame(minHeight: 44)
-        if !draft.response.isBlank, draft.document.selectedChoiceId != nil {
+            .disabled(!editable)
+        if editable, !draft.response.isBlank, draft.document.selectedChoiceId != nil {
             Button("Use custom response") { draft.edit { $0.selectedChoiceId = nil } }
         }
     }
 
-    @ViewBuilder private func response(_ spec: ResponseSpec) -> some View {
-        ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
-            Button(step) { draft.value("response").wrappedValue = step }
-                .frame(minHeight: 44)
+    private func response(_ spec: ResponseSpec) -> some View {
+        Group {
+            ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
+                Button(step) { draft.value("response").wrappedValue = step }
+                    .frame(minHeight: 44)
+            }
+            TextField(
+                spec.promptHint ?? "Your response",
+                text: draft.value("response"),
+                axis: .vertical
+            )
+            .lineLimit(4...).draftField()
+            if spec.allowWrapUp == true {
+                Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
+            }
         }
-        TextField(
-            spec.promptHint ?? "Your response",
-            text: draft.value("response"),
-            axis: .vertical
-        )
-        .lineLimit(4...).draftField()
-        if spec.allowWrapUp == true {
-            Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
-        }
+        .disabled(!editable)
     }
 
     @ViewBuilder private func artifact(_ spec: ArtifactSpec) -> some View {
@@ -123,127 +137,23 @@ struct IOSDecisionControlsView: View {
             Divider()
             Toggle("Recheck \(item.estimatedGain.display)", isOn: draft.selected(item.id))
                 .frame(minHeight: 44)
+                .disabled(!editable)
             ForEach(item.paths, id: \.self) { Text($0).font(.body.monospaced()) }
             Text("Kept · \(item.survives)")
             Text("Recovery · \(item.recovery)")
         }
     }
 
-    @ViewBuilder private func ranking(_ spec: RankSpec) -> some View {
-        ForEach(spec.sets.indices, id: \.self) { index in
-            let set = spec.sets[index]
-            let order = draft.order(set)
-            let picks = draft.picks(set)
-            let tie = draft.tie(set)
-            let broken = draft.broken(set)
-            Text("Set \(index + 1)").font(.headline)
-            if spec.allowNoPreference {
-                Toggle("No preference", isOn: tie).frame(minHeight: 44)
-            }
-            if spec.permittedExceptions.contains("broken") {
-                Toggle("Broken", isOn: broken).frame(minHeight: 44)
-                if broken.wrappedValue {
-                    TextField("Reason", text: draft.value("reason:\(set.id)"), axis: .vertical)
-                        .draftField()
-                }
-            }
-            if !tie.wrappedValue, !broken.wrappedValue {
-                if order.count < set.variants.count {
-                    Text(picks.isEmpty ? "Choose your favorite" :
-                        set.variants.count == 3 ? "Choose last" : "Choose next")
-                }
-                ForEach(set.variants.indices, id: \.self) { offset in
-                    let item = set.variants[offset]
-                    let label = spec.blind ? "Sample \(offset + 1)" : item.displayLabel
-                    let place = order.firstIndex(of: item.id)
-                    Button { draft.pick(item, in: set) } label: {
-                        Text(place.map { "\($0 + 1). \(label)" } ?? label)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(place != nil)
-                    sample(item, label: label)
-                }
-                if !picks.isEmpty {
-                    Button("Undo last pick") { draft.pick(nil, in: set) }.frame(minHeight: 44)
-                }
-            }
-            Divider()
-        }
-        earlyStop(spec.completion)
-    }
-
-    @ViewBuilder private func ratings(_ spec: RateSpec) -> some View {
-        ForEach(spec.items.indices, id: \.self) { index in
-            let item = spec.items[index]
-            let selection = draft.rating(item)
-            let label = spec.blind ? "Sample \(index + 1)" : item.displayLabel
-            Text(label).font(.headline)
-            sample(item, label: label)
-            ForEach(spec.scale, id: \.id) { score in
-                option("\(score.label) · \(score.meaning)", "#\(score.id)", selection)
-            }
-            if spec.allowNegativeSkip {
-                option("Skip as negative", "skip", selection)
-            }
-            if spec.permittedExceptions.contains("broken") {
-                option("Broken", "broken", selection)
-                if selection.wrappedValue == "broken" {
-                    TextField("Reason", text: draft.value("reason:\(item.id)",
-                                                          digest: item.attachmentDigest),
-                              axis: .vertical)
-                }
-            }
-            Divider()
-        }
-        earlyStop(spec.completion)
-    }
-
-    @ViewBuilder private func earlyStop(_ completion: Completion) -> some View {
-        if completion == .allowEarlyStop {
-            Toggle("Stop early", isOn: draft.flag("earlyStop")).frame(minHeight: 44)
-            if draft.flag("earlyStop").wrappedValue {
-                TextField("Feedback", text: draft.value("feedback"), axis: .vertical)
-                    .draftField()
-            }
-        }
-    }
-
-    @ViewBuilder private func checks(_ spec: BuildCheckSpec) -> some View {
-        Text("Required build \(spec.requiredBuild)").font(.headline)
-        if let link = spec.appLink {
-            Link("Open build", destination: link).frame(minHeight: 44)
-        }
-        if let previous = spec.previousLaterFromBuild {
-            Text("Deferred from build \(previous)")
-        }
-        TextField("Build tested", text: draft.value("observedBuild"), axis: .vertical)
-            .draftField().frame(minHeight: 44)
-        ForEach(spec.checks, id: \.id) { check in
-            let status = draft.value("check:\(check.id)")
-            Text(check.label).font(.headline)
-            option("Pass", "pass", status)
-            option("Fail", "fail", status)
-            option("Later", "later", status)
-            TextField("Check note", text: draft.value("note:\(check.id)"), axis: .vertical)
-                .draftField()
-            Divider()
-        }
-        let disposition = draft.value("disposition")
-        Text("Verdict").font(.headline)
-        option("Approve build", "approved", disposition)
-        option("Reject build", "rejected", disposition)
-        option("Needs changes", "needsChanges", disposition)
-        option("Later", "later", disposition)
-    }
-
-    @ViewBuilder private func sample(_ item: StudyItem, label: String) -> some View {
+    @ViewBuilder func sample(_ item: StudyItem, label: String) -> some View {
         if let attachment = shown(item.attachmentId) {
-            IOSAttachmentView(attachment: attachment, files: files, label: label)
-            if let transcript = shown(attachment.transcriptAttachmentId) {
-                IOSAttachmentView(attachment: transcript, files: files,
-                                  label: "\(label) transcript")
-            }
+            evidence(attachment, label: label)
+        }
+    }
+
+    @ViewBuilder private func evidence(_ attachment: Attachment, label: String) -> some View {
+        IOSAttachmentView(attachment: attachment, files: files, label: label)
+        if let transcript = shown(attachment.transcriptAttachmentId) {
+            IOSAttachmentView(attachment: transcript, files: files, label: "\(label) transcript")
         }
     }
 
@@ -252,7 +162,7 @@ struct IOSDecisionControlsView: View {
         return draft.request.evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
     }
 
-    private func option(_ label: String, _ key: String, _ selection: Binding<String>) -> some View {
+    func option(_ label: String, _ key: String, _ selection: Binding<String>) -> some View {
         let selected = selection.wrappedValue == key
         return Button {
             selection.wrappedValue = selected ? "" : key
@@ -261,6 +171,131 @@ struct IOSDecisionControlsView: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension IOSDecisionControlsView {
+    @ViewBuilder func ranking(_ spec: RankSpec) -> some View {
+        ForEach(spec.sets.indices, id: \.self) { index in
+            let set = spec.sets[index]
+            let order = draft.order(set)
+            let picks = draft.picks(set)
+            let tie = draft.tie(set)
+            let broken = draft.broken(set)
+            let picking = !tie.wrappedValue && !broken.wrappedValue
+            Text("Set \(index + 1)").font(.headline)
+            Group {
+                if spec.allowNoPreference {
+                    Toggle("No preference", isOn: tie).frame(minHeight: 44)
+                }
+                if spec.permittedExceptions.contains("broken") {
+                    Toggle("Broken", isOn: broken).frame(minHeight: 44)
+                    if broken.wrappedValue {
+                        TextField("Reason", text: draft.value("reason:\(set.id)"), axis: .vertical)
+                            .draftField()
+                    }
+                }
+            }
+            .disabled(!editable)
+            if editable, picking, order.count < set.variants.count {
+                Text(picks.isEmpty ? "Choose your favorite" :
+                    set.variants.count == 3 ? "Choose last" : "Choose next")
+            }
+            ForEach(set.variants.indices, id: \.self) { offset in
+                let item = set.variants[offset]
+                let label = spec.blind ? "Sample \(offset + 1)" : item.displayLabel
+                if picking {
+                    let place = order.firstIndex(of: item.id)
+                    Button { draft.pick(item, in: set) } label: {
+                        Text(place.map { "\($0 + 1). \(label)" } ?? label)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!editable || place != nil)
+                } else {
+                    Text(label).font(.subheadline.weight(.semibold))
+                }
+                sample(item, label: label)
+            }
+            if editable, picking, !picks.isEmpty {
+                Button("Undo last pick") { draft.pick(nil, in: set) }.frame(minHeight: 44)
+            }
+            Divider()
+        }
+        earlyStop(spec.completion)
+    }
+
+    @ViewBuilder func ratings(_ spec: RateSpec) -> some View {
+        ForEach(spec.items.indices, id: \.self) { index in
+            let item = spec.items[index]
+            let selection = draft.rating(item)
+            let label = spec.blind ? "Sample \(index + 1)" : item.displayLabel
+            Text(label).font(.headline)
+            sample(item, label: label)
+            Group {
+                ForEach(spec.scale, id: \.id) { score in
+                    option("\(score.label) · \(score.meaning)", "#\(score.id)", selection)
+                }
+                if spec.allowNegativeSkip {
+                    option("Skip as negative", "skip", selection)
+                }
+                if spec.permittedExceptions.contains("broken") {
+                    option("Broken", "broken", selection)
+                    if selection.wrappedValue == "broken" {
+                        TextField("Reason", text: draft.value("reason:\(item.id)",
+                                                              digest: item.attachmentDigest),
+                                  axis: .vertical)
+                    }
+                }
+            }
+            .disabled(!editable)
+            Divider()
+        }
+        earlyStop(spec.completion)
+    }
+
+    @ViewBuilder func earlyStop(_ completion: Completion) -> some View {
+        if completion == .allowEarlyStop {
+            Group {
+                Toggle("Stop early", isOn: draft.flag("earlyStop")).frame(minHeight: 44)
+                if draft.flag("earlyStop").wrappedValue {
+                    TextField("Feedback", text: draft.value("feedback"), axis: .vertical)
+                        .draftField()
+                }
+            }
+            .disabled(!editable)
+        }
+    }
+
+    @ViewBuilder func checks(_ spec: BuildCheckSpec) -> some View {
+        Text("Required build \(spec.requiredBuild)").font(.headline)
+        if let link = spec.appLink {
+            Link("Open build", destination: link).frame(minHeight: 44)
+        }
+        if let previous = spec.previousLaterFromBuild {
+            Text("Deferred from build \(previous)")
+        }
+        Group {
+            TextField("Build tested", text: draft.value("observedBuild"), axis: .vertical)
+                .draftField().frame(minHeight: 44)
+            ForEach(spec.checks, id: \.id) { check in
+                let status = draft.value("check:\(check.id)")
+                Text(check.label).font(.headline)
+                option("Pass", "pass", status)
+                option("Fail", "fail", status)
+                option("Later", "later", status)
+                TextField("Check note", text: draft.value("note:\(check.id)"), axis: .vertical)
+                    .draftField()
+                Divider()
+            }
+            let disposition = draft.value("disposition")
+            Text("Verdict").font(.headline)
+            option("Approve build", "approved", disposition)
+            option("Reject build", "rejected", disposition)
+            option("Needs changes", "needsChanges", disposition)
+            option("Later", "later", disposition)
+        }
+        .disabled(!editable)
     }
 }
 

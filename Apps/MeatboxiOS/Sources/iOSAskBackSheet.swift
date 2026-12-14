@@ -56,11 +56,12 @@ struct IOSAskBackSheet: View {
                 try await draft.store.perform { try await $0.askBack(question, for: request) }
             } catch {
                 draft.report(error)
-                if draft.issue != nil {
-                    return
+                let queued = draft.store.cache.journal.contains {
+                    guard case .askBack = $0.operation else { return false }
+                    return $0.requestId == request.identity.requestId
                 }
+                guard queued else { return }
             }
-            draft.askBackSent()
             dismiss()
         }
     }

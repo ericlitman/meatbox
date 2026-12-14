@@ -28,25 +28,30 @@ struct IOSPairingSheet: View {
                     localStatus
                 }
             }
-            if busy {
+            if busy || app.joining {
                 ProgressView()
             }
             if let issue = app.pairingIssue {
                 Text(issue).foregroundStyle(.red)
             }
         }
-        .disabled(busy)
+        .disabled(busy || app.joining)
         .navigationTitle(app.inbox == nil ? "Pair inbox" : "Settings")
         .toolbar {
             if app.inbox != nil {
                 Button("Done") { app.settings = false }
             }
         }
-        .task(id: busy ? nil : app.pairingURL) {
-            if !busy, let url = app.pairingURL {
+        .task(id: busy || app.joining ? nil : app.pairingURL) {
+            if !busy, !app.joining, let url = app.pairingURL {
                 app.pairingURL = nil
                 secret = url.absoluteString
                 inspect()
+            }
+        }
+        .onChange(of: app.joining) { _, joining in
+            if !joining, app.pairingIssue == nil {
+                inspection = nil
             }
         }
         .task {
@@ -176,11 +181,7 @@ struct IOSPairingSheet: View {
         }
         Section {
             Button("Join \(offer.accountDisplayName)") {
-                run {
-                    guard offer.expiresAt.instant > Date() else { throw URLError(.timedOut) }
-                    let result = try await client.exchange(code, deviceName: UIDevice.current.name)
-                    try await app.join(result, offer: offer)
-                }
+                app.join(client, code: code, offer: offer)
             }
             .disabled(offer.expiresAt.instant <= Date())
             Button("Cancel", role: .cancel) {
@@ -200,22 +201,8 @@ struct IOSPairingSheet: View {
             do {
                 try await action()
             } catch {
-                app.pairingIssue = Self.message(error)
+                app.pairingIssue = IOSAppCoordinator.pairingMessage(error)
             }
-        }
-    }
-
-    private static func message(_ error: Error) -> String {
-        switch error {
-        case InboxError.wrongAccount:
-            "This code is for a different account or server than the one saved here."
-        case URLError.timedOut: "This pairing code expired. Create a new one."
-        case InboxError.rejected(401, _), InboxError.rejected(403, _),
-             URLError.userAuthenticationRequired:
-            "The server didn’t accept this pairing. Nothing on this iPhone changed."
-        case let InboxError.rejected(status, code):
-            "The server refused this pairing (\(status) \(code))."
-        default: "Couldn’t connect. \(error.localizedDescription)"
         }
     }
 }

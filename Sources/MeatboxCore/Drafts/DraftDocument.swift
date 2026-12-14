@@ -34,6 +34,13 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         items.first { $0.itemId.utf8.elementsEqual(id.utf8) && !$0.isStale(against: digest) }
     }
 
+    public static let askBackAnchors = "askBack:anchors"
+
+    public mutating func clearAskBack() {
+        askBackDraft = nil
+        items.removeAll { $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8) }
+    }
+
     func matches(_ other: Self) -> Bool {
         accountId == other.accountId && requestId == other.requestId
             && baseRevision == other.baseRevision

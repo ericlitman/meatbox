@@ -266,3 +266,84 @@ private func pairedTransport(
     #expect(try recognizes("https://paired.example.invalid/", key: other))
     #expect(try !recognizes("https://elsewhere.example.invalid", key: key))
 }
+
+@MainActor @Test func prepareProbesSavedEndpointAndLeavesLiveAccount() async throws {
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 9, count: 32).base64URL
+    let dead = try #require(URL(string: "http://127.0.0.1:9"))
+    for migrated in [true, false] {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try StubServer(responding: "HTTP/1.1 401 Unauthorized\r\n" +
+            "Content-Length: 0\r\n\r\n")
+        let probed = try await server.start()
+        let live = AccountDirectory(root: root, accountId: id)
+        let saved = live.directory.appending(component: "endpoint.json")
+        if migrated {
+            try live.write(JSONValue.object([
+                "url": .string(probed.absoluteString), "sequence": .number(3),
+                "publicKeyEd25519": .string(key),
+            ]), to: saved)
+        }
+        let before = try? Data(contentsOf: saved)
+        let credentials = InMemoryCredentialStore()
+        credentials.setToken("old-token", for: id)
+        let sessions = AccountSessionManager(root: root, credentials: credentials)
+        try await sessions.activate(id, endpoint: migrated ? dead : probed, key: key)
+        let inbox = try #require(sessions.inbox)
+        let paired = migrated ? dead : probed
+        await #expect(throws: (any Error).self) {
+            try await sessions.prepare(id, endpoint: paired, key: key, token: "new-token")
+        }
+        let received = server.received.withLock { $0 }
+        #expect(received.count == 1, "migrated \(migrated)")
+        #expect(received.allSatisfy { $0.range(of: Data("new-token".utf8)) != nil })
+        #expect(credentials.token(for: id) == "old-token")
+        #expect(sessions.inbox === inbox)
+        #expect((try? Data(contentsOf: saved)) == before)
+        #expect(try live.access { true })
+        try await inbox.reload()
+        try sessions.close()
+    }
+}
+
+@Test func typedFileExportsInsideAccount() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let digest = try ContentDigest("sha256:" + SHA256.hash(data: Data("blob".utf8)).hex)
+    let attachment = try JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(
+        JSONValue.object([
+            "id": .string("note"), "mediaType": .string("text/plain; charset=utf-8"),
+            "label": .string("a/b:c"), "accessibleDescription": .string("Note"),
+            "blindSafe": .bool(true),
+            "availability": .object([
+                "kind": .string("present"), "digest": .string(digest.stringValue),
+                "byteSize": .number(4),
+            ]),
+        ])
+    ))
+    let server = try StubServer(responding: """
+    HTTP/1.1 200 OK\r
+    Content-Length: 4\r
+    X-Meatbox-Account-Id: synthetic\r
+    \r
+    blob
+    """)
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: InMemoryCredentialStore())
+    let attachments = try AttachmentStore(transport: transport, byteLimit: 1024)
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let first = try await attachments.typedFile(for: attachment, label: "Sample 1: a/b")
+    let again = try await attachments.typedFile(for: attachment, label: "Sample 1: a/b")
+    let unnamed = try await attachments.typedFile(for: attachment, label: "  ")
+    let folder = account.directory.appending(path: "exports").appending(component: digest
+        .stringValue.suffix(64).description)
+    #expect(first.path == folder.appending(component: "Sample 1- a-b.txt").path)
+    #expect(again == first)
+    #expect(unnamed.lastPathComponent == "\(digest.stringValue.suffix(64).prefix(12)).txt")
+    #expect(try String(contentsOf: first, encoding: .utf8) == "blob")
+    let ids = try [first, account.blob(digest)].map {
+        try FileManager.default.attributesOfItem(atPath: $0.path)[.systemFileNumber] as? Int
+    }
+    #expect(ids[0] != nil && ids[0] == ids[1])
+}

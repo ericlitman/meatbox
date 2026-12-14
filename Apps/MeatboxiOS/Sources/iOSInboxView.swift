@@ -17,6 +17,17 @@ private enum InboxTab: String, CaseIterable {
     }
 }
 
+private struct InboxSnapshot {
+    let cache: InboxCache
+    let freshness: SyncFreshness
+    let unsynced: Set<RequestId>
+}
+
+private struct KeyedEnvelope: Identifiable {
+    let id: String
+    let envelope: UnsupportedEnvelope
+}
+
 struct IOSInboxView: View {
     @Bindable var app: IOSAppCoordinator
     @Bindable var store: InboxStore
@@ -24,6 +35,7 @@ struct IOSInboxView: View {
     @State private var tab = InboxTab.open
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var scrolling = false
+    @State private var shown: InboxSnapshot?
     @State private var returned: RequestId?
 
     var body: some View {
@@ -39,40 +51,50 @@ struct IOSInboxView: View {
             .toolbar {
                 if buffer.updateCount > 0 {
                     let count = buffer.updateCount
-                    Button(count == 1 ? "1 update" : "\(count) updates") { buffer.applyUpdates() }
+                    Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
                         .disabled(scrolling)
                 }
                 Button("Settings", systemImage: "gearshape") { app.settings = true }
             }
-            .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
+            .onScrollPhaseChange { _, phase in
+                scrolling = switch phase {
+                case .tracking, .interacting, .decelerating: true
+                default: false
+                }
+            }
             .refreshable {
                 try? await store.refresh()
-                buffer.update(store.projection.rows, holding: false)
+                if !scrolling {
+                    applyLive()
+                }
             }
             .onChange(of: store.projection.rows, initial: true) { _, rows in
-                buffer.update(rows, holding: !buffer.rows.isEmpty)
+                if buffer.rows.isEmpty {
+                    applyLive()
+                } else {
+                    buffer.update(rows, holding: true)
+                }
             }
-            .onChange(of: store.filter) {
-                buffer.update(store.projection.rows, holding: false)
-            }
+            .onChange(of: store.filter) { applyLive() }
             .onChange(of: app.path) { old, next in
                 if next.isEmpty {
                     returned = old.last
-                    buffer.update(store.projection.rows, holding: false)
+                    applyLive()
                 }
             }
             .task(id: deadline) {
                 guard let deadline else { return }
                 try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
-                if !Task.isCancelled {
-                    buffer.update(store.projection.rows, holding: scrolling)
+                guard !Task.isCancelled, let shown else { return }
+                if !scrolling {
+                    buffer.update(project(shown, now: Date()), holding: false)
                 }
+                buffer.update(store.projection.rows, holding: true)
             }
             .navigationDestination(for: RequestId.self) { id in
                 if let request = store.cache.requests[id], request.revision.state != .staged {
                     IOSRequestReaderView(store: store, request: request, files: app.attachments)
-                        .id(request.revision.revision)
-                        .id(id)
+                        .id("\(id.stringValue):\(request.revision.revision)")
                 } else {
                     ContentUnavailableView("Request unavailable", systemImage: "tray")
                 }
@@ -80,17 +102,35 @@ struct IOSInboxView: View {
         }
     }
 
-    private var deadline: Date? {
-        let now = Date()
-        let expiries = store.cache.requests.values.compactMap { $0.revision.expiresAt?.instant }
-        return (expiries + store.cache.snoozed.values).filter { $0 > now }.min()
+    private func applyLive() {
+        let live = InboxSnapshot(cache: store.cache, freshness: store.freshness,
+                                 unsynced: store.unsynced)
+        shown = live
+        buffer.update(project(live, now: Date()), holding: false)
     }
 
-    private var unsupported: [UnsupportedEnvelope] {
+    private func project(_ snapshot: InboxSnapshot, now: Date) -> [PendingDecisionSummary] {
+        InboxOrdering.project(snapshot.cache, freshness: snapshot.freshness, filter: store.filter,
+                              now: now, unsynced: snapshot.unsynced).rows
+    }
+
+    private var deadline: Date? {
+        guard let cache = shown?.cache else { return nil }
+        let now = Date()
+        let expiries = cache.requests.values.compactMap { $0.revision.expiresAt?.instant }
+        return (expiries + cache.snoozed.values).filter { $0 > now }.min()
+    }
+
+    private var unsupported: [KeyedEnvelope] {
         let term = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
         let project = store.filter.project?.stringValue
-        let cached = store.cache.unsupported.sorted { $0.key < $1.key }.map(\.value)
-        return (app.unsupported + cached).filter { envelope in
+        let fixtures = app.unsupported.indices.map {
+            KeyedEnvelope(id: "fixture:\($0)", envelope: app.unsupported[$0])
+        }
+        let cached = (shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
+            .map { KeyedEnvelope(id: $0.key, envelope: $0.value) }
+        return (fixtures + cached).filter { keyed in
+            let envelope = keyed.envelope
             let owner = envelope.raw["identity"]?["projectId"]?.string
             return (project == nil || owner == project) && (term.isEmpty || [
                 envelope.title, envelope.summary,
@@ -177,8 +217,8 @@ struct IOSInboxView: View {
         if showReferences {
             Section("For reference") {
                 entries(references)
-                ForEach(envelopes.indices, id: \.self) { index in
-                    let envelope = envelopes[index]
+                ForEach(envelopes) { keyed in
+                    let envelope = keyed.envelope
                     VStack(alignment: .leading) {
                         Text(envelope.title ?? "Unsupported request").font(.headline)
                         if let summary = envelope.summary {

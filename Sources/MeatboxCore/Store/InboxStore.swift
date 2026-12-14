@@ -141,7 +141,12 @@
             return try known.contains(EndpointMigration.normalized(endpoint))
         }
 
-        public func verify(
+        public func stored(_ id: AccountId) -> Bool {
+            let account = AccountDirectory(root: root, accountId: id)
+            return FileManager.default.fileExists(atPath: account.directory.path)
+        }
+
+        public func prepare(
             _ id: AccountId, endpoint: URL, key: String, token: String
         ) async throws {
             let scratch = FileManager.default.temporaryDirectory
@@ -150,6 +155,20 @@
             defer {
                 account.invalidate {}
                 try? FileManager.default.removeItem(at: scratch)
+            }
+            let live = AccountDirectory(root: root, accountId: id)
+            let saved = try live.access { () throws -> Data? in
+                do {
+                    return try Data(contentsOf: live.directory
+                        .appending(component: "endpoint.json"))
+                } catch CocoaError.fileReadNoSuchFile {
+                    return nil
+                }
+            }
+            if let saved {
+                try FileManager.default.createDirectory(at: account.directory,
+                                                        withIntermediateDirectories: true)
+                try saved.write(to: account.directory.appending(component: "endpoint.json"))
             }
             let credentials = InMemoryCredentialStore()
             credentials.setToken(token, for: id)

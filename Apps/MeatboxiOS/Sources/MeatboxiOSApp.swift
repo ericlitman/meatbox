@@ -54,11 +54,6 @@ private struct InboxRoot: View {
         .sheet(isPresented: $app.settings) {
             NavigationStack { IOSPairingSheet(app: app) }
         }
-        .onChange(of: app.strandedPairing) { _, stranded in
-            if stranded {
-                app.settings = true
-            }
-        }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {
                 if !$0 {

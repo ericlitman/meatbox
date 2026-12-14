@@ -8,8 +8,7 @@ final class ReaderDraft {
     private let surface = UUID()
     private var viewport = DraftViewport()
     private(set) var document: DraftDocument
-    private(set) var branches: [DraftBranch] = []
-    private(set) var previous: [DraftDocument] = []
+    private(set) var recovered: [RecoveredDraft] = []
     var issue: String?
 
     init(store: InboxStore, request: DecisionRequest) {
@@ -23,14 +22,17 @@ final class ReaderDraft {
         do {
             let drafts = store.engine.drafts
             let revision = document.baseRevision
-            if let saved = try drafts.load(document.requestId, revision: revision) {
+            let saved = try drafts.load(document.requestId, revision: revision)
+            if let saved {
                 document = saved.draft
                 viewport = saved.viewport
-                branches = saved.conflictBranches
             }
-            previous = try drafts.older(document.requestId, than: revision).map(\.draft)
+            let older = try drafts.older(document.requestId, than: revision)
+            recovered = RecoveredDraft.branches(of: saved) + older.flatMap {
+                [RecoveredDraft(id: "\($0.draft.baseRevision)", draft: $0.draft)]
+                    + RecoveredDraft.branches(of: $0)
+            }
         } catch { issue = "Couldn’t read the saved draft." }
-        settleAskBack()
     }
 
     func close() {
@@ -226,18 +228,13 @@ extension ReaderDraft {
                 guard !reason.isBlank else { return nil }
                 evaluation = .object(["kind": .string("broken"), "reason": .string(reason)])
             default:
-                guard let score = Self.score(choice) else { return nil }
+                guard let score = StudyRating.score(choice) else { return nil }
                 evaluation = .object(["kind": .string("rated"), "valueId": .string(score)])
             }
             rows.append(.object(["itemId": .string(item.id), "evaluation": evaluation]))
         }
         let partial = spec.completion == .allowEarlyStop
         return try study("rate", rows: rows, total: spec.items.count, partial: partial)
-    }
-
-    nonisolated static func score(_ choice: String) -> String? {
-        guard choice.unicodeScalars.first == "#" else { return nil }
-        return String(choice.unicodeScalars.dropFirst())
     }
 
     private func study(
@@ -283,11 +280,8 @@ extension ReaderDraft {
 }
 
 extension ReaderDraft {
-    private static let askBackAnchors = "askBack:anchors"
-    private static let askBackPending = "askBack:pending"
-
     var anchors: [AttachmentId] {
-        let text = value(Self.askBackAnchors).wrappedValue
+        let text = value(DraftDocument.askBackAnchors).wrappedValue
         return (try? JSONDecoder().decode([AttachmentId].self, from: Data(text.utf8))) ?? []
     }
 
@@ -297,40 +291,32 @@ extension ReaderDraft {
             ids.append(id)
         }
         do {
-            value(Self.askBackAnchors).wrappedValue = try JSONValue(encoding: ids).canonicalJSON()
+            value(DraftDocument.askBackAnchors).wrappedValue = try JSONValue(encoding: ids)
+                .canonicalJSON()
         } catch { issue = "Couldn’t save the shared evidence." }
     }
 
-    func askBackSent() {
-        let id = document.requestId
-        let queued = store.cache.journal.first {
-            guard case .askBack = $0.operation else { return false }
-            return $0.requestId == id
-        }
-        if let queued {
-            value(Self.askBackPending).wrappedValue = queued.key.stringValue
-        } else if store.cache.conflicts[id] == nil {
-            clearAskBack()
-        }
-    }
-
-    private func settleAskBack() {
-        let key = value(Self.askBackPending).wrappedValue
-        let cache = store.cache
-        guard !key.isEmpty, !cache.journal.contains(where: { $0.key.stringValue == key })
-        else { return }
-        if cache.conflicts[document.requestId] == nil {
-            clearAskBack()
-        } else {
-            value(Self.askBackPending).wrappedValue = ""
+    func restore(_ saved: DraftDocument) {
+        edit { current in
+            let question = current.askBackDraft
+            let anchors = current.items.filter {
+                $0.itemId.utf8.elementsEqual(DraftDocument.askBackAnchors.utf8)
+            }
+            current = saved
+            current.clearAskBack()
+            current.askBackDraft = question
+            current.items += anchors
         }
     }
+}
 
-    private func clearAskBack() {
-        let keys = [Self.askBackAnchors, Self.askBackPending]
-        edit { draft in
-            draft.askBackDraft = nil
-            draft.items.removeAll { keys.contains($0.itemId) }
+struct RecoveredDraft: Identifiable {
+    let id: String
+    let draft: DraftDocument
+
+    static func branches(of record: LocalDraftRecord?) -> [Self] {
+        (record?.conflictBranches ?? []).map {
+            Self(id: "\($0.draft.baseRevision):\($0.branchId)", draft: $0.draft)
         }
     }
 }

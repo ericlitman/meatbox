@@ -101,6 +101,7 @@ struct IOSRequestReaderView: View {
             }
         }
         .onChange(of: store.cache.cursor) { draft.load() }
+        .onChange(of: pending) { draft.load() }
         .onChange(of: store.unsynced.contains(id)) { _, unsynced in
             if !unsynced {
                 draft.load()
@@ -239,16 +240,14 @@ extension IOSRequestReaderView {
 
     @ViewBuilder private var details: some View {
         if !request.blinded {
-            let inline = editable ? request.studyAttachments : []
+            let inline = request.inlineAttachments
             let shown = request.evidence.attachments.filter { !inline.contains($0.id) }
             ForEach(shown, id: \.id) { item in
                 Text(item.accessibleDescription)
                 IOSAttachmentView(attachment: item, files: files, label: item.accessibleDescription)
             }
         }
-        if editable || kind == .artifact || kind == .permission {
-            IOSDecisionControlsView(draft: draft, files: files)
-        }
+        IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         if editable, kind != .permission {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
@@ -259,34 +258,16 @@ extension IOSRequestReaderView {
         if store.cache.conflicts[id] != nil, !editable {
             recovery(draft.document)
         }
-        ForEach(draft.previous, id: \.baseRevision) { recovery($0) }
-        ForEach(draft.branches, id: \.branchId) { branch in recovery(branch.draft) }
+        ForEach(draft.recovered) { recovery($0.draft) }
     }
 
     private func recovery(_ saved: DraftDocument) -> some View {
         DisclosureGroup("Saved draft · Revision \(saved.baseRevision)") {
             VStack(alignment: .leading) {
-                if let choice = saved.selectedChoiceId, !request.blinded {
-                    Text(choice)
-                }
-                if let note = saved.generalNote {
-                    Text(note)
-                }
-                if let question = saved.askBackDraft {
-                    Text(question)
-                }
-                ForEach(saved.scopeExtensions, id: \.self) { Text($0) }
-                if request.blinded {
-                    ForEach(request.studyLines(saved), id: \.self) { Text($0) }
-                } else {
-                    ForEach(saved.items.indices, id: \.self) { index in
-                        if let note = saved.items[index].note {
-                            Text(note)
-                        }
-                    }
-                }
+                let lines = request.recoveryLines(saved)
+                ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
                 if editable, saved.baseRevision == request.revision.revision {
-                    Button("Use this draft") { draft.edit { $0 = saved } }
+                    Button("Use this draft") { draft.restore(saved) }
                 }
             }
             .textSelection(.enabled)
