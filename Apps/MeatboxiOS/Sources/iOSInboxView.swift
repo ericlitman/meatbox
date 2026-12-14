@@ -1,0 +1,197 @@
+import MeatboxCore
+import SwiftUI
+
+private enum InboxTab: String, CaseIterable {
+    case open = "Open"
+    case waiting = "Waiting"
+    case answered = "Answered"
+    case history = "History"
+
+    func includes(_ row: PendingDecisionSummary) -> Bool {
+        switch self {
+        case .open: row.section == .needsYou
+        case .waiting: row.section == .waiting
+        case .answered: row.group == .answered && row.waiting == nil
+        case .history: row.group == .history && row.waiting == nil
+        }
+    }
+}
+
+struct IOSInboxView: View {
+    @Bindable var app: IOSAppCoordinator
+    @Bindable var store: InboxStore
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var tab = InboxTab.open
+    @State private var buffer = HitTargetStabilityBuffer()
+    @State private var scrolling = false
+    @State private var returned: RequestId?
+
+    var body: some View {
+        NavigationStack(path: $app.path) {
+            List {
+                filters
+                    .listRowSeparator(.hidden)
+                content
+            }
+            .listStyle(.plain)
+            .navigationTitle("Inbox")
+            .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
+            .toolbar {
+                if buffer.updateCount > 0 {
+                    let count = buffer.updateCount
+                    Button(count == 1 ? "1 update" : "\(count) updates") { buffer.applyUpdates() }
+                        .disabled(scrolling)
+                }
+                Button("Settings", systemImage: "gearshape") { app.settings = true }
+            }
+            .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
+            .refreshable {
+                try? await store.refresh()
+                buffer.update(store.projection.rows, holding: false)
+            }
+            .onChange(of: store.projection.rows, initial: true) { _, rows in
+                buffer.update(rows, holding: !buffer.rows.isEmpty)
+            }
+            .onChange(of: store.filter) {
+                buffer.update(store.projection.rows, holding: false)
+            }
+            .onChange(of: app.path) { old, next in
+                if next.isEmpty {
+                    returned = old.last
+                    buffer.update(store.projection.rows, holding: false)
+                }
+            }
+            .navigationDestination(for: RequestId.self) { id in
+                if let request = store.cache.requests[id] {
+                    IOSRequestReaderView(store: store, request: request)
+                        .id(request.revision.revision)
+                        .id(id)
+                } else {
+                    ContentUnavailableView("Request unavailable", systemImage: "tray")
+                }
+            }
+        }
+    }
+
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if app.demo != nil {
+                Text("Local preview").font(.caption.weight(.medium))
+            }
+            InboxStatus(display: store.projection.globalActionableCount)
+            if type.isAccessibilitySize {
+                Menu {
+                    Picker("Show", selection: $tab) {
+                        ForEach(InboxTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                } label: {
+                    Label(tab.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Picker("Show", selection: $tab) {
+                    ForEach(InboxTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(minHeight: 44)
+            }
+            projects
+        }
+    }
+
+    private var projects: some View {
+        let names = Dictionary(store.cache.requests.values.filter { $0.revision.state != .staged }
+            .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
+            uniquingKeysWith: { first, _ in first })
+        return ScrollView(.horizontal) {
+            HStack {
+                project("All", id: nil)
+                ForEach(names.keys.sorted { $0.stringValue < $1.stringValue }, id: \.self) { key in
+                    project(names[key] ?? key.stringValue, id: key)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func project(_ name: String, id: ProjectId?) -> some View {
+        let selected = store.filter.project == id
+        return Button {
+            store.filter.project = id
+        } label: {
+            HStack(spacing: 5) {
+                if selected {
+                    Image(systemName: "checkmark")
+                }
+                Text(name)
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(selected ? Color.accentColor.opacity(0.14) :
+                Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var content: some View {
+        let rows = buffer.rows.filter(tab.includes)
+        let references = buffer.rows.filter { $0.section == .forReference }
+        let showReferences = tab == .open && (!references.isEmpty || !app.unsupported.isEmpty)
+        if rows.isEmpty, !showReferences {
+            ContentUnavailableView("No matching requests", systemImage: "tray")
+                .listRowSeparator(.hidden)
+        }
+        entries(rows)
+        if showReferences {
+            Section("For reference") {
+                entries(references)
+                ForEach(app.unsupported.indices, id: \.self) { index in
+                    let envelope = app.unsupported[index]
+                    VStack(alignment: .leading) {
+                        Text(envelope.title ?? "Unsupported request").font(.headline)
+                        if let summary = envelope.summary {
+                            Text(summary)
+                        }
+                        Text(envelope.unsupportedReason).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func entries(_ rows: [PendingDecisionSummary]) -> some View {
+        ForEach(rows) { row in
+            let request = try? store.request(for: row)
+            IOSInboxRowView(row: row, expiry: request?.revision.expiresAt) {
+                guard (try? store.request(for: row)) != nil else {
+                    app.error = "This request changed. Apply updates to see the new revision."
+                    return
+                }
+                app.path = [row.id]
+            }
+            .listRowBackground(returned == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
+        }
+    }
+}
+
+struct InboxStatus: View {
+    let display: ActionableCountDisplay
+
+    var body: some View {
+        Group {
+            switch display {
+            case let .live(value): Text(value == 1 ? "1 needs you" : "\(value) need you")
+            case let .stale(value):
+                Label("Offline · \(value) at last sync", systemImage: "wifi.slash")
+            case .unknownUnavailable: Label("Unavailable", systemImage: "wifi.exclamationmark")
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+}

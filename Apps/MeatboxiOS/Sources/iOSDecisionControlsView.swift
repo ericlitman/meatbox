@@ -1,0 +1,254 @@
+import MeatboxCore
+import SwiftUI
+
+struct IOSDecisionControlsView: View {
+    let draft: ReaderDraft
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        switch draft.request.interaction {
+        case let .choice(spec): choices(spec)
+        case let .response(spec): response(spec)
+        case let .artifact(spec): artifact(spec)
+        case let .permission(spec): PermissionTerms(spec: spec, revision: draft.request.revision)
+        case let .subset(spec): subset(spec)
+        case let .rank(spec): ranking(spec)
+        case let .rate(spec): ratings(spec)
+        case let .buildCheck(spec): checks(spec)
+        case .unknown: Text("Update Meatbox to review this request.")
+        }
+    }
+
+    @ViewBuilder private func choices(_ spec: ChoiceSpec) -> some View {
+        ForEach(spec.choices, id: \.id) { choice in
+            let chosen = draft.document.selectedChoiceId == choice.id
+            Button {
+                draft.edit { $0.selectedChoiceId = chosen ? nil : choice.id }
+            } label: {
+                let layout = size.isAccessibilitySize ?
+                    AnyLayout(VStackLayout(alignment: .leading)) :
+                    AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                layout {
+                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(chosen ? Color.accentColor : .secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(choice.label).font(.headline)
+                        if choice.id == spec.recommendedChoiceId {
+                            Text("Recommended")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(
+                                    .tint.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 12)
+                                )
+                        }
+                        Text(choice.effect)
+                        if let estimate = choice.nonBindingEstimate {
+                            let terms = [estimate.priceRange, estimate.timeEstimate,
+                                         estimate.tradeoff].compactMap(\.self)
+                            Text("Estimate · \(terms.joined(separator: " · "))")
+                                .font(.subheadline).monospacedDigit()
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .background(Color(uiColor: .secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    if chosen {
+                        RoundedRectangle(cornerRadius: 16).stroke(.tint, lineWidth: 2)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+        }
+        if spec.allowCustomResponse {
+            customResponse
+        }
+        ForEach(spec.optionalScopes, id: \.self) { scope in
+            Toggle("Also include \(scope)", isOn: draft.selected(scope)).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var customResponse: some View {
+        let response = draft.value("response")
+        TextField("Custom reply", text: Binding(get: { response.wrappedValue }, set: {
+            response.wrappedValue = $0
+            if draft.document.selectedChoiceId != nil {
+                draft.edit { $0.selectedChoiceId = nil }
+            }
+        }), axis: .vertical)
+            .draftField()
+            .frame(minHeight: 44)
+        if !draft.response.isBlank, draft.document.selectedChoiceId != nil {
+            Button("Use custom response") { draft.edit { $0.selectedChoiceId = nil } }
+        }
+    }
+
+    @ViewBuilder private func response(_ spec: ResponseSpec) -> some View {
+        ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
+            Button(step) { draft.value("response").wrappedValue = step }
+                .frame(minHeight: 44)
+        }
+        TextField(
+            spec.promptHint ?? "Your response",
+            text: draft.value("response"),
+            axis: .vertical
+        )
+        .lineLimit(4...).draftField()
+        if spec.allowWrapUp == true {
+            Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private func artifact(_ spec: ArtifactSpec) -> some View {
+        Text(spec.whatChanged)
+        if let summary = spec.sourceSummary {
+            Text(summary).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func subset(_ spec: SubsetSpec) -> some View {
+        Text(spec.measurementTime.instant.formatted()).foregroundStyle(.secondary)
+        Text("Baseline \(spec.baseline.display) · Target \(spec.target.display)")
+        Text("Maximum gain \(spec.maximumGain.display)").font(.headline)
+        if let note = spec.sharedBlocksNote {
+            Text(note)
+        }
+        ForEach(spec.exclusions ?? [], id: \.self) { Text("Excluded · \($0)") }
+        ForEach(spec.items, id: \.id) { item in
+            Divider()
+            Toggle("Recheck \(item.estimatedGain.display)", isOn: draft.selected(item.id))
+                .frame(minHeight: 44)
+            ForEach(item.paths, id: \.self) { Text($0).font(.body.monospaced()) }
+            Text("Kept · \(item.survives)")
+            Text("Recovery · \(item.recovery)")
+        }
+    }
+
+    @ViewBuilder private func ranking(_ spec: RankSpec) -> some View {
+        ForEach(spec.sets.indices, id: \.self) { index in
+            let set = spec.sets[index]
+            let order = draft.order(set)
+            let picks = draft.picks(set)
+            let tie = draft.flag("tie:\(set.id)")
+            Text("Set \(index + 1)").font(.headline)
+            if spec.allowNoPreference {
+                Toggle("No preference", isOn: tie).frame(minHeight: 44)
+            }
+            if !tie.wrappedValue {
+                if order.count < set.variants.count {
+                    Text(picks.isEmpty ? "Choose your favorite" :
+                        set.variants.count == 3 ? "Choose last" : "Choose next")
+                }
+                ForEach(set.variants.indices, id: \.self) { offset in
+                    let item = set.variants[offset]
+                    let label = spec.blind ? "Sample \(offset + 1)" : item.displayLabel
+                    let place = order.firstIndex(of: item.id)
+                    Button { draft.pick(item, in: set) } label: {
+                        Text(place.map { "\($0 + 1). \(label)" } ?? label)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(place != nil)
+                }
+                if !picks.isEmpty {
+                    Button("Undo last pick") { draft.pick(nil, in: set) }.frame(minHeight: 44)
+                }
+            }
+            Divider()
+        }
+        earlyStop(spec.completion)
+    }
+
+    @ViewBuilder private func ratings(_ spec: RateSpec) -> some View {
+        ForEach(spec.items.indices, id: \.self) { index in
+            let item = spec.items[index]
+            let selection = draft.rating(item)
+            Text(spec.blind ? "Sample \(index + 1)" : item.displayLabel).font(.headline)
+            ForEach(spec.scale, id: \.id) { score in
+                option("\(score.label) · \(score.meaning)", "#\(score.id)", selection)
+            }
+            if spec.allowNegativeSkip {
+                option("Skip as negative", "skip", selection)
+            }
+            if spec.permittedExceptions.contains("broken") {
+                option("Broken", "broken", selection)
+                if selection.wrappedValue == "broken" {
+                    TextField("Reason", text: draft.value("reason:\(item.id)",
+                                                          digest: item.attachmentDigest),
+                              axis: .vertical)
+                }
+            }
+            Divider()
+        }
+        earlyStop(spec.completion)
+    }
+
+    @ViewBuilder private func earlyStop(_ completion: Completion) -> some View {
+        if completion == .allowEarlyStop {
+            Toggle("Stop early", isOn: draft.flag("earlyStop")).frame(minHeight: 44)
+            if draft.flag("earlyStop").wrappedValue {
+                TextField("Feedback", text: draft.value("feedback"), axis: .vertical)
+                    .draftField()
+            }
+        }
+    }
+
+    @ViewBuilder private func checks(_ spec: BuildCheckSpec) -> some View {
+        Text("Required build \(spec.requiredBuild)").font(.headline)
+        if let previous = spec.previousLaterFromBuild {
+            Text("Deferred from build \(previous)")
+        }
+        TextField("Build tested", text: draft.value("observedBuild"), axis: .vertical)
+            .draftField().frame(minHeight: 44)
+        ForEach(spec.checks, id: \.id) { check in
+            let status = draft.value("check:\(check.id)")
+            Text(check.label).font(.headline)
+            option("Pass", "pass", status)
+            option("Fail", "fail", status)
+            option("Later", "later", status)
+            TextField("Check note", text: draft.value("note:\(check.id)"), axis: .vertical)
+                .draftField()
+            Divider()
+        }
+        let disposition = draft.value("disposition")
+        Text("Verdict").font(.headline)
+        option("Approve build", "approved", disposition)
+        option("Reject build", "rejected", disposition)
+        option("Needs changes", "needsChanges", disposition)
+        option("Later", "later", disposition)
+    }
+
+    private func option(_ label: String, _ key: String, _ selection: Binding<String>) -> some View {
+        let selected = selection.wrappedValue == key
+        return Button {
+            selection.wrappedValue = selected ? "" : key
+        } label: {
+            Label(label, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private extension MeasuredQuantity {
+    var display: String {
+        "\(value.stringValue) \(unit)"
+    }
+}
+
+extension View {
+    func draftField() -> some View {
+        textFieldStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            .frame(minHeight: 44)
+            .background(
+                Color(uiColor: .secondarySystemBackground),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
+    }
+}
