@@ -271,8 +271,12 @@ extension ReaderDraft {
 }
 
 extension ReaderDraft {
+    private var anchorField: Binding<String> {
+        value(DraftDocument.askBackAnchors, digest: DraftDocument.askBackAnchorDigest)
+    }
+
     var anchors: [AttachmentId] {
-        let text = value(DraftDocument.askBackAnchors).wrappedValue
+        let text = anchorField.wrappedValue
         return (try? JSONDecoder().decode([AttachmentId].self, from: Data(text.utf8))) ?? []
     }
 
@@ -282,7 +286,7 @@ extension ReaderDraft {
             ids.append(id)
         }
         do {
-            value(DraftDocument.askBackAnchors).wrappedValue = try JSONValue(encoding: ids)
+            anchorField.wrappedValue = try JSONValue(encoding: ids)
                 .canonicalJSON()
         } catch { issue = "Couldn’t save the shared evidence." }
     }

@@ -1,0 +1,78 @@
+import Foundation
+@preconcurrency import UniformTypeIdentifiers
+
+extension AttachmentStore {
+    public func typedFile(
+        for attachment: Attachment,
+        label: String,
+        progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> URL {
+        guard case let .present(media) = attachment.availability else {
+            throw InboxError.invalidMedia
+        }
+        let lease = try await leased(media, progress: progress)
+        let blob = lease.url
+        let digest = blob.lastPathComponent
+        let export = account.directory.appending(path: "exports").appending(component: digest)
+            .appending(component: Self.exportName(label, digest: digest,
+                                                  mediaType: attachment.mediaType))
+        try withExtendedLifetime(lease) {
+            try account.access {
+                let manager = FileManager.default
+                let ids = [export, blob].map {
+                    (try? manager.attributesOfItem(atPath: $0.path))?[.systemFileNumber] as? Int
+                }
+                guard ids[0] == nil || ids[0] != ids[1] else { return }
+                try manager.createDirectory(at: export.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+                if ids[0] != nil {
+                    try manager.removeItem(at: export)
+                }
+                do {
+                    try link(blob, export)
+                } catch {
+                    guard try Self.evict(account, limit: byteLimit,
+                                         reserving: media.byteSize.value, keeping: blob)
+                    else { throw InboxError.invalidMedia }
+                    try manager.copyItem(at: blob, to: export)
+                }
+            }
+        }
+        return export
+    }
+
+    static func exportName(_ label: String, digest: String, mediaType: String) -> String {
+        var stem = label.replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while stem.utf8.count > 200 {
+            stem.removeLast()
+        }
+        if stem.isEmpty {
+            stem = String(digest.prefix(12))
+        }
+        let type = mediaType.split(separator: ";").first.map(String.init) ?? mediaType
+        let suffix = UTType(mimeType: type.trimmingCharacters(in: .whitespaces).lowercased())?
+            .preferredFilenameExtension ?? "bin"
+        return "\(stem).\(suffix)"
+    }
+
+    static func contents(of folder: URL) throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: folder,
+                                                               includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    static func copiedBytes(in export: URL, besides blob: URL) throws -> UInt128 {
+        let manager = FileManager.default
+        let original = try manager.attributesOfItem(atPath: blob.path)[.systemFileNumber] as? Int
+        return try contents(of: export).reduce(UInt128(0)) { sum, file in
+            let attributes = try manager.attributesOfItem(atPath: file.path)
+            guard attributes[.systemFileNumber] as? Int != original else { return sum }
+            return sum + UInt128((attributes[.size] as? NSNumber)?.uint64Value ?? 0)
+        }
+    }
+}

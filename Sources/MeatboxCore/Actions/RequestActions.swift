@@ -56,27 +56,23 @@ public struct InboxActionController: Sendable {
         self.engine = engine
     }
 
-    private func submission(
-        _ answer: AnswerPayload,
-        for request: DecisionRequest,
-        now: Date
-    ) throws -> AnswerSubmission {
-        let value = try AnswerSubmission(requestId: request.identity.requestId,
-                                         baseRevision: request.revision.revision,
-                                         idempotencyKey: IdempotencyKey(UUID().uuidString),
-                                         answer: answer)
-        let issues = try ContractCompatibility.validateAnswerPreFlight(
-            request: request, submission: value, now: Timestamp.instant(now)
-        )
-        guard issues.isEmpty else { throw InboxError.preflight(issues) }
-        return value
+    public static func issues(
+        for payload: AnswerPayload,
+        request: DecisionRequest
+    ) -> [ValidationIssue] {
+        guard InteractionKind(request.interaction) != .permission else {
+            return [ValidationIssue("live_confirmation", "/interaction",
+                                    "Permission needs live confirmation.",
+                                    "Confirm the permission instead.")]
+        }
+        return AnswerSubmission.issues(payload, for: request)
     }
 
     public func answer(_ payload: AnswerPayload, for request: DecisionRequest) async throws {
         guard InteractionKind(request.interaction) != .permission else {
             throw InboxError.invalidAction("live confirmation")
         }
-        let answer = try submission(payload, for: request, now: Date())
+        let answer = try AnswerSubmission.checked(payload, for: request)
         try await engine.enqueue(PendingSubmission(operation: .answer(answer)), request: request)
     }
 
@@ -90,7 +86,7 @@ public struct InboxActionController: Sendable {
                                 batchDigest: spec.batchDigest, totalCap: spec.totalCap,
                                 expiresAt: expires)
         let value = PermissionAnswer(decision: approveOnce ? .approve(approval) : .decline)
-        let answer = try submission(.permission(value), for: request, now: Date())
+        let answer = try AnswerSubmission.checked(.permission(value), for: request)
         try await engine.confirm(PendingSubmission(operation: .answer(answer)), request: request)
     }
 
@@ -100,7 +96,7 @@ public struct InboxActionController: Sendable {
         else {
             throw InboxError.invalidAction("not correctable")
         }
-        let answer = try submission(payload, for: request.updating(.open), now: Date())
+        let answer = try AnswerSubmission.checked(payload, for: request.updating(.open))
         let correction = AnswerCorrection(supersedesEventId: old.eventId, submission: answer)
         try await engine.enqueue(
             PendingSubmission(operation: .correct(correction)),
@@ -206,6 +202,34 @@ public struct InboxActionController: Sendable {
         case UInt8(ascii: "0") ... UInt8(ascii: "9"): byte - UInt8(ascii: "0")
         case UInt8(ascii: "A") ... UInt8(ascii: "F"): byte - UInt8(ascii: "A") + 10
         default: nil
+        }
+    }
+}
+
+public extension AnswerSubmission {
+    static func checked(_ answer: AnswerPayload, for request: DecisionRequest) throws -> Self {
+        let issues = issues(answer, for: request)
+        guard issues.isEmpty else { throw InboxError.preflight(issues) }
+        return try AnswerSubmission(requestId: request.identity.requestId,
+                                    baseRevision: request.revision.revision,
+                                    idempotencyKey: IdempotencyKey(UUID().uuidString),
+                                    answer: answer)
+    }
+}
+
+extension AnswerSubmission {
+    static func issues(_ answer: AnswerPayload, for request: DecisionRequest) -> [ValidationIssue] {
+        do {
+            let value = try AnswerSubmission(requestId: request.identity.requestId,
+                                             baseRevision: request.revision.revision,
+                                             idempotencyKey: IdempotencyKey("preflight"),
+                                             answer: answer)
+            return try ContractCompatibility.validateAnswerPreFlight(
+                request: request, submission: value, now: Timestamp.instant(Date())
+            )
+        } catch {
+            return [ValidationIssue("invalid_answer", "/answer", "Answer is not valid.",
+                                    "Check the answer.")]
         }
     }
 }

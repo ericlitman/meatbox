@@ -131,13 +131,13 @@ private func twoSampleRankings() throws -> (DecisionRequest, [DraftDocument]) {
 
 @Test func blankAskBackNeverReplacesUnsentQuestion() throws {
     let request = try mixedRequests()[0]
-    let digest = request.revision.contentDigest
     var current = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
     current.write(\.askBackDraft, "Which build?")
     current.write(\.askBackDraft, " \n")
     #expect(current.askBackDraft == nil)
     current.write(\.askBackDraft, "Which build?")
-    let anchors = [note(DraftDocument.askBackAnchors, digest, #"["evidence"]"#)]
+    let anchors = [note(DraftDocument.askBackAnchors, DraftDocument.askBackAnchorDigest,
+                        #"["evidence"]"#)]
     current.items = anchors
     for blank in ["", "  "] {
         var conflict = DraftDocument(request: request, updatedAt: request.revision.updatedAt)

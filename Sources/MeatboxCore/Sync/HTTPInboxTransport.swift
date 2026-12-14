@@ -1,45 +1,5 @@
 import CryptoKit
 import Foundation
-import os
-
-final class TransferDelegate: NSObject, URLSessionDownloadDelegate {
-    private let received = OSAllocatedUnfairLock(initialState: Int64(0))
-    private let progress: @Sendable (Int64) -> Void
-
-    init(progress: @escaping @Sendable (Int64) -> Void = { _ in }) {
-        self.progress = progress
-    }
-
-    func urlSession(
-        _: URLSession,
-        task _: URLSessionTask,
-        willPerformHTTPRedirection _: HTTPURLResponse,
-        newRequest _: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didWriteData _: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite _: Int64
-    ) {
-        let count = received.withLock {
-            $0 = max($0, totalBytesWritten)
-            return $0
-        }
-        progress(count)
-    }
-
-    func urlSession(
-        _: URLSession,
-        downloadTask _: URLSessionDownloadTask,
-        didFinishDownloadingTo _: URL
-    ) {}
-}
 
 private struct FailureBody: Decodable {
     let code: String
@@ -183,11 +143,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
                                                         now: Date())
                 guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
                 if move.seq > destination.sequence {
-                    let next = try Destination(
-                        url: EndpointMigration.normalized(url),
-                        sequence: move.seq,
-                        publicKeyEd25519: destination.publicKeyEd25519
-                    )
+                    let next = try Destination(url: EndpointMigration.normalized(url),
+                                               sequence: move.seq,
+                                               publicKeyEd25519: destination.publicKeyEd25519)
                     try account.write(next, to: account.endpointFile(for: token))
                     destination = next
                 }
@@ -312,6 +270,38 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
+        }
+    }
+}
+
+extension HTTPInboxTransport {
+    func blob(_ digest: ContentDigest, from offset: UInt64) async throws -> BlobBody {
+        var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
+        if offset > 0 {
+            call.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+        }
+        let origin = destination
+        let (events, continuation) = AsyncThrowingStream.makeStream(of: BlobEvent.self)
+        let task = session.dataTask(with: call)
+        let flow = BlobFlow(task)
+        task.delegate = BlobDelegate(continuation, flow: flow)
+        continuation.onTermination = { _ in task.cancel() }
+        task.resume()
+        var iterator = events.makeAsyncIterator()
+        guard case let .response(response)? = try await iterator.next() else {
+            throw CancellationError()
+        }
+        let http = try verified(response, for: call, sentTo: origin)
+        switch http.statusCode {
+        case 206:
+            return try BlobBody(start: offset, declaredLength: http.servedRange(from: offset),
+                                events: events, flow: flow)
+        case 200:
+            let length = http.expectedContentLength
+            return BlobBody(start: 0, declaredLength: length >= 0 ? UInt64(length) : nil,
+                            events: events, flow: flow)
+        default:
+            throw InboxError.rejected(http.statusCode, "blob")
         }
     }
 }
