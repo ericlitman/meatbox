@@ -80,8 +80,7 @@ pub struct AnchoredPin {
 #[serde(rename_all = "camelCase")]
 pub struct CandidateNote {
     pub candidate_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachment_digest: Option<ContentDigest>,
+    pub attachment_digest: ContentDigest,
     pub text: String,
 }
 

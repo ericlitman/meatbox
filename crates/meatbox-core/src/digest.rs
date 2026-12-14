@@ -55,7 +55,7 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
             item
         })
         .collect::<Vec<_>>();
-    Some(canonical_digest(&json!({
+    let mut content = json!({
         "workspaceId": r.identity.workspace_id,
         "projectId": r.identity.project_id,
         "conversationId": r.identity.conversation_id,
@@ -63,7 +63,15 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
         "presentation": presentation,
         "interaction": r.interaction,
         "evidence": evidence
-    })))
+    });
+    if let (InteractionSpec::Choice(spec), Some(count)) =
+        (&r.interaction, r.evidence.declared_item_count)
+    {
+        if spec.comparison_manifest.is_some() {
+            content["declaredItemCount"] = json!(count);
+        }
+    }
+    Some(canonical_digest(&content))
 }
 
 #[cfg(test)]

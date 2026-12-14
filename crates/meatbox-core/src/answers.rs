@@ -190,9 +190,9 @@ impl ChoiceSpec {
             && answer.candidate_notes.iter().flatten().all(|note| {
                 !note.text.trim().is_empty()
                     && candidate(&note.candidate_id).is_some_and(|c| {
-                        note.attachment_digest.as_ref().is_none_or(|digest| {
-                            c.attachment_ids.iter().any(|id| matches(id, digest))
-                        })
+                        c.attachment_ids
+                            .iter()
+                            .any(|id| matches(id, &note.attachment_digest))
                     })
             })
     }

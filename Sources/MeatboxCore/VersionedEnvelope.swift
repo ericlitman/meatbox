@@ -170,7 +170,7 @@ public extension DecisionRequest {
             }
             return JSONValue.object(item)
         }
-        let content = try JSONValue.object([
+        var content: [String: JSONValue] = try [
             "workspaceId": .string(identity.workspaceId.stringValue),
             "projectId": .string(identity.projectId.stringValue),
             "conversationId": .string(identity.conversationId.stringValue),
@@ -178,7 +178,10 @@ public extension DecisionRequest {
             "presentation": .object(copy),
             "interaction": JSONValue(encoding: interaction),
             "evidence": .array(items),
-        ])
-        return try Data(content.canonicalJSON().utf8)
+        ]
+        if case let .choice(spec) = interaction, spec.comparisonManifest != nil {
+            content["declaredItemCount"] = evidence.declaredItemCount.map { .number(Decimal($0)) }
+        }
+        return try Data(JSONValue.object(content).canonicalJSON().utf8)
     }
 }

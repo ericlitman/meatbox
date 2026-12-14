@@ -45,7 +45,9 @@ extension Evidence {
         attachments.enumerated().compactMap { index, item in
             guard let id = item.transcriptAttachmentId else { return nil }
             let path = "/evidence/attachments/\(index)/transcriptAttachmentId"
-            guard id != item.id, let transcript = attachments.first(where: { $0.id == id }) else {
+            guard id != item.id, let transcript = attachments.first(where: { $0.id == id }),
+                  digest(for: id) != nil
+            else {
                 return ValidationIssue("missing_evidence", path, "Invalid transcript.",
                                        "Reference a different attachment.")
             }
@@ -73,9 +75,38 @@ extension ChoiceSpec {
         }
         return (answer.candidateNotes ?? []).allSatisfy { note in
             guard note.text.hasText, let choice = candidate(note.candidateId) else { return false }
-            guard let digest = note.attachmentDigest else { return true }
-            return choice.attachmentIds.contains { evidence.digest(for: $0) == digest }
+            return choice.attachmentIds
+                .contains { evidence.digest(for: $0) == note.attachmentDigest }
         }
+    }
+
+    func evidenceIssues(_ evidence: Evidence) -> [ValidationIssue] {
+        var issues = [ValidationIssue]()
+        if let ids = comparisonManifest?.pairs.map(\.id), !ids.validSubset(of: ids) {
+            issues.append(ValidationIssue("invalid_pairs", "/interaction/comparisonManifest/pairs",
+                                          "Invalid pairs.", "Supply distinct pair IDs."))
+        }
+        let fullCoverage = choices.contains { $0.requiresFullCoverage == true }
+        if fullCoverage, comparisonManifest == nil {
+            issues.append(ValidationIssue("incomplete_baseline", "/interaction/comparisonManifest",
+                                          "Missing comparison pairs.",
+                                          "Declare the pairs that full coverage requires."))
+        }
+        let paired = (comparisonManifest?.pairs ?? []).flatMap {
+            [$0.beforeAttachmentId, $0.afterAttachmentId]
+        }
+        for (index, choice) in choices.enumerated() {
+            for (offset, key) in choice.attachmentIds.enumerated() {
+                let declared = evidence.attachments.contains { $0.id == key }
+                let present = evidence.digest(for: key) != nil
+                let path = "/interaction/choices/\(index)/attachmentIds/\(offset)"
+                if !(paired.contains(key) ? declared : present) {
+                    issues.append(ValidationIssue("missing_evidence", path, "Missing evidence.",
+                                                  "Supply the matching media."))
+                }
+            }
+        }
+        return issues
     }
 
     func accepts(_ answer: ChoiceAnswer, evidence: Evidence) -> Bool {
@@ -147,10 +178,16 @@ extension RateSpec {
 
 extension BuildCheckSpec {
     private static func validAppLink(_ link: String) -> Bool {
-        guard link.hasPrefix("https://") || link.hasPrefix("itms-beta://"),
-              let url = URLComponents(string: link, encodingInvalidCharacters: false),
-              url.host?.isEmpty == false else { return false }
-        return url.port.map { UInt16(exactly: $0) != nil } ?? true
+        guard let url = URLComponents(string: link, encodingInvalidCharacters: false),
+              ["https", "itms-beta"].contains(url.scheme?.lowercased()),
+              url.host?.isEmpty == false,
+              let start = link.range(of: "://")?.upperBound else { return false }
+        let authority = link[start...].prefix { !"/?#".contains($0) }
+        guard !authority.contains("@") else { return false }
+        guard !authority.hasSuffix("]"),
+              let colon = authority.lastIndex(of: ":") else { return true }
+        let port = authority[authority.index(after: colon)...]
+        return port.utf8.allSatisfy { (0x30 ... 0x39).contains($0) } && UInt16(port) != nil
     }
 
     func issues(_ answer: BuildAnswer) -> [ValidationIssue] {
@@ -216,20 +253,7 @@ extension DecisionRequest {
         var blind = false
         switch interaction {
         case let .choice(spec):
-            if let ids = spec.comparisonManifest?.pairs.map(\.id), !ids.validSubset(of: ids) {
-                issues.append(ValidationIssue(
-                    "invalid_pairs",
-                    "/interaction/comparisonManifest/pairs",
-                    "Invalid pairs.",
-                    "Supply distinct pair IDs."
-                ))
-            }
-            for (index, choice) in spec.choices.enumerated() {
-                for (offset, key) in choice.attachmentIds.enumerated() {
-                    let path = "/interaction/choices/\(index)/attachmentIds/\(offset)"
-                    require(key, nil, false, path)
-                }
-            }
+            issues += spec.evidenceIssues(evidence)
         case let .rank(spec):
             blind = spec.blind
             for (index, group) in spec.sets.enumerated() {

@@ -79,7 +79,7 @@ public struct AnchoredPin: Codable, Equatable, Sendable {
 
 public struct CandidateNote: Codable, Equatable, Sendable {
     public let candidateId: String
-    public let attachmentDigest: ContentDigest?
+    public let attachmentDigest: ContentDigest
     public let text: String
 }
 

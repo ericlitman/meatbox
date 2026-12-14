@@ -214,7 +214,7 @@ impl DecisionRequest {
                 let transcript = self.evidence.attachments.iter().find(|a| &a.id == id);
                 check(
                     &mut issues,
-                    id != &item.id && transcript.is_some(),
+                    id != &item.id && transcript.is_some_and(|a| a.digest().is_some()),
                     "missing_evidence",
                     &path,
                     "Reference a different attachment for the transcript.",
@@ -297,15 +297,39 @@ impl DecisionRequest {
                         "Reference an existing choice.",
                     );
                 }
+                check(
+                    issues,
+                    spec.comparison_manifest.is_some()
+                        || choices
+                            .iter()
+                            .all(|c| c.requires_full_coverage != Some(true)),
+                    "incomplete_baseline",
+                    "/interaction/comparisonManifest",
+                    "Declare the comparison pairs that full coverage requires.",
+                );
+                let paired = |id: &AttachmentId| {
+                    spec.comparison_manifest
+                        .iter()
+                        .flat_map(|m| &m.pairs)
+                        .any(|p| {
+                            p.before_attachment_id.as_ref() == Some(id)
+                                || p.after_attachment_id.as_ref() == Some(id)
+                        })
+                };
                 for (i, c) in choices.iter().enumerate() {
                     for (j, id) in c.attachment_ids.iter().enumerate() {
-                        self.require_attachment(
-                            issues,
-                            id,
-                            None,
-                            false,
-                            format!("/interaction/choices/{i}/attachmentIds/{j}"),
-                        );
+                        let path = format!("/interaction/choices/{i}/attachmentIds/{j}");
+                        if paired(id) {
+                            check(
+                                issues,
+                                self.evidence.attachments.iter().any(|a| &a.id == id),
+                                "missing_evidence",
+                                path,
+                                "Reference a declared attachment.",
+                            );
+                        } else {
+                            self.require_attachment(issues, id, None, false, path);
+                        }
                     }
                 }
                 if let Some(manifest) = &spec.comparison_manifest {
@@ -548,12 +572,15 @@ impl Attachment {
 }
 
 fn valid_app_link(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("itms-beta://"))
-    else {
+    let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
+    if !["https", "itms-beta"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        return false;
+    }
     let mut bytes = rest.bytes();
     while let Some(byte) = bytes.next() {
         match byte {
@@ -568,15 +595,17 @@ fn valid_app_link(url: &str) -> bool {
         }
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port)) if !host_port.ends_with(']') => {
-            if port.parse::<u16>().is_err() {
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !authority.ends_with(']') => {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
                 return false;
             }
             host
         }
-        _ => host_port,
+        _ => authority,
     };
     if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return ip.parse::<std::net::Ipv6Addr>().is_ok();

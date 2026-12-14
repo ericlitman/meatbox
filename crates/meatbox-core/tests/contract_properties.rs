@@ -373,6 +373,7 @@ fn manifest_coverage_only_blocks_approval() {
     raw["evidence"]["declaredItemCount"] = json!(23);
     raw["evidence"]["attachments"] = inbox(5)["evidence"]["attachments"].clone();
     raw["interaction"]["choices"][0]["requiresFullCoverage"] = json!(true);
+    raw["interaction"]["choices"][0]["attachmentIds"] = json!(["A", "B"]);
     let pairs: Vec<_> = (1..=23)
         .map(|i| {
             json!({
@@ -387,6 +388,25 @@ fn manifest_coverage_only_blocks_approval() {
     changes["answer"]["selectedChoiceId"] = json!("review");
     changes["answer"]["flaggedPairIds"] = json!(["1"]);
     assert!(validate_answer(&resealed(raw.clone()), approval, now()).is_empty());
+    let mut fewer = raw.clone();
+    fewer["evidence"]["declaredItemCount"] = json!(22);
+    assert_eq!(
+        resealed(raw.clone())["revision"]["contentDigest"],
+        "sha256:cb37a113434770136c3a8ee93d875e614dc07173478d8f0f2b89a217727ddd67"
+    );
+    assert_ne!(
+        resealed(fewer)["revision"]["contentDigest"],
+        resealed(raw.clone())["revision"]["contentDigest"]
+    );
+    let mut uncovered = raw.clone();
+    let interaction = uncovered["interaction"].as_object_mut().unwrap();
+    interaction.remove("comparisonManifest");
+    let evidence = uncovered["evidence"].as_object_mut().unwrap();
+    evidence.remove("declaredItemCount");
+    assert_eq!(
+        codes(&validate_publish(&resealed(uncovered), now())),
+        ["incomplete_baseline"]
+    );
     for case in ["count", "absent", "missing", "unknown"] {
         let mut request = raw.clone();
         let pairs = request["interaction"]["comparisonManifest"]["pairs"]
@@ -456,6 +476,10 @@ fn annotations_follow_the_candidate_bytes() {
         ),
         ("/candidateNotes/0/text", json!(" ")),
         ("/candidateNotes/0/candidateId", json!("unknown")),
+        (
+            "/candidateNotes/0/attachmentDigest",
+            media[1]["availability"]["digest"].clone(),
+        ),
     ] {
         let mut wrong = submission.clone();
         *wrong["answer"].pointer_mut(path).unwrap() = value;
@@ -464,6 +488,15 @@ fn annotations_follow_the_candidate_bytes() {
             ["invalid_answer"]
         );
     }
+    let mut unbound = submission.clone();
+    let note = unbound["answer"]["candidateNotes"][0]
+        .as_object_mut()
+        .unwrap();
+    note.remove("attachmentDigest");
+    assert_eq!(
+        codes(&validate_answer(&request, &unbound, now())),
+        ["invalid_payload"]
+    );
 }
 
 #[test]
@@ -512,8 +545,15 @@ fn study_notes_and_transcripts_are_revision_bound() {
         transcript["id"] = json!("script");
         transcript["blindSafe"] = json!(false);
         media.as_array_mut().unwrap().push(transcript);
+        media
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"gone","mediaType":"text/plain",
+            "accessibleDescription":"Gone","asOf":"2026-06-10T09:01:02Z","blindSafe":true,
+            "availability":{"kind":"missing","reason":"unavailable"}}));
         for (id, code) in [
             (json!("script"), "unsafe_blind_evidence"),
+            (json!("gone"), "missing_evidence"),
             (media[0]["id"].clone(), "missing_evidence"),
             (json!("absent"), "missing_evidence"),
         ] {
@@ -559,6 +599,12 @@ fn build_link_requires_scheme_and_host() {
         ("itms-beta:///bad", false),
         ("https://a b", false),
         ("https://example.org/%zz", false),
+        ("HTTPS://testflight.apple.com/join/a", true),
+        ("ITMS-BETA://beta.apple.com/a", true),
+        ("https://a@b@example.org", false),
+        ("https://user:pass@example.org", false),
+        ("https://example.org:+443", false),
+        ("https://example.org:", false),
     ] {
         request["interaction"]["appLinkUrl"] = json!(link);
         let issues = validate_publish(&resealed(request.clone()), now());

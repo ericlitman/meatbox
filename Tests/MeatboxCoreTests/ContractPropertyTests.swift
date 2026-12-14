@@ -163,6 +163,12 @@ private func fields(_ raw: JSONValue?) throws -> [String: JSONValue] {
     }
 }
 
+private func contentHex(_ row: JSONValue) throws -> String {
+    let model = try decode(DecisionRequest.self, #require(row["request"]))
+    let bytes = try #require(try model.canonicalContent())
+    return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+}
+
 private func setting(_ value: JSONValue, _ path: [String], _ new: JSONValue) throws -> JSONValue {
     guard let key = path.first else { return new }
     let rest = Array(path.dropFirst())
@@ -259,8 +265,17 @@ private func preflight(_ row: JSONValue) throws -> [String] {
     row = try setting(row, evidence, #require(media["request"]?["evidence"]))
     row = try setting(row, evidence + ["declaredItemCount"], .number(23))
     row = try setting(row, interaction + ["choices", "0", "requiresFullCoverage"], .bool(true))
+    row = try setting(row, interaction + ["choices", "0", "attachmentIds"],
+                      .array([.string("A"), .string("B")]))
     row = try setting(row, interaction + ["comparisonManifest"], .object(["pairs": .array(pairs)]))
     #expect(try preflight(row).isEmpty)
+    #expect(try contentHex(row) ==
+        "cb37a113434770136c3a8ee93d875e614dc07173478d8f0f2b89a217727ddd67")
+    let fewer = try setting(row, evidence + ["declaredItemCount"], .number(22))
+    #expect(try contentHex(fewer) != contentHex(row))
+    let uncovered = try setting(row, interaction + ["comparisonManifest"], .null)
+    let uncounted = try setting(uncovered, evidence + ["declaredItemCount"], .null)
+    #expect(try preflight(uncounted) == ["incomplete_baseline"])
     let missing = JSONValue.object(["kind": .string("missing"), "reason": .string("Gone")])
     for incomplete in try [
         setting(row, evidence + ["declaredItemCount"], .number(24)),
@@ -304,6 +319,10 @@ private func preflight(_ row: JSONValue) throws -> [String] {
     for path in [["pins", "0", "candidateId"], ["candidateNotes", "0", "text"]] {
         #expect(try preflight(setting(row, answer + path, .string(" "))) == ["invalid_answer"])
     }
+    let note = answer + ["candidateNotes", "0", "attachmentDigest"]
+    let other = try #require(items[1]["availability"]?["digest"])
+    #expect(try preflight(setting(row, note, other)) == ["invalid_answer"])
+    #expect(throws: DecodingError.self) { try preflight(setting(row, note, .null)) }
 }
 
 @Test func brokenRankRequiresPermissionAndReason() throws {
@@ -338,6 +357,11 @@ func studyNotesAndTranscripts(_ file: String) throws {
     items[0] = try setting(items[0], ["transcriptAttachmentId"], .string("script"))
     row = try setting(row, ["request", "evidence", "attachments"], .array(items))
     #expect(try preflight(row) == ["unsafe_blind_evidence"])
+    let missing = JSONValue.object(["kind": .string("missing"), "reason": .string("Gone")])
+    let gone = try setting(setting(items[1], ["id"], .string("gone")), ["availability"], missing)
+    items[0] = try setting(items[0], ["transcriptAttachmentId"], .string("gone"))
+    row = try setting(row, ["request", "evidence", "attachments"], .array(items + [gone]))
+    #expect(try preflight(row) == ["missing_evidence"])
 }
 
 @Test func canonicalBriefAndTranscript() throws {
@@ -352,24 +376,22 @@ func studyNotesAndTranscripts(_ file: String) throws {
     #expect(try preflight(row).isEmpty)
     let model = try decode(DecisionRequest.self, #require(row["request"]))
     #expect(try JSONValue(encoding: model) == row["request"])
-    let bytes = try #require(try model.canonicalContent())
-    let hex = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-    #expect(hex == "2a69943a6d79ca146a22d6c4871f6c54dc456acb586013eb283c373a9d4cd765")
+    #expect(try contentHex(row) ==
+        "2a69943a6d79ca146a22d6c4871f6c54dc456acb586013eb283c373a9d4cd765")
 }
 
 @Test func buildLinkRequiresSchemeAndHost() throws {
     let row = try fixture("build-check.json", as: [JSONValue].self)[0]
     let path = ["request", "interaction", "appLinkUrl"]
-    for link in ["https://testflight.apple.com/join/a", "itms-beta://beta.apple.com/a"] {
+    let valid = ["https://testflight.apple.com/join/a", "itms-beta://beta.apple.com/a",
+                 "HTTPS://testflight.apple.com/join/a", "ITMS-BETA://beta.apple.com/a"]
+    for link in valid {
         #expect(try preflight(setting(row, path, .string(link))).isEmpty)
     }
     for link in [
-        "",
-        "http://example.org",
-        "https://",
-        "itms-beta:///bad",
-        "https://a b",
-        "https://example.org/%zz",
+        "", "http://example.org", "https://", "itms-beta:///bad", "https://a b",
+        "https://example.org/%zz", "https://a@b@example.org", "https://user:pass@example.org",
+        "https://example.org:+443", "https://example.org:",
     ] {
         #expect(try preflight(setting(row, path, .string(link))) == ["invalid_app_link"])
     }
