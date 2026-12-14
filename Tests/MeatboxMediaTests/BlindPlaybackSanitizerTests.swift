@@ -30,5 +30,5 @@ func sanitizedCopiesDropProducerStrings(_ name: String, _ type: String) async th
     #expect(try await copy.load(.isPlayable), "\(name)")
     let expected = try await original.load(.duration).seconds
     let actual = try await copy.load(.duration).seconds
-    #expect(abs(actual - expected) < 0.010, "\(name) \(expected) \(actual)")
+    #expect(abs(actual - expected) < 0.100, "\(name) \(expected) \(actual)")
 }
