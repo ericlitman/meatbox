@@ -172,6 +172,7 @@ struct MacRequestReaderView: View {
 
     @ViewBuilder private var embedded: some View {
         let correcting = editor.review.correcting
+        let offer = { (answer: AnswerPayload?) in editor.review.primary = answer }
         switch request.interaction {
         case .choice:
             if let media = workspace.media {
@@ -179,17 +180,20 @@ struct MacRequestReaderView: View {
                                  draft: editor.review.document.visualDraft,
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },
                                  onSend: { editor.submit(.choice($0), correcting: correcting) },
-                                 onAskBack: { asking = true })
+                                 onAskBack: { asking = true }, offer: offer)
             }
             choiceEvidence(images: false)
+            TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
+                .disabled(!editor.writable)
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
             SubsetSelectionMacView(spec: spec, selected: editor.subset, writable: editor.writable,
-                                   recheck: { editor.submit(.subset($0), correcting: correcting) })
+                                   recheck: { editor.submit(.subset($0), correcting: correcting) },
+                                   offer: offer)
                 .containerRelativeFrame(.vertical)
         default:
             if let session = editor.review.studySession {
-                study(session, media: workspace.media, correcting: correcting)
+                study(session, media: workspace.media, correcting: correcting, offer: offer)
                     .containerRelativeFrame(.vertical)
             } else {
                 Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
@@ -198,16 +202,19 @@ struct MacRequestReaderView: View {
     }
 
     @ViewBuilder private func study(
-        _ session: DraftSession, media: AttachmentStore?, correcting: Bool
+        _ session: DraftSession, media: AttachmentStore?, correcting: Bool,
+        offer: @escaping (AnswerPayload?) -> Void
     ) -> some View {
         let submit = { (answer: AnswerPayload) in editor.submit(answer, correcting: correcting) }
         switch request.interaction {
         case .rank:
             BlindStudyView(request: request, store: media, session: session,
-                           writable: editor.writable, correcting: correcting, submit: submit)
+                           writable: editor.writable, correcting: correcting, submit: submit,
+                           offer: offer)
         case .rate:
             MediaReviewView(request: request, store: media, session: session,
-                            writable: editor.writable, correcting: correcting, submit: submit)
+                            writable: editor.writable, correcting: correcting, submit: submit,
+                            offer: offer)
         default:
             DeviceCheckMacView(request: request, session: session, store: media,
                                writable: editor.writable, correcting: correcting, submit: submit)
@@ -223,7 +230,8 @@ struct MacRequestReaderView: View {
                                            online: store.freshness == .live && editor.ownsLease,
                                            revoked: false),
                 actions: InboxActionController(engine: store.engine),
-                refresh: { try await store.refresh() }
+                refresh: { try await store.refresh() },
+                reload: { try await store.reload() }
             )
         } else if request.revision.state == .open {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")

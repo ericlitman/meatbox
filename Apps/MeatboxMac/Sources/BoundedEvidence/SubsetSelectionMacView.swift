@@ -6,6 +6,7 @@ struct SubsetSelectionMacView: View {
     @Binding var selected: Set<String>
     let writable: Bool
     let recheck: (SubsetAnswer) -> Void
+    let offer: (AnswerPayload?) -> Void
 
     private var calculation: SubsetCalculationEngine? {
         try? SubsetCalculationEngine(spec, selected: selected, now: Date())
@@ -50,6 +51,12 @@ struct SubsetSelectionMacView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+        }
+        .onChange(
+            of: writable ? calculation.map { AnswerPayload.subset($0.answer) } : nil,
+            initial: true
+        ) {
+            offer($1)
         }
     }
 

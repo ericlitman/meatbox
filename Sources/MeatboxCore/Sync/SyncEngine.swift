@@ -199,7 +199,7 @@ public actor SyncEngine {
         } else if cache.unsupported[pending.requestId.stringValue] != nil {
             try commit { $0.reject(pending, code: "unsupported_schema", winner: nil) }
         } else {
-            await restage(pending)
+            try await restage(pending)
             _ = try await submit(pending)
         }
     }
@@ -271,11 +271,23 @@ public actor SyncEngine {
 }
 
 extension SyncEngine {
-    private func restage(_ pending: PendingSubmission) async {
+    private func restage(_ pending: PendingSubmission) async throws {
         guard let uploads = transport as? any ScreenshotTransport,
               let project = cache.requests[pending.requestId]?.identity.projectId else { return }
         for digest in pending.screenshots where (try? drafts.screenshot(digest)) != nil {
-            _ = try? await uploads.uploadScreenshot(digest, project: project, from: drafts)
+            do {
+                _ = try await uploads.uploadScreenshot(digest, project: project, from: drafts)
+            } catch {
+                switch error {
+                case InboxError.rejected(408, _), InboxError.rejected(429, _),
+                     InboxError.rejected(500..., _):
+                    throw error
+                case let failure as URLError where ![.badServerResponse, .badURL]
+                    .contains(failure.code):
+                    throw error
+                default: break
+                }
+            }
         }
     }
 }

@@ -354,7 +354,7 @@ extension AttachmentStore {
     }
 }
 
-private struct BlobContent {
+struct BlobContent {
     let size: UInt64
     let digest: String
 

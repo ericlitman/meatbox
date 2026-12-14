@@ -3036,7 +3036,7 @@ async fn answered_build_check_screenshot_survives_gc_for_paired_devices() {
             .0,
         204
     );
-    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 200);
     phone
         .call(
             "POST",
@@ -3052,6 +3052,45 @@ async fn answered_build_check_screenshot_survives_gc_for_paired_devices() {
     let (status, bytes) = blob_bytes(&mac, &hex).await;
     assert_eq!(status, 200);
     assert_eq!(&bytes[..], &png[..]);
+}
+
+#[tokio::test]
+async fn build_check_init_cannot_claim_a_peer_owners_private_upload() {
+    let inbox = Inbox::open().await;
+    let (peer, _) = inbox.granted("owner_device", json!(["*"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let bytes = b"private unattached evidence";
+    let hex = hex::encode(Sha256::digest(bytes));
+    let files = json!([{"digest":format!("sha256:{hex}"),"byteSize":bytes.len(),
+        "mediaType":"text/plain"}]);
+    let upload = peer
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"publish","files":files}),
+            200,
+        )
+        .await["uploads"][0]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        peer.raw("PUT", &format!("/uploads/{upload}"), Body::from(&bytes[..]))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
+    let init = mac
+        .call(
+            "POST",
+            "/uploads/init",
+            json!({"project":"demo","operationKind":"buildCheck","files":files}),
+            200,
+        )
+        .await;
+    assert_eq!(init["uploads"][0]["status"], "uploadRequired");
+    assert_eq!(blob_bytes(&mac, &hex).await.0, 404);
 }
 
 #[tokio::test]

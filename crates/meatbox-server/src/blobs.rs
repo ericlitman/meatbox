@@ -88,7 +88,9 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                 entry["uploadId"] = json!(upload);
             }
             conn.execute(
-                "INSERT INTO staged_uploads VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO staged_uploads (upload_id,account_id,project_id,credential_id,
+                sha256_hex,byte_size,status,expires_at,operation_kind)
+                VALUES (?,?,?,?,?,?,?,?,?)",
                 params![
                     upload,
                     account.account_id,
@@ -101,7 +103,8 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                     } else {
                         "pending"
                     },
-                    expires
+                    expires,
+                    operation
                 ],
             )?;
             uploads.push(entry);
@@ -374,7 +377,8 @@ struct Claimant<'a> {
     owner_uploads: bool,
 }
 
-const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND s.credential_id IN (
+const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND s.operation_kind='buildCheck'
+    AND s.credential_id IN (
     SELECT credential_id FROM credentials WHERE account_id=?1 AND kind='owner_device'
     AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
     AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
@@ -538,9 +542,16 @@ fn visible_size(
              AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))
              AND (published OR publisher_id=?5 OR ?7))
          OR EXISTS(
-             SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
-             AND credential_id=?5 AND status='uploaded' AND expires_at>?6
-             AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))))",
+             SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND s.sha256_hex=?2
+             AND s.status='uploaded' AND s.expires_at>?6
+             AND (?3 OR s.project_id IN (SELECT value FROM json_each(?4)))
+             AND (s.credential_id=?5 OR ?7 AND s.operation_kind='buildCheck'
+             AND s.credential_id IN (
+                 SELECT credential_id FROM credentials WHERE account_id=?1
+                 AND kind='owner_device' AND allow_all_projects AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at>?6)
+                 AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
+                 WHERE value IN ('*','manage'))))))",
             params![
                 account.account_id,
                 hex,

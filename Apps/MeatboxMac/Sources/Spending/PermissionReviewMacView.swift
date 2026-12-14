@@ -5,6 +5,7 @@ struct PermissionReviewMacView: View {
     let context: PermissionContext
     let actions: InboxActionController
     let refresh: () async throws -> Void
+    let reload: () async throws -> Void
     @State private var session: PermissionReviewSession?
     @State private var submission: Task<Void, Never>?
     @State private var phase = PermissionReviewPhase.open
@@ -87,7 +88,11 @@ struct PermissionReviewMacView: View {
             submission = nil
             closeReview()
             phase = .submitted(outcome, deadline: context.deadline, now: Date())
-            try? await refresh()
+            if case .success = outcome {
+                try? await refresh()
+            } else {
+                try? await reload()
+            }
         }
     }
 

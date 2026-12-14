@@ -1,6 +1,12 @@
 import MeatboxCore
 import SwiftUI
 
+struct DraftOwner: Hashable {
+    let accountId: AccountId
+    let requestId: RequestId
+    let attachments: ObjectIdentifier
+}
+
 struct ComparisonCanvas: View {
     let review: VisualReview
     let frame: VisualFrame
@@ -29,7 +35,11 @@ struct ComparisonCanvas: View {
                 } else if loading {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ContentUnavailableView("Image unavailable", systemImage: "photo")
+                    ContentUnavailableView(
+                        frame.attachment?.mediaType.hasPrefix("image/") == false
+                            ? "Not an image" : "Image unavailable",
+                        systemImage: "photo"
+                    )
                 }
             }
             .frame(height: 320)

@@ -41,15 +41,24 @@ public extension DecisionRequest {
     }
 
     private func choiceLines(_ spec: ChoiceSpec, _ notes: SavedNotes) -> [String] {
+        let visual = notes.draft.visualDraft
         var lines: [String] = []
-        if let id = notes.draft.selectedChoiceId {
+        if let id = visual.map(\.selectedChoiceId) ?? notes.draft.selectedChoiceId {
             let choice = spec.choices.first { $0.id.utf8.elementsEqual(id.utf8) }
             lines.append("Choice · \((current(notes) ? choice?.label : nil) ?? id)")
         }
-        if !notes["response"].isEmpty {
-            lines.append("Reply · \(notes["response"])")
+        let reply = visual?.customResponse ?? notes["response"]
+        if !reply.isEmpty {
+            lines.append("Reply · \(reply)")
         }
-        return lines + notes.draft.scopeExtensions.map { "Also include · \($0)" }
+        lines += (visual?.scopes ?? notes.draft.scopeExtensions).map { "Also include · \($0)" }
+        if let visual, !visual.pins.isEmpty {
+            lines.append("Pins · \(visual.pins.count)")
+        }
+        if let visual, !visual.candidateNotes.isEmpty {
+            lines.append("Image notes · \(visual.candidateNotes.count)")
+        }
+        return lines
     }
 
     private func responseLines(_ spec: ResponseSpec, _ notes: SavedNotes) -> [String] {

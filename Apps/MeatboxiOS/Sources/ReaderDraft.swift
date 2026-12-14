@@ -103,13 +103,11 @@ final class ReaderDraft {
 
     private var choiceAnswer: AnswerPayload? {
         if let choice = document.selectedChoiceId {
-            return .choose(
-                choice,
-                scopes: document.scopeExtensions
-            )
+            return .choose(choice, scopes: document.scopeExtensions, carrying: document)
         }
         guard !response.isBlank else { return nil }
-        return .choose(nil, custom: response, scopes: document.scopeExtensions)
+        return .choose(nil, custom: response, scopes: document.scopeExtensions,
+                       carrying: document)
     }
 
     func answer() -> AnswerPayload? {

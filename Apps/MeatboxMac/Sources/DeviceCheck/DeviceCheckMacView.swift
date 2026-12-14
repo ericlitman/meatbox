@@ -77,6 +77,11 @@ struct DeviceCheckMacView: View {
                 } else {
                     Text("Screenshot unavailable")
                 }
+                if writable {
+                    Button("Remove screenshot") {
+                        record(spec) { $0.removeScreenshot(screenshot.digest, for: id, on: build) }
+                    }
+                }
             }
         }
     }

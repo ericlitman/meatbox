@@ -89,6 +89,24 @@ private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     #expect(buildEngine.answer(.approved) == buildAnswer)
 }
 
+@MainActor @Test func buildCheckCorrectionKeepsEveryRecordedScreenshot() throws {
+    let build = try request(7)
+    let recorded = try buildAnswer(build)
+    let ids = try ["ab", "cd", "ef"].map {
+        try AttachmentId("sha256:" + String(repeating: $0, count: 32))
+    }
+    let checks = recorded.checks.enumerated().map { index, check in
+        CheckResult(id: check.id, result: check.result, note: check.note,
+                    attachmentIds: index == 0 ? ids : check.attachmentIds)
+    }
+    let answer = BuildAnswer(observedBuild: recorded.observedBuild, checks: checks,
+                             disposition: recorded.disposition)
+    let session = try DraftSession(correcting: answered(build, .buildCheck(answer)))
+    guard case let .buildCheck(spec) = build.interaction else { throw InboxError.invalidMedia }
+    let engine = DeviceCheckEngine(spec: spec, document: session.document)
+    #expect(engine.answer(.approved) == answer)
+}
+
 @MainActor @Test func cancelledCorrectionLeavesTheSavedDraftUntouched() async throws {
     let build = try request(7)
     let root = testDirectory()
@@ -132,6 +150,39 @@ private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
                                  flaggedPairIds: ["pair"]))
 }
 
+@MainActor @Test func ordinaryChoiceCorrectionKeepsRecordedAnnotations() throws {
+    let choice = try request(0)
+    guard case let .choice(spec) = choice.interaction else { throw InboxError.invalidMedia }
+    let option = try #require(spec.choices.last).id
+    let digest = try ContentDigest("sha256:" + String(repeating: "cd", count: 32))
+    let pin = try AnchoredPin(number: 1, candidateId: option, attachmentId: AttachmentId("shot"),
+                              attachmentDigest: digest, point: NormalizedPoint(x: 0.5, y: 0.5),
+                              frameMs: nil, note: nil)
+    let note = CandidateNote(candidateId: option, attachmentDigest: digest, text: "Sharper")
+    let answer = ChoiceAnswer(selectedChoiceId: option, customResponse: nil, scopes: [],
+                              pins: [pin], candidateNotes: [note], flaggedPairIds: ["pair"])
+    let session = try DraftSession(correcting: answered(choice, .choice(answer)))
+    #expect(AnswerPayload.choose(option, scopes: [], carrying: session.document)
+        == .choice(answer))
+}
+
+@Test func visualRecoveryListsTheSavedDecision() throws {
+    let choice = try request(0)
+    guard case let .choice(spec) = choice.interaction else { throw InboxError.invalidMedia }
+    let option = try #require(spec.choices.last)
+    let digest = try ContentDigest("sha256:" + String(repeating: "cd", count: 32))
+    let pin = try AnchoredPin(number: 1, candidateId: option.id,
+                              attachmentId: AttachmentId("shot"), attachmentDigest: digest,
+                              point: NormalizedPoint(x: 0.5, y: 0.5), frameMs: nil, note: nil)
+    var draft = blank(choice)
+    draft.setVisualDraft(VisualDraft(selectedChoiceId: option.id, customResponse: "",
+                                     scopes: [], pins: [pin], candidateNotes: [],
+                                     flaggedPairIds: []))
+    let lines = choice.recoveryLines(draft)
+    #expect(lines.contains("Choice · \(option.label)"))
+    #expect(lines.contains("Pins · 1"))
+}
+
 @Test func ordinarySendNeverBecomesACorrection() async throws {
     let response = try request(1)
     let root = testDirectory()
@@ -167,6 +218,18 @@ private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     replacement.select(last)
     live.restore(replacement.draft)
     #expect(live.draft == replacement.draft)
+}
+
+@Test func adoptingABranchWithoutAVisualDraftClearsTheSelection() throws {
+    let choice = try request(0)
+    guard case let .choice(spec) = choice.interaction else { throw InboxError.invalidMedia }
+    var live = try #require(VisualAnnotationStore(request: choice))
+    try live.select(#require(spec.choices.first).id)
+    let adopted = blank(choice)
+    let fresh = try #require(VisualAnnotationStore(request: choice)).draft
+    try live.restore(#require(adopted.visualDraft ?? fresh))
+    #expect(live.draft.selectedChoiceId == nil)
+    #expect(live.draft == fresh)
 }
 
 @Test func studyRecoveryKeepsThePrivateNoteBesideFeedback() throws {

@@ -27,12 +27,14 @@ final class MacReview {
     let session: DraftSession?
     private var local: Inputs
     private var correction: Correction?
+    private var receipt: (eventId: EventId, session: DraftSession)?
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
     var busy = false
     var problem: String?
+    var primary: AnswerPayload?
 
     var request: DecisionRequest {
         guard let current = store.cache.requests[id], current.revision.revision == revision else {
@@ -78,7 +80,11 @@ final class MacReview {
     }
 
     var studySession: DraftSession? {
-        active?.session ?? session
+        if let active {
+            return active.session
+        }
+        guard case let .answered(record) = request.outcome else { return session }
+        return receipt.flatMap { $0.eventId == record.eventId ? $0.session : nil } ?? session
     }
 
     var displayedSelections: MacSelections {
@@ -139,6 +145,13 @@ final class MacReview {
             conflicts = record.conflictBranches
         }
         session?.reload()
+        if session != nil, case let .answered(record) = request.outcome {
+            if receipt?.eventId != record.eventId {
+                receipt = try (record.eventId, DraftSession(correcting: request))
+            }
+        } else {
+            receipt = nil
+        }
     }
 
     func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
@@ -346,7 +359,16 @@ struct MacEditor {
     }
 
     func send() {
-        guard writable, !embedsSubmission else { return }
+        guard surface.selection == id, writable else { return }
+        guard !embedsSubmission else {
+            let (answer, correcting) = (review.primary, review.correcting)
+            guard let answer else { return }
+            Task {
+                await review.studySession?.flush()
+                submit(answer, correcting: correcting)
+            }
+            return
+        }
         do {
             try submit(review.selections.answer(for: request, draft: review.document),
                        correcting: review.correcting)
@@ -358,6 +380,10 @@ struct MacEditor {
     func submit(_ answer: AnswerPayload, correcting: Bool) {
         let target = request
         guard !pending, !expired else { return }
+        guard correcting == review.correcting else {
+            review.problem = "This answer changed while sending. Review it and send again."
+            return
+        }
         perform { try await $0.submit(answer, for: target, correcting: correcting) }
     }
 }

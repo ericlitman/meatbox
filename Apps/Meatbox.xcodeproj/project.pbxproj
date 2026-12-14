@@ -387,7 +387,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nhelpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    break\n  fi\ndone\n";
+			shellScript = "set -eu\nhelpers=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers\"\nrm -f \"$helpers/meatbox\"\nfor built in \"${SRCROOT}/../target/release/meatbox\" \"${SRCROOT}/../target/debug/meatbox\"; do\n  if [ -x \"$built\" ]; then\n    mkdir -p \"$helpers\"\n    cp \"$built\" \"$helpers/meatbox\"\n    chmod +x \"$helpers/meatbox\"\n    break\n  fi\ndone\n";
 		};
 	};
 	rootObject = B00000000000000000000001;

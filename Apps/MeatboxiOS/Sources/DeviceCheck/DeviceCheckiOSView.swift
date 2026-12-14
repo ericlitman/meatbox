@@ -6,7 +6,7 @@ struct DeviceCheckiOSView: View {
     let request: DecisionRequest
     let session: DraftSession
     let store: DraftFileStore
-    let transport: HTTPInboxTransport?
+    let transport: (any ScreenshotTransport)?
     let writable: Bool
     let correcting: Bool
     let submit: (AnswerPayload) async throws -> Bool

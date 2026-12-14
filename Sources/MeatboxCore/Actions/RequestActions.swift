@@ -1,8 +1,17 @@
 import Foundation
 
 public extension AnswerPayload {
-    static func choose(_ id: String?, custom: String? = nil, scopes: [String] = []) -> Self {
-        .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes))
+    static func choose(
+        _ id: String?, custom: String? = nil, scopes: [String], carrying draft: DraftDocument
+    ) -> Self {
+        let visual = draft.visualDraft
+        func kept<Value>(_ values: [Value]?) -> [Value]? {
+            values?.isEmpty == false ? values : nil
+        }
+        return .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes,
+                                    pins: kept(visual?.pins),
+                                    candidateNotes: kept(visual?.candidateNotes),
+                                    flaggedPairIds: kept(visual?.flaggedPairIds)))
     }
 
     static func respond(_ text: String, wrapUp: Bool = false) -> Self {

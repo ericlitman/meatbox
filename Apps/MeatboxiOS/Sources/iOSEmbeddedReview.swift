@@ -18,42 +18,45 @@ extension IOSRequestReaderView {
     }
 
     @ViewBuilder var embedded: some View {
-        let correcting = correcting
+        let deliver = delivery
         switch request.interaction {
         case .choice:
             if let files {
                 ComparisonReview(request: request, attachments: files, writable: editable,
                                  draft: (correction?.document ?? draft.document).visualDraft,
-                                 save: save,
-                                 onSend: { submit(.choice($0), correcting: correcting) },
+                                 save: save, onSend: { deliver(.choice($0)) },
                                  onAskBack: { asking = true })
             }
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
             SubsetSelectioniOSView(spec: spec, selected: selection(spec), writable: editable,
-                                   recheck: { submit(.subset($0), correcting: correcting) })
+                                   recheck: { deliver(.subset($0)) })
                 .containerRelativeFrame(.vertical)
         default: study.containerRelativeFrame(.vertical)
         }
     }
 
+    private var delivery: (AnswerPayload) -> Void {
+        let (correcting, target) = (correcting, request)
+        return { submit($0, for: target, correcting: correcting) }
+    }
+
     @ViewBuilder private var study: some View {
-        let correcting = correcting
-        if let session = correction ?? session {
+        let (correcting, target, deliver) = (correcting, request, delivery)
+        if let session = correction ?? receipt ?? session {
             switch request.interaction {
             case .buildCheck:
                 DeviceCheckiOSView(request: request, session: session,
                                    store: store.engine.drafts, transport: transport,
                                    writable: editable, correcting: correcting,
-                                   submit: { try await settle($0, correcting: correcting) })
+                                   submit: { try await settle($0, for: target,
+                                                              correcting: correcting) })
             case .rank:
                 BlindStudyView(request: request, store: files, session: session,
-                               writable: editable, correcting: correcting,
-                               submit: { submit($0, correcting: correcting) })
+                               writable: editable, correcting: correcting, submit: deliver)
             default:
                 MediaReviewView(request: request, store: files, session: session,
-                                writable: editable, correcting: correcting,
-                                submit: { submit($0, correcting: correcting) })
+                                writable: editable, correcting: correcting, submit: deliver)
             }
         } else {
             Label("Couldn’t open the saved draft.", systemImage: "exclamationmark.triangle")
@@ -75,7 +78,8 @@ extension IOSRequestReaderView {
                                            account: store.engine.drafts.account.accountId,
                                            online: store.freshness == .live, revoked: false),
                 actions: InboxActionController(engine: store.engine),
-                refresh: { try await store.refresh() }
+                refresh: { try await store.refresh() },
+                reload: { try await store.reload() }
             )
         } else if request.revision.state == .open {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
@@ -88,22 +92,25 @@ extension IOSRequestReaderView {
         })
     }
 
-    private func send(_ answer: AnswerPayload, correcting: Bool) async throws {
-        let target = request
+    private func send(
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool
+    ) async throws {
         try await store.perform { try await $0.submit(answer, for: target, correcting: correcting) }
         self.correcting = false
     }
 
-    private func settle(_ answer: AnswerPayload, correcting: Bool) async throws -> Bool {
-        try await send(answer, correcting: correcting)
-        let id = request.identity.requestId
+    private func settle(
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool
+    ) async throws -> Bool {
+        try await send(answer, for: target, correcting: correcting)
+        let id = target.identity.requestId
         return store.cache.conflicts[id] == nil && store.cache.requests[id]?.revision.state != .open
     }
 
-    private func submit(_ answer: AnswerPayload, correcting: Bool) {
+    private func submit(_ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool) {
         Task {
             do {
-                try await send(answer, correcting: correcting)
+                try await send(answer, for: target, correcting: correcting)
             } catch {
                 draft.report(error)
             }

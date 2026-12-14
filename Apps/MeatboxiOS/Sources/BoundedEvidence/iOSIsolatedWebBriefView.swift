@@ -246,6 +246,9 @@ struct IOSBriefEvidence: View {
                                         continueOnMac: continueOnMac)
             } else if tooLarge {
                 Text("Full brief available on Mac").font(.headline)
+                if let summary = item.webBrief?.mobileSummary {
+                    Text(summary)
+                }
                 Button("Continue on Mac", action: continueOnMac)
                 Button("Ask back", action: askBack)
             } else if failed {
@@ -257,6 +260,12 @@ struct IOSBriefEvidence: View {
         .task(id: item.id) {
             guard case let .present(content) = item.availability else {
                 failed = true
+                return
+            }
+            guard item.webBrief?.desktopPreferred != true,
+                  content.byteSize.value <= WebBriefPolicy.mobileByteLimit
+            else {
+                tooLarge = true
                 return
             }
             do {

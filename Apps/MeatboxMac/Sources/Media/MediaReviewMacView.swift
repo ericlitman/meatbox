@@ -276,6 +276,7 @@ struct MediaReviewView: View {
     let writable: Bool
     let correcting: Bool
     let submit: (AnswerPayload) -> Void
+    var offer: (AnswerPayload?) -> Void = { _ in }
     @State private var position = 0
     @State private var reason = ""
     @Environment(\.scenePhase) private var phase
@@ -306,6 +307,9 @@ struct MediaReviewView: View {
                 Group {
                     let complete = engine.answer()
                     Button("Submit ratings") { send(complete) }.disabled(!accepts(complete))
+                        .onChange(of: accepts(complete) ? complete : nil, initial: true) {
+                            offer($1.map(AnswerPayload.rate))
+                        }
                     if spec.completion == .allowEarlyStop {
                         TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
                             change(spec) { $0.setFeedback(text) }

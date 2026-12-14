@@ -8,7 +8,7 @@ struct CheckScreenshotPickerView: View {
     let project: ProjectId
     let session: DraftSession
     let store: DraftFileStore
-    let transport: HTTPInboxTransport?
+    let transport: (any ScreenshotTransport)?
     let writable: Bool
     @State private var selection: PhotosPickerItem?
     @State private var message: String?

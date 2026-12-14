@@ -7,7 +7,8 @@ struct VisualFrame: Equatable {
     let sources: [VisualSource]
 
     var media: PresentMedia? {
-        guard case let .present(media) = attachment?.availability else { return nil }
+        guard attachment?.mediaType.hasPrefix("image/") == true,
+              case let .present(media) = attachment?.availability else { return nil }
         return media
     }
 }
@@ -113,7 +114,7 @@ final class VisualReview {
 
     var verified: Bool {
         let present = Set(annotations.evidence.attachments.compactMap { attachment in
-            if case .present = attachment.availability {
+            if case .present = attachment.availability, attachment.mediaType.hasPrefix("image/") {
                 attachment.id
             } else {
                 nil
@@ -262,6 +263,7 @@ struct ComparisonReview: View {
     let save: (VisualDraft) -> Void
     let onSend: (ChoiceAnswer) -> Void
     let onAskBack: () -> Void
+    var offer: (AnswerPayload?) -> Void = { _ in }
 
     private var annotations: VisualAnnotationStore? {
         guard var annotations = VisualAnnotationStore(request: request) else { return nil }
@@ -275,18 +277,12 @@ struct ComparisonReview: View {
         if let annotations {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        writable: writable, draft: draft, save: save, onSend: onSend,
-                       onAskBack: onAskBack)
+                       onAskBack: onAskBack, offer: offer)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
         }
     }
-}
-
-private struct DraftOwner: Hashable {
-    let accountId: AccountId
-    let requestId: RequestId
-    let attachments: ObjectIdentifier
 }
 
 private struct ReviewBody: View {
@@ -296,6 +292,7 @@ private struct ReviewBody: View {
     let save: (VisualDraft) -> Void
     let onSend: (ChoiceAnswer) -> Void
     let onAskBack: () -> Void
+    let offer: (AnswerPayload?) -> Void
     @State private var review: VisualReview
     @State private var now = Date()
 
@@ -303,7 +300,7 @@ private struct ReviewBody: View {
         request: DecisionRequest, annotations: VisualAnnotationStore,
         attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
         save: @escaping (VisualDraft) -> Void, onSend: @escaping (ChoiceAnswer) -> Void,
-        onAskBack: @escaping () -> Void
+        onAskBack: @escaping () -> Void, offer: @escaping (AnswerPayload?) -> Void
     ) {
         self.request = request
         self.writable = writable
@@ -311,6 +308,7 @@ private struct ReviewBody: View {
         self.save = save
         self.onSend = onSend
         self.onAskBack = onAskBack
+        self.offer = offer
         _review = State(initialValue: VisualReview(annotations: annotations,
                                                    attachments: attachments))
     }
@@ -333,13 +331,17 @@ private struct ReviewBody: View {
         }
         .id(ObjectIdentifier(review))
         .onChange(of: editable, initial: true) { review.editable = editable }
+        .onChange(of: editable ? review.answer.map(AnswerPayload.choice) : nil, initial: true) {
+            offer($1)
+        }
         .onChange(of: review.annotations.draft) { _, draft in
             if editable {
                 save(draft)
             }
         }
         .onChange(of: draft) { _, draft in
-            guard let draft, draft != review.annotations.draft else { return }
+            guard let draft = draft ?? VisualAnnotationStore(request: request)?.draft,
+                  draft != review.annotations.draft else { return }
             review.annotations.restore(draft)
         }
         .task(id: request.revision.expiresAt) {

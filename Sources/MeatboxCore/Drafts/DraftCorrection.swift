@@ -86,9 +86,11 @@ private extension DraftDocument {
         observedBuild = answer.observedBuild
         let key = DeviceCheckEngine.digest(answer.observedBuild)
         for check in answer.checks {
-            let entry = DeviceCheckEngine.CheckEntry(build: answer.observedBuild,
-                                                     status: check.result,
-                                                     attachmentId: check.attachmentIds.first)
+            let entry = DeviceCheckEngine.CheckEntry(
+                build: answer.observedBuild, status: check.result,
+                attachmentId: check.attachmentIds.first,
+                carriedAttachmentIds: Array(check.attachmentIds.dropFirst())
+            )
             edit(check.id, digest: key) { fields in
                 fields.note = check.note
                 fields.encode(entry)

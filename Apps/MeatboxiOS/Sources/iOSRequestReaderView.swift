@@ -11,6 +11,7 @@ struct IOSRequestReaderView: View {
     @State var session: DraftSession?
     @State var correcting = false
     @State var correction: DraftSession?
+    @State var receipt: DraftSession?
     @State var asking = false
     @State private var keyboard = false
     @State private var sending = false
@@ -120,9 +121,11 @@ struct IOSRequestReaderView: View {
                 reload()
             }
         }
-        .onChange(of: request) {
+        .onChange(of: request, initial: true) {
             asking = false
             correcting = false
+            receipt = session != nil && request.revision.state == .answered
+                ? try? DraftSession(correcting: request) : nil
         }
         .onChange(of: correcting) {
             correction = correcting ? try? DraftSession(correcting: request) : nil

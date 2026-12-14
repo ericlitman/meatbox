@@ -29,6 +29,12 @@ private func media(for bytes: Data) throws -> PresentMedia {
     return try PresentMedia(digest: ContentDigest("sha256:" + hash), byteSize: count)
 }
 
+private func stored(_ bytes: Data) throws -> URL {
+    let file = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    try bytes.write(to: file)
+    return file
+}
+
 private func headerOnlyPNG() -> Data {
     func crc(_ bytes: [UInt8]) -> [UInt8] {
         var value: UInt32 = 0xFFFF_FFFF
@@ -55,11 +61,13 @@ private func headerOnlyPNG() -> Data {
 @MainActor @Test func undecodableSideFailsVerification() async throws {
     let bytes = headerOnlyPNG()
     let media = try media(for: bytes)
-    #expect(throws: InboxError.invalidMedia) { try VerifiedImage.verify(bytes, media: media) }
+    let file = try stored(bytes)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(throws: InboxError.invalidMedia) { try VerifiedImage.verify(file, media: media) }
     let cache = VerifiedImageCache<VerifiedImage>(verifier: { media in
-        try VerifiedImage.verify(bytes, media: media)
+        try VerifiedImage.verify(file, media: media)
     }, loader: { media, limit in
-        try VerifiedImage.decode(bytes, media: media, maxPixelSize: limit)
+        try VerifiedImage.decode(file, media: media, maxPixelSize: limit)
     })
     let id = try AttachmentId("image-a")
     await cache.verify(id, media: media)
@@ -70,8 +78,10 @@ private func headerOnlyPNG() -> Data {
 @Test func largeImageDecodesBoundedRasterWithSourceSize() throws {
     let bytes = try encoded("public.jpeg", width: 6000, height: 3000, orientation: .right)
     let media = try media(for: bytes)
-    #expect(try VerifiedImage.verify(bytes, media: media) == PixelSize(width: 3000, height: 6000))
-    let image = try VerifiedImage.decode(bytes, media: media, maxPixelSize: 2048)
+    let file = try stored(bytes)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try VerifiedImage.verify(file, media: media) == PixelSize(width: 3000, height: 6000))
+    let image = try VerifiedImage.decode(file, media: media, maxPixelSize: 2048)
     #expect(image.pixels.width == 1024)
     #expect(image.pixels.height == 2048)
     #expect(image.sourceSize == PixelSize(width: 6000, height: 3000))
@@ -82,8 +92,12 @@ private func headerOnlyPNG() -> Data {
 @Test func tamperedBytesFailVerification() throws {
     let bytes = try encoded("public.png", width: 40, height: 30)
     let media = try media(for: bytes)
-    #expect(try VerifiedImage.verify(bytes, media: media) == PixelSize(width: 40, height: 30))
+    let file = try stored(bytes)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try VerifiedImage.verify(file, media: media) == PixelSize(width: 40, height: 30))
     var tampered = bytes
     tampered[tampered.count - 20] ^= 0xFF
-    #expect(throws: InboxError.invalidMedia) { try VerifiedImage.verify(tampered, media: media) }
+    let changed = try stored(tampered)
+    defer { try? FileManager.default.removeItem(at: changed) }
+    #expect(throws: InboxError.invalidMedia) { try VerifiedImage.verify(changed, media: media) }
 }

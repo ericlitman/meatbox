@@ -18,6 +18,7 @@ struct BlindStudyView: View {
     let writable: Bool
     let correcting: Bool
     let submit: (AnswerPayload) -> Void
+    var offer: (AnswerPayload?) -> Void = { _ in }
     @State private var position: Int?
     @State private var viewed: String?
     @State private var reason = ""
@@ -102,6 +103,9 @@ struct BlindStudyView: View {
     @ViewBuilder private func submission(_ engine: BlindStudyEngine) -> some View {
         let complete = engine.answer()
         Button("Submit rankings") { send(complete) }.disabled(!accepts(complete))
+            .onChange(of: accepts(complete) ? complete : nil, initial: true) {
+                offer($1.map(AnswerPayload.rank))
+            }
         if engine.spec.completion == .allowEarlyStop {
             TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
                 change(engine) { $0.setFeedback(text) }

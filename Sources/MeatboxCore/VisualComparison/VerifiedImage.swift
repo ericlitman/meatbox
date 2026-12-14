@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 @preconcurrency import ImageIO
 
@@ -11,16 +10,16 @@ public struct VerifiedImage: OrientedImage {
         orientation.orientedSize(sourceSize)
     }
 
-    public static func verify(_ bytes: Data, media: PresentMedia) throws -> PixelSize {
-        let header = try Header(bytes, media: media)
+    public static func verify(_ file: URL, media: PresentMedia) throws -> PixelSize {
+        let header = try Header(file, media: media)
         guard header.raster(maxPixelSize: 64) != nil else { throw InboxError.invalidMedia }
         return header.orientation.orientedSize(header.size)
     }
 
     public static func decode(
-        _ bytes: Data, media: PresentMedia, maxPixelSize: Int
+        _ file: URL, media: PresentMedia, maxPixelSize: Int
     ) throws -> Self {
-        let header = try Header(bytes, media: media)
+        let header = try Header(file, media: media)
         guard let pixels = header.raster(maxPixelSize: maxPixelSize) else {
             throw InboxError.invalidMedia
         }
@@ -51,10 +50,10 @@ private struct Header {
     let size: PixelSize
     let orientation: ExifOrientation
 
-    init(_ bytes: Data, media: PresentMedia) throws {
-        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        guard bytes.count == media.byteSize.value, media.digest.stringValue == "sha256:\(hash)",
-              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+    init(_ file: URL, media: PresentMedia) throws {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard try BlobContent(file).matches(media),
+              let source = CGImageSourceCreateWithURL(file as CFURL, options),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int,

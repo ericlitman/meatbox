@@ -30,7 +30,8 @@ struct MacSelections: Codable, Equatable {
         case let .choice(spec):
             let selected = draft.selectedChoiceId
             let response = selected == nil && spec.allowCustomResponse ? custom : nil
-            return .choose(selected, custom: response, scopes: draft.scopeExtensions)
+            return .choose(selected, custom: response, scopes: draft.scopeExtensions,
+                           carrying: draft)
         case .response: return .respond(draft.generalNote ?? "", wrapUp: wrapUp)
         default: throw InboxError.invalidAction("No ordinary answer")
         }
