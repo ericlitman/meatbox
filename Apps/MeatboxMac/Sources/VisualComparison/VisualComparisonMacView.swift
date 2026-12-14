@@ -4,13 +4,18 @@ import SwiftUI
 typealias VisualComparisonMacView = ComparisonReview
 
 struct PlatformComparison: View {
+    private static let columnSpacing: CGFloat = 12
+    private static let minimumColumnWidth: CGFloat = 280
+
     let review: VisualReview
     @State private var flipping = false
     @State private var width = 0.0
     @FocusState private var focused: Bool
 
-    private var single: Bool {
-        flipping || review.frames.count > 3
+    private var narrow: Bool {
+        let count = CGFloat(review.frames.count)
+        return count > 1 && width > 0
+            && (width - Self.columnSpacing * (count - 1)) / count < Self.minimumColumnWidth
     }
 
     var body: some View {
@@ -21,38 +26,36 @@ struct PlatformComparison: View {
     }
 
     private var visibleFrames: [VisualFrame] {
-        single ? review.flipFrames : review.frames
+        flipping ? review.flipFrames : review.frames
     }
 
     @ViewBuilder private var content: some View {
         if review.frames.count > 1 {
             HStack {
-                if review.frames.count <= 3 {
-                    Toggle("Flip in place", isOn: $flipping)
-                        .toggleStyle(.button)
-                        .onChange(of: flipping) {
-                            if flipping, review.viewedIndex == 0 {
-                                review.inspect(1)
-                            }
-                            review.peeking = false
+                Toggle("Flip in place", isOn: $flipping)
+                    .toggleStyle(.button)
+                    .onChange(of: flipping) {
+                        if flipping, review.viewedIndex == 0 {
+                            review.inspect(1)
                         }
-                }
+                        review.peeking = false
+                    }
                 Toggle("1:1", isOn: Binding(
                     get: { review.actualPixels && review.zoom == 1 },
                     set: { actual in
                         review.actualPixels = actual
                         review.zoom = 1
-                        review.pan = .zero
+                        review.focus = .center
                     }
                 ))
                 .toggleStyle(.button)
-                if single {
+                if flipping {
                     BaselineButton(review: review)
                     Text("Hold Space for baseline").foregroundStyle(.secondary)
                 }
             }
         }
-        if single {
+        if flipping {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120))]) {
                 ForEach(review.frames.indices, id: \.self) { index in
                     Button(review.frames[index].label) { review.inspect(index) }
@@ -72,10 +75,10 @@ struct PlatformComparison: View {
                     }
                 }
         } else {
-            if review.frames.count == 3, width > 0, (width - 24) / 3 < 280 {
+            if narrow {
                 Label("Collapse the sidebar for wider images", systemImage: "sidebar.left")
             }
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: Self.columnSpacing) {
                 ForEach(review.frames.indices, id: \.self) { index in
                     column(review.frames[index])
                 }
@@ -88,14 +91,11 @@ struct PlatformComparison: View {
         VStack(alignment: .leading) {
             ComparisonCanvas(review: review, frame: frame)
                 .simultaneousGesture(TapGesture().onEnded {
-                    if single, review.annotations.editor == nil {
+                    if flipping, review.annotations.editor == nil {
                         focused = true
                     }
                 })
-            if let source = frame.source, let choice = review.choice(for: source) {
-                ChoiceButton(review: review, choice: choice)
-                FrameNotes(review: review, source: source)
-            }
+            FrameChoices(review: review, frame: frame)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }

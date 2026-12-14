@@ -10,8 +10,7 @@ struct ManifestInspector: View {
             let all = Binding(get: { review.annotations.manifest?.showingAll == true },
                               set: { value in
                                   review.annotations.manifest?.showingAll = value
-                                  review.pairKey = nil
-                                  review.frameIndex = 0
+                                  review.show(pair: review.annotations.manifest?.visiblePairs.first)
                               })
             Picker("Review", selection: all) {
                 Text("Exceptions").tag(false)
@@ -38,12 +37,10 @@ struct ManifestInspector: View {
         _ pair: ComparisonPair, _ manifest: ComparisonManifestEngine
     ) -> some View {
         let flagged = manifest.isFlagged(pair.id)
-        let pairs = manifest.visiblePairs
+        let pairs = review.pairOptions
         HStack {
-            Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: {
-                review.pairKey = $0
-                review.baseline = false
-                review.frameIndex = 0
+            Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: { key in
+                review.show(pair: pairs.first { Data($0.id.utf8) == key })
             })) {
                 ForEach(pairs.indices, id: \.self) { index in
                     let item = pairs[index]
@@ -112,7 +109,7 @@ struct ZoomControls: View {
 
     var body: some View {
         HStack {
-            if review.frames.contains(where: { $0.source != nil }) {
+            if review.frames.contains(where: { !$0.sources.isEmpty }) {
                 Toggle("Pin", systemImage: "mappin", isOn: $review.annotating)
                     .toggleStyle(.button)
             }
@@ -132,7 +129,7 @@ struct ReviewFooter: View {
     @FocusState private var editing: Bool
 
     var body: some View {
-        if let editor = review.annotations.editor {
+        if let editor = review.annotations.editor, review.editsCurrentFrames {
             HStack {
                 TextField("Note", text: Binding(
                     get: { review.annotations.text(for: editor) },

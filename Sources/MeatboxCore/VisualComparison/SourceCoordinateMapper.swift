@@ -96,6 +96,20 @@ public struct SourceCoordinateMapper: Sendable {
         viewport = viewportSize
     }
 
+    public static func clampedPanOffset(
+        focus: NormalizedPoint, imageSize: PixelSize, viewportSize: PixelSize
+    ) -> ViewportPoint {
+        func offset(_ image: Double, _ viewport: Double, _ focus: Double) -> Double {
+            guard image > viewport else { return 0 }
+            let limit = (image - viewport) / 2
+            return min(limit, max(-limit, image * (0.5 - focus)))
+        }
+        return ViewportPoint(
+            x: offset(imageSize.width, viewportSize.width, focus.horizontal),
+            y: offset(imageSize.height, viewportSize.height, focus.vertical)
+        )
+    }
+
     public func sourceToViewport(_ point: NormalizedPoint) -> ViewportPoint {
         ViewportPoint(x: imageOrigin.horizontal + point.horizontal * imageSize.width,
                       y: imageOrigin.vertical + point.vertical * imageSize.height)

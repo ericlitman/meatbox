@@ -75,3 +75,74 @@ import Testing
     #expect(zoomed.viewportToSource(.init(x: 160, y: 161)) == nil)
     #expect(zoomed.viewportToSource(.init(x: 160, y: 80))?.vertical == 0.5)
 }
+
+private let square = PixelSize(width: 320, height: 320)
+private let aspects = [
+    PixelSize(width: 1000, height: 1000),
+    PixelSize(width: 1000, height: 100),
+    PixelSize(width: 100, height: 1000),
+]
+private let corners = [0.0, 0.5, 1.0].flatMap { horizontal in
+    [0.0, 0.5, 1.0].map { NormalizedPoint(clampingX: horizontal, y: $0) }
+}
+
+private func focused(
+    _ source: PixelSize, zoom: Double, focus: NormalizedPoint
+) throws -> SourceCoordinateMapper {
+    let fitted = try #require(SourceCoordinateMapper(
+        sourcePixelSize: source, exifOrientation: .upright, viewportSize: square, zoomScale: zoom
+    ))
+    let pan = SourceCoordinateMapper.clampedPanOffset(
+        focus: focus, imageSize: fitted.imageSize, viewportSize: square
+    )
+    return try #require(SourceCoordinateMapper(
+        sourcePixelSize: source, exifOrientation: .upright, viewportSize: square,
+        zoomScale: zoom, panOffset: pan
+    ))
+}
+
+private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
+    func axis(_ origin: Double, _ image: Double, _ viewport: Double) -> Bool {
+        image <= viewport ? abs(origin - (viewport - image) / 2) < 1e-9
+            : origin <= 1e-9 && origin + image >= viewport - 1e-9
+    }
+    return axis(mapper.imageOrigin.horizontal, mapper.imageSize.width, square.width)
+        && axis(mapper.imageOrigin.vertical, mapper.imageSize.height, square.height)
+}
+
+@Test func fittedImagesIgnoreFocus() throws {
+    for source in aspects {
+        for focus in corners {
+            let fitted = try #require(SourceCoordinateMapper(
+                sourcePixelSize: source, exifOrientation: .upright, viewportSize: square
+            ))
+            let pan = SourceCoordinateMapper.clampedPanOffset(
+                focus: focus, imageSize: fitted.imageSize, viewportSize: square
+            )
+            #expect(pan == .zero)
+        }
+    }
+}
+
+@Test func extremeFocusKeepsZoomedImageCoveringViewport() throws {
+    for zoom in [2.0, 8, 64] {
+        for focus in corners {
+            let mapper = try focused(PixelSize(width: 1000, height: 1000), zoom: zoom, focus: focus)
+            #expect(mapper.imageOrigin.horizontal <= 0 && mapper.imageOrigin.vertical <= 0)
+            #expect(mapper.imageOrigin.horizontal + mapper.imageSize.width >= square.width)
+            #expect(mapper.imageOrigin.vertical + mapper.imageSize.height >= square.height)
+        }
+    }
+}
+
+@Test func sharedFocusKeepsEveryAspectVisible() throws {
+    for zoom in [1.0, 2, 4, 16] {
+        for focus in corners {
+            let squareImage = try focused(PixelSize(width: 1000, height: 1000), zoom: zoom,
+                                          focus: focus)
+            let wide = try focused(PixelSize(width: 1000, height: 100), zoom: zoom, focus: focus)
+            #expect(showsImage(squareImage))
+            #expect(showsImage(wide))
+        }
+    }
+}

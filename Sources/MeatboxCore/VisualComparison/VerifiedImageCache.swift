@@ -1,32 +1,52 @@
 import Foundation
 import Observation
-import os
 
 public protocol OrientedImage: Sendable {
     var orientedSize: PixelSize { get }
 }
 
+public actor Rasterizer {
+    public init() {}
+
+    public func rasterize<Output: Sendable>(
+        fetch: @Sendable () async throws -> Data,
+        decode: @Sendable (Data) throws -> Output
+    ) async throws -> Output {
+        let bytes = try await fetch()
+        try Task.checkCancellation()
+        return try decode(bytes)
+    }
+}
+
 @MainActor @Observable
 public final class VerifiedImageCache<Image: OrientedImage> {
+    public typealias Verifier = @Sendable (PresentMedia) async throws -> PixelSize
     public typealias Loader = @Sendable (PresentMedia) async throws -> Image
 
     public private(set) var images: [AttachmentId: Image] = [:]
     public private(set) var dimensions: [AttachmentId: PixelSize] = [:]
     public private(set) var failed: Set<AttachmentId> = []
+    private var rasterizing: [AttachmentId: Int] = [:]
+    @ObservationIgnored private let verifier: Verifier
     @ObservationIgnored private let loader: Loader
     @ObservationIgnored private var retained: Set<AttachmentId> = []
-    @ObservationIgnored private var decodes: [AttachmentId: Decode<Image>] = [:]
+    @ObservationIgnored private var tickets: [AttachmentId: UInt64] = [:]
 
-    public init(loader: @escaping Loader) {
+    public init(verifier: @escaping Verifier, loader: @escaping Loader) {
+        self.verifier = verifier
         self.loader = loader
+    }
+
+    convenience init(loader: @escaping Loader) {
+        self.init(verifier: { try await loader($0).orientedSize }, loader: loader)
     }
 
     public var unverified: Set<AttachmentId> {
         failed
     }
 
-    func waiters(for id: AttachmentId) -> Int {
-        decodes[id]?.waiters ?? 0
+    public func settled(_ id: AttachmentId) -> Bool {
+        dimensions[id] != nil || failed.contains(id)
     }
 
     public func retain(only ids: Set<AttachmentId>) {
@@ -34,70 +54,63 @@ public final class VerifiedImageCache<Image: OrientedImage> {
         images = images.filter { ids.contains($0.key) }
     }
 
-    public func load(_ id: AttachmentId, media: PresentMedia) async {
-        if images[id] != nil || (!retained.contains(id) && dimensions[id] != nil) {
-            return
-        }
-        let decode = decodes[id].flatMap { $0.join() ? $0 : nil } ?? start(id, media: media)
-        let result = await withTaskCancellationHandler {
-            await decode.task.result
-        } onCancel: {
-            decode.leave()
-        }
-        if decodes[id] === decode {
-            decodes[id] = nil
-        }
-        switch result {
-        case let .success(image):
-            dimensions[id] = image.orientedSize
-            if retained.contains(id) {
-                images[id] = image
+    public func verify(_ id: AttachmentId, media: PresentMedia) async {
+        while !Task.isCancelled, !settled(id) {
+            if rasterizing[id] != nil {
+                await rasterizingChanges()
+                continue
             }
-            failed.remove(id)
-        case .failure where decode.task.isCancelled:
-            return
-        case .failure:
-            if images[id] == nil {
+            let ticket = claim(id)
+            do {
+                let size = try await verifier(media)
+                guard current(ticket, for: id) else { continue }
+                dimensions[id] = size
+                failed.remove(id)
+            } catch {
+                guard current(ticket, for: id) else { continue }
                 failed.insert(id)
             }
         }
     }
 
-    private func start(_ id: AttachmentId, media: PresentMedia) -> Decode<Image> {
-        let decode = Decode(task: Task { [loader] in try await loader(media) })
-        decodes[id] = decode
-        return decode
-    }
-}
-
-private final class Decode<Image: Sendable>: Sendable {
-    let task: Task<Image, any Error>
-    private let count = OSAllocatedUnfairLock<Int?>(initialState: 1)
-
-    init(task: Task<Image, any Error>) {
-        self.task = task
-    }
-
-    var waiters: Int {
-        count.withLock { $0 ?? 0 }
-    }
-
-    func join() -> Bool {
-        count.withLock { count in
-            guard let current = count else { return false }
-            count = current + 1
-            return true
+    public func load(_ id: AttachmentId, media: PresentMedia) async {
+        if images[id] != nil || (!retained.contains(id) && dimensions[id] != nil) {
+            return
+        }
+        rasterizing[id, default: 0] += 1
+        defer { rasterizing[id] = rasterizing[id].flatMap { $0 > 1 ? $0 - 1 : nil } }
+        let ticket = claim(id)
+        do {
+            let image = try await loader(media)
+            guard current(ticket, for: id) else { return }
+            dimensions[id] = image.orientedSize
+            if retained.contains(id) {
+                images[id] = image
+            }
+            failed.remove(id)
+        } catch {
+            guard current(ticket, for: id) else { return }
+            failed.insert(id)
         }
     }
 
-    func leave() {
-        let abandoned = count.withLock { count in
-            guard let current = count else { return false }
-            count = current > 1 ? current - 1 : nil
-            return count == nil
-        }
-        if abandoned {
-            task.cancel()
+    private func claim(_ id: AttachmentId) -> UInt64 {
+        let ticket = tickets[id, default: 0] + 1
+        tickets[id] = ticket
+        return ticket
+    }
+
+    private func current(_ ticket: UInt64, for id: AttachmentId) -> Bool {
+        tickets[id] == ticket && !Task.isCancelled
+    }
+
+    private func rasterizingChanges() async {
+        await withCheckedContinuation { continuation in
+            withObservationTracking {
+                _ = rasterizing
+            } onChange: {
+                continuation.resume()
+            }
         }
     }
 }

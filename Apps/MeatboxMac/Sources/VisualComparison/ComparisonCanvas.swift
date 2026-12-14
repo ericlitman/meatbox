@@ -4,7 +4,7 @@ import SwiftUI
 struct ComparisonCanvas: View {
     let review: VisualReview
     let frame: VisualFrame
-    @State private var dragStart: ViewportPoint?
+    @State private var dragStart: NormalizedPoint?
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
 
@@ -14,8 +14,8 @@ struct ComparisonCanvas: View {
                 let image = review.image(for: frame)
                 if let image, let mapper = mapper(image, size: geometry.size) {
                     ZStack(alignment: .topLeading) {
-                        imageLayer(image, mapper: mapper)
-                        if let source = frame.source {
+                        imageLayer(image, mapper: mapper, viewport: geometry.size)
+                        if let source = review.activeSource(frame) {
                             ForEach(review.annotations.pins(for: source), id: \.number) { pin in
                                 pinMarker(pin, mapper: mapper)
                             }
@@ -43,15 +43,25 @@ struct ComparisonCanvas: View {
     }
 
     private func mapper(_ image: VerifiedImage, size: CGSize) -> SourceCoordinateMapper? {
-        SourceCoordinateMapper(
-            sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
-            viewportSize: PixelSize(width: size.width, height: size.height),
-            fitMode: review.actualPixels ? .actualPixels(displayScale: displayScale) : .fit,
-            zoomScale: review.zoom, panOffset: review.pan
-        )
+        let viewport = PixelSize(width: size.width, height: size.height)
+        func mapper(panOffset: ViewportPoint) -> SourceCoordinateMapper? {
+            SourceCoordinateMapper(
+                sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
+                viewportSize: viewport,
+                fitMode: review.actualPixels ? .actualPixels(displayScale: displayScale) : .fit,
+                zoomScale: review.zoom, panOffset: panOffset
+            )
+        }
+        return mapper(panOffset: .zero).flatMap { centered in
+            mapper(panOffset: SourceCoordinateMapper.clampedPanOffset(
+                focus: review.focus, imageSize: centered.imageSize, viewportSize: viewport
+            ))
+        }
     }
 
-    private func imageLayer(_ image: VerifiedImage, mapper: SourceCoordinateMapper) -> some View {
+    private func imageLayer(
+        _ image: VerifiedImage, mapper: SourceCoordinateMapper, viewport: CGSize
+    ) -> some View {
         ZStack(alignment: .topLeading) {
             Image(image.pixels, scale: 1, orientation: .up,
                   label: Text(frame.attachment?.accessibleDescription ?? frame.label))
@@ -62,25 +72,33 @@ struct ComparisonCanvas: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { location in
-                    guard review.annotating, let source = frame.source,
+                    guard review.annotating, let source = review.activeSource(frame),
                           let point = mapper.viewportToSource(.init(x: location.x, y: location.y))
                     else { return }
                     review.annotations.placePin(on: source, at: point)
                 }
                 .gesture(
-                    panGesture,
+                    panGesture(mapper, viewport: viewport),
                     including: review.zoom > 1 || review.actualPixels ? .all : .subviews
                 )
         }
     }
 
-    private var panGesture: some Gesture {
+    private func panGesture(
+        _ mapper: SourceCoordinateMapper, viewport: CGSize
+    ) -> some Gesture {
         DragGesture(coordinateSpace: .named(canvas))
             .onChanged { drag in
-                let start = dragStart ?? review.pan
+                let start = dragStart ?? NormalizedPoint(
+                    clampingX: (viewport.width / 2 - mapper.imageOrigin.horizontal)
+                        / mapper.imageSize.width,
+                    y: (viewport.height / 2 - mapper.imageOrigin.vertical) / mapper.imageSize.height
+                )
                 dragStart = start
-                review.pan = ViewportPoint(x: start.horizontal + drag.translation.width,
-                                           y: start.vertical + drag.translation.height)
+                review.focus = NormalizedPoint(
+                    clampingX: start.horizontal - drag.translation.width / mapper.imageSize.width,
+                    y: start.vertical - drag.translation.height / mapper.imageSize.height
+                )
             }
             .onEnded { _ in dragStart = nil }
     }
@@ -127,6 +145,34 @@ struct ComparisonCanvas: View {
         let tap = ViewportPoint(x: position.horizontal + deltaX, y: position.vertical + deltaY)
         if let point = mapper.viewportToSource(tap) {
             review.annotations.movePin(pin.number, to: point)
+        }
+    }
+}
+
+struct FrameChoices: View {
+    let review: VisualReview
+    let frame: VisualFrame
+
+    var body: some View {
+        if frame.sources.count > 1 {
+            Picker("Candidate", selection: Binding(
+                get: { review.activeSource(frame)?.candidateId ?? "" },
+                set: { review.annotations.inspect($0) }
+            )) {
+                ForEach(frame.sources, id: \.self) { source in
+                    Text(review.choice(for: source)?.label ?? source.candidateId)
+                        .tag(source.candidateId)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        ForEach(frame.sources, id: \.self) { source in
+            if let choice = review.choice(for: source) {
+                ChoiceButton(review: review, choice: choice)
+            }
+        }
+        if let source = review.activeSource(frame) {
+            FrameNotes(review: review, source: source)
         }
     }
 }

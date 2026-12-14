@@ -4,7 +4,7 @@ import SwiftUI
 struct VisualFrame: Equatable {
     let label: String
     let attachment: Attachment?
-    let source: VisualSource?
+    let sources: [VisualSource]
 
     var media: PresentMedia? {
         guard case let .present(media) = attachment?.availability else { return nil }
@@ -18,21 +18,23 @@ final class VisualReview {
     let attachments: AttachmentStore
     let cache: VerifiedImageCache<VerifiedImage>
     var zoom = 1.0
-    var pan = ViewportPoint.zero
+    var focus = NormalizedPoint.center
     var actualPixels = false
     var annotating = false
     var baseline = false
     var peeking = false
     var frameIndex = 0
     var pairKey: Data?
-    var verified = false
 
     init(annotations: VisualAnnotationStore, attachments: AttachmentStore) {
         self.annotations = annotations
         self.attachments = attachments
-        cache = VerifiedImageCache { media in
+        cache = VerifiedImageCache(verifier: { media in
+            try await VerifiedImage.verify(media, from: attachments)
+        }, loader: { media in
             try await VerifiedImage.load(media, from: attachments)
-        }
+        })
+        pairKey = annotations.manifest?.visiblePairs.first.map { Data($0.id.utf8) }
     }
 
     var choices: [Choice] {
@@ -44,34 +46,52 @@ final class VisualReview {
     }
 
     var pair: ComparisonPair? {
-        let pairs = annotations.manifest?.visiblePairs ?? []
-        return pairs.first { Data($0.id.utf8) == pairKey } ?? pairs.first
+        annotations.manifest?.pairs.first { Data($0.id.utf8) == pairKey }
+    }
+
+    var pairOptions: [ComparisonPair] {
+        guard let manifest = annotations.manifest else { return [] }
+        let visible = Set(manifest.visiblePairs.map { Data($0.id.utf8) })
+        return manifest.pairs.filter { pair in
+            let key = Data(pair.id.utf8)
+            return key == pairKey || visible.contains(key)
+        }
+    }
+
+    func show(pair: ComparisonPair?) {
+        annotations.endNoteEdit()
+        pairKey = pair.map { Data($0.id.utf8) }
+        frameIndex = 0
+        baseline = false
+        peeking = false
+        zoom = 1
+        focus = .center
     }
 
     var frames: [VisualFrame] {
-        pairFrames + candidateFrames
+        (pair.map { pairFrames($0) } ?? []) + candidateFrames
     }
 
-    private var pairFrames: [VisualFrame] {
-        guard let pair else { return [] }
-        return [pairFrame("Before", id: pair.beforeAttachmentId),
-                pairFrame("After", id: pair.afterAttachmentId)]
+    private func pairFrames(_ pair: ComparisonPair) -> [VisualFrame] {
+        [frame("Before", id: pair.beforeAttachmentId), frame("After", id: pair.afterAttachmentId)]
     }
 
-    private func pairFrame(_ label: String, id: AttachmentId?) -> VisualFrame {
-        let choice = id.flatMap { key in choices.first { $0.attachmentIds.contains(key) } }
-        return frame(label, id: id, choice: choice)
+    private var manifestFrames: [VisualFrame] {
+        annotations.manifest?.pairs.flatMap { pairFrames($0) } ?? []
     }
 
     private var candidateFrames: [VisualFrame] {
         let paired = Set((annotations.spec.comparisonManifest?.pairs ?? []).flatMap {
             [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
         })
+        var framed: Set<AttachmentId> = []
         return choices.flatMap { choice in
             let ids = choice.attachmentIds.filter { !paired.contains($0) }
-            return ids.map { id in
+            return ids.compactMap { id -> VisualFrame? in
+                guard framed.insert(id).inserted else { return nil }
+                let owners = choices.filter { $0.attachmentIds.contains(id) }.map(\.label)
                 let suffix = ids.count == 1 ? "" : " · \(id.stringValue)"
-                return frame(choice.label + suffix, id: id, choice: choice)
+                return frame(owners.joined(separator: " / ") + suffix, id: id)
             }
         }
     }
@@ -90,21 +110,55 @@ final class VisualReview {
         baseline || peeking ? 0 : viewedIndex
     }
 
+    var verified: Bool {
+        let present = Set(annotations.evidence.attachments.compactMap { attachment in
+            if case .present = attachment.availability {
+                attachment.id
+            } else {
+                nil
+            }
+        })
+        let ids = annotations.manifest?.pairs.flatMap {
+            [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
+        } ?? []
+        return ids.allSatisfy { !present.contains($0) || cache.settled($0) }
+    }
+
     var needsCoverage: Bool {
         annotations.manifest != nil && !verified
     }
 
-    func frame(_ label: String, id: AttachmentId?, choice: Choice? = nil) -> VisualFrame {
+    func frame(_ label: String, id: AttachmentId?) -> VisualFrame {
         let attachment = annotations.evidence.attachments.first { $0.id == id }
-        let source = id.flatMap { key in
-            choice.flatMap { annotations.source(candidateId: $0.id, attachmentId: key) }
+        let sources = id.map { key in
+            choices.compactMap { annotations.source(candidateId: $0.id, attachmentId: key) }
+        } ?? []
+        return VisualFrame(label: label, attachment: attachment, sources: sources)
+    }
+
+    func activeSource(_ frame: VisualFrame) -> VisualSource? {
+        let viewed = annotations.viewedCandidateId
+        return frame.sources.first { source in
+            viewed?.utf8.elementsEqual(source.candidateId.utf8) == true
+        } ?? frame.sources.first
+    }
+
+    var editsCurrentFrames: Bool {
+        let active = frames.compactMap { activeSource($0) }
+        switch annotations.editor {
+        case let .candidate(source): return active.contains(source)
+        case let .pin(number):
+            return active.contains { source in
+                annotations.pins(for: source).contains { $0.number == number }
+            }
+        case nil: return false
         }
-        return VisualFrame(label: label, attachment: attachment, source: source)
     }
 
     func inspect(_ index: Int) {
         guard frames.indices.contains(index) else { return }
-        if let id = frames[index].source?.candidateId {
+        annotations.endNoteEdit()
+        if let id = activeSource(frames[index])?.candidateId {
             annotations.inspect(id)
         }
         baseline = false
@@ -113,14 +167,14 @@ final class VisualReview {
 
     func reset() {
         zoom = 1
-        pan = .zero
+        focus = .center
         actualPixels = false
     }
 
     func zoomOut() {
         zoom = max(1, zoom / 2)
         if zoom == 1, !actualPixels {
-            pan = .zero
+            focus = .center
         }
     }
 
@@ -143,31 +197,29 @@ final class VisualReview {
         frame.attachment.map { cache.failed.contains($0.id) } ?? false
     }
 
-    private func load(_ frame: VisualFrame) async {
-        guard let id = frame.attachment?.id, let media = frame.media else { return }
-        await cache.load(id, media: media)
+    private func updateAvailability() {
         annotations.manifest?.setUnavailable(cache.unverified)
+        if pairKey == nil, let first = annotations.manifest?.visiblePairs.first {
+            show(pair: first)
+        }
     }
 
     func prepare(_ visible: [VisualFrame]) async {
         cache.retain(only: Set(visible.compactMap { $0.attachment?.id }))
         for frame in visible {
             guard !Task.isCancelled else { return }
-            await load(frame)
+            guard let id = frame.attachment?.id, let media = frame.media else { continue }
+            await cache.load(id, media: media)
+            updateAvailability()
         }
     }
 
     func verify() async {
-        let inputs = annotations.manifest?.pairs.flatMap { pair in
-            [frame("Before", id: pair.beforeAttachmentId),
-             frame("After", id: pair.afterAttachmentId)]
-        } ?? []
-        for input in inputs {
+        for frame in manifestFrames {
             guard !Task.isCancelled else { return }
-            await load(input)
-        }
-        if !Task.isCancelled {
-            verified = true
+            guard let id = frame.attachment?.id, let media = frame.media else { continue }
+            await cache.verify(id, media: media)
+            updateAvailability()
         }
     }
 
@@ -256,7 +308,7 @@ private struct ReviewBody: View {
     }
 
     private var extraChoices: [Choice] {
-        let framed = review.frames.compactMap(\.source?.candidateId)
+        let framed = review.frames.flatMap(\.sources).map(\.candidateId)
         return review.choices.filter { choice in
             !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
         }

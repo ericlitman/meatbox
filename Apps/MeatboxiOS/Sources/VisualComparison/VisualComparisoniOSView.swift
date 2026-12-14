@@ -44,12 +44,9 @@ struct PlatformComparison: View {
         let frame = review.frames[holding ? 0 : review.displayedIndex]
         ComparisonCanvas(review: review, frame: frame)
             .frame(maxWidth: .infinity)
-        if let source = frame.source, let choice = review.choice(for: source) {
-            ChoiceButton(review: review, choice: choice)
-            FrameNotes(review: review, source: source)
-        }
-        let framedChoice = frame.source.map { review.annotations.isSelected($0.candidateId) }
-        if let chosen = review.annotations.selectedChoice, framedChoice != true {
+        FrameChoices(review: review, frame: frame)
+        let framedChoice = frame.sources.contains { review.annotations.isSelected($0.candidateId) }
+        if let chosen = review.annotations.selectedChoice, !framedChoice {
             Label("Chosen \(chosen.label)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(Color(red: 0.52, green: 0.3, blue: 0.87))
         }

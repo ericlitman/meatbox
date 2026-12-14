@@ -1,5 +1,6 @@
 import Foundation
 @testable import MeatboxCore
+import os
 import Testing
 
 private struct TestImage: OrientedImage {
@@ -7,21 +8,15 @@ private struct TestImage: OrientedImage {
 }
 
 private actor Gate {
-    private(set) var calls = 0
-    private(set) var cancellations = 0
     private var entered = false
     private var arrival: CheckedContinuation<Void, Never>?
     private var release: CheckedContinuation<Void, Never>?
 
     func enter() async {
-        calls += 1
         entered = true
         arrival?.resume()
         arrival = nil
         await withCheckedContinuation { release = $0 }
-        if Task.isCancelled {
-            cancellations += 1
-        }
     }
 
     func waitForEntry() async {
@@ -56,77 +51,6 @@ private func media() throws -> PresentMedia {
 
 private let imageSize = PixelSize(width: 4, height: 3)
 
-@MainActor private func gated(_ gate: Gate) -> VerifiedImageCache<TestImage> {
-    VerifiedImageCache { _ in
-        await gate.enter()
-        try Task.checkCancellation()
-        return TestImage(orientedSize: imageSize)
-    }
-}
-
-@MainActor private func joined(
-    _ count: Int, _ cache: VerifiedImageCache<TestImage>, _ id: AttachmentId
-) async {
-    while cache.waiters(for: id) < count {
-        await Task.yield()
-    }
-}
-
-@MainActor @Test func concurrentLoadsShareOneDecode() async throws {
-    let gate = Gate()
-    let cache = gated(gate)
-    let id = try AttachmentId("image-a")
-    let media = try media()
-    cache.retain(only: [id])
-    let shown = Task { await cache.load(id, media: media) }
-    await gate.waitForEntry()
-    let checked = Task { await cache.load(id, media: media) }
-    await joined(2, cache, id)
-    await gate.open()
-    await shown.value
-    await checked.value
-    #expect(await gate.calls == 1)
-    #expect(cache.images[id] != nil)
-    #expect(cache.failed.isEmpty)
-}
-
-@MainActor @Test func lastWaiterCancellationCancelsDecode() async throws {
-    let gate = Gate()
-    let cache = gated(gate)
-    let id = try AttachmentId("image-a")
-    let media = try media()
-    cache.retain(only: [id])
-    let shown = Task { await cache.load(id, media: media) }
-    await gate.waitForEntry()
-    shown.cancel()
-    #expect(cache.waiters(for: id) == 0)
-    await gate.open()
-    await shown.value
-    #expect(await gate.cancellations == 1)
-    #expect(cache.images[id] == nil)
-    #expect(cache.failed.isEmpty)
-}
-
-@MainActor @Test func remainingWaiterKeepsDecode() async throws {
-    let gate = Gate()
-    let cache = gated(gate)
-    let id = try AttachmentId("image-a")
-    let media = try media()
-    cache.retain(only: [id])
-    let shown = Task { await cache.load(id, media: media) }
-    await gate.waitForEntry()
-    let left = Task { await cache.load(id, media: media) }
-    await joined(2, cache, id)
-    left.cancel()
-    #expect(cache.waiters(for: id) == 1)
-    await gate.open()
-    await shown.value
-    await left.value
-    #expect(await gate.calls == 1)
-    #expect(await gate.cancellations == 0)
-    #expect(cache.images[id] != nil)
-}
-
 @MainActor @Test func latestFailureDecidesCoverage() async throws {
     let script = Script([true, true, false, false, true])
     let cache = VerifiedImageCache<TestImage> { _ in try await script.next() }
@@ -157,4 +81,130 @@ private let imageSize = PixelSize(width: 4, height: 3)
     #expect(cache.unverified.isEmpty)
     await cache.load(never, media: media)
     #expect(cache.unverified == [never])
+}
+
+@MainActor @Test func supersededSuccessKeepsNewerFailure() async throws {
+    let gate = Gate()
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in
+        await gate.enter()
+        return imageSize
+    }, loader: { _ in throw InboxError.invalidMedia })
+    let id = try AttachmentId("image-a")
+    let media = try media()
+    cache.retain(only: [id])
+    let verifying = Task { await cache.verify(id, media: media) }
+    await gate.waitForEntry()
+    await cache.load(id, media: media)
+    #expect(cache.failed == [id])
+    await gate.open()
+    await verifying.value
+    #expect(cache.failed == [id])
+    #expect(cache.dimensions[id] == nil)
+}
+
+@MainActor @Test func rasterizeFailureAfterVerifyMarksFailed() async throws {
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize },
+                                              loader: { _ in throw InboxError.invalidMedia })
+    let id = try AttachmentId("image-a")
+    let media = try media()
+    cache.retain(only: [id])
+    await cache.verify(id, media: media)
+    #expect(cache.dimensions[id] == imageSize)
+    #expect(cache.unverified.isEmpty)
+    await cache.load(id, media: media)
+    #expect(cache.unverified == [id])
+    #expect(cache.images[id] == nil)
+}
+
+@MainActor @Test func verifyLeavesLiveRasterizeToPublish() async throws {
+    for cancelled in [false, true] {
+        let gate = Gate()
+        let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _ in
+            await gate.enter()
+            try Task.checkCancellation()
+            return TestImage(orientedSize: imageSize)
+        })
+        let id = try AttachmentId("image-a")
+        let media = try media()
+        cache.retain(only: [id])
+        let loading = Task { await cache.load(id, media: media) }
+        await gate.waitForEntry()
+        let verifying = Task { await cache.verify(id, media: media) }
+        await Task.yield()
+        #expect(!cache.settled(id))
+        if cancelled {
+            loading.cancel()
+        }
+        await gate.open()
+        await loading.value
+        await verifying.value
+        #expect(cache.dimensions[id] == imageSize)
+        #expect(cache.failed.isEmpty)
+        #expect((cache.images[id] != nil) == !cancelled)
+    }
+}
+
+private actor Turnstile {
+    private var arrivals = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var watcher: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+
+    func pass() async {
+        arrivals += 1
+        if let watcher, arrivals >= watcher.count {
+            watcher.continuation.resume()
+            self.watcher = nil
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func waitFor(_ count: Int) async {
+        guard arrivals < count else { return }
+        await withCheckedContinuation { watcher = (count, $0) }
+    }
+
+    func open() {
+        for continuation in waiting {
+            continuation.resume()
+        }
+        waiting.removeAll()
+    }
+}
+
+@Test func rasterizerDecodesOneImageAtATime() async throws {
+    let rasterizer = Rasterizer()
+    let turnstile = Turnstile()
+    let activity = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0, decodes: 0))
+    let requests = (0 ..< 8).map { _ in
+        Task {
+            try await rasterizer.rasterize {
+                await turnstile.pass()
+                return Data()
+            } decode: { _ in
+                activity.withLock { state in
+                    state.active += 1
+                    state.peak = max(state.peak, state.active)
+                    state.decodes += 1
+                }
+                usleep(2000)
+                activity.withLock { $0.active -= 1 }
+            }
+        }
+    }
+    await turnstile.waitFor(requests.count)
+    for request in requests.indices where request % 2 == 1 {
+        requests[request].cancel()
+    }
+    await turnstile.open()
+    var cancellations = 0
+    for request in requests {
+        do {
+            try await request.value
+        } catch is CancellationError {
+            cancellations += 1
+        }
+    }
+    #expect(cancellations == 4)
+    #expect(activity.withLock { $0.peak } == 1)
+    #expect(activity.withLock { $0.decodes } == 4)
 }
