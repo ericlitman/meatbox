@@ -48,11 +48,69 @@ fn invalid_bind() {
 
 struct Server(Child);
 
+impl Server {
+    fn expect_clean_exit(&mut self) {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[test]
+fn stdin_eof_shutdown_is_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let start = |stdin: Stdio, flags: &[&str]| {
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_meatbox"))
+                .args(["serve", "--bind", &addr.to_string(), "--data-dir"])
+                .arg(dir.path())
+                .args(flags)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut startup = String::new();
+        BufReader::new(server.0.stdout.take().unwrap())
+            .read_line(&mut startup)
+            .unwrap();
+        assert!(startup.contains(&addr.to_string()), "{startup}");
+        server
+    };
+
+    let flags = ["--exit-on-stdin-eof"];
+    let mut helper = start(Stdio::piped(), &flags);
+    let health = || {
+        ureq::get(format!("http://{addr}/health"))
+            .call()
+            .unwrap()
+            .status()
+    };
+    assert_eq!(health(), 200);
+    drop(helper.0.stdin.take().unwrap());
+    helper.expect_clean_exit();
+
+    start(Stdio::null(), &flags).expect_clean_exit();
+    let mut standalone = start(Stdio::null(), &[]);
+    assert_eq!(health(), 200);
+    assert!(standalone.0.try_wait().unwrap().is_none());
 }
 
 fn meatbox(state: &Path, env: &[(&str, &str)], args: &[&str]) -> Value {
@@ -192,15 +250,7 @@ fn pairing_migration_and_shutdown() {
         .status()
         .unwrap()
         .success());
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = server.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert!(status.success());
+    server.expect_clean_exit();
     assert_eq!(
         std::fs::metadata(data.join("meatbox.sqlite3-wal"))
             .unwrap()

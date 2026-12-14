@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     future::IntoFuture,
+    io,
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -225,10 +226,18 @@ impl Service {
     pub async fn serve(
         self,
         listener: tokio::net::TcpListener,
+        exit_on_stdin_eof: bool,
     ) -> std::result::Result<(), ServiceError> {
         let stop = Stopping(self.db.clone());
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         self.gc_expired_uploads().await?;
+        let (stdin_closed, eof) = tokio::sync::oneshot::channel();
+        if exit_on_stdin_eof {
+            std::thread::Builder::new().spawn(move || {
+                let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                let _ = stdin_closed.send(());
+            })?;
+        }
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(webhook::dispatch(self.db.clone()));
         tasks.spawn(blobs::collect(self.db.clone()));
@@ -243,6 +252,7 @@ impl Service {
             tokio::select! {
                 _ = term.recv() => (),
                 _ = tokio::signal::ctrl_c() => (),
+                _ = eof, if exit_on_stdin_eof => (),
             }
             let _ = stopping.send(());
         });

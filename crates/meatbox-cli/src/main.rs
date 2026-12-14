@@ -93,6 +93,8 @@ struct Serve {
     bind: SocketAddr,
     #[arg(long, help = "Validate settings and exit without starting the service")]
     check: bool,
+    #[arg(long, help = "Stop the service when standard input closes")]
+    exit_on_stdin_eof: bool,
     #[arg(long, help = "Store the service database and uploads here")]
     data_dir: Option<PathBuf>,
     #[arg(long, help = "Advertise this service URL to clients")]
@@ -141,7 +143,7 @@ impl Serve {
                 println!("MEATBOX_TOKEN={token}");
             }
         }
-        service.serve(listener).await
+        service.serve(listener, self.exit_on_stdin_eof).await
     }
 }
 

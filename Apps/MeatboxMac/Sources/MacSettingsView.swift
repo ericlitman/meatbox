@@ -78,6 +78,7 @@ struct MacSettingsView: View {
                 MacNotificationSettingsView(controller: notifications)
             }
             Section("Local Service") { helperControls }
+                .disabled(workspace.preview)
             Section("Access") {
                 Toggle("Hide camera surround", isOn: $hidden)
                     .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
