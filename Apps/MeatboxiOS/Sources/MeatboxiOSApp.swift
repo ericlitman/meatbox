@@ -33,6 +33,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         coordinator.open(launchURL)
         launchURL = nil
     }
+
+    func sceneDidBecomeActive(_: UIScene) {
+        Task { await DeviceCheckActivityController.sweep() }
+    }
 }
 
 private struct InboxRoot: View {

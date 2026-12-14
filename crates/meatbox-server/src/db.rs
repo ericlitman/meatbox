@@ -24,6 +24,8 @@ pub(super) struct Database {
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    pub provider: Arc<dyn push::PushProvider>,
+    pub pushes: push::InFlight,
     pub changed: tokio::sync::Notify,
     pub stopping: Arc<AtomicBool>,
     _lock: File,
@@ -92,6 +94,7 @@ impl Database {
         url: String,
         bootstrap: bool,
         webhooks: Webhooks,
+        provider: Arc<dyn push::PushProvider>,
     ) -> std::result::Result<Service, ServiceError> {
         let url = endpoint::normalize(&url).ok_or("invalid public URL")?;
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -123,6 +126,13 @@ impl Database {
             |r| r.get::<_, bool>(0),
         )? {
             tx.execute_batch(include_str!("../migrations/0002_inbox_and_delivery.sql"))?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=3)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0003_push_devices.sql"))?;
         }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
@@ -187,6 +197,8 @@ impl Database {
                 writer: Mutex::new(writer),
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
+                provider,
+                pushes: Default::default(),
                 changed: Default::default(),
                 stopping: Arc::default(),
                 _lock: lock,

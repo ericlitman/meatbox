@@ -1,0 +1,194 @@
+import MeatboxCore
+import SwiftUI
+
+#if os(macOS)
+    typealias BlindStudyMacView = BlindStudyView
+#endif
+
+struct BlindStudyView: View {
+    let request: DecisionRequest
+    let store: AttachmentStore
+    let session: DraftSession
+    let submit: (AnswerPayload) -> Void
+    @State private var position: Int?
+    @State private var viewed: String?
+    @State private var reason = ""
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        if let engine {
+            study(engine)
+        }
+    }
+
+    private var engine: BlindStudyEngine? {
+        guard case let .rank(spec) = request.interaction,
+              var engine = try? BlindStudyEngine(spec: spec, evidence: request.evidence,
+                                                 document: session.document) else { return nil }
+        if let position {
+            engine.go(to: position)
+        }
+        return engine
+    }
+
+    private func study(_ engine: BlindStudyEngine) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Picker("Set", selection: Binding(get: { engine.index }, set: {
+                    position = $0
+                    viewed = nil
+                })) {
+                    ForEach(engine.spec.sets.indices, id: \.self) { index in
+                        Text("Set \(index + 1) of \(engine.spec.sets.count)").tag(index)
+                    }
+                }.pickerStyle(.menu)
+                variants(engine)
+                sample(engine)
+                ranking(engine)
+                Button("Next unrated set") {
+                    position = engine.nextUnrated()
+                    viewed = nil
+                }
+                Divider()
+                submission(engine)
+            }
+            #if os(macOS)
+            .frame(maxWidth: ("0" as NSString).size(withAttributes: [
+                .font: NSFont.preferredFont(forTextStyle: .body),
+            ]).width * 66)
+            #else
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
+                    .padding()
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let status = session.status {
+                Text(status).foregroundStyle(.red)
+            }
+        }
+        .onChange(of: position) { _, _ in
+            reason = ""
+            Task { await session.flush() }
+        }
+        .onChange(of: viewed) { _, _ in
+            Task { await session.flush() }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .background {
+                Task { await session.flush() }
+            }
+        }
+        .onDisappear { Task { await session.flush() } }
+    }
+
+    @ViewBuilder private func sample(_ engine: BlindStudyEngine) -> some View {
+        if let index = engine.current.variants.firstIndex(where: { $0.id == viewed }) {
+            let item = engine.current.variants[index]
+            ReviewSample(item: item, sample: request.sample(for: item),
+                         title: label(engine, index), store: store, session: session)
+                .id(SampleIdentity(item))
+        }
+    }
+
+    @ViewBuilder private func submission(_ engine: BlindStudyEngine) -> some View {
+        let complete = engine.answer()
+        Button("Submit rankings") { send(complete) }.disabled(!accepts(complete))
+        if engine.spec.completion == .allowEarlyStop {
+            TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
+                change(engine) { $0.setFeedback(text) }
+            }), axis: .vertical)
+            let early = engine.answer(earlyStop: engine.feedback)
+            Button("Stop early with feedback") { send(early) }.disabled(!accepts(early))
+        }
+    }
+
+    private func change(
+        _ engine: BlindStudyEngine,
+        _ edit: @escaping (inout BlindStudyEngine) -> Void
+    ) {
+        let (spec, evidence, index) = (engine.spec, engine.evidence, engine.index)
+        position = index
+        session.update { document in
+            guard var engine = try? BlindStudyEngine(spec: spec, evidence: evidence,
+                                                     document: document) else { return }
+            engine.go(to: index)
+            edit(&engine)
+            document = engine.document
+        }
+    }
+
+    private func accepts(_ answer: RankAnswer?) -> Bool {
+        answer.map { InboxActionController.issues(for: .rank($0), request: request).isEmpty }
+            ?? false
+    }
+
+    private func send(_ answer: RankAnswer?) {
+        guard let answer, accepts(answer) else { return }
+        Task {
+            await session.flush()
+            submit(.rank(answer))
+        }
+    }
+
+    private func label(_ engine: BlindStudyEngine, _ index: Int) -> String {
+        BlindMetadataSanitizer.label(for: engine.current.variants[index], blind: engine.spec.blind,
+                                     index: index, set: engine.index + 1)
+    }
+
+    private func variants(_ engine: BlindStudyEngine) -> some View {
+        ForEach(engine.current.variants.indices, id: \.self) { index in
+            let item = engine.current.variants[index]
+            Button(label(engine, index)) { viewed = item.id }
+                .buttonStyle(.bordered)
+                .tint(viewed == item.id ? .accentColor : .secondary)
+        }
+    }
+
+    @ViewBuilder private func ranking(_ engine: BlindStudyEngine) -> some View {
+        if let preference = engine.preference {
+            switch preference {
+            case let .ordered(order):
+                ForEach(order.variantIds.indices, id: \.self) { position in
+                    if let index = engine.current.variants.firstIndex(where: {
+                        $0.id == order.variantIds[position]
+                    }) {
+                        Text("\(position + 1). \(label(engine, index))")
+                    }
+                }
+            case .noPreference: Text("No preference")
+            case let .broken(item): Text("Broken · \(item.reason)")
+            }
+        } else {
+            if let place = engine.nextPlace {
+                Text(place == 1 ? "Favorite" : place == engine.current.variants.count
+                    ? "Last" : "Place \(place)").font(.headline)
+                ForEach(engine.current.variants.indices, id: \.self) { index in
+                    let item = engine.current.variants[index]
+                    if !engine.picks.contains(item.id) {
+                        Button("Pick \(label(engine, index))") {
+                            change(engine) { $0.pick(item.id, as: place) }
+                        }
+                    }
+                }
+            } else {
+                Text("Cannot rank an incomplete set")
+            }
+            if engine.spec.allowNoPreference {
+                Button("No preference") { change(engine) { $0.noPreference() } }
+            }
+            if engine.spec.permittedExceptions.contains("broken") {
+                TextField("What’s broken?", text: $reason)
+                Button("Report broken sample") {
+                    let reason = reason
+                    change(engine) { $0.broken(reason: reason) }
+                }
+            }
+        }
+        if engine.preference != nil || !engine.picks.isEmpty {
+            Button("Undo last pick") {
+                let (shown, preference) = (engine.picks, engine.preference)
+                change(engine) { $0.undoLastPick(showing: shown, preference) }
+            }
+        }
+    }
+}

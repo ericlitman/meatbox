@@ -1,0 +1,702 @@
+mod support;
+
+use axum::{body::Body, http::StatusCode};
+use futures_util::future::BoxFuture;
+use meatbox_server::{
+    apns::collapse_id,
+    push::{Delivery, Notification, PushProvider},
+    Service, Webhooks,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use support::*;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct MockPushProvider {
+    pause: Option<(Notify, Notify)>,
+    stall: Mutex<Option<Arc<Notify>>>,
+    responses: Mutex<VecDeque<Delivery>>,
+    pending: Mutex<Vec<(String, Value)>>,
+}
+
+impl PushProvider for MockPushProvider {
+    fn send<'a>(&'a self, job: &'a Notification) -> BoxFuture<'a, Delivery> {
+        Box::pin(async move {
+            self.pending
+                .lock()
+                .unwrap()
+                .push((job.token_hex.clone(), job.payload.clone()));
+            let stall = self.stall.lock().unwrap().take();
+            if let Some(release) = stall {
+                release.notified().await;
+            }
+            if let Some((started, resume)) = &self.pause {
+                started.notify_one();
+                resume.notified().await;
+            }
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Delivery::Response(StatusCode::OK))
+        })
+    }
+}
+
+impl MockPushProvider {
+    async fn inbox(self: &Arc<Self>) -> Inbox {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::open_with_push_provider(
+            dir.path().into(),
+            "https://inbox.example".into(),
+            true,
+            Webhooks::PublicOnly,
+            self.clone(),
+        )
+        .await
+        .unwrap();
+        let owner = Client {
+            router: service.router(),
+            token: service.bootstrap_token.clone().unwrap(),
+        };
+        owner
+            .call("POST", "/projects", json!({"slug":"demo"}), 201)
+            .await;
+        Inbox {
+            service,
+            owner,
+            dir,
+        }
+    }
+
+    async fn drain(&self, inbox: &Inbox) -> Vec<(String, Value)> {
+        inbox.service.dispatch_pending_pushes().await.unwrap();
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+}
+
+impl Client {
+    async fn register(&self, token: &str) {
+        self.call(
+            "PUT",
+            "/devices/push",
+            json!({"deviceId":"test","platform":"ios",
+            "environment":"sandbox","tokenHex":token}),
+            204,
+        )
+        .await;
+    }
+
+    async fn register_with(&self, token: &str, settings: Value) {
+        let mut body = json!({"deviceId":"test","platform":"ios",
+            "environment":"sandbox","tokenHex":token});
+        body.as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        self.call("PUT", "/devices/push", body, 204).await;
+    }
+
+    async fn status(&self) -> Value {
+        self.call("GET", "/notifications/status", Value::Null, 200)
+            .await
+    }
+
+    async fn review(&self, rid: Option<&str>, ttl: u32, expected: u16) {
+        self.call(
+            "PUT",
+            "/devices/active-review",
+            json!({"requestId":rid,"ttlSeconds":ttl}),
+            expected,
+        )
+        .await;
+    }
+
+    async fn revise(&self, rid: &str, revision: u32) {
+        let mut replacement = self
+            .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+            .await["request"]
+            .clone();
+        replacement["revision"]["revision"] = json!(revision + 1);
+        replacement["revision"]["changeSummary"] = json!("updated");
+        let typed: meatbox_core::DecisionRequest =
+            serde_json::from_value(replacement.clone()).unwrap();
+        replacement["revision"]["contentDigest"] =
+            json!(meatbox_core::canonical_content_digest(&typed).unwrap());
+        self.call(
+            "POST",
+            &format!("/requests/{rid}/revisions"),
+            json!({"requestId":rid,"baseRevision":revision,"replacement":replacement}),
+            200,
+        )
+        .await;
+    }
+
+    async fn issue(&self, kind: &str) -> (Self, String) {
+        let row = self
+            .call(
+                "POST",
+                "/credentials",
+                json!({"credentialKind":kind,
+            "allowAllProjects":true,"label":"device","allowedOperations":["*"]}),
+                201,
+            )
+            .await;
+        (
+            Self {
+                router: self.router.clone(),
+                token: row["token"].as_str().unwrap().into(),
+            },
+            row["credentialId"].as_str().unwrap().into(),
+        )
+    }
+}
+
+#[tear_pbt::test]
+fn delivery_model(commands: Vec<u8>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let provider = Arc::new(MockPushProvider::default());
+            let inbox = provider.inbox().await;
+            let owner = &inbox.owner;
+            let rid = owner.create().await;
+            let mut token = None;
+            let mut reading = false;
+            let mut revision = 1;
+            for op in commands {
+                let mut expected = None;
+                match op % 7 {
+                    0 | 1 => {
+                        let next = if op % 7 == 0 { "aaaa" } else { "bbbb" };
+                        owner.register(next).await;
+                        token = Some(next);
+                    }
+                    2 => {
+                        assert_eq!(
+                            owner.raw("DELETE", "/devices/push", Body::empty()).await.0,
+                            204
+                        );
+                        token = None;
+                        reading = false;
+                    }
+                    3 | 4 => {
+                        reading = op % 7 == 3;
+                        owner.review(reading.then_some(&rid), 120, 204).await;
+                    }
+                    _ => {
+                        owner.revise(&rid, revision).await;
+                        revision += 1;
+                        if !reading {
+                            expected = token
+                        }
+                    }
+                }
+                let deliveries = provider.drain(&inbox).await;
+                assert_eq!(deliveries.len(), usize::from(expected.is_some()));
+                if let Some(token) = expected {
+                    assert_eq!(deliveries[0].0, token);
+                    assert_eq!(deliveries[0].1["revision"], revision);
+                }
+                assert_eq!(owner.status().await["registered"], token.is_some());
+            }
+        });
+}
+
+#[tokio::test]
+async fn generic_badge_cursor_and_reordered_delivery() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("Aa").await;
+    let rid = owner.create().await;
+    assert_eq!(rid, owner.create().await);
+    let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
+    let account = &snapshot["requests"][0]["authority"]["recipientId"];
+    let mut artifact = command();
+    artifact["idempotencyKey"] = json!("quiet");
+    artifact["interaction"] = json!({"kind":"artifact","whatChanged":"Private evidence"});
+    owner.call("POST", "/requests", artifact, 200).await;
+    let mut second = command();
+    second["idempotencyKey"] = json!("second");
+    owner.call("POST", "/requests", second, 200).await;
+    let mut pushes = provider.drain(&inbox).await;
+    assert_eq!(pushes.len(), 2);
+    let newest = pushes.pop().unwrap().1;
+    let (token, first) = pushes.pop().unwrap();
+    assert_eq!(token, "aa");
+    assert!(newest["eventSeq"].as_u64() > first["eventSeq"].as_u64());
+    assert_eq!(
+        first,
+        json!({"accountId":account,"requestId":rid,"revision":1,
+        "eventSeq":snapshot["cursor"],
+        "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],"aps":{"alert":{"title":"Meatbox",
+        "body":"New decision waiting"},"badge":2,"interruption-level":"active"}})
+    );
+    assert!(provider.drain(&inbox).await.is_empty());
+    assert!(owner.status().await["lastApnsAcceptedAt"].is_string());
+    owner.revise(&rid, 1).await;
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/cancel"),
+            json!({"requestId":rid,"baseRevision":2,"reason":"done",
+            "replacementRequestId":newest["requestId"]}),
+            200,
+        )
+        .await;
+    let detail = owner
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await;
+    assert_eq!(detail["replacementRequestId"], newest["requestId"]);
+    assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn token_repairing_revoke_and_owners_only() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (other, id) = owner.issue("owner_device").await;
+    owner.register("aa").await;
+    other.register("AA").await;
+    assert_eq!(owner.status().await["registered"], false);
+    let rid = owner.create().await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    owner.revise(&rid, 1).await;
+    owner
+        .call(
+            "POST",
+            &format!("/credentials/{id}/revoke"),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    other
+        .call("GET", "/notifications/status", Value::Null, 401)
+        .await;
+    let (publisher, _) = owner.issue("publisher").await;
+    for (method, path, body) in [
+        ("GET", "/notifications/status", Value::Null),
+        ("PUT", "/devices/active-review", json!({"requestId":null})),
+        (
+            "PUT",
+            "/devices/push",
+            json!({"deviceId":"test","platform":"ios",
+            "environment":"sandbox","tokenHex":"aa"}),
+        ),
+        ("DELETE", "/devices/push", Value::Null),
+    ] {
+        publisher.call(method, path, body, 403).await;
+    }
+}
+
+#[tokio::test]
+async fn lease_rotation_failures_and_unregistered() {
+    let provider = Arc::new(MockPushProvider::default());
+    provider.responses.lock().unwrap().extend([
+        Delivery::Response(StatusCode::SERVICE_UNAVAILABLE),
+        Delivery::Response(StatusCode::OK),
+        Delivery::Unregistered { timestamp_ms: None },
+    ]);
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let rid = owner.create().await;
+    owner.register("bb").await;
+    assert_eq!(provider.drain(&inbox).await[0].0, "bb");
+    let failed = owner.status().await;
+    assert_eq!(failed["lastApnsStatus"], 503);
+    assert!(failed["lastApnsAcceptedAt"].is_null());
+    for ttl in [0, 121] {
+        owner.review(Some(&rid), ttl, 400).await
+    }
+    owner.review(Some(&rid), 120, 204).await;
+    owner.revise(&rid, 1).await;
+    owner.review(None, 0, 204).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    owner.revise(&rid, 2).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    let accepted = owner.status().await;
+    assert!(accepted["lastApnsAcceptedAt"].is_string());
+    owner.revise(&rid, 3).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    let gone = owner.status().await;
+    assert_eq!(gone["registered"], false);
+    assert_eq!(gone["lastApnsStatus"], 410);
+    assert_eq!(gone["lastApnsAcceptedAt"], accepted["lastApnsAcceptedAt"]);
+    owner.revise(&rid, 4).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn no_key_preserves_inbox() {
+    let inbox = Inbox::open().await;
+    let path = inbox.dir.path().join("meatbox.sqlite3");
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let rid = owner.create().await;
+    inbox.service.dispatch_pending_pushes().await.unwrap();
+    let status = owner.status().await;
+    let queued: i64 = tokio::task::spawn_blocking(move || {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM push_deliveries", [], |row| row.get(0))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(queued, 0);
+    assert_eq!(status["pushAvailable"], false);
+    assert!(status["lastApnsAcceptedAt"].is_null());
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await;
+}
+
+#[test]
+fn collapse_ids_are_bounded() {
+    assert_eq!(collapse_id(&"x".repeat(64)), "x".repeat(64));
+    let long = "x".repeat(65);
+    assert_eq!(collapse_id(&long), hex::encode(Sha256::digest(long)));
+}
+
+#[tokio::test]
+async fn late_unregistered_response_cannot_invalidate_a_rotated_token() {
+    let provider = Arc::new(MockPushProvider {
+        pause: Some((Notify::new(), Notify::new())),
+        responses: Mutex::new(VecDeque::from([Delivery::Unregistered {
+            timestamp_ms: None,
+        }])),
+        ..Default::default()
+    });
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let mut staged = command();
+    staged["mode"] = json!("staged");
+    let data = owner.call("POST", "/requests", staged, 200).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    let rid = data["requestId"].as_str().unwrap();
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/publish"),
+            json!({"revision":1}),
+            200,
+        )
+        .await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let rotate = async {
+        started.notified().await;
+        owner.register("bb").await;
+        resume.notify_one();
+    };
+    let (sent, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(provider.drain(&inbox), rotate)
+    })
+    .await
+    .unwrap();
+    assert_eq!(sent[0].0, "aa");
+    let status = owner.status().await;
+    assert_eq!(status["registered"], true);
+    assert!(status["lastApnsStatus"].is_null());
+    owner.revise(rid, 1).await;
+    resume.notify_one();
+    assert_eq!(provider.drain(&inbox).await[0].0, "bb");
+}
+
+fn paused() -> Arc<MockPushProvider> {
+    Arc::new(MockPushProvider {
+        pause: Some((Notify::new(), Notify::new())),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn cancelled_send_keeps_the_queued_push() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let rid = owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    tokio::select! {
+        _ = provider.drain(&inbox) => panic!("send finished while paused"),
+        () = started.notified() => {}
+    }
+    resume.notify_one();
+    let sent = provider.drain(&inbox).await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].1["requestId"], rid);
+    assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn preview_edit_during_send_keeps_the_delivery_result() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let edit = async {
+        started.notified().await;
+        owner
+            .register_with(
+                "aa",
+                json!({"previewMode":"hidden","quietArtifactsMuted":false}),
+            )
+            .await;
+        resume.notify_one();
+    };
+    tokio::join!(provider.drain(&inbox), edit);
+    let status = owner.status().await;
+    assert_eq!(status["lastApnsStatus"], 200);
+    assert!(status["lastApnsAcceptedAt"].is_string());
+}
+
+#[tokio::test]
+async fn artifact_alerts_follow_quiet_artifacts_preference() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (other, _) = owner.issue("owner_device").await;
+    owner
+        .register_with("aa", json!({"quietArtifactsMuted":false}))
+        .await;
+    other
+        .register_with("bb", json!({"quietArtifactsMuted":true}))
+        .await;
+    let mut artifact = command();
+    artifact["interaction"] = json!({"kind":"artifact","whatChanged":"Private evidence"});
+    let rid = owner.call("POST", "/requests", artifact, 200).await["requestId"].clone();
+    let sent = provider.drain(&inbox).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "aa");
+    assert_eq!(sent[0].1["requestId"], rid);
+    assert_eq!(sent[0].1["aps"]["alert"]["body"], "New update ready");
+}
+
+#[tokio::test]
+async fn review_before_registration_suppresses_push() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    owner.review(Some(&rid), 120, 204).await;
+    owner.register("aa").await;
+    owner.revise(&rid, 1).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    owner.review(None, 0, 204).await;
+    owner.revise(&rid, 2).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+}
+
+#[tokio::test]
+async fn clarification_reply_notifies_again() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let rid = owner.create().await;
+    let first = provider.drain(&inbox).await;
+    assert_eq!(first.len(), 1);
+    let ask = json!({"requestId":rid,"baseRevision":1,"text":"Which shade?"});
+    let (status, receipt) = owner
+        .send(
+            "POST",
+            &format!("/requests/{rid}/clarifications"),
+            Body::from(ask.to_string()),
+            &[("idempotency-key", "ask-1")],
+        )
+        .await;
+    assert_eq!(status, 200, "{receipt}");
+    assert!(provider.drain(&inbox).await.is_empty());
+    let question = receipt["event"]["eventId"].as_str().unwrap();
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/clarifications/{question}/reply"),
+            json!({"text":"Any warm one"}),
+            200,
+        )
+        .await;
+    let again = provider.drain(&inbox).await;
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1["revision"], 1);
+    assert!(again[0].1["eventSeq"].as_u64() > first[0].1["eventSeq"].as_u64());
+}
+
+#[tokio::test]
+async fn detail_hides_an_unpublished_replacement_from_peers() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let (publisher, _) = owner.issue("publisher").await;
+    let (peer, _) = owner.issue("publisher").await;
+    let rid = publisher.create().await;
+    let mut staged = command();
+    staged["mode"] = json!("staged");
+    staged["idempotencyKey"] = json!("staged");
+    let next = publisher.call("POST", "/requests", staged, 200).await["requestId"].clone();
+    publisher
+        .call(
+            "POST",
+            &format!("/requests/{rid}/cancel"),
+            json!({"requestId":rid,"baseRevision":1,"reason":"done",
+            "replacementRequestId":next}),
+            200,
+        )
+        .await;
+    let detail = |client: &Client| {
+        let path = format!("/requests/{rid}");
+        let client = client.clone();
+        async move { client.call("GET", &path, Value::Null, 200).await["replacementRequestId"].clone() }
+    };
+    assert_eq!(detail(&peer).await, Value::Null);
+    assert_eq!(detail(&publisher).await, next);
+    assert_eq!(detail(owner).await, next);
+}
+
+#[tokio::test]
+async fn unregistered_before_rotation_keeps_the_registration() {
+    let provider = Arc::new(MockPushProvider::default());
+    provider.responses.lock().unwrap().extend([
+        Delivery::Unregistered {
+            timestamp_ms: Some(0),
+        },
+        Delivery::Unregistered {
+            timestamp_ms: Some(i64::MAX),
+        },
+    ]);
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    let rid = owner.create().await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    let kept = owner.status().await;
+    assert_eq!(kept["registered"], true);
+    assert!(kept["lastApnsStatus"].is_null());
+    owner.revise(&rid, 1).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    let gone = owner.status().await;
+    assert_eq!(gone["registered"], false);
+    assert_eq!(gone["lastApnsStatus"], 410);
+}
+
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_dispatches_send_a_queued_push_once() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    inbox.owner.register("aa").await;
+    inbox.owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let second = async {
+        started.notified().await;
+        inbox.service.dispatch_pending_pushes().await.unwrap();
+        resume.notify_one();
+    };
+    let (first, ()) =
+        within(async { tokio::join!(inbox.service.dispatch_pending_pushes(), second) }).await;
+    first.unwrap();
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+}
+
+#[tokio::test]
+async fn stalled_send_does_not_block_other_devices() {
+    let release = Arc::new(Notify::new());
+    let provider = Arc::new(MockPushProvider {
+        stall: Mutex::new(Some(release.clone())),
+        ..Default::default()
+    });
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (other, _) = owner.issue("owner_device").await;
+    owner.register("aa").await;
+    other.register("bb").await;
+    owner.create().await;
+    let accepted = || async {
+        let mut count = 0;
+        for client in [owner, &other] {
+            count += usize::from(client.status().await["lastApnsStatus"] == 200);
+        }
+        count
+    };
+    let unblocked = async {
+        while accepted().await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(accepted().await, 1);
+        release.notify_one();
+    };
+    within(async { tokio::join!(provider.drain(&inbox), unblocked) }).await;
+    assert_eq!(accepted().await, 2);
+}
+
+#[tokio::test]
+async fn fresh_same_token_registration_outlives_an_older_unregistered_response() {
+    let provider = paused();
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    let (started, resume) = provider.pause.as_ref().unwrap();
+    let refresh = async {
+        started.notified().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let invalidated = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        owner
+            .register_with("aa", json!({"tokenRefreshed":true}))
+            .await;
+        provider
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(Delivery::Unregistered {
+                timestamp_ms: Some(invalidated.as_millis() as i64),
+            });
+        resume.notify_one();
+    };
+    within(async { tokio::join!(provider.drain(&inbox), refresh) }).await;
+    let status = owner.status().await;
+    assert_eq!(status["registered"], true);
+    assert!(status["lastApnsStatus"].is_null());
+}
+
+#[tokio::test]
+async fn destination_change_resets_delivery_status() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    owner.register("aa").await;
+    owner.create().await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    assert_eq!(owner.status().await["lastApnsStatus"], 200);
+    owner
+        .register_with("aa", json!({"environment":"production"}))
+        .await;
+    let status = owner.status().await;
+    assert!(status["lastApnsStatus"].is_null());
+    assert!(status["lastApnsAcceptedAt"].is_null());
+}

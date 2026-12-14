@@ -67,7 +67,7 @@ private actor ClarifyingTransport: InboxTransport {
         draft.generalNote = "keep"
         draft.askBackDraft = "Which scale?"
         draft.items = [ItemDraft(itemId: DraftDocument.askBackAnchors,
-                                 attachmentDigest: request.revision.contentDigest, note: "[]",
+                                 attachmentDigest: DraftDocument.askBackAnchorDigest, note: "[]",
                                  pins: [], viewport: nil, playheadMs: nil, ratingDraft: nil)]
         if drafted {
             try engine.drafts.edit(draft)
@@ -147,7 +147,7 @@ private func askable() throws -> [DecisionRequest] {
     try await engine.synchronize()
     func anchored(_ ids: [AttachmentId]) throws -> ItemDraft {
         try ItemDraft(itemId: DraftDocument.askBackAnchors,
-                      attachmentDigest: request.revision.contentDigest,
+                      attachmentDigest: DraftDocument.askBackAnchorDigest,
                       note: JSONValue(encoding: ids).canonicalJSON(), pins: [], viewport: nil,
                       playheadMs: nil, ratingDraft: nil)
     }
@@ -182,7 +182,7 @@ private func askable() throws -> [DecisionRequest] {
             var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
             draft.askBackDraft = text
             draft.items = [ItemDraft(itemId: DraftDocument.askBackAnchors,
-                                     attachmentDigest: request.revision.contentDigest,
+                                     attachmentDigest: DraftDocument.askBackAnchorDigest,
                                      note: "[]", pins: [], viewport: nil, playheadMs: nil,
                                      ratingDraft: nil)]
             try engine.drafts.edit(draft)
@@ -214,4 +214,26 @@ private func askable() throws -> [DecisionRequest] {
         #expect(drafts[0]?.draft.askBackDraft == nil, "reopen \(reopen)")
         #expect(drafts[1]?.draft.askBackDraft == "Which unit?", "reopen \(reopen)")
     }
+}
+
+@Test func settlingClarificationKeepsProgressNamedLikeAnchors() throws {
+    let request = try #require(mixedRequests().first)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let ranking = ItemDraft(itemId: DraftDocument.askBackAnchors,
+                            attachmentDigest: ContentDigest(hashing: "ranked set"), note: nil,
+                            pins: [], viewport: nil, playheadMs: MediaCount(milliseconds: 4000),
+                            ratingDraft: #"{"picks":["a"]}"#)
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    draft.askBackDraft = "Which scale?"
+    draft.items = [ranking]
+    try store.edit(draft)
+    try store.settle(ClarificationQuestion(requestId: request.identity.requestId,
+                                           baseRevision: request.revision.revision,
+                                           text: "Which scale?"), anchors: [])
+    let saved = try store.load(request.identity.requestId, revision: request.revision.revision)
+    #expect(saved?.draft.askBackDraft == nil)
+    #expect(saved?.draft.items == [ranking])
 }

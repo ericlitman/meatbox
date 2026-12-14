@@ -312,12 +312,7 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             )
         ],
     )?;
-    if r.revision.state == RequestState::Open {
-        conn.execute(
-            "INSERT OR REPLACE INTO notification_intents VALUES (?,?)",
-            params![r.identity.request_id.as_str(), r.revision.revision],
-        )?;
-    } else {
+    if !notifies(r) {
         conn.execute(
             "DELETE FROM notification_intents WHERE request_id=?",
             [r.identity.request_id.as_str()],
@@ -387,8 +382,34 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     Ok(())
 }
 
-fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+fn notifies(r: &DecisionRequest) -> bool {
+    matches!(
+        r.revision.state,
+        RequestState::Open | RequestState::Reference
+    )
+}
+
+fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     save(conn, r)?;
+    if notifies(r) {
+        let seq = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT OR REPLACE INTO notification_intents VALUES (?,?)",
+            params![r.identity.request_id.as_str(), r.revision.revision],
+        )?;
+        push::enqueue(
+            conn,
+            r.authority.recipient_id.as_str(),
+            r.identity.request_id.as_str(),
+            seq,
+            matches!(r.interaction, InteractionSpec::Artifact(_)),
+        )?;
+    }
+    Ok(())
+}
+
+fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+    save_publication(conn, r)?;
     blobs::attach(conn, r)
 }
 
@@ -517,7 +538,7 @@ async fn publish(
         if !issues.is_empty() {
             return Err(Error::validation(issues));
         }
-        save(conn, &r)?;
+        save_publication(conn, &r)?;
         let project = r.identity.project_id.as_str().to_owned();
         replay.save(conn, &project, receipt(&r))
     })
@@ -527,14 +548,15 @@ async fn publish(
 async fn detail(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let r = load(conn, account, caller, &rid)?;
-        let delivery: Option<String> = conn.query_row(
-            "SELECT delivery_state FROM active_requests WHERE request_id=?",
+        let (delivery, replacement): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT delivery_state,replacement_request_id FROM active_requests WHERE request_id=?",
             [rid],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
         Ok(Json(
             json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
-            "clarifications":r.clarifications}),
+            "clarifications":r.clarifications,"replacementRequestId":replacement}),
         )
         .into_response())
     })
@@ -693,6 +715,10 @@ async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
             {
                 return Err(INVALID);
             }
+            conn.execute(
+                "UPDATE requests SET replacement_request_id=? WHERE request_id=?",
+                params![replacement.as_str(), rid],
+            )?;
             r.outcome = Some(TerminalOutcome::Superseded);
             r.revision.state = RequestState::Superseded;
         } else if command.handled_elsewhere {
@@ -951,7 +977,7 @@ async fn reply(
         }
         check_expiry(&r)?;
         record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
-        save(conn, &r)?;
+        save_publication(conn, &r)?;
         Ok(Json(json!({"request":r})).into_response())
     })
     .await
