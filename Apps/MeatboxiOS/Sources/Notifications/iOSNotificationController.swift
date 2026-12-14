@@ -5,9 +5,22 @@ import UIKit
 @MainActor
 final class IOSNotificationController: NotificationController {
     private static var environment: PushEnvironment {
-        Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
-            .flatMap { try? Data(contentsOf: $0) }
-            .flatMap(PushEnvironment.init(provisioningProfile:)) ?? unsignedEnvironment
+        provisionedEnvironment() ?? unsignedEnvironment
+    }
+
+    private static func provisionedEnvironment() -> PushEnvironment? {
+        guard let file = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let profile = try? Data(contentsOf: file),
+              let start = profile.range(of: Data("<?xml".utf8)),
+              let end = profile.range(of: Data("</plist>".utf8),
+                                      in: start.lowerBound ..< profile.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: profile[start.lowerBound ..< end.upperBound], format: nil
+              ) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let value = entitlements["aps-environment"] as? String
+        else { return nil }
+        return PushEnvironment(apsEnvironment: value)
     }
 
     #if DEBUG

@@ -60,7 +60,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         return builds.sorted()
     }
 
-    private static func digest(_ build: String) -> ContentDigest {
+    static func digest(_ build: String) -> ContentDigest {
         ContentDigest(hashing: "meatbox.build.v1\n" + build)
     }
 

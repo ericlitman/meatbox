@@ -2,16 +2,6 @@ import AVFoundation
 import MeatboxCore
 import SwiftUI
 
-struct SampleIdentity: Hashable {
-    let id: Data
-    let digest: ContentDigest
-
-    init(_ item: StudyItem) {
-        id = Data(item.id.utf8)
-        digest = item.attachmentDigest
-    }
-}
-
 private struct LoadedTranscript {
     let source: SampleTranscript
     let text: String
@@ -30,7 +20,8 @@ struct ReviewSample: View {
     let session: DraftSession
     let writable: Bool
     @AppStorage("playbackRate") private var rate = 1.0
-    @State private var content: String?
+    @State private var content: TextPreview?
+    @State private var still: Image?
     @State private var transcript: LoadedTranscript?
     @State private var failed = false
     @State private var ready = false
@@ -50,11 +41,17 @@ struct ReviewSample: View {
             if let sample, store != nil {
                 if failed || controller.failure {
                     Button("Retry loading") { attempt += 1 }
+                } else if let still {
+                    still.resizable().scaledToFit()
                 } else if let content {
-                    Text(verbatim: content)
+                    Text(verbatim: content.text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if content.truncated {
+                        Text("Showing the first \(TextPreview.byteLimit / 1024) KB")
+                            .foregroundStyle(.secondary)
+                    }
                 } else if ready {
                     controls(sample)
                 } else {
@@ -66,7 +63,7 @@ struct ReviewSample: View {
                         Text(verbatim: transcript.text).textSelection(.enabled)
                     }
                 }
-                if ready || content != nil {
+                if ready || content != nil || still != nil {
                     notes
                 }
             } else {
@@ -105,6 +102,7 @@ struct ReviewSample: View {
         controller.stop()
         ready = false
         content = nil
+        still = nil
         transcript = nil
         failed = false
         controller.failure = false
@@ -114,13 +112,7 @@ struct ReviewSample: View {
             let report: @Sendable (Int64) -> Void = { count in
                 Task { @MainActor in received = count }
             }
-            let text: String?
-            if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("text/") {
-                text = try await store.text(for: sample.media, progress: report)
-            } else {
-                _ = try await store.file(for: sample.media, progress: report)
-                text = nil
-            }
+            let (text, image) = try await fetch(sample, from: store, progress: report)
             try Task.checkCancellation()
             var loaded: LoadedTranscript?
             if let source = sample.transcript {
@@ -128,10 +120,9 @@ struct ReviewSample: View {
             }
             try Task.checkCancellation()
             transcript = loaded
-            if let text {
-                content = text
-                return
-            }
+            content = text
+            still = image
+            guard text == nil, image == nil else { return }
             let playback = try await MediaPlayerController.playback(sample, store: store,
                                                                     refresh: attempt > 0)
             try Task.checkCancellation()
@@ -147,9 +138,28 @@ struct ReviewSample: View {
         }
     }
 
+    private func fetch(
+        _ sample: Sample, from store: AttachmentStore,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> (TextPreview?, Image?) {
+        switch sample.presentation {
+        case .text:
+            guard let text = try await store.preview(for: sample.media, progress: progress)
+            else { throw InboxError.invalidMedia }
+            return (text, nil)
+        case .image:
+            let limit = Int(VerifiedImageCache<VerifiedImage>.maxPixelSize)
+            let image = try await VerifiedImage.load(sample.media, maxPixelSize: limit, from: store)
+            return (nil, Image(image.pixels, scale: 1, orientation: .up, label: Text(title)))
+        case .playback:
+            _ = try await store.file(for: sample.media, progress: progress)
+            return (nil, nil)
+        }
+    }
+
     private func read(_ source: SampleTranscript) async -> LoadedTranscript? {
-        guard let text = try? await store?.text(for: source.media) else { return nil }
-        return LoadedTranscript(source: source, text: text)
+        guard let preview = try? await store?.preview(for: source.media) else { return nil }
+        return LoadedTranscript(source: source, text: preview.text)
     }
 
     @ViewBuilder private func controls(_ sample: Sample) -> some View {
@@ -264,6 +274,7 @@ struct MediaReviewView: View {
     let store: AttachmentStore?
     let session: DraftSession
     let writable: Bool
+    let correcting: Bool
     let submit: (AnswerPayload) -> Void
     @State private var position = 0
     @State private var reason = ""
@@ -333,8 +344,10 @@ struct MediaReviewView: View {
     }
 
     private func accepts(_ answer: RateAnswer?) -> Bool {
-        answer.map { InboxActionController.issues(for: .rate($0), request: request).isEmpty }
-            ?? false
+        answer.map {
+            InboxActionController.issues(for: .rate($0), request: request,
+                                         correcting: correcting).isEmpty
+        } ?? false
     }
 
     private func send(_ answer: RateAnswer?) {

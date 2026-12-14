@@ -1,7 +1,6 @@
 import AppKit
 import MeatboxCore
 import Security
-@preconcurrency import UserNotifications
 
 @MainActor
 final class MacNotificationController: NotificationController {
@@ -31,14 +30,10 @@ final class MacNotificationController: NotificationController {
         return PushEnvironment(apsEnvironment: value)
     }
 
-    init?(
-        transport: any PushInboxTransport, deviceId: DeviceId,
+    init(
+        client: AppleNotificationCenter, transport: any PushInboxTransport, deviceId: DeviceId,
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
     ) {
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
-        let client = AppleNotificationCenter(UNUserNotificationCenter.current()) {
-            NSApplication.shared.registerForRemoteNotifications()
-        }
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .macos, environment: Self.environment, transportFor: transportFor)
         NotificationCenter.default.addObserver(

@@ -1,6 +1,7 @@
 import AppKit
 import MeatboxCore
 import SwiftUI
+@preconcurrency import UserNotifications
 
 @MainActor
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
@@ -18,6 +19,11 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     private var links: [URL] = []
 
     func applicationDidFinishLaunching(_: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
+                NSApplication.shared.registerForRemoteNotifications()
+            }
+        }
         workspace.coordinator = self
         workspace.shortcut.invoke = { [weak self] in self?.toggleCompact() }
         workspace.shortcut.register(workspace.shortcut.letter)
@@ -72,10 +78,19 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     private func follow(_ route: NotificationRoute) async {
         switch route {
-        case let .review(id, _), let .receipt(id):
+        case .review, .receipt:
             let store = workspace.store
             await workspace.refresh()
-            guard store != nil, workspace.store === store else { return }
+            guard let store, workspace.store === store else { return }
+            show(route.confirmed(by: store.cache))
+        case .unavailable:
+            show(route)
+        }
+    }
+
+    private func show(_ route: NotificationRoute) {
+        switch route {
+        case let .review(id, _), let .receipt(id):
             open(id)
         case let .unavailable(reason):
             workspace.message = reason.explanation

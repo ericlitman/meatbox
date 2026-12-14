@@ -70,7 +70,13 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                 return Err(INVALID);
             }
             let hex = &file.digest.as_str()[7..];
-            let present = visible_size(conn, account, caller, hex)?;
+            let present = Claimant {
+                account: &account.account_id,
+                project: &project.project_id,
+                credential: &caller.credential_id,
+                owner_uploads: owner_screenshot,
+            }
+            .attachable_size(conn, hex)?;
             if present.is_some_and(|n| n != file.byte_size) {
                 return Err(INVALID);
             }
@@ -365,27 +371,35 @@ struct Claimant<'a> {
     account: &'a str,
     project: &'a str,
     credential: &'a str,
-    reads_unpublished: bool,
+    owner_uploads: bool,
 }
+
+const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND s.credential_id IN (
+    SELECT credential_id FROM credentials WHERE account_id=?1 AND kind='owner_device'
+    AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
+    AND EXISTS(SELECT 1 FROM json_each(allowed_operations_json)
+    WHERE value IN ('*','manage')))";
 
 impl Claimant<'_> {
     fn attachable_size(&self, conn: &Connection, hex: &str) -> Result<Option<i64>> {
         Ok(conn
             .query_row(
-                "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2 AND
-                (EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND
-                sha256_hex=?2 AND project_id=?3 AND credential_id=?4 AND status='uploaded'
-                AND expires_at>?5)
-                OR EXISTS(SELECT 1 FROM revision_blobs
-                WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?3
-                AND (published OR publisher_id=?4 OR ?6)))",
+                &format!(
+                    "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2 AND
+                    (EXISTS(SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND
+                    s.sha256_hex=?2 AND s.project_id=?3 AND s.status='uploaded'
+                    AND s.expires_at>?5 AND ({STAGED_BY_CLAIMANT}))
+                    OR EXISTS(SELECT 1 FROM revision_blobs
+                    WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?3
+                    AND (published OR publisher_id=?4)))"
+                ),
                 params![
                     self.account,
                     hex,
                     self.project,
                     self.credential,
                     now(),
-                    self.reads_unpublished
+                    self.owner_uploads
                 ],
                 |r| r.get(0),
             )
@@ -403,9 +417,19 @@ impl Claimant<'_> {
             ],
         )?;
         conn.execute(
-            "UPDATE staged_uploads SET status='attached' WHERE account_id=? AND
-            sha256_hex=? AND project_id=? AND credential_id=? AND status='uploaded'",
-            params![self.account, hex, self.project, self.credential],
+            &format!(
+                "UPDATE staged_uploads AS s SET status='attached' WHERE s.account_id=?1 AND
+                s.sha256_hex=?2 AND s.project_id=?3 AND s.status='uploaded'
+                AND ({STAGED_BY_CLAIMANT})"
+            ),
+            params![
+                self.account,
+                hex,
+                self.project,
+                self.credential,
+                now(),
+                self.owner_uploads
+            ],
         )?;
         Ok(())
     }
@@ -420,7 +444,7 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
         account: request.authority.recipient_id.as_str(),
         project: request.identity.project_id.as_str(),
         credential: request.authority.publisher_id.as_str(),
-        reads_unpublished: false,
+        owner_uploads: false,
     };
     for file in &request.evidence.attachments {
         let Availability::Present(media) = &file.availability else {
@@ -451,7 +475,7 @@ pub(super) fn promote_screenshots(
         account: &account.account_id,
         project: request.identity.project_id.as_str(),
         credential: &caller.credential_id,
-        reads_unpublished: caller.require_owner().is_ok(),
+        owner_uploads: caller.require_owner().is_ok(),
     };
     let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
     for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {

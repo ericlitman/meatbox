@@ -228,6 +228,7 @@ struct IOSBriefEvidence: View {
     let askBack: () -> Void
     @State private var policy: WebBriefPolicy?
     @State private var failed = false
+    @State private var tooLarge = false
     @State private var context: WebBridgeProposal?
     @State private var handoff: String?
 
@@ -243,6 +244,10 @@ struct IOSBriefEvidence: View {
             if let policy {
                 IOSIsolatedWebBriefView(policy: policy, accept: { context = $0 }, askBack: askBack,
                                         continueOnMac: continueOnMac)
+            } else if tooLarge {
+                Text("Full brief available on Mac").font(.headline)
+                Button("Continue on Mac", action: continueOnMac)
+                Button("Ask back", action: askBack)
             } else if failed {
                 Label("Brief unavailable", systemImage: "exclamationmark.triangle")
             } else {
@@ -255,8 +260,11 @@ struct IOSBriefEvidence: View {
                 return
             }
             do {
-                let html = try await files.data(for: content)
-                policy = try WebBriefPolicy(request: request, attachmentId: item.id, html: html)
+                let file = try await files.file(for: content)
+                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file,
+                                            byteLimit: WebBriefPolicy.mobileByteLimit)
+            } catch WebBriefPolicy.Failure.tooLarge {
+                tooLarge = true
             } catch {
                 failed = true
             }

@@ -8,6 +8,7 @@ struct DeviceCheckiOSView: View {
     let store: DraftFileStore
     let transport: HTTPInboxTransport?
     let writable: Bool
+    let correcting: Bool
     let submit: (AnswerPayload) async throws -> Bool
     @State private var pinned = false
     @State private var sending = false
@@ -101,7 +102,8 @@ struct DeviceCheckiOSView: View {
     private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
         let payload = answer.map(AnswerPayload.buildCheck)
         let accepted = payload.map {
-            InboxActionController.issues(for: $0, request: request).isEmpty
+            InboxActionController.issues(for: $0, request: request,
+                                         correcting: correcting).isEmpty
         } ?? false
         return Button(label) {
             guard writable, let payload, accepted else { return }
@@ -109,7 +111,6 @@ struct DeviceCheckiOSView: View {
             Task {
                 defer { sending = false }
                 await session.flush()
-                await restage(payload)
                 do {
                     guard try await submit(payload) else { return }
                     await DeviceCheckActivityController.reconcile(request, snapshot: nil)
@@ -117,15 +118,6 @@ struct DeviceCheckiOSView: View {
                 } catch { message = "Couldn’t submit the check." }
             }
         }.disabled(!accepted)
-    }
-
-    private func restage(_ payload: AnswerPayload) async {
-        guard let transport, case let .buildCheck(answer) = payload else { return }
-        let ids = answer.checks.flatMap(\.attachmentIds)
-        for digest in ids.compactMap({ try? ContentDigest($0.stringValue) }) {
-            _ = try? await transport.uploadScreenshot(digest, project: request.identity.projectId,
-                                                      from: store)
-        }
     }
 
     private func record(

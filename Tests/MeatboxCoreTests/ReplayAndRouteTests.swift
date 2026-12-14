@@ -1,0 +1,144 @@
+import CryptoKit
+import Foundation
+@testable import MeatboxCore
+import Testing
+
+private actor StagingServer: InboxTransport, ScreenshotTransport {
+    nonisolated let accountId: AccountId?
+    private let initial: SyncSnapshot
+    private(set) var staged: [ContentDigest] = []
+
+    init(_ request: DecisionRequest) {
+        accountId = request.authority.recipientId
+        initial = MeatboxCoreTests.snapshot([request])
+    }
+
+    func snapshot() -> SyncSnapshot {
+        initial
+    }
+
+    func changes(cursor: UInt64) -> SyncPage {
+        SyncPage(cursor: cursor, hasMore: false, configVersion: 1, changes: [])
+    }
+
+    func config(etag _: String?) -> (config: InboxConfig, etag: String)? {
+        nil
+    }
+
+    func uploadScreenshot(
+        _ digest: ContentDigest, project _: ProjectId, from store: DraftFileStore
+    ) throws -> AttachmentId {
+        _ = try store.screenshot(digest)
+        staged.append(digest)
+        return try AttachmentId(digest.stringValue)
+    }
+
+    func submit(_ pending: PendingSubmission) throws -> SubmissionReceipt {
+        guard case let .answer(value) = pending.operation,
+              pending.screenshots.allSatisfy(staged.contains),
+              case let .supported(request)? = initial.requests.first
+        else { throw InboxError.rejected(422, "missing_blob") }
+        let answer = try AnswerRecord(eventId: EventId("staged"),
+                                      answeredAt: request.revision.updatedAt, submission: value)
+        let event = EventEnvelope(eventId: answer.eventId,
+                                  ownerConsumerId: request.returnRoute.ownerConsumerId,
+                                  conversationId: request.identity.conversationId,
+                                  supersedesEventId: nil, delivery: .saved,
+                                  payload: .answer(answer))
+        return SubmissionReceipt(status: "committed", replay: false, outcome: .answered(answer),
+                                 event: event, currentRevision: value.baseRevision)
+    }
+}
+
+@Test func queuedBuildCheckRestagesItsScreenshotBeforeReplay() async throws {
+    let request = try altered(mixedRequests()[7], field: "revision", key: "expiresAt",
+                              value: .string("2099-01-01T00:00:00Z"))
+    guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = StagingServer(request)
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let shot = try engine.drafts.saveScreenshot(Data("\u{89}PNG retained".utf8))
+    var check = DeviceCheckEngine(spec: spec, document: DraftDocument(
+        request: request, updatedAt: request.revision.updatedAt
+    ))
+    check.observe("12.4")
+    for item in spec.checks {
+        check.mark(item.id, .pass, on: "12.4")
+    }
+    let first = try #require(spec.checks.first).id
+    check.screenshot(shot, for: first, on: "12.4")
+    try check.uploaded(AttachmentId(shot.digest.stringValue), digest: shot.digest,
+                       build: "12.4", check: first)
+    let answer = try #require(check.answer(.approved))
+    try await InboxActionController(engine: engine).answer(.buildCheck(answer), for: request)
+    try await engine.synchronize()
+    let cache = try await engine.current().0
+    #expect(await server.staged == [shot.digest])
+    #expect(cache.journal.isEmpty)
+    #expect(cache.conflicts[request.identity.requestId] == nil)
+    #expect(cache.requests[request.identity.requestId]?.revision.state == .answered)
+}
+
+@Test func notificationRouteNeedsTheVerifiedRevision() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    var cache = InboxCache()
+    try cache.reset(snapshot([request]), account: request.authority.recipientId)
+    let current = NotificationRoute.review(id, revision: request.revision.revision)
+    let newer = NotificationRoute.review(id, revision: request.revision.revision + 1)
+    #expect(current.confirmed(by: cache) == current)
+    #expect(newer.confirmed(by: cache) == .unavailable(.refreshFailed))
+    #expect(newer.confirmed(by: InboxCache()) == .unavailable(.refreshFailed))
+}
+
+@Test func imageSamplesRenderAsStillImages() throws {
+    func sample(_ type: String) throws -> Sample {
+        let digest = try ContentDigest("sha256:" + String(repeating: "ef", count: 32))
+        return try Sample(attachmentId: AttachmentId("sample"),
+                          media: PresentMedia(digest: digest,
+                                              byteSize: MediaCount(milliseconds: 1)),
+                          mediaType: type, peaks: nil, transcript: nil, blind: true)
+    }
+    #expect(try sample("image/png").presentation == .image)
+    #expect(try sample("Text/Plain; charset=utf-8").presentation == .text)
+    #expect(try sample("audio/wav").presentation == .playback)
+    #expect(try sample("video/mp4").presentation == .playback)
+}
+
+@Test func oversizedWebBriefHandsOffWithoutReadingTheFile() throws {
+    let root = testDirectory()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let html = Data("<!doctype html><p>Brief</p>".utf8)
+    let digest = "sha256:" + SHA256.hash(data: html).hex
+    let brief: JSONValue = .object([
+        "id": .string("brief"), "mediaType": .string("text/html"),
+        "accessibleDescription": .string("Synthetic report"), "blindSafe": .bool(true),
+        "availability": .object([
+            "kind": .string("present"), "digest": .string(digest),
+            "byteSize": .number(Decimal(html.count)),
+        ]),
+        "webBrief": .object([
+            "allowedFocusIds": .array([]), "desktopPreferred": .bool(false),
+        ]),
+    ])
+    let request = try altered(mixedRequests()[0], field: "evidence", key: "attachments",
+                              value: .array([brief]))
+    let id = try AttachmentId("brief")
+    let file = root.appending(component: "brief.html")
+    try html.write(to: file)
+    let limit = UInt64(html.count)
+    #expect(try WebBriefPolicy(request: request, attachmentId: id, file: file,
+                               byteLimit: limit).html == html)
+    let grown = root.appending(component: "grown.html")
+    try Data(repeating: 0x20, count: html.count + 1).write(to: grown)
+    #expect(throws: WebBriefPolicy.Failure.tooLarge) {
+        try WebBriefPolicy(request: request, attachmentId: id, file: grown, byteLimit: limit)
+    }
+    #expect(throws: WebBriefPolicy.Failure.tooLarge) {
+        try WebBriefPolicy(request: request, attachmentId: id, file: file, byteLimit: limit - 1)
+    }
+}

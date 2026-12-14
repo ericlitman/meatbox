@@ -1,11 +1,22 @@
 import MeatboxCore
 import SwiftUI
 
+struct SampleIdentity: Hashable {
+    let id: Data
+    let digest: ContentDigest
+
+    init(_ item: StudyItem) {
+        id = Data(item.id.utf8)
+        digest = item.attachmentDigest
+    }
+}
+
 struct BlindStudyView: View {
     let request: DecisionRequest
     let store: AttachmentStore?
     let session: DraftSession
     let writable: Bool
+    let correcting: Bool
     let submit: (AnswerPayload) -> Void
     @State private var position: Int?
     @State private var viewed: String?
@@ -117,8 +128,10 @@ struct BlindStudyView: View {
     }
 
     private func accepts(_ answer: RankAnswer?) -> Bool {
-        answer.map { InboxActionController.issues(for: .rank($0), request: request).isEmpty }
-            ?? false
+        answer.map {
+            InboxActionController.issues(for: .rank($0), request: request,
+                                         correcting: correcting).isEmpty
+        } ?? false
     }
 
     private func send(_ answer: RankAnswer?) {

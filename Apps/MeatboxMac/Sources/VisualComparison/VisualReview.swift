@@ -274,7 +274,8 @@ struct ComparisonReview: View {
     var body: some View {
         if let annotations {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
-                       writable: writable, save: save, onSend: onSend, onAskBack: onAskBack)
+                       writable: writable, draft: draft, save: save, onSend: onSend,
+                       onAskBack: onAskBack)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -291,6 +292,7 @@ private struct DraftOwner: Hashable {
 private struct ReviewBody: View {
     let request: DecisionRequest
     let writable: Bool
+    let draft: VisualDraft?
     let save: (VisualDraft) -> Void
     let onSend: (ChoiceAnswer) -> Void
     let onAskBack: () -> Void
@@ -299,11 +301,13 @@ private struct ReviewBody: View {
 
     init(
         request: DecisionRequest, annotations: VisualAnnotationStore,
-        attachments: AttachmentStore, writable: Bool, save: @escaping (VisualDraft) -> Void,
-        onSend: @escaping (ChoiceAnswer) -> Void, onAskBack: @escaping () -> Void
+        attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
+        save: @escaping (VisualDraft) -> Void, onSend: @escaping (ChoiceAnswer) -> Void,
+        onAskBack: @escaping () -> Void
     ) {
         self.request = request
         self.writable = writable
+        self.draft = draft
         self.save = save
         self.onSend = onSend
         self.onAskBack = onAskBack
@@ -333,6 +337,10 @@ private struct ReviewBody: View {
             if editable {
                 save(draft)
             }
+        }
+        .onChange(of: draft) { _, draft in
+            guard let draft, draft != review.annotations.draft else { return }
+            review.annotations.restore(draft)
         }
         .task(id: request.revision.expiresAt) {
             now = Date()

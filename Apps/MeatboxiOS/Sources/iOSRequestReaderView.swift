@@ -10,6 +10,7 @@ struct IOSRequestReaderView: View {
     @State var draft: ReaderDraft
     @State var session: DraftSession?
     @State var correcting = false
+    @State var correction: DraftSession?
     @State var asking = false
     @State private var keyboard = false
     @State private var sending = false
@@ -122,6 +123,9 @@ struct IOSRequestReaderView: View {
         .onChange(of: request) {
             asking = false
             correcting = false
+        }
+        .onChange(of: correcting) {
+            correction = correcting ? try? DraftSession(correcting: request) : nil
         }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
         .sheet(isPresented: $snoozing) { snoozeSheet }
@@ -277,7 +281,7 @@ extension IOSRequestReaderView {
         } else {
             IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         }
-        if editable, !embeds {
+        if editable, kind != .permission {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
                     .lineLimit(3...).draftField()

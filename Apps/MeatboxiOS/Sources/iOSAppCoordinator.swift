@@ -222,11 +222,18 @@ final class IOSAppCoordinator {
     }
 
     private func follow(_ route: NotificationRoute) async {
-        switch route {
-        case let .review(id, _), let .receipt(id):
+        guard case .unavailable = route else {
             let inbox = inbox
             try? await inbox?.refresh()
-            guard inbox != nil, inbox === self.inbox else { return }
+            guard let inbox, inbox === self.inbox else { return }
+            return show(route.confirmed(by: inbox.cache))
+        }
+        show(route)
+    }
+
+    private func show(_ route: NotificationRoute) {
+        switch route {
+        case let .review(id, _), let .receipt(id):
             settings = false
             path = [id]
         case let .unavailable(reason):

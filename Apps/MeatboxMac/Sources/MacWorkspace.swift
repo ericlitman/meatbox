@@ -24,6 +24,7 @@ final class MacWorkspace {
     private(set) var store: InboxStore?
     private(set) var media: AttachmentStore?
     private(set) var notifications: MacNotificationController?
+    @ObservationIgnored var alerts: AppleNotificationCenter?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
     let preview = CommandLine.arguments.contains("--demo-fixtures")
@@ -168,10 +169,12 @@ final class MacWorkspace {
         store = sessions.inbox
         media = attachments
         notifications = try sessions.transport.flatMap { transport in
-            try MacNotificationController(
-                transport: transport, deviceId: .installed(),
-                transportFor: { [weak self] in self?.pushTransport(for: $0) }
-            )
+            try alerts.map { client in
+                try MacNotificationController(
+                    client: client, transport: transport, deviceId: .installed(),
+                    transportFor: { [weak self] in self?.pushTransport(for: $0) }
+                )
+            }
         }
         coordinator?.openQueuedLinks()
     }

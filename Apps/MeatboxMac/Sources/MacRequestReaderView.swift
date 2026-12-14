@@ -171,41 +171,46 @@ struct MacRequestReaderView: View {
     }
 
     @ViewBuilder private var embedded: some View {
+        let correcting = editor.review.correcting
         switch request.interaction {
         case .choice:
             if let media = workspace.media {
                 ComparisonReview(request: request, attachments: media, writable: editor.writable,
                                  draft: editor.review.document.visualDraft,
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },
-                                 onSend: { editor.submit(.choice($0)) },
+                                 onSend: { editor.submit(.choice($0), correcting: correcting) },
                                  onAskBack: { asking = true })
             }
             choiceEvidence(images: false)
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
             SubsetSelectionMacView(spec: spec, selected: editor.subset, writable: editor.writable,
-                                   recheck: { editor.submit(.subset($0)) })
+                                   recheck: { editor.submit(.subset($0), correcting: correcting) })
                 .containerRelativeFrame(.vertical)
         default:
-            if let session = editor.review.session {
-                study(session, media: workspace.media).containerRelativeFrame(.vertical)
+            if let session = editor.review.studySession {
+                study(session, media: workspace.media, correcting: correcting)
+                    .containerRelativeFrame(.vertical)
             } else {
                 Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
             }
         }
     }
 
-    @ViewBuilder private func study(_ session: DraftSession, media: AttachmentStore?) -> some View {
+    @ViewBuilder private func study(
+        _ session: DraftSession, media: AttachmentStore?, correcting: Bool
+    ) -> some View {
+        let submit = { (answer: AnswerPayload) in editor.submit(answer, correcting: correcting) }
         switch request.interaction {
         case .rank:
             BlindStudyView(request: request, store: media, session: session,
-                           writable: editor.writable, submit: { editor.submit($0) })
+                           writable: editor.writable, correcting: correcting, submit: submit)
         case .rate:
             MediaReviewView(request: request, store: media, session: session,
-                            writable: editor.writable, submit: { editor.submit($0) })
+                            writable: editor.writable, correcting: correcting, submit: submit)
         default:
             DeviceCheckMacView(request: request, session: session, store: media,
-                               writable: editor.writable, submit: { editor.submit($0) })
+                               writable: editor.writable, correcting: correcting, submit: submit)
         }
     }
 

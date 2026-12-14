@@ -50,15 +50,12 @@ struct IOSDecisionFooterView: View {
     private func send(_ answer: AnswerPayload) {
         guard !sending else { return }
         sending = true
+        let (target, correction) = (request, correcting)
         Task {
             defer { sending = false }
             do {
-                try await draft.store.perform { controller in
-                    if correcting {
-                        try await controller.correct(answer, for: request)
-                    } else {
-                        try await controller.answer(answer, for: request)
-                    }
+                try await draft.store.perform {
+                    try await $0.submit(answer, for: target, correcting: correction)
                 }
                 correcting = false
             } catch {

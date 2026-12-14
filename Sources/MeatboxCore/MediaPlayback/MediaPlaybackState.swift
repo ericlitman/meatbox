@@ -79,6 +79,18 @@ public struct Sample: Equatable, Sendable {
     public let peaks: [UInt8]?
     public let transcript: SampleTranscript?
     public let blind: Bool
+
+    public enum Presentation: Sendable {
+        case text, image, playback
+    }
+
+    public var presentation: Presentation {
+        let type = BlindMetadataSanitizer.mimeType(mediaType)
+        if type.hasPrefix("text/") {
+            return .text
+        }
+        return type.hasPrefix("image/") ? .image : .playback
+    }
 }
 
 public extension DecisionRequest {

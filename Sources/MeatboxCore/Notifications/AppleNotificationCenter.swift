@@ -6,15 +6,29 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
     private weak var controller: NotificationController?
+    private var launchTaps: [NotificationEvent] = []
 
     public init(_ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void) {
         self.center = center
         startRegistration = register
+        super.init()
+        center.delegate = self
     }
 
     public func attach(_ controller: NotificationController) {
         self.controller = controller
-        center.delegate = self
+        let taps = launchTaps
+        launchTaps.removeAll()
+        Task {
+            for tap in taps {
+                await controller.tapped(tap)
+            }
+        }
+    }
+
+    private func deliver(_ tap: NotificationEvent) async {
+        guard let controller else { return launchTaps.append(tap) }
+        await controller.tapped(tap)
     }
 
     public func register() {
@@ -90,6 +104,6 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
               let event = NotificationEvent(userInfo: response.notification.request.content
                   .userInfo)
         else { return }
-        await controller?.tapped(event)
+        await deliver(event)
     }
 }

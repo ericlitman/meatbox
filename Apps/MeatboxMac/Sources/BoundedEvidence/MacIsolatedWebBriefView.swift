@@ -264,8 +264,8 @@ struct MacBriefEvidence: View {
                 return
             }
             do {
-                let html = try await media.data(for: content)
-                policy = try WebBriefPolicy(request: request, attachmentId: item.id, html: html)
+                let file = try await media.file(for: content)
+                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file)
             } catch {
                 failed = true
             }

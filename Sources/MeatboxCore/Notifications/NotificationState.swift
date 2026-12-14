@@ -14,19 +14,6 @@ public enum PushEnvironment: String, Codable, Sendable {
         default: return nil
         }
     }
-
-    public init?(provisioningProfile profile: Data) {
-        guard let start = profile.range(of: Data("<?xml".utf8)),
-              let end = profile.range(of: Data("</plist>".utf8),
-                                      in: start.lowerBound ..< profile.endIndex),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: profile[start.lowerBound ..< end.upperBound], format: nil
-              ) as? [String: Any],
-              let entitlements = plist["Entitlements"] as? [String: Any],
-              let value = entitlements["aps-environment"] as? String
-        else { return nil }
-        self.init(apsEnvironment: value)
-    }
 }
 
 public enum NotificationPreview: String, Codable, Sendable {

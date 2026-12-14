@@ -16,6 +16,7 @@ final class MacReview {
     private struct Correction {
         var inputs: Inputs
         let eventId: EventId
+        let session: DraftSession
     }
 
     let store: InboxStore
@@ -53,9 +54,14 @@ final class MacReview {
 
     private var answered: Inputs? {
         guard active == nil, case let .answered(record) = request.outcome else { return nil }
+        return try? recorded(record)
+    }
+
+    private func recorded(_ record: AnswerRecord) throws -> Inputs {
         var document = local.document
-        guard let selections = try? MacSelections(correcting: record.submission.answer,
-                                                  document: &document) else { return nil }
+        document.seed(record.submission.answer, for: request)
+        let selections = try MacSelections(correcting: record.submission.answer,
+                                           document: &document)
         return Inputs(document: document, selections: selections)
     }
 
@@ -69,6 +75,10 @@ final class MacReview {
 
     var correcting: Bool {
         active != nil
+    }
+
+    var studySession: DraftSession? {
+        active?.session ?? session
     }
 
     var displayedSelections: MacSelections {
@@ -149,11 +159,8 @@ final class MacReview {
 
     func correct() throws {
         guard case let .answered(record) = request.outcome else { return }
-        var document = local.document
-        let selections = try MacSelections(correcting: record.submission.answer,
-                                           document: &document)
-        correction = Correction(inputs: Inputs(document: document, selections: selections),
-                                eventId: record.eventId)
+        correction = try Correction(inputs: recorded(record), eventId: record.eventId,
+                                    session: DraftSession(correcting: request))
     }
 
     func cancelCorrection() {
@@ -236,7 +243,17 @@ struct MacEditor {
     }
 
     func choose(_ choice: String?) {
-        guard edit({ $0.selectedChoiceId = choice }) else { return }
+        guard edit({ document in
+            document.selectedChoiceId = choice
+            guard visual, var annotations = VisualAnnotationStore(request: request) else { return }
+            if let saved = document.visualDraft {
+                annotations.restore(saved)
+            }
+            if let choice {
+                annotations.select(choice)
+            }
+            document.setVisualDraft(annotations.draft)
+        }) else { return }
         if choice != nil, !review.selections.custom.isEmpty {
             change { $0.custom = "" }
         }
@@ -331,23 +348,17 @@ struct MacEditor {
     func send() {
         guard writable, !embedsSubmission else { return }
         do {
-            try submit(review.selections.answer(for: request, draft: review.document))
+            try submit(review.selections.answer(for: request, draft: review.document),
+                       correcting: review.correcting)
         } catch let InboxError.invalidAction(reason) {
             review.problem = reason
         } catch { review.problem = error.localizedDescription }
     }
 
-    func submit(_ answer: AnswerPayload) {
+    func submit(_ answer: AnswerPayload, correcting: Bool) {
         let target = request
         guard !pending, !expired else { return }
-        let correction = review.correcting || target.revision.state == .answered
-        perform { actions in
-            if correction {
-                try await actions.correct(answer, for: target)
-            } else {
-                try await actions.answer(answer, for: target)
-            }
-        }
+        perform { try await $0.submit(answer, for: target, correcting: correcting) }
     }
 }
 

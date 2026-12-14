@@ -254,6 +254,10 @@ public extension VisualAnnotationStore {
     }
 
     mutating func restore(_ draft: VisualDraft) {
+        endNoteEdit()
+        selectedChoiceId = nil
+        customResponse = ""
+        scopes = []
         if let id = draft.selectedChoiceId {
             select(id)
         }
@@ -264,6 +268,9 @@ public extension VisualAnnotationStore {
         pins = draft.pins
         candidateNotes = draft.candidateNotes
         nextNumber = pins.map(\.number).max().map { $0 < .max ? $0 + 1 : $0 } ?? 1
+        for id in manifest?.flaggedPairIds ?? [] {
+            manifest?.toggleFlag(id)
+        }
         for id in draft.flaggedPairIds where manifest?.isFlagged(id) == false {
             manifest?.toggleFlag(id)
         }

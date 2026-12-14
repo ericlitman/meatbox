@@ -87,9 +87,7 @@ struct PermissionReviewiOSView: View {
             submission = nil
             closeReview()
             phase = .submitted(outcome, deadline: context.deadline, now: Date())
-            if case .success = outcome {
-                try? await refresh()
-            }
+            try? await refresh()
         }
     }
 

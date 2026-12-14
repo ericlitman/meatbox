@@ -6,7 +6,8 @@ public extension DecisionRequest {
         var lines: [String] = []
         if studies, !saved.studyFeedback.isEmpty {
             lines.append("Feedback · \(saved.studyFeedback)")
-        } else if !studies, let note = saved.generalNote, !note.isEmpty {
+        }
+        if let note = saved.generalNote, !note.isEmpty {
             lines.append("Note · \(note)")
         }
         if let question = saved.askBackDraft, !question.isEmpty {

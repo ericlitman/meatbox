@@ -10,15 +10,11 @@ struct MacSelections: Codable, Equatable {
     init(correcting answer: AnswerPayload, document: inout DraftDocument) throws {
         switch answer {
         case let .choice(value):
-            document.selectedChoiceId = value.selectedChoiceId
-            document.scopeExtensions = value.scopes
             custom = value.customResponse ?? ""
         case let .response(value):
             document.generalNote = value.text
             wrapUp = value.wrapUp
-        case let .subset(value):
-            document.scopeExtensions = value.selectedItemIds
-        case .rank, .rate, .buildCheck:
+        case .subset, .rank, .rate, .buildCheck:
             break
         default:
             throw InboxError.invalidAction("This answer cannot be corrected here.")

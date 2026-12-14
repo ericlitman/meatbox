@@ -65,6 +65,14 @@ public enum NotificationRouteResolver {
     }
 }
 
+public extension NotificationRoute {
+    func confirmed(by cache: InboxCache) -> Self {
+        guard case let .review(id, revision) = self,
+              (cache.requests[id]?.revision.revision ?? 0) < revision else { return self }
+        return .unavailable(.refreshFailed)
+    }
+}
+
 public extension NotificationRoute.Reason {
     var explanation: String {
         switch self {

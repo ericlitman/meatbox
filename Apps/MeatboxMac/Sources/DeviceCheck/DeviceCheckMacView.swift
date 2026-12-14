@@ -6,6 +6,7 @@ struct DeviceCheckMacView: View {
     let session: DraftSession
     let store: AttachmentStore?
     let writable: Bool
+    let correcting: Bool
     let submit: (AnswerPayload) -> Void
 
     var body: some View {
@@ -21,6 +22,9 @@ struct DeviceCheckMacView: View {
         })
         return Form {
             Section("Required build \(spec.requiredBuild)") {
+                if let link = spec.appLink {
+                    Button("Open Build") { NSWorkspace.shared.open(link) }
+                }
                 Label("Hand off to iPhone", systemImage: "iphone")
                 TextField("Observed build", text: observed).disabled(!writable)
                 ForEach(engine.previousLater, id: \.self) { build in
@@ -88,7 +92,8 @@ struct DeviceCheckMacView: View {
     private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
         let payload = answer.map(AnswerPayload.buildCheck)
         let accepted = payload.map {
-            InboxActionController.issues(for: $0, request: request).isEmpty
+            InboxActionController.issues(for: $0, request: request,
+                                         correcting: correcting).isEmpty
         } ?? false
         return Button(label) {
             guard writable, let payload, accepted else { return }
