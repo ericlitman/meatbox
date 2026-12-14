@@ -1,0 +1,142 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "verify",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-verify"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:b62e174e7d820ad61d0b2f026736d21b160b8aa8bbabb74442b9e798d814547e"
+      },
+      "presentation": {
+        "question": "Does the build open the map?",
+        "projectDisplay": "Harbor",
+        "title": "Map"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-verify",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/verify",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "buildCheck",
+        "requiredBuild": "12.4",
+        "checks": [
+          {
+            "id": "map",
+            "label": "Open map"
+          }
+        ],
+        "previousLaterFromBuild": "12.3"
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "verify",
+        "baseRevision": 1,
+        "idempotencyKey": "reply pass",
+        "answer": {
+          "kind": "buildCheck",
+          "observedBuild": "12.4",
+          "checks": [
+            {
+              "id": "map",
+              "result": "pass",
+              "note": "Loaded",
+              "attachmentIds": []
+            }
+          ],
+          "disposition": "approved"
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "verify",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-verify"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-10T12:00:00Z",
+        "contentDigest": "sha256:b62e174e7d820ad61d0b2f026736d21b160b8aa8bbabb74442b9e798d814547e"
+      },
+      "presentation": {
+        "question": "Does the build open the map?",
+        "projectDisplay": "Harbor",
+        "title": "Map"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-verify",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/verify",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "buildCheck",
+        "requiredBuild": "12.4",
+        "checks": [
+          {
+            "id": "map",
+            "label": "Open map"
+          }
+        ],
+        "previousLaterFromBuild": "12.3"
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "verify",
+        "baseRevision": 1,
+        "idempotencyKey": "reply pass",
+        "answer": {
+          "kind": "buildCheck",
+          "observedBuild": "12.4",
+          "checks": [
+            {
+              "id": "map",
+              "result": "pass",
+              "note": "Loaded",
+              "attachmentIds": []
+            }
+          ],
+          "disposition": "approved"
+        }
+      }
+    ]
+  }
+]

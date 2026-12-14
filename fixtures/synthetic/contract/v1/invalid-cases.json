@@ -1,0 +1,544 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "direction",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-direction"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:ff6bf44b9ae47def3daa870ff0857bb56c6ee5ab4d45d858bd237aa8c98aa675"
+      },
+      "presentation": {
+        "question": "Which direction should we explore?",
+        "projectDisplay": "Atelier",
+        "summary": "Café / Café",
+        "lead": "Choose a direction only.",
+        "context": "Estimates do not authorize spending.",
+        "whatWaits": "Cover layout",
+        "provenance": "Synthetic design brief",
+        "title": "方向 🎨"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-direction",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/direction",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "fast",
+            "label": "Sketch",
+            "effect": "Prepare a sketch plan",
+            "attachmentIds": [],
+            "nonBindingEstimate": {
+              "priceRange": "$18–36",
+              "timeEstimate": "2–3 hrs",
+              "tradeoff": "loss of concept review"
+            }
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "cover"
+        ],
+        "wrapUpChoiceId": "fast"
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "record",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-record"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:6d7e8dc0198bc3914f37175fd4b0812437a39f62924200bb8366056bbaa51a4f"
+      },
+      "presentation": {
+        "question": "Approve the eight takes?",
+        "projectDisplay": "Atelier",
+        "title": "Recording"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "explicitGrant",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-record",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/record",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "permission",
+        "action": "Record eight takes",
+        "executorId": "recorder",
+        "batchId": "takes",
+        "batchRevision": 3,
+        "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+        "payer": "Atelier",
+        "vendor": "Studio",
+        "unit": "take",
+        "quantity": 8,
+        "immutableInputs": [
+          "sha256:55ddfb7d4e7c9f3a9a3c7288a28e8b1c5801181eac5779b0e6a20c8d20202856",
+          "sha256:1e177c8c827c3efeb259963b8bd3fdca3dc9a0fb3d9ff71ec88328afff8b44ea",
+          "sha256:83df3c598577a1b172d7773c17ac9932e4e4cb900146aa1b9ebe4a27326e2c16",
+          "sha256:a9887388e9563cfda11a9dc72e82a9e34d1d0c13820c2439ee55729bbb295e9d",
+          "sha256:9c9294d77c15ba6cd2fa5b72651cd71d362d73e4000744acb8182ede468ef321",
+          "sha256:24dcc293da0f7b4653a46de67a260cf052257a24ba330f445865ac3d4b4dc0ce",
+          "sha256:71c66a10b084bbfab90a177d63deac68c0e9e47744900274687d079bf8cfc026",
+          "sha256:32b0715761e8ce24ad4fa5ab680eb362d3d7d6f6b79d6ab403f1eb2546485f4f"
+        ],
+        "perItemCap": {
+          "amount": "1.25",
+          "currency": "USD"
+        },
+        "totalCap": {
+          "amount": "10.00",
+          "currency": "USD"
+        },
+        "feesIncluded": true,
+        "maxRetries": 0,
+        "refusalOutcome": "Skip recording."
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "record",
+        "baseRevision": 1,
+        "idempotencyKey": "reply approve",
+        "answer": {
+          "kind": "permission",
+          "decision": {
+            "kind": "approve",
+            "expiresAt": "2026-06-11T12:00:00Z",
+            "batchId": "takes",
+            "batchRevision": 3,
+            "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+            "totalCap": {
+              "amount": "10.00",
+              "currency": "USD"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "record",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-record"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:1408bf61a304a36020499f88b598e08a4268bfb527f5b395922a03a54bfa7b0d"
+      },
+      "presentation": {
+        "question": "Approve the eight takes?",
+        "projectDisplay": "Atelier",
+        "title": "Recording"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "explicitGrant",
+        "explicitProjectConfirmed": true
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-record",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/record",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "permission",
+        "action": "Record eight takes",
+        "executorId": "recorder",
+        "batchId": "takes",
+        "batchRevision": 3,
+        "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+        "payer": "Atelier",
+        "vendor": "Studio",
+        "unit": "take",
+        "quantity": 8,
+        "immutableInputs": [
+          "sha256:55ddfb7d4e7c9f3a9a3c7288a28e8b1c5801181eac5779b0e6a20c8d20202856",
+          "sha256:1e177c8c827c3efeb259963b8bd3fdca3dc9a0fb3d9ff71ec88328afff8b44ea",
+          "sha256:83df3c598577a1b172d7773c17ac9932e4e4cb900146aa1b9ebe4a27326e2c16",
+          "sha256:a9887388e9563cfda11a9dc72e82a9e34d1d0c13820c2439ee55729bbb295e9d",
+          "sha256:9c9294d77c15ba6cd2fa5b72651cd71d362d73e4000744acb8182ede468ef321",
+          "sha256:24dcc293da0f7b4653a46de67a260cf052257a24ba330f445865ac3d4b4dc0ce",
+          "sha256:71c66a10b084bbfab90a177d63deac68c0e9e47744900274687d079bf8cfc026",
+          "sha256:32b0715761e8ce24ad4fa5ab680eb362d3d7d6f6b79d6ab403f1eb2546485f4f"
+        ],
+        "perItemCap": {
+          "amount": "1.25",
+          "currency": "USD"
+        },
+        "totalCap": {
+          "amount": "10.00",
+          "currency": "USD"
+        },
+        "feesIncluded": true,
+        "maxRetries": 0,
+        "refusalOutcome": "Skip recording."
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "record",
+        "baseRevision": 1,
+        "idempotencyKey": "reply sketch",
+        "answer": {
+          "kind": "choice",
+          "selectedChoiceId": "fast",
+          "scopes": [
+            "cover"
+          ]
+        }
+      },
+      {
+        "requestId": "record",
+        "baseRevision": 1,
+        "idempotencyKey": "reply approve",
+        "answer": {
+          "kind": "permission",
+          "decision": {
+            "kind": "approve",
+            "expiresAt": "2026-06-11T12:00:00Z",
+            "batchId": "takes",
+            "batchRevision": 3,
+            "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+            "totalCap": {
+              "amount": "10.0",
+              "currency": "USD"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "study",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-study"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:91033710543ae4380975b6a5f34beba648aceaa265609d367bb97e4e5c5f0d0a"
+      },
+      "presentation": {
+        "question": "Which variants do you prefer?",
+        "projectDisplay": "Atelier",
+        "title": "Blind review"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "A",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample A",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "B",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample B",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "C",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample C",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "D",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample D",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          }
+        ],
+        "declaredItemCount": 2
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-study",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/study",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rank",
+        "sourceRevision": 4,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "allowNoPreference": true,
+        "permittedExceptions": [],
+        "sets": [
+          {
+            "id": "text",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "audio",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "record",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-record"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:1408bf61a304a36020499f88b598e08a4268bfb527f5b395922a03a54bfa7b0d"
+      },
+      "presentation": {
+        "question": "Approve the eight takes?",
+        "projectDisplay": "Atelier",
+        "title": "Recording"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "explicitGrant",
+        "explicitProjectConfirmed": true
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-record",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/record",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "permission",
+        "action": "Record eight takes",
+        "executorId": "recorder",
+        "batchId": "takes",
+        "batchRevision": 3,
+        "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+        "payer": "Atelier",
+        "vendor": "Studio",
+        "unit": "take",
+        "quantity": 8,
+        "immutableInputs": [
+          "sha256:55ddfb7d4e7c9f3a9a3c7288a28e8b1c5801181eac5779b0e6a20c8d20202856",
+          "sha256:1e177c8c827c3efeb259963b8bd3fdca3dc9a0fb3d9ff71ec88328afff8b44ea",
+          "sha256:83df3c598577a1b172d7773c17ac9932e4e4cb900146aa1b9ebe4a27326e2c16",
+          "sha256:a9887388e9563cfda11a9dc72e82a9e34d1d0c13820c2439ee55729bbb295e9d",
+          "sha256:9c9294d77c15ba6cd2fa5b72651cd71d362d73e4000744acb8182ede468ef321",
+          "sha256:24dcc293da0f7b4653a46de67a260cf052257a24ba330f445865ac3d4b4dc0ce",
+          "sha256:71c66a10b084bbfab90a177d63deac68c0e9e47744900274687d079bf8cfc026",
+          "sha256:32b0715761e8ce24ad4fa5ab680eb362d3d7d6f6b79d6ab403f1eb2546485f4f"
+        ],
+        "perItemCap": {
+          "amount": "1.25",
+          "currency": "USD"
+        },
+        "totalCap": {
+          "amount": "10.00",
+          "currency": "USD"
+        },
+        "feesIncluded": true,
+        "maxRetries": 0,
+        "refusalOutcome": "Skip recording.",
+        "maxRetires": 3
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "verify",
+        "workspaceId": "studio",
+        "projectId": "harbor",
+        "conversationId": "thread-verify"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2026-06-11T12:00:00Z",
+        "contentDigest": "sha256:b62e174e7d820ad61d0b2f026736d21b160b8aa8bbabb74442b9e798d814547e"
+      },
+      "presentation": {
+        "question": "Does the build open the map?",
+        "projectDisplay": "Harbor",
+        "title": "Map"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-verify",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/verify",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "buildCheck",
+        "requiredBuild": "12.4",
+        "checks": [
+          {
+            "id": "map",
+            "label": "Open map"
+          }
+        ],
+        "previousLaterFromBuild": "12.3"
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "verify",
+        "baseRevision": 1,
+        "idempotencyKey": "reply pass",
+        "answer": {
+          "kind": "buildCheck",
+          "observedBuild": "12.3",
+          "checks": [
+            {
+              "id": "map",
+              "result": "fail",
+              "note": "Loaded",
+              "attachmentIds": []
+            }
+          ],
+          "disposition": "approved"
+        }
+      }
+    ]
+  }
+]

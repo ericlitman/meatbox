@@ -1,0 +1,350 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "notes",
+        "workspaceId": "studio",
+        "projectId": "fieldwork",
+        "conversationId": "thread-notes"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "reference",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:e0f0cbd06b65a61c646607b23ee2bd292e6c3938e51572bb3ebb9b1b50021c0d"
+      },
+      "presentation": {
+        "question": "What changed in the field notes?",
+        "projectDisplay": "Fieldwork",
+        "title": "Field notes from the north coast after the first survey of all seven observation sites and the return trip through the harbor"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "map",
+            "mediaType": "image/png",
+            "accessibleDescription": "Sample map",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "missing",
+              "reason": "Map image unavailable in this scope."
+            },
+            "widthPx": 1600,
+            "heightPx": 1024
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "informational",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-notes",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/notes",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "artifact",
+        "whatChanged": "Added a map."
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "study",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-study"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:34617e294356dcd039b576f4b91149e7b60a8cf61635c9e9202bc4fee22b8ffd"
+      },
+      "presentation": {
+        "question": "Which variants do you prefer?",
+        "projectDisplay": "Atelier",
+        "title": "Blind review"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "A",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample A",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "B",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Sample B",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1",
+              "byteSize": 18
+            }
+          },
+          {
+            "id": "C",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample C",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          },
+          {
+            "id": "D",
+            "mediaType": "audio/wav",
+            "accessibleDescription": "Sample D",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e",
+              "byteSize": 18
+            },
+            "durationMs": 18127
+          }
+        ],
+        "declaredItemCount": 23
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-study",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/study",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "rank",
+        "sourceRevision": 4,
+        "blind": true,
+        "completion": "allowEarlyStop",
+        "allowNoPreference": true,
+        "permittedExceptions": [],
+        "sets": [
+          {
+            "id": "pair0",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "pair1",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          },
+          {
+            "id": "pair2",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "pair3",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          },
+          {
+            "id": "pair4",
+            "variants": [
+              {
+                "id": "A",
+                "displayLabel": "Sample A",
+                "attachmentId": "A",
+                "attachmentDigest": "sha256:121c636d7e572b3594bada036d155e07a9bfba0725eeba4b52a5267221aafeb6"
+              },
+              {
+                "id": "B",
+                "displayLabel": "Sample B",
+                "attachmentId": "B",
+                "attachmentDigest": "sha256:0766380ec265aa4cf0dc0f3c0261df66953f5f60c7626cf56d9c3bb4d6c335b1"
+              }
+            ]
+          },
+          {
+            "id": "pair5",
+            "variants": [
+              {
+                "id": "C",
+                "displayLabel": "Sample C",
+                "attachmentId": "C",
+                "attachmentDigest": "sha256:5362e251a297555de6677f3c4e74e756732e02bc0a6b48ff3e2641d7913cd208"
+              },
+              {
+                "id": "D",
+                "displayLabel": "Sample D",
+                "attachmentId": "D",
+                "attachmentDigest": "sha256:57d19b5a804da6371a77f139d1884933a99d1451406bef2315676ea81b20127e"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "submissions": []
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "direction",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-direction"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:40f6ddfd2610ad28ed1234fe5995d3e16e9ac869df978097327da3073c1646b4"
+      },
+      "presentation": {
+        "question": "Which direction should we explore?",
+        "projectDisplay": "Atelier",
+        "summary": "Café / Café",
+        "lead": "Choose a direction only.",
+        "context": "Estimates do not authorize spending.",
+        "whatWaits": "Cover layout",
+        "provenance": "Synthetic design brief",
+        "title": "方向 🎨"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "map",
+            "mediaType": "image/png",
+            "accessibleDescription": "Sample map",
+            "asOf": "2026-06-10T09:01:02.123456789Z",
+            "blindSafe": true,
+            "availability": {
+              "kind": "missing",
+              "reason": "Map image unavailable in this scope."
+            },
+            "widthPx": 1600,
+            "heightPx": 1024
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "reader-direction",
+        "verifiedConversationLink": "https://inbox.example.invalid/t/direction",
+        "transport": "t3Thread"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "fast",
+            "label": "Sketch",
+            "effect": "Prepare a sketch plan",
+            "attachmentIds": [
+              "map"
+            ],
+            "nonBindingEstimate": {
+              "priceRange": "$18–36",
+              "timeEstimate": "2–3 hrs",
+              "tradeoff": "loss of concept review"
+            }
+          },
+          {
+            "id": "review",
+            "label": "Review",
+            "effect": "Keep the concept review",
+            "attachmentIds": []
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "cover"
+        ],
+        "recommendedChoiceId": "review",
+        "wrapUpChoiceId": "fast"
+      }
+    },
+    "submissions": []
+  }
+]
