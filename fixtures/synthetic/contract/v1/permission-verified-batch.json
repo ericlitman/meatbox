@@ -14,7 +14,7 @@
         "receivedAt": "2026-06-10T09:01:02.123456789Z",
         "updatedAt": "2026-06-10T09:01:02.123456789Z",
         "expiresAt": "2026-06-11T12:00:00Z",
-        "contentDigest": "sha256:1408bf61a304a36020499f88b598e08a4268bfb527f5b395922a03a54bfa7b0d"
+        "contentDigest": "sha256:625ead19adbec11c3e4dd7744cfe8f975572423b7e98eba54666a1eda3ced958"
       },
       "presentation": {
         "question": "Approve the eight takes?",
@@ -42,7 +42,7 @@
         "executorId": "recorder",
         "batchId": "takes",
         "batchRevision": 3,
-        "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+        "batchDigest": "sha256:ce097354155e5108afd6c11cc174612801d44fd1e9f26df0de98b022ca3555af",
         "payer": "Atelier",
         "vendor": "Studio",
         "unit": "take",
@@ -82,7 +82,7 @@
             "expiresAt": "2026-06-11T12:00:00Z",
             "batchId": "takes",
             "batchRevision": 3,
-            "batchDigest": "sha256:f4aa14a84212937faed252cb477f0bfd9204d5050f3f7b3a3aaaf951c3cd02a6",
+            "batchDigest": "sha256:ce097354155e5108afd6c11cc174612801d44fd1e9f26df0de98b022ca3555af",
             "totalCap": {
               "amount": "10.00",
               "currency": "USD"
