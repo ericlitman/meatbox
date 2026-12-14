@@ -1,6 +1,7 @@
 use super::*;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::atomic::Ordering,
     time::Duration,
 };
 use ureq::{
@@ -77,17 +78,18 @@ impl Webhooks {
     }
 }
 
-pub(super) fn validate(target: &str, policy: Webhooks) -> Result<()> {
+pub(super) fn validate(target: &str, policy: Webhooks) -> Result<String> {
     let url = url::Url::parse(target).map_err(|_| INVALID)?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.host().is_some_and(|host| policy.permits_host(host))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
+        || url.as_str().parse::<ureq::http::Uri>().is_err()
     {
         return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_webhook_url"));
     }
-    Ok(())
+    Ok(url.into())
 }
 
 #[derive(Debug)]
@@ -175,24 +177,32 @@ async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
 
 async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
     let worker = db.clone();
+    let stopping = db.stopping.clone();
     let client = agent.clone();
     let attempt = tokio::task::spawn_blocking(move || -> Result<Option<(Job, Option<String>)>> {
-        let Some(job) = worker.run(Access::Read, |conn, account| {
+        if stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let current = worker.run(Access::Read, |conn, account| {
             Ok((select(conn, account, Some(&job))?, true))
-        })?
-        else {
+        });
+        drop(worker);
+        let Some(job) = current? else {
             return Ok(None);
         };
-        let Some(budget) = job.expires_at.map_or(Some(ATTEMPT_TIMEOUT), |end| {
-            until(end).map(|left| left.min(ATTEMPT_TIMEOUT))
-        }) else {
-            return Ok(None);
+        let budget = match job.expires_at.map(until) {
+            Some(None) => return Ok(None),
+            Some(left) => left,
+            None => None,
         };
+        if stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         let error = match client
             .post(&job.url)
             .header("content-type", "application/json")
             .config()
-            .timeout_global(Some(budget))
+            .timeout_global(budget)
             .build()
             .send(job.event.as_bytes())
         {
@@ -235,8 +245,6 @@ async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
         })
         .await
 }
-
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn agent(policy: Webhooks) -> Agent {
     let config = Agent::config_builder()
@@ -335,6 +343,13 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn canonical_ascii_destination() {
+        let stored = validate("https://münchen.example/hook", Webhooks::PublicOnly).unwrap();
+        assert_eq!(stored, "https://xn--mnchen-3ya.example/hook");
+        stored.parse::<ureq::http::Uri>().unwrap();
     }
 }
 

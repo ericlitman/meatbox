@@ -666,6 +666,33 @@
       }
     ]
   },
+  "draftDeleteConflict": {
+    "code": "draft_conflict",
+    "currentVersion": 1,
+    "currentDraft": {
+      "accountId": "acct_IVsuBFsh8KTHCVlB0aMrgQ",
+      "requestId": "req_hREWkDnAoEYl9r8jaPXinQ",
+      "baseRevision": 1,
+      "items": [],
+      "generalNote": "main",
+      "scopeExtensions": [],
+      "updatedAt": "2026-01-01T00:00:00Z"
+    },
+    "conflictBranches": [
+      {
+        "branchId": "conflict_FoUz62Ma2Q2XdsZZDJnfiA",
+        "draft": {
+          "accountId": "acct_IVsuBFsh8KTHCVlB0aMrgQ",
+          "requestId": "req_hREWkDnAoEYl9r8jaPXinQ",
+          "baseRevision": 1,
+          "items": [],
+          "generalNote": "copy",
+          "scopeExtensions": [],
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    ]
+  },
   "answerReceipt": {
     "status": "committed",
     "replay": false,

@@ -102,12 +102,11 @@ public actor DraftSyncCoordinator {
                 remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
             } catch let conflict as DraftConflict {
                 var branches = conflict.conflictBranches
-                let saved = DraftBranch(
-                    branchId: conflict.savedConflictBranchId,
-                    draft: sent.synced
-                )
-                if !branches.contains(saved) {
-                    branches.append(saved)
+                if let branchId = conflict.savedConflictBranchId {
+                    let saved = DraftBranch(branchId: branchId, draft: sent.synced)
+                    if !branches.contains(saved) {
+                        branches.append(saved)
+                    }
                 }
                 remote = RemoteDraft(
                     draftVersion: conflict.currentVersion,

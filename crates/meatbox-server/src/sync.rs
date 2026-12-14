@@ -216,12 +216,18 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
             .draft
             .filter(|_| i64::try_from(edit.expected_version) != Ok(current.version))
         {
-            let branch = id("conflict")?;
-            conn.execute(
-                "INSERT INTO drafts VALUES (?,?,?,?,1,?)",
+            let edited = Sha256::digest(serde_json::to_vec(&edit)?);
+            let branch = format!("conflict_{}", &hex::encode(edited)[..32]);
+            let draft = if conn.execute(
+                "INSERT INTO drafts VALUES (?,?,?,?,1,?)
+                ON CONFLICT(account_id,request_id,base_revision,branch_id) DO NOTHING",
                 params![account.account_id, rid, base, branch, stored],
-            )?;
-            let draft = log_draft(conn, account, &rid, base)?;
+            )? == 1
+            {
+                log_draft(conn, account, &rid, base)?
+            } else {
+                remote(conn, account, &rid, base)?.ok_or(INTERNAL)?
+            };
             return Ok((
                 StatusCode::CONFLICT,
                 Json(

@@ -227,10 +227,34 @@ async fn abort(auth: Auth, Path(upload): Path<String>) -> Result<Response> {
 }
 
 fn remove(path: PathBuf) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(fs::File::open(path.parent().ok_or(INTERNAL)?)?.sync_all()?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
     }
+}
+
+pub(super) fn remove_orphans(conn: &Connection, account: &Account) -> Result<()> {
+    let shards = match fs::read_dir(account.blobs.join(&account.account_id)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        shards => shards?,
+    };
+    for shard in shards {
+        for file in fs::read_dir(shard?.path())? {
+            let path = file?.path();
+            let hex = path.file_name().and_then(|name| name.to_str());
+            let known: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM blobs WHERE account_id=?1 AND sha256_hex=?2)
+                OR EXISTS(SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2)",
+                params![account.account_id, hex],
+                |r| r.get(0),
+            )?;
+            if !known {
+                remove(path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 const UPLOAD_GC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -415,7 +439,10 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
                 e.into()
             }
         })?;
-        let length = if let Some(value) = headers.get(header::RANGE) {
+        let validated = headers
+            .get(header::IF_RANGE)
+            .is_none_or(|validator| validator.as_bytes() == tag.as_bytes());
+        let length = if let Some(value) = headers.get(header::RANGE).filter(|_| validated) {
             let Some((start, end)) = value.to_str().ok().and_then(|s| range(s, size)) else {
                 return response
                     .status(416)

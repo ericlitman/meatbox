@@ -649,6 +649,18 @@ async fn swift_wire_shapes() {
             409,
         )
         .await;
+    let delete_conflict = owner
+        .call(
+            "DELETE",
+            &format!("{path}?baseRevision=1&branchId=main&expectedVersion=0"),
+            Value::Null,
+            409,
+        )
+        .await;
+    assert_eq!(
+        keys(&delete_conflict),
+        ["code", "conflictBranches", "currentDraft", "currentVersion"]
+    );
     owner
         .call("GET", &format!("{path}?baseRevision=2"), Value::Null, 404)
         .await;
@@ -813,7 +825,8 @@ async fn swift_wire_shapes() {
     );
 
     let wire = json!({"initialSnapshot":initial,"snapshot":snapshot,"page":page,
-        "draft":draft,"draftConflict":conflict,"answerReceipt":answer_receipt,
+        "draft":draft,"draftConflict":conflict,"draftDeleteConflict":delete_conflict,
+        "answerReceipt":answer_receipt,
         "askReceipt":ask_receipt,"revisionUpdate":revision_update,
         "cancellation":cancellation,"acknowledgement":acknowledgement});
     let fixture: Value = serde_json::from_str(include_str!(
@@ -1252,6 +1265,16 @@ async fn upload_parts_recover_after_drop_and_restart() {
 
     let orphan = inbox.dir.path().join("blobs/.tmp/upl_orphan.part");
     std::fs::write(&orphan, b"partial").unwrap();
+    let shard = inbox
+        .dir
+        .path()
+        .join("blobs")
+        .join(account_id(&inbox.owner).await);
+    let kept = shard.join(&digest()[7..9]).join(&digest()[7..]);
+    let lost = hex::encode(Sha256::digest(b"lost"));
+    let unlinked = shard.join(&lost[..2]).join(&lost);
+    std::fs::create_dir_all(unlinked.parent().unwrap()).unwrap();
+    std::fs::write(&unlinked, b"lost").unwrap();
     let Inbox {
         service,
         owner,
@@ -1267,6 +1290,8 @@ async fn upload_parts_recover_after_drop_and_restart() {
     .await
     .unwrap();
     assert!(!orphan.exists());
+    assert!(!unlinked.exists());
+    assert!(kept.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1931,7 +1956,11 @@ async fn permission_revisions_validate_the_submitted_replacement() {
     terminal["revision"]["state"] = json!("cancelled");
     let mut impostor = replacement.clone();
     impostor["authority"]["publisherId"] = json!(other_publisher);
-    for bad in [outcome, terminal, impostor] {
+    let mut unconfirmed = replacement.clone();
+    unconfirmed["authority"]["explicitProjectConfirmed"] = json!(false);
+    let mut waiting = replacement.clone();
+    waiting["revision"]["state"] = json!("waitingForReply");
+    for bad in [outcome, terminal, impostor, unconfirmed, waiting] {
         let error = owner
             .call(
                 "POST",
@@ -2212,4 +2241,173 @@ async fn dropping_serve_releases_the_data_directory() {
         assert!(start.elapsed() < Duration::from_secs(5));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[tokio::test]
+async fn publishing_into_an_inactive_consumer_route_is_forbidden() {
+    for change in ["revoked", "expired"] {
+        let inbox = Inbox::open().await;
+        let owner = &inbox.owner;
+        let (device, device_id) = inbox.credential("owner_device").await;
+        let mut first = command();
+        first["conversationId"] = json!("routed");
+        device.call("POST", "/requests", first.clone(), 200).await;
+        let mut staged = first.clone();
+        staged["mode"] = json!("staged");
+        staged["idempotencyKey"] = json!("staged");
+        let rid = owner.call("POST", "/requests", staged, 200).await["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if change == "revoked" {
+            owner
+                .call(
+                    "POST",
+                    &format!("/credentials/{device_id}/revoke"),
+                    json!({}),
+                    200,
+                )
+                .await;
+        } else {
+            inbox
+                .sql(&format!(
+                    "UPDATE credentials SET expires_at=1 WHERE credential_id='{device_id}'"
+                ))
+                .await;
+        }
+        let mut later = first.clone();
+        later["idempotencyKey"] = json!("later");
+        owner.call("POST", "/requests", later, 403).await;
+        owner
+            .call(
+                "POST",
+                &format!("/requests/{rid}/publish"),
+                json!({"revision":1}),
+                403,
+            )
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn search_finds_the_answered_outcome() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    let found = |q: &'static str| async move {
+        owner
+            .call("GET", &format!("/search?q={q}"), Value::Null, 200)
+            .await["requests"]
+            .clone()
+    };
+    assert_eq!(found("answered").await, json!([]));
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await;
+    let found = found("answered").await;
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["requestId"], rid);
+}
+
+#[tokio::test]
+async fn blob_ranges_honor_if_range() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(owner.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let tag = format!("\"{}\"", &digest()[7..]);
+    for (validator, status, body) in [
+        (tag.clone(), 206, "bc"),
+        (format!("W/{tag}"), 200, "abc"),
+        ("\"other\"".into(), 200, "abc"),
+        ("Mon, 01 Jan 2024 00:00:00 GMT".into(), 200, "abc"),
+    ] {
+        let headers = [("range", "bytes=1-"), ("if-range", validator.as_str())];
+        let (code, data) = owner.send("GET", &blob(), Body::empty(), &headers).await;
+        assert_eq!((code, data), (status, json!(body)), "{validator}");
+    }
+}
+
+#[tokio::test]
+async fn retried_conflicting_draft_save_reuses_its_branch() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let account = account_id(owner).await;
+    let rid = owner.create().await;
+    let path = format!("/requests/{rid}/drafts");
+    owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "main")),
+            200,
+        )
+        .await;
+    let cursor = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
+    let copy = draft_put(0, draft_doc(&account, &rid, "copy"));
+    let first = owner.call("PUT", &path, copy.clone(), 409).await;
+    let retry = owner.call("PUT", &path, copy, 409).await;
+    assert_eq!(
+        first["savedConflictBranchId"],
+        retry["savedConflictBranchId"]
+    );
+    assert_eq!(first["conflictBranches"], retry["conflictBranches"]);
+    assert_eq!(retry["conflictBranches"].as_array().unwrap().len(), 1);
+    let page = owner
+        .call("GET", &format!("/sync?cursor={cursor}"), Value::Null, 200)
+        .await;
+    let drafts = page["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| change.get("draft").is_some())
+        .count();
+    assert_eq!(drafts, 1);
+    let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
+    assert_eq!(
+        snapshot["drafts"][0]["conflictBranches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn webhook_urls_are_stored_in_ascii_form() {
+    let inbox = Inbox::with(Webhooks::PublicOnly).await;
+    let owner = &inbox.owner;
+    let route = "/conversations/idn/route";
+    for target in [
+        "https://münchen.example/hook",
+        "https://xn--mnchen-3ya.example/hook",
+    ] {
+        let registered = owner
+            .call(
+                "PUT",
+                route,
+                json!({"transport":"webhook","webhookUrl":target}),
+                200,
+            )
+            .await;
+        assert_eq!(registered["routeVersion"], 1);
+    }
+    let path = inbox.dir.path().join("meatbox.sqlite3");
+    let stored: String = tokio::task::spawn_blocking(move || {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT webhook_url FROM conversation_routes", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(stored, "https://xn--mnchen-3ya.example/hook");
 }

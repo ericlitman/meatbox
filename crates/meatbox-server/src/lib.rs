@@ -210,6 +210,7 @@ impl Service {
         self,
         listener: tokio::net::TcpListener,
     ) -> std::result::Result<(), ServiceError> {
+        let stop = Stopping(self.db.clone());
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         self.gc_expired_uploads().await?;
         let mut tasks = tokio::task::JoinSet::new();
@@ -236,10 +237,18 @@ impl Service {
             result = server.into_future() => result,
             () = drain => Ok(()),
         };
+        drop(stop);
         tasks.shutdown().await;
         result?;
         tokio::task::spawn_blocking(move || self.db.checkpoint()).await??;
         Ok(())
+    }
+}
+
+struct Stopping(App);
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 

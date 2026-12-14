@@ -323,12 +323,13 @@ fn covers(
 ) -> Result<()> {
     let covered: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM credentials WHERE account_id=?1 AND credential_id=?2
+        AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
         AND (allow_all_projects OR NOT EXISTS(
             SELECT project_id FROM requests WHERE account_id=?1 AND conversation_id=?3
             UNION SELECT ?4 WHERE ?4 IS NOT NULL
             EXCEPT SELECT project_id FROM credential_project_grants
             WHERE account_id=?1 AND credential_id=?2)))",
-        params![account.account_id, credential, cid, new_project],
+        params![account.account_id, credential, cid, new_project, now()],
         |r| r.get(0),
     )?;
     if covered {
@@ -336,6 +337,20 @@ fn covers(
     } else {
         Err(FORBIDDEN)
     }
+}
+
+pub(super) fn consumer_active(conn: &Connection, account: &Account, cid: &str) -> Result<()> {
+    let credential: Option<String> = conn
+        .query_row(
+            "SELECT credential_id FROM conversation_routes WHERE account_id=? AND
+            conversation_id=?",
+            params![account.account_id, cid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    credential.map_or(Ok(()), |credential| {
+        covers(conn, account, &credential, cid, None)
+    })
 }
 
 pub(super) fn route(
@@ -377,7 +392,10 @@ pub(super) fn route(
     let mut link = input["verifiedConversationLink"]
         .as_str()
         .map(str::to_owned);
-    let mut url = input["webhookUrl"].as_str().map(str::to_owned);
+    let mut url = input["webhookUrl"]
+        .as_str()
+        .map(|target| webhook::validate(target, account.webhooks))
+        .transpose()?;
     let handoff = input["handoff"] == true;
     if let Some((prior, consumer, principal, kind, verified, webhook)) = old {
         if principal != caller.credential_id && caller.require_owner().is_err() {
@@ -441,7 +459,9 @@ pub(super) fn route(
         verified_conversation_link: link,
     };
     match (&route.transport, &url) {
-        (Transport::Webhook, Some(target)) => webhook::validate(target, account.webhooks)?,
+        (Transport::Webhook, Some(target)) => {
+            webhook::validate(target, account.webhooks)?;
+        }
         (Transport::Webhook, None) | (_, Some(_)) => return Err(INVALID),
         _ => {}
     }

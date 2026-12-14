@@ -73,7 +73,7 @@ import Testing
     }
 }
 
-private final class StubServer: Sendable {
+final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())
 
@@ -116,7 +116,7 @@ private final class StubServer: Sendable {
     }
 }
 
-private func pairedTransport(
+func pairedTransport(
     _ endpoint: URL,
     root: URL,
     credentials: InMemoryCredentialStore

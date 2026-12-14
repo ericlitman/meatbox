@@ -353,6 +353,7 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     let mut outcome = vec![];
     match &r.outcome {
         Some(TerminalOutcome::Answered(record)) => {
+            outcome.push("answered".into());
             words(&json!(record.submission.answer), &mut outcome)
         }
         Some(other) => words(&json!(other), &mut outcome),
@@ -490,7 +491,9 @@ async fn publish(
         if r.revision.state != RequestState::Staged {
             return Err(conflict("not_staged", &r));
         }
-        if !input["returnRoute"].is_null() {
+        if input["returnRoute"].is_null() {
+            events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
+        } else {
             r.return_route = events::route(
                 conn,
                 account,
@@ -583,12 +586,21 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
             return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_revision"));
         }
         let submitted = &update.replacement;
+        let kind = &json!(submitted.interaction)["kind"];
+        caller.operation(kind.as_str().ok_or(INVALID)?)?;
+        let state = if r.revision.state == RequestState::Staged {
+            RequestState::Staged
+        } else {
+            published_state(kind)
+        };
         if submitted.identity != r.identity
             || submitted.authority.publisher_id != r.authority.publisher_id
             || submitted.authority.recipient_id != r.authority.recipient_id
+            || r.authority.explicit_project_confirmed
+                && !submitted.authority.explicit_project_confirmed
             || submitted.return_route != r.return_route
             || submitted.outcome.is_some()
-            || submitted.revision.state.is_terminal()
+            || submitted.revision.state != state
         {
             return Err(Error::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -596,13 +608,6 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
             ));
         }
         let mut replacement = update.replacement;
-        let kind = &json!(replacement.interaction)["kind"];
-        caller.operation(kind.as_str().ok_or(INVALID)?)?;
-        replacement.revision.state = if r.revision.state == RequestState::Staged {
-            RequestState::Staged
-        } else {
-            published_state(kind)
-        };
         if let Some(event) = &command.reply_to_event_id {
             if r.revision.state != RequestState::WaitingForReply {
                 return Err(INVALID);
@@ -616,7 +621,6 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
         replacement.revision.received_at = r.revision.received_at;
         replacement.revision.updated_at = at;
         replacement.presentation.project_display = r.presentation.project_display.clone();
-        replacement.authority.explicit_project_confirmed |= r.authority.explicit_project_confirmed;
         replacement.clarifications = r.clarifications.clone();
         r.revise(
             core::RevisionUpdate {

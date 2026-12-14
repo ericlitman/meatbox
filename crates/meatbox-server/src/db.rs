@@ -6,7 +6,10 @@ use std::{
     fs::{DirBuilder, File, OpenOptions},
     net::IpAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -22,6 +25,7 @@ pub(super) struct Database {
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     pub changed: tokio::sync::Notify,
+    pub stopping: Arc<AtomicBool>,
     _lock: File,
 }
 
@@ -162,6 +166,7 @@ impl Database {
                 })
             },
         )?;
+        blobs::remove_orphans(&tx, &account).map_err(|e| e.1)?;
         tx.commit()?;
         let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         reader.busy_timeout(Duration::from_secs(5))?;
@@ -183,6 +188,7 @@ impl Database {
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
                 changed: Default::default(),
+                stopping: Arc::default(),
                 _lock: lock,
             }),
             bootstrap_token,
@@ -220,6 +226,11 @@ impl Database {
         tokio::task::spawn_blocking(move || self.run(access, action))
             .await
             .map_err(|_| INTERNAL)?
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.changed.notify_waiters();
     }
 
     pub fn checkpoint(&self) -> std::result::Result<(), ServiceError> {

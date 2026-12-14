@@ -237,7 +237,11 @@ async fn receiver_ack_inside_its_handler_is_not_blocked() {
     send(&db, &agent(Webhooks::AllowPrivate), job)
         .await
         .unwrap();
-    assert!(start.elapsed() < ATTEMPT_TIMEOUT, "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(hook.posts.try_recv().is_ok());
     assert_eq!(delivery(&db, &hook.eid).await, "acknowledged");
     assert_eq!(last_error(&db, &hook.eid).await, None);
@@ -277,4 +281,91 @@ async fn attempt_ends_at_credential_expiry() {
     );
     assert!(last_error(&db, &hook.eid).await.is_some());
     assert_eq!(delivery(&db, &hook.eid).await, "saved");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attempt_without_expiry_waits_for_a_slow_receiver() {
+    let hook = hooked().await;
+    let db = hook.inbox.service.db.clone();
+    let slow = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(|| async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, slow).await.unwrap() });
+    write(
+        &db,
+        format!("UPDATE conversation_routes SET webhook_url='{url}'"),
+    )
+    .await;
+    let job = queued(&db).await;
+    assert_eq!(job.expires_at, None);
+    send(&db, &agent(Webhooks::AllowPrivate), job)
+        .await
+        .unwrap();
+    assert_eq!(last_error(&db, &hook.eid).await, None);
+    assert_eq!(delivery(&db, &hook.eid).await, "transportAccepted");
+}
+
+#[test]
+fn stopped_service_skips_a_queued_post_and_releases_its_directory() {
+    tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let Hooked {
+                inbox,
+                device,
+                mut posts,
+                ..
+            } = hooked().await;
+            let Inbox {
+                service,
+                owner,
+                dir,
+            } = inbox;
+            let db = service.db.clone();
+            let job = queued(&db).await;
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (busy, occupied) = tokio::sync::oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                busy.send(()).unwrap();
+                held.recv().unwrap();
+            });
+            occupied.await.unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let serving = tokio::spawn(service.serve(listener));
+            let sender = db.clone();
+            let sending =
+                tokio::spawn(
+                    async move { send(&sender, &agent(Webhooks::AllowPrivate), job).await },
+                );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            serving.abort();
+            assert!(serving.await.unwrap_err().is_cancelled());
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            sending.await.unwrap().unwrap();
+            assert!(posts.try_recv().is_err());
+            drop((db, owner, device));
+            let start = std::time::Instant::now();
+            while Service::open(
+                dir.path().into(),
+                "https://inbox.example".into(),
+                false,
+                Webhooks::AllowPrivate,
+            )
+            .await
+            .is_err()
+            {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
 }
