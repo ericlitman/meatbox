@@ -153,3 +153,22 @@ private func verifyLifecycle(
         #expect(draft.viewedItemId != draft.selectedChoiceId)
     }
 }
+
+@Test func buildLinkOpensOnlyValidLinks() throws {
+    let rows = try fixture("build-check.json", as: [JSONValue].self)
+    guard case var .object(interaction) = rows[0]["request"]?["interaction"] else {
+        throw ContractError.invalid("interaction")
+    }
+    let links = [
+        ("https://testflight.apple.com/join/a", true), ("itms-beta://beta.apple.com/a", true),
+        ("HTTPS://testflight.apple.com/join/a", true), ("https://user:pass@example.org", false),
+        ("https://a@b@example.org", false), ("http://example.org", false),
+        ("ftp://example.org", false), ("itms-beta:///bad", false), ("https://example.org:", false),
+    ]
+    for (link, valid) in links {
+        interaction["appLinkUrl"] = .string(link)
+        let data = try JSONEncoder().encode(JSONValue.object(interaction))
+        let spec = try JSONDecoder().decode(BuildCheckSpec.self, from: data)
+        #expect(spec.appLink?.absoluteString == (valid ? link : nil), "\(link)")
+    }
+}

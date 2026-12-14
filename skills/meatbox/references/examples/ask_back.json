@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-ask_back",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "waitingForReply",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:05:00Z",
+    "contentDigest": "sha256:eeb824e9a5abe133f0e7008872140b9740e354656214a37334cd1797c5ba2bd7"
+  },
+  "presentation": {
+    "question": "Which interval should the mobile chart use?",
+    "projectDisplay": "Chart kit"
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "daily",
+        "label": "Daily",
+        "effect": "Show all 30 points.",
+        "attachmentIds": []
+      },
+      {
+        "id": "weekly",
+        "label": "Weekly",
+        "effect": "Show one average per week.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": []
+  },
+  "clarifications": [
+    {
+      "question": {
+        "requestId": "sample-ask_back",
+        "baseRevision": 1,
+        "text": "Will weekly averages still show the outage?"
+      }
+    }
+  ]
+}

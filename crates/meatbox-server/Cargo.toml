@@ -6,3 +6,20 @@ rust-version.workspace = true
 
 [dependencies]
 meatbox-core = { path = "../meatbox-core" }
+axum = "=0.8.9"
+base64 = "=0.23.1"
+ed25519-dalek = "=3.0.0"
+getrandom = "=0.4.4"
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "=2.6.1"
+time.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
+tower = { version = "=0.5.3", features = ["util"] }
+tempfile = "=3.27.0"

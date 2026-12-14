@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "requestId": "sample-approval",
+    "workspaceId": "demo",
+    "projectId": "charts",
+    "conversationId": "chart-review"
+  },
+  "revision": {
+    "revision": 1,
+    "state": "open",
+    "receivedAt": "2026-04-01T12:00:00Z",
+    "updatedAt": "2026-04-01T12:00:00Z",
+    "contentDigest": "sha256:a4af0420e7a08d87f4bbdbd67fc38dcfb3af85c8a9045fa0f0a76c5293b1bb90"
+  },
+  "presentation": {
+    "question": "Does the chart export pass the release checks?",
+    "projectDisplay": "Chart kit",
+    "whatWaits": "Release recommendation."
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "authority": {
+    "recipientId": "recipient",
+    "publisherId": "publisher",
+    "kind": "advisoryDecision",
+    "explicitProjectConfirmed": false
+  },
+  "returnRoute": {
+    "routeRevision": 1,
+    "ownerConsumerId": "chart-worker",
+    "transport": "outboundConsumer"
+  },
+  "interaction": {
+    "kind": "buildCheck",
+    "requiredBuild": "2.1.0-17",
+    "checks": [
+      {
+        "id": "labels",
+        "label": "Axis labels remain visible at 200% zoom"
+      },
+      {
+        "id": "contrast",
+        "label": "The line is visible in grayscale"
+      }
+    ]
+  }
+}
