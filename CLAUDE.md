@@ -6,3 +6,5 @@
 - Open PRs ready for review. Unfret reviews each head at push and publishes its verdict once the checks listed in `.github/unfret.json` pass; comment `@unfret review` when no `Unfret` check appears. Mergify merges once those checks and `Unfret` pass.
 - `babysit-pr` watches a PR and reports what blocks it.
 - Code is written and reviewed against `CODING_STANDARDS.md`. `REVIEW.md` records what a reviewer cannot see in a diff.
+- Follow `.agents/run-these.md` for setup, checks and live proof.
+- Follow `.agents/babysit-pr.md` for PR checks, findings and service operations.

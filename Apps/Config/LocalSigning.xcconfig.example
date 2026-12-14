@@ -1,0 +1,5 @@
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+MEATBOX_BUNDLE_PREFIX = com.example.meatbox
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+CODE_SIGNING_ALLOWED[sdk=iphoneos*] = YES

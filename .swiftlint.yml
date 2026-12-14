@@ -2,3 +2,7 @@ allow_zero_lintable_files: true
 line_length: 100
 disabled_rules:
   - trailing_comma
+excluded:
+  - .build
+  - DerivedData
+  - target
