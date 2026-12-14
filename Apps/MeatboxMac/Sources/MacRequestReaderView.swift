@@ -213,6 +213,9 @@ private struct MacReceiptView: View {
                 if let question = prior?.askBackDraft {
                     Text(question).textSelection(.enabled)
                 }
+                ForEach(prior?.scopeExtensions ?? [], id: \.self) { scope in
+                    Label(scope, systemImage: "plus.circle").textSelection(.enabled)
+                }
                 ForEach(inputs, id: \.self) { Text($0).textSelection(.enabled) }
             }
         }

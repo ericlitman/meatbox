@@ -31,7 +31,7 @@ struct ConnectionStatus: View {
                     ? "checkmark.circle" : "wifi.slash")
             }
             Button("Refresh", systemImage: "arrow.clockwise") {
-                Task { await workspace.refresh() }
+                Task { await workspace.refreshManually() }
             }.labelStyle(.iconOnly).help("Refresh")
         }
     }
@@ -182,7 +182,14 @@ private struct PairingView: View {
             }
         }
         .padding(24).frame(width: 440).disabled(busy)
-        .onAppear { input = workspace.pairingLink }
+        .onChange(of: workspace.pairingLink, initial: true) { receive(workspace.pairingLink) }
+    }
+
+    private func receive(_ link: String) {
+        guard !link.isEmpty else { return }
+        offer = nil
+        problem = nil
+        input = link
     }
 
     private func parseLink() {

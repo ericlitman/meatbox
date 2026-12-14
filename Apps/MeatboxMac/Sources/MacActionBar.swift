@@ -42,7 +42,7 @@ struct MacActionBar: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button("Refresh") { Task { await workspace.refresh() } }
+        Button("Refresh") { Task { await workspace.refreshManually() } }
         Button("Copy Link") {
             do {
                 let url = try InboxActionController.copyLink(for: request)
@@ -80,7 +80,7 @@ struct MacActionBar: View {
     @ViewBuilder private var decisionButtons: some View {
         if editor.writable {
             if editor.review.correcting {
-                Button("Cancel") { editor.review.correcting = false }
+                Button("Cancel") { editor.review.cancelCorrection() }
             } else {
                 Button("Ask Back") { asking = true }
             }
@@ -103,7 +103,7 @@ struct MacActionBar: View {
         } else if correctable {
             Button("Correct") {
                 do {
-                    try editor.review.correct(from: editor.surface.id)
+                    try editor.review.correct()
                 } catch { editor.review.problem = error.localizedDescription }
             }
         }

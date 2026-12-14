@@ -225,3 +225,51 @@ private struct FailingUpload: DraftTransport {
     #expect(record?.draft.generalNote == "peer")
     #expect(record?.draft.items.first?.viewport == draft.items.first?.viewport)
 }
+
+@Test func staleFieldEditKeepsNewerSyncedFields() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let stale = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    var remote = stale
+    remote.selectedChoiceId = "fast"
+    remote.scopeExtensions = ["remote"]
+    try store.receive(RemoteDraft(draftVersion: 1, draft: remote, conflictBranches: []))
+    let edited = try store.edit(stale) { draft in
+        draft.generalNote = "local"
+        draft.scopeExtensions.append("local")
+    }
+    #expect(edited.draft.selectedChoiceId == "fast")
+    #expect(edited.draft.scopeExtensions == ["remote", "local"])
+    #expect(edited.draft.generalNote == "local")
+    #expect(edited.unsynced && edited.draftVersion == 1)
+    #expect(try store.load(id, revision: 1) == edited)
+}
+
+@Test func rejectedFieldEditLeavesDraftUnchanged() throws {
+    let request = try mixedRequests()[0]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    draft.generalNote = "kept"
+    let saved = try store.edit(draft)
+    #expect(throws: CancellationError.self) {
+        try store.edit(draft) { next in
+            next.generalNote = "dropped"
+            throw CancellationError()
+        }
+    }
+    let other = try mixedRequests()[1]
+    #expect(throws: InboxError.self) {
+        try store.edit(draft) { next in
+            next = DraftDocument(request: other, updatedAt: other.revision.updatedAt)
+        }
+    }
+    #expect(try store.load(id, revision: 1) == saved)
+}

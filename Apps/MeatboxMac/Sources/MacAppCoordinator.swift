@@ -36,9 +36,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         updateAttention()
         updates = Task {
             await workspace.start()
-            let pending = links
-            links = []
-            application(NSApp, open: pending)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await workspace.refresh()
@@ -73,11 +70,21 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             } else if let account = workspace.current {
                 if let id = try? InboxActionController.resolve(url, account: account.id) {
                     open(id)
+                } else if workspace.accounts.contains(where: {
+                    (try? InboxActionController.resolve(url, account: $0.id)) != nil
+                }) {
+                    links.append(url)
                 }
             } else {
                 links.append(url)
             }
         }
+    }
+
+    func openQueuedLinks() {
+        let pending = links
+        links = []
+        application(NSApp, open: pending)
     }
 
     @objc func openInbox() {

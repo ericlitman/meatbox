@@ -11,7 +11,7 @@ struct MeatboxMacApp: App {
                 CommandGroup(replacing: .newItem) {
                     Button("Open Inbox") { delegate.openInbox() }.keyboardShortcut("n")
                     Button("Toggle Compact Panel") { delegate.toggleCompact() }
-                    Button("Refresh") { Task { await delegate.workspace.refresh() } }
+                    Button("Refresh") { Task { await delegate.workspace.refreshManually() } }
                         .keyboardShortcut("r")
                     Button("Send Answer") { delegate.sendAnswer() }
                         .keyboardShortcut(.return, modifiers: .command)

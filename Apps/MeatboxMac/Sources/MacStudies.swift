@@ -9,39 +9,40 @@ struct MacRankingView: View {
     var body: some View {
         ForEach(spec.sets.indices, id: \.self) { index in
             let group = spec.sets[index]
-            let order = editor.selections.orders[group.id].or([])
-            let none = editor.selections.noPreference.contains(group.id)
+            let key = ExactStringKey(group.id)
+            let selections = editor.review.selections
+            let order = selections.orders[key] ?? []
             Divider()
             Text("Set \(index + 1) of \(spec.sets.count)").font(.headline)
             ForEach(group.variants.indices, id: \.self) { position in
                 let item = group.variants[position]
                 StudySample(editor: editor, item: item, index: position)
-                if let place = order.wrappedValue.firstIndex(of: item.id) {
+                if let place = order.firstIndex(of: ExactStringKey(item.id)) {
                     Label("Rank \(place + 1)", systemImage: "checkmark.circle")
                 } else {
-                    Button("Rank \(order.wrappedValue.count + 1)") {
-                        none.wrappedValue = false
-                        order.wrappedValue.append(item.id)
+                    Button("Rank \(order.count + 1)") {
+                        editor.change { $0.rank(item.id, in: group.id) }
                     }.disabled(!editor.writable)
                 }
             }
             HStack {
-                Button("Undo Last Pick") { _ = order.wrappedValue.popLast() }
-                    .disabled(order.wrappedValue.isEmpty)
+                Button("Undo Last Pick") { editor.change { $0.undoRank(in: group.id) } }
+                    .disabled(order.isEmpty)
                 if spec.allowNoPreference {
-                    Toggle("No preference", isOn: Binding(get: { none.wrappedValue }, set: {
-                        none.wrappedValue = $0
-                        if $0 {
-                            order.wrappedValue = []
-                        }
-                    }))
+                    Toggle("No preference", isOn: Binding(
+                        get: { editor.review.selections.noPreference.contains(key) },
+                        set: { active in editor.change { $0.preferNone(active, in: group.id) } }
+                    ))
                 }
                 if spec.permittedExceptions.contains("broken") {
-                    Toggle("Broken", isOn: editor.selections.broken.contains(group.id))
+                    Toggle("Broken", isOn: Binding(
+                        get: { editor.review.selections.broken.contains(key) },
+                        set: { active in editor.change { $0.markBroken(active, in: group.id) } }
+                    ))
                 }
             }.disabled(!editor.writable)
-            if editor.review.selections.broken.contains(group.id) {
-                TextField("Reason", text: editor.selections.reasons[group.id].text)
+            if selections.broken.contains(key) {
+                TextField("Reason", text: editor.selections.reasons[key].text)
                     .disabled(!editor.writable)
             }
         }
@@ -58,7 +59,8 @@ struct MacRatingView: View {
     var body: some View {
         ForEach(spec.items.indices, id: \.self) { index in
             let item = spec.items[index]
-            let evaluation = editor.selections.ratings[item.id]
+            let key = ExactStringKey(item.id)
+            let evaluation = editor.selections.ratings[key]
             Divider()
             StudySample(editor: editor, item: item, index: index)
             Group {
@@ -66,7 +68,7 @@ struct MacRatingView: View {
                     Text("Unrated").tag(MacSelections.RatingChoice?.none)
                     ForEach(spec.scale, id: \.id) { value in
                         Text("\(value.label) · \(value.meaning)")
-                            .tag(MacSelections.RatingChoice.score(value.id))
+                            .tag(MacSelections.RatingChoice.score(ExactStringKey(value.id)))
                     }
                     if spec.allowNegativeSkip {
                         Text("Skip as negative").tag(MacSelections.RatingChoice.negative)
@@ -76,7 +78,7 @@ struct MacRatingView: View {
                     }
                 }
                 if evaluation.wrappedValue == .broken {
-                    TextField("Reason", text: editor.selections.reasons[item.id].text)
+                    TextField("Reason", text: editor.selections.reasons[key].text)
                 }
             }.disabled(!editor.writable)
         }
@@ -106,15 +108,31 @@ private struct StudySample: View {
 
     var body: some View {
         let blind = editor.request.blinded
+        let workspace = editor.surface.workspace
         Text(blind ? "Sample \(index + 1)" : item.displayLabel).font(.headline)
-        if let attachment = editor.request.evidence.attachments.first(where: {
-            $0.id == item.attachmentId
-        }), case let .present(media) = attachment.availability,
-        media.digest == item.attachmentDigest, !blind || attachment.blindSafe {
-            MacEvidenceView(item: attachment, workspace: editor.surface.workspace, blind: blind)
+        if let attachment = sample(blind: blind) {
+            MacEvidenceView(item: attachment, workspace: workspace, blind: blind)
+            if let transcript = viewable(attachment.transcriptAttachmentId, blind: blind) {
+                MacEvidenceView(item: transcript, workspace: workspace, blind: blind)
+            }
         } else {
             Label("Missing evidence", systemImage: "exclamationmark.triangle")
         }
+    }
+
+    private func sample(blind: Bool) -> Attachment? {
+        let attachment = viewable(item.attachmentId, blind: blind)
+        guard case let .present(media) = attachment?.availability,
+              media.digest == item.attachmentDigest else { return nil }
+        return attachment
+    }
+
+    private func viewable(_ id: AttachmentId?, blind: Bool) -> Attachment? {
+        guard let id,
+              let attachment = editor.request.evidence.attachments.first(where: { $0.id == id }),
+              case .present = attachment.availability,
+              !blind || attachment.blindSafe else { return nil }
+        return attachment
     }
 }
 
@@ -151,7 +169,7 @@ struct MacEvidenceView: View {
                 }
             }
         }
-        .onChange(of: workspace.refreshes) { failure = false }
+        .onChange(of: workspace.manualRefreshes) { failure = false }
         .onDisappear { player?.pause() }
     }
 
@@ -182,8 +200,11 @@ struct MacEvidenceView: View {
             Text(verbatim: text).textSelection(.enabled)
         } else if let player {
             if blind {
+                if item.mediaType.hasPrefix("video/") {
+                    BlindVideoView(player: player).frame(minHeight: 140)
+                }
                 HStack {
-                    Button("Play") { player.play() }
+                    Button("Play") { replay(player) }
                     Button("Pause") { player.pause() }
                 }
             } else {
@@ -192,5 +213,31 @@ struct MacEvidenceView: View {
         } else {
             Text("Preview unavailable")
         }
+    }
+
+    private func replay(_ player: AVPlayer) {
+        let duration = player.currentItem?.duration ?? .invalid
+        if duration.isNumeric, player.currentTime().seconds >= duration.seconds - 0.05 {
+            player.seek(to: .zero)
+        }
+        player.play()
+    }
+}
+
+private struct BlindVideoView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context _: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .none
+        view.showsFullScreenToggleButton = false
+        view.allowsPictureInPicturePlayback = false
+        view.updatesNowPlayingInfoCenter = false
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context _: Context) {
+        view.player = player
     }
 }

@@ -27,7 +27,7 @@ final class MacWorkspace {
     let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
-    private(set) var refreshes = 0
+    private(set) var manualRefreshes = 0
     var message: String?
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
@@ -68,9 +68,13 @@ final class MacWorkspace {
         await refresh()
     }
 
+    func refreshManually() async {
+        manualRefreshes += 1
+        await refresh()
+    }
+
     func refresh() async {
         guard !switching else { return }
-        refreshes += 1
         if let store {
             do {
                 try await store.refresh()
@@ -131,6 +135,7 @@ final class MacWorkspace {
         accounts.removeAll { $0.id == account.id }
         accounts.insert(account, at: 0)
         try saveAccounts()
+        coordinator?.openQueuedLinks()
     }
 
     func revoke() async throws {

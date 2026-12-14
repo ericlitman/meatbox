@@ -141,10 +141,15 @@ struct MacQueueView: View {
     @State private var hovering = false
     @State private var scrolling = false
     @State private var stale = false
+    @State private var highlight: RequestId?
     @FocusState private var navigating: Bool
 
     private var criteria: Binding<InboxFilter> {
         compact ? $compactFilter : $store.filter
+    }
+
+    private var listSelection: Binding<RequestId?> {
+        Binding(get: { highlight ?? surface.selection }, set: { select($0) })
     }
 
     private var rows: [PendingDecisionSummary] {
@@ -167,7 +172,7 @@ struct MacQueueView: View {
     var body: some View {
         VStack(spacing: 0) {
             filters
-            List(selection: Binding(get: { surface.selection }, set: { select($0) })) {
+            List(selection: listSelection) {
                 ForEach(InboxSection.allCases, id: \.self) { section in
                     let items = buffer.rows.filter { $0.section == section }
                     if !items.isEmpty {
@@ -177,12 +182,22 @@ struct MacQueueView: View {
                                             expiry: store.cache.requests[row.id]?.revision
                                                 .expiresAt)
                                     .tag(row.id)
+                                    .simultaneousGesture(TapGesture().onEnded {
+                                        if windowOnly(row.id) {
+                                            surface.workspace.coordinator?.open(row.id)
+                                        }
+                                    })
                             }
                         }
                     }
                 }
                 ForEach(unsupported.indices, id: \.self) { index in
                     UnsupportedRow(envelope: unsupported[index])
+                }
+            }
+            .contextMenu(forSelectionType: RequestId.self) { _ in } primaryAction: { ids in
+                if let id = ids.first, windowOnly(id) {
+                    surface.workspace.coordinator?.open(id)
                 }
             }
             .listStyle(.inset)
@@ -239,7 +254,12 @@ struct MacQueueView: View {
         return request?.presentation.projectDisplay ?? id.stringValue
     }
 
+    private func windowOnly(_ id: RequestId) -> Bool {
+        compact && store.cache.requests[id]?.compact == false
+    }
+
     private func select(_ id: RequestId?) {
+        highlight = nil
         guard let id else {
             surface.select(nil)
             return
@@ -250,7 +270,7 @@ struct MacQueueView: View {
             return
         }
         if compact, !request.compact {
-            surface.workspace.coordinator?.open(id)
+            highlight = id
         } else {
             surface.select(id)
         }

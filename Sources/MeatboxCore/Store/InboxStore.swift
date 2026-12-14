@@ -40,14 +40,26 @@
         }
 
         public func edit(_ draft: DraftDocument, viewport: DraftViewport, surface: UUID) throws {
-            guard editOwners[draft.requestId] == surface else {
+            try edit(draft, viewport: viewport, surface: surface) { $0 = draft }
+        }
+
+        @discardableResult
+        public func edit(
+            _ base: DraftDocument,
+            viewport: DraftViewport,
+            surface: UUID,
+            change: (inout DraftDocument) throws -> Void
+        ) throws -> DraftDocument {
+            guard editOwners[base.requestId] == surface else {
                 throw InboxError.invalidAction("read only")
             }
-            if try engine.drafts.edit(draft, viewport: viewport).unsynced {
-                unsynced.insert(draft.requestId)
+            let record = try engine.drafts.edit(base, viewport: viewport, change: change)
+            if record.unsynced {
+                unsynced.insert(base.requestId)
             } else {
-                unsynced.remove(draft.requestId)
+                unsynced.remove(base.requestId)
             }
+            return record.draft
         }
 
         public func reload() async throws {

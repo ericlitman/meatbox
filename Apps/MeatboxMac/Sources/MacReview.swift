@@ -4,30 +4,58 @@ import SwiftUI
 
 @MainActor @Observable
 final class MacReview {
+    private struct Inputs {
+        var document: DraftDocument
+        var selections: MacSelections
+    }
+
+    private struct Correction {
+        var inputs: Inputs
+        let saved: AnswerPayload
+    }
+
     let request: DecisionRequest
     let store: InboxStore
     private let file: URL?
-    private(set) var document: DraftDocument
-    private(set) var selections = MacSelections()
+    private var local: Inputs
+    private var correction: Correction?
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
     var busy = false
     var problem: String?
-    var correcting = false
 
     var id: RequestId {
         request.identity.requestId
+    }
+
+    var document: DraftDocument {
+        (correction?.inputs ?? local).document
+    }
+
+    var selections: MacSelections {
+        (correction?.inputs ?? local).selections
+    }
+
+    var correcting: Bool {
+        correction != nil
+    }
+
+    var correctedAnswer: AnswerPayload? {
+        correction?.saved
     }
 
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
         self.request = request
         self.store = store
         let revision = request.revision.revision
-        file = Self.file(request.identity.requestId, revision: revision, in: directory)
-        document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-        selections = try Self.selections(at: file) ?? MacSelections()
+        let id = request.identity.requestId
+        file = Self.file(id, revision: revision, in: directory)
+        local = try Inputs(
+            document: DraftDocument(request: request, updatedAt: request.revision.updatedAt),
+            selections: Self.selections(at: file) ?? MacSelections()
+        )
         if revision > 1 {
             previous = try store.engine.drafts.load(id, revision: revision - 1)?.draft
             let prior = Self.file(id, revision: revision - 1, in: directory)
@@ -49,67 +77,53 @@ final class MacReview {
 
     func reload() throws {
         if let record = try store.engine.drafts.load(id, revision: request.revision.revision) {
-            document = record.draft
+            local.document = record.draft
             viewport = record.viewport
             conflicts = record.conflictBranches
         }
     }
 
     func save(_ draft: DraftDocument, from surface: UUID) throws {
-        let saved = try store.engine.drafts.load(id, revision: request.revision.revision)?.draft
-        var next = saved ?? document
-        apply(\.selectedChoiceId, from: draft, to: &next)
-        apply(\.items, from: draft, to: &next)
-        apply(\.generalNote, from: draft, to: &next)
-        apply(\.scopeExtensions, from: draft, to: &next)
-        apply(\.askBackDraft, from: draft, to: &next)
-        let now = Date.now.ISO8601Format(.init(includingFractionalSeconds: true))
-        next.updatedAt = try Timestamp(now)
-        try store.edit(next, viewport: viewport, surface: surface)
-        document = next
+        let base = document
+        try mutate(from: surface) { $0.apply(draft, since: base) }
     }
 
-    private func apply(
-        _ field: WritableKeyPath<DraftDocument, some Equatable>,
-        from draft: DraftDocument,
-        to next: inout DraftDocument
-    ) {
-        if draft[keyPath: field] != document[keyPath: field] {
-            next[keyPath: field] = draft[keyPath: field]
+    func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
+        if var active = correction {
+            change(&active.inputs.document)
+            correction = active
+            return
+        }
+        let now = try Timestamp(Date.now.ISO8601Format(.init(includingFractionalSeconds: true)))
+        local.document = try store.edit(local.document, viewport: viewport, surface: surface) {
+            change(&$0)
+            $0.updatedAt = now
         }
     }
 
-    func correct(from surface: UUID) throws {
-        correcting = true
-        guard case let .answered(record) = request.outcome,
-              selections.correctionBase != record.eventId else { return }
-        var draft = document
-        var next = selections
-        next.correctionBase = record.eventId
-        switch record.submission.answer {
-        case let .choice(value):
-            draft.selectedChoiceId = value.selectedChoiceId
-            draft.scopeExtensions = value.scopes
-            next.custom = value.customResponse ?? ""
-        case let .response(value):
-            draft.generalNote = value.text
-            next.wrapUp = value.wrapUp
-        case let .subset(value):
-            next.subset = Set(value.selectedItemIds)
-        default:
-            break
-        }
-        if draft != document {
-            try save(draft, from: surface)
-        }
-        try save(next)
+    func correct() throws {
+        guard case let .answered(record) = request.outcome else { return }
+        let saved = record.submission.answer
+        var document = local.document
+        let selections = try MacSelections(correcting: saved, document: &document)
+        correction = Correction(inputs: Inputs(document: document, selections: selections),
+                                saved: saved)
+    }
+
+    func cancelCorrection() {
+        correction = nil
     }
 
     func save(_ next: MacSelections) throws {
+        if var active = correction {
+            active.inputs.selections = next
+            correction = active
+            return
+        }
         if let file {
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
         }
-        selections = next
+        local.selections = next
     }
 }
 
@@ -163,6 +177,19 @@ struct MacEditor {
         })
     }
 
+    func edit(_ change: (inout DraftDocument) -> Void) {
+        guard writable else { return }
+        do {
+            try review.mutate(from: surface.id, change)
+        } catch { review.problem = error.localizedDescription }
+    }
+
+    func change(_ edit: (inout MacSelections) -> Void) {
+        var next = review.selections
+        edit(&next)
+        selections.wrappedValue = next
+    }
+
     var selections: Binding<MacSelections> {
         Binding(get: { review.selections }, set: { next in
             guard writable else { return }
@@ -199,7 +226,8 @@ struct MacEditor {
     func send() {
         guard writable, InteractionKind(request.interaction) != .permission else { return }
         do {
-            let answer = try review.selections.answer(for: request, draft: review.document)
+            let answer = try review.selections.answer(for: request, draft: review.document,
+                                                      correcting: review.correctedAnswer)
             let correction = review.correcting
             perform { actions in
                 if correction {

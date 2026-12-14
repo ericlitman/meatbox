@@ -57,18 +57,10 @@ struct MacChoiceView: View {
                                                        }), axis: .vertical)
         }
         ForEach(spec.optionalScopes, id: \.self) { scope in
-            Toggle(
-                scope,
-                isOn: Binding(get: { editor.review.document.scopeExtensions.contains(scope) },
-                              set: { included in
-                                  var scopes = editor.review.document.scopeExtensions
-                                      .filter { $0 != scope }
-                                  if included {
-                                      scopes.append(scope)
-                                  }
-                                  editor.draft.scopeExtensions.wrappedValue = scopes
-                              })
-            )
+            Toggle(scope, isOn: Binding(
+                get: { editor.review.document.includes(scope) },
+                set: { included in editor.edit { $0.include(scope, included) } }
+            ))
         }
         TextField("Private note", text: editor.draft.generalNote.text, axis: .vertical)
     }
@@ -142,7 +134,8 @@ struct MacSubsetView: View {
         ForEach(spec.items, id: \.id) { item in
             Divider()
             Toggle("Recheck · \(item.estimatedGain.display)",
-                   isOn: editor.selections.subset.contains(item.id)).font(.headline)
+                   isOn: editor.selections.subset.contains(ExactStringKey(item.id)))
+                .font(.headline)
             Text(item.paths.joined(separator: "\n")).font(.body.monospaced())
                 .textSelection(.enabled)
             LabeledContent("Survives", value: item.survives)
@@ -162,18 +155,19 @@ struct MacBuildView: View {
         }
         TextField("Observed build", text: editor.selections.observedBuild)
         ForEach(spec.checks, id: \.id) { check in
+            let key = ExactStringKey(check.id)
             VStack(alignment: .leading) {
                 Text(check.label).font(.headline)
                 Picker(
                     check.label,
-                    selection: editor.selections.checks[check.id].or(.untouched)
+                    selection: editor.selections.checks[key].or(.untouched)
                 ) {
                     Text("Untouched").tag(CheckStatus.untouched)
                     Text("Pass").tag(CheckStatus.pass)
                     Text("Fail").tag(CheckStatus.fail)
                     Text("Later").tag(CheckStatus.later)
                 }.pickerStyle(.segmented).labelsHidden()
-                TextField("Note", text: editor.selections.notes[check.id].text, axis: .vertical)
+                TextField("Note", text: editor.selections.notes[key].text, axis: .vertical)
             }
         }
         Picker("Result", selection: editor.selections.disposition) {
