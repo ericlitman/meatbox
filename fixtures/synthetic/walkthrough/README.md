@@ -4,7 +4,9 @@ The [manifest](manifest.json) and [chart](bars.png) contain only synthetic data.
 files together. The CLI resolves the PNG relative to the manifest and computes its digest.
 
 Use a private Bash shell in the repository root with the [CLI installed](../../../README.md),
-`curl`, `jq` and `sqlite3`. Use an available loopback port and a fresh temporary directory.
+`curl`, `jq` and SQLite's command-line shell 3.38 or later. Older shells cannot read the
+server's views, which use the `->>` JSON operator. Use an available loopback port and a
+fresh temporary directory.
 Keep this shell open for the whole exercise. Stop on any unexpected error.
 
 ## Start a new account
@@ -42,7 +44,10 @@ uri=$(jq -er .pairingUri "$run/offer.json")
 )
 ```
 
-The subshell uses an independent CLI profile. To review in the Mac or simulator app,
+The subshell uses an independent CLI profile. `pair inspect` and `join` take the offer as
+an argument, which other users on a shared host can read with `ps`. Run this exercise on a
+single-user machine, and see [Connect a client](../../../docs/self-hosting.md#connect-a-client)
+before pairing on a shared host. To review in the Mac or simulator app,
 create a fresh [pairing offer](../../../docs/self-hosting.md#connect-a-client) for each
 app and use the same server address. Leave the chart unanswered until the next step.
 
@@ -98,30 +103,35 @@ hosted instance. Wait for the original process to exit. Keep the publisher's sta
 kill -TERM "$pid"
 wait "$pid"
 mkdir -m 700 "$backup"
-sqlite3 "$data/meatbox.sqlite3" ".backup '$backup/meatbox.sqlite3'"
+(cd "$backup" && sqlite3 "$data/meatbox.sqlite3" '.backup meatbox.sqlite3')
 cp -Rp "$data/blobs" "$backup/"
 mkdir -m 700 "$restored"
 cp -p "$backup/meatbox.sqlite3" "$restored/"
 cp -Rp "$backup/blobs" "$restored/"
-sqlite3 "$restored/meatbox.sqlite3" 'PRAGMA integrity_check;'
-meatbox serve --bind 127.0.0.1:17420 --data-dir "$restored" &
-pid=$!
+pid=
+if test "$(sqlite3 "$restored/meatbox.sqlite3" 'PRAGMA integrity_check;')" = ok; then
+  meatbox serve --bind 127.0.0.1:17420 --data-dir "$restored" &
+  pid=$!
+fi
 ```
 
-Expect `ok` and a new startup line. Compare all three responses before acknowledging.
-Each `cmp` exits silently on a byte-for-byte match.
+Expect a new startup line. If SQLite reports anything other than `ok`, the service does not
+start and the exercise stops here. Compare all three responses before acknowledging. Each
+`cmp` exits silently on a byte-for-byte match. The chain stops at the first failure and
+acknowledges the event only after every comparison passes.
 
 ```sh
-meatbox get "$open_id" | jq -e '.request.revision.state=="open"'
-api "$drafts?baseRevision=1" > "$run/draft-after.json"
-meatbox wait "$id" --timeout 5 > "$run/after.json"
-api "$MEATBOX_URL/v1/blobs/$hex" > "$run/after.png"
-cmp "$run/draft-before.json" "$run/draft-after.json"
-cmp "$run/before.json" "$run/after.json"
-cmp "$run/before.png" "$run/after.png"
-meatbox wait "$id" --timeout 5 --ack > "$run/ack.json"
-jq -e -s '.[1].delivery=="acknowledged" and .[0].eventId==.[1].eventId' \
-  "$run/before.json" "$run/ack.json"
+meatbox get "$open_id" | jq -e '.request.revision.state=="open"' &&
+  api "$drafts?baseRevision=1" > "$run/draft-after.json" &&
+  meatbox wait "$id" --timeout 5 > "$run/after.json" &&
+  api "$MEATBOX_URL/v1/blobs/$hex" > "$run/after.png" &&
+  cmp "$run/draft-before.json" "$run/draft-after.json" &&
+  cmp "$run/before.json" "$run/after.json" &&
+  cmp "$run/before.png" "$run/after.png" &&
+  event_id=$(jq -er .eventId "$run/before.json") &&
+  meatbox ack "$event_id" > "$run/ack.json" &&
+  jq -e --arg event "$event_id" '.delivery=="acknowledged" and .eventId==$event' \
+    "$run/ack.json"
 ```
 
 ## Revoke the reviewer

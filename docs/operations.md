@@ -15,7 +15,9 @@ staged upload operation (0004). Do not apply SQL files by hand.
 
 1. Let clients sync active drafts. Keep any unsynced edits on their devices. Pause publishers,
    listeners and webhook consumers. Record request IDs, revisions and pending event IDs.
-   Use `meatbox wait "$id" --timeout 5` on a known pending request without acknowledging it.
+   From an owner profile, `meatbox get "$id"` shows each request's `deliveryState`. To read a
+   pending event, run `meatbox wait "$id" --timeout 5` with the original publisher's credential
+   and `--state-dir`, which holds the conversation route. Without `--ack` the event stays pending.
 2. Stop the service and take the backup below. Keep the previous binary and settings.
 3. Start the new binary on the same data directory and URL. Check health, `meatbox session`,
    the open drafts, attachments and pending events before resuming traffic.
@@ -33,14 +35,23 @@ access as you would for the live service.
 Stop the supervisor so it cannot restart the process. For a foreground instance, press
 Control-C and wait for exit. The server also handles SIGTERM. Keep the service stopped
 through both copies. Use a new backup directory outside the live tree each time.
-Run as the service user with SQLite's command-line shell installed.
+
+The service user cannot create directories in a root-owned `/var/lib`. Once, as an
+administrator, create a parent directory that the service user owns.
+
+```sh
+install -d -o meatbox -g meatbox -m 0700 /var/lib/meatbox-ops
+```
+
+Run the rest as the service user. Install SQLite's command-line shell 3.38 or later.
+Migration 0003 defines views with the `->>` JSON operator, which older shells cannot read.
 
 ```sh
 umask 077
 data=/var/lib/meatbox
-backup=/var/lib/meatbox-backup
+backup=/var/lib/meatbox-ops/backup-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -m 700 "$backup"
-sqlite3 "$data/meatbox.sqlite3" ".backup '$backup/meatbox.sqlite3'"
+(cd "$backup" && sqlite3 "$data/meatbox.sqlite3" '.backup meatbox.sqlite3')
 cp -Rp "$data/blobs" "$backup/"
 ```
 
@@ -51,23 +62,47 @@ together. An environment-provided token must be backed up separately. If the ser
 the default `server/` subdirectory of CLI state, back it up with the procedure above.
 Keep APNs keys and supervisor configuration separately.
 
-Restore into a new, empty directory owned by the service user. Check that SQLite prints
-`ok` and that the expected migration versions are present.
+Restore into a new, empty directory in the same parent. Set `backup` to the backup you are
+restoring. The listing of migration versions runs only if SQLite's integrity check prints
+exactly `ok`.
 
 ```sh
-restored=/var/lib/meatbox-restored
+umask 077
+restored=/var/lib/meatbox-ops/restored-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -m 700 "$restored"
 cp -p "$backup/meatbox.sqlite3" "$restored/"
 cp -Rp "$backup/blobs" "$restored/"
-sqlite3 "$restored/meatbox.sqlite3" \
-  'PRAGMA integrity_check; SELECT version FROM schema_migrations ORDER BY version;'
+test "$(sqlite3 "$restored/meatbox.sqlite3" 'PRAGMA integrity_check;')" = ok &&
+  sqlite3 "$restored/meatbox.sqlite3" 'SELECT version FROM schema_migrations ORDER BY version;'
 ```
 
-Point the service's `--data-dir` at the restore. Keep its original `--public-url` and omit
-`--bootstrap-owner`. Keep the original instance offline. Check the account ID, signing
-public key and credential list against your records. Revoke credentials again if the
-backup predates revocation. Keep consumers paused until you reconcile any acknowledgements
-made after the backup. Deduplicate by event ID.
+Keep the original instance offline and keep public ingress closed. Stop the reverse proxy
+site, or point it away from Meatbox. A backup restores every credential that was active
+when it was taken. A credential revoked after the backup authenticates again until you
+revoke it again, so reapply those revocations before any client can reach the restore.
+
+Start the restored service on a loopback port that the proxy does not forward. Keep the
+original `--public-url` and omit `--bootstrap-owner`. In a private shell, inject an owner
+token as `MEATBOX_TOKEN`. Check the account ID, signing public key and credential list
+against your records. Set `credential_id` to each credential revoked after the backup.
+
+```sh
+meatbox serve --bind 127.0.0.1:7421 --data-dir "$restored" \
+  --public-url https://meatbox.example.com &
+export MEATBOX_URL=http://127.0.0.1:7421
+meatbox session
+meatbox token list
+meatbox token revoke "$credential_id"
+```
+
+Repeat the revocation for each credential and check `revokedAt` in a final list. Stop the
+loopback service. Point the supervised service's `--data-dir` at the restore, start it and
+then reopen public ingress. Keep consumers paused until you reconcile any
+acknowledgements made after the backup. Deduplicate by event ID.
+
+Acknowledge a collected event by its ID with `meatbox ack "$event_id"`, using the `eventId`
+that `meatbox wait` printed. Do not run `meatbox wait --ack` to acknowledge an event you
+already read. It acknowledges whichever event is pending first, which can be a newer one.
 
 Follow the [recovery exercise](../fixtures/synthetic/walkthrough/README.md) to compare a
 draft, event and downloaded image. SQLite's integrity check cannot verify external files.
@@ -87,8 +122,24 @@ responses at the old origin carry `X-Meatbox-Endpoint-Moved`. Paired clients ver
 signature, account, source, sequence and expiry before saving the destination. Restart
 with the new `--public-url` and keep both proxies available while clients reconnect.
 Update `MEATBOX_URL` manually for environment credentials. Check the account ID and public
-key with `meatbox session` at the new origin. Re-pair clients that miss the move before
-retiring the old origin.
+key with `meatbox session` at the new origin. Re-pair apps and owner devices that miss the
+move before retiring the old origin.
+
+Do not re-pair a publishing CLI in its existing state directory. Pairing replaces its saved
+credential, and the default standalone owner ID belongs to the credential. The new
+credential cannot see events for conversations the old one published. `meatbox wait` times
+out, and a new `ask` in the same conversation fails with `handoff_required`. Keep the
+existing credential and send it to the new origin through the environment instead.
+
+```sh
+state=${MEATBOX_STATE_DIR:-$HOME/.meatbox}
+MEATBOX_TOKEN=$(jq -er .token "$state/accounts/$(cat "$state/active")/profile.json")
+export MEATBOX_TOKEN MEATBOX_URL=https://meatbox.example.com
+meatbox session
+```
+
+Run the publisher's `wait`, `ack` and `listen` commands from this shell with the same state
+directory.
 
 ## Export, revoke and delete
 

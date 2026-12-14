@@ -130,6 +130,14 @@ Paste the link, choose **Inspect**, check the URL, account and access, then choo
 For a CLI device, use `meatbox join -- "$PAIRING_URI"` with the offer in `PAIRING_URI`.
 Unset `MEATBOX_URL` and `MEATBOX_TOKEN` to use the saved profile.
 
+`meatbox pair inspect` and `meatbox join` accept the offer only as a command-line argument.
+While either runs, other users on the host can read it with `ps`. Until it is redeemed or
+expires, an owner offer grants full access to whoever joins first. On a shared multi-user
+host, pair owner devices in the apps, or join from a single-user host or one that mounts
+`/proc` with `hidepid=2`. For an agent on a shared host, offer the least access it needs,
+such as `meatbox pair create --kind publisher -p walkthrough`. After each join, run
+`meatbox token list` from an owner session and revoke any credential you do not recognize.
+
 ## Optional delivery services
 
 Without [APNs](signing-and-packaging.md#configure-apns), there is no remote push alert or
@@ -137,14 +145,26 @@ background push wake. The Mac app refreshes periodically. On iPhone, bring the a
 foreground or pull to refresh. Requests and answers remain available on the server.
 
 Without T3 Code, use `meatbox ask --file "$sample" --harness standalone` with a
-[creation manifest](../fixtures/synthetic/walkthrough/manifest.json). Choose one mode.
+[creation manifest](../fixtures/synthetic/walkthrough/manifest.json). Bootstrap creates no
+projects. First create the one the manifest names, or pass `-p` with an existing project.
+
+```sh
+meatbox project create walkthrough --display-name Walkthrough
+```
+
+Choose one mode.
 
 | Add to the command | How to receive the event |
 | --- | --- |
-| `--poll` | Return immediately. Use `meatbox wait "$id"`, then `meatbox wait "$id" --ack`. |
+| `--poll` | Return immediately. Use `meatbox wait "$id"`, then `meatbox ack` with its `eventId`. |
 | `--wait` | Block for the first event. Acknowledge it separately with `meatbox ack "$event_id"`. |
 | No extra flag | Run `meatbox listen --jsonl` to deliver and acknowledge events. |
 | `--webhook-url "$url"` | Send to a standalone webhook. Keep the URL private. |
+
+Each command saves its route on the conversation, which defaults to one per credential.
+Without a mode flag, `ask` reuses the saved route, including a webhook URL from an earlier
+`--webhook-url`. To move to `meatbox listen --jsonl`, start a new conversation with
+`--conversation` and an ID you have not used, and pass the same ID to `listen`.
 
 Use the original publisher's credential and state directory for collection. Webhooks can
 reach public addresses by default. Add `--allow-private-webhooks` to **serve** only if
