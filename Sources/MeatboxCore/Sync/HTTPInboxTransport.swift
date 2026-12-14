@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 
@@ -74,7 +75,7 @@ extension RequestId {
 
 public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     private let session: URLSession
-    private nonisolated let account: AccountDirectory?
+    nonisolated let account: AccountDirectory?
     public nonisolated var accountId: AccountId? {
         account?.accountId
     }
@@ -341,5 +342,11 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             try? FileManager.default.removeItem(at: url)
             throw error
         }
+    }
+}
+
+public extension HTTPInboxTransport {
+    nonisolated var tokenHash: String? {
+        token.map { SHA256.hash(data: Data($0.utf8)).hex }
     }
 }

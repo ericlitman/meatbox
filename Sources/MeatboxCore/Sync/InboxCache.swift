@@ -11,6 +11,7 @@ public struct InboxCache: Codable, Sendable {
     public internal(set) var conflicts: [RequestId: String] = [:]
     public internal(set) var muted: Set<ProjectId> = []
     public internal(set) var snoozed: [RequestId: Date] = [:]
+    public private(set) var tokenHash: String?
 
     mutating func reset(_ snapshot: SyncSnapshot, account: AccountId) throws {
         cursor = snapshot.cursor
@@ -95,6 +96,11 @@ public struct InboxCache: Codable, Sendable {
         deliveries = server.deliveries
     }
 
+    mutating func rescope(to tokenHash: String) {
+        adoptServerState(of: Self())
+        self.tokenHash = tokenHash
+    }
+
     private mutating func update(_ change: DeliveryUpdate) {
         let order: [DeliveryState] = [.saved, .transportAccepted, .acknowledged, .retired]
         let old = deliveries[change.eventId]
@@ -142,7 +148,7 @@ public struct InboxCache: Codable, Sendable {
                                                   updatedAt: record.answeredAt)
         } else if code == "expired" {
             requests[id] = requests[id]?.updating(.expired, outcome: .expired)
-        } else {
+        } else if code != "unsupported_schema" {
             cursor = nil
         }
     }

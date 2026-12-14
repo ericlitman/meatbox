@@ -159,3 +159,26 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         try context.assert(freshness != .live)
     }
 }
+
+@Test func queuedAnswerToFutureSchemaIsNotSent() async throws {
+    let request = try altered(mixedRequests()[1], field: "identity", key: "requestId",
+                              value: .string("record"))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = ReplayTransport(snapshot([request]), drops: 0)
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    let future = try SyncChange(seq: 2, request: unsupportedRequest(), deliveryState: nil,
+                                draft: nil)
+    await server.compact(snapshot([request]), pages: [
+        SyncPage(cursor: 2, hasMore: false, configVersion: 1, changes: [future]),
+    ])
+    let actions = InboxActionController(engine: engine)
+    await server.onNextChanges { try await actions.answer(.respond("late"), for: request) }
+    try await engine.synchronize()
+    let cache = try await engine.current().0
+    let sends = await server.sends
+    #expect(sends.isEmpty && cache.journal.isEmpty && cache.cursor == 2)
+    #expect(cache.conflicts[request.identity.requestId] == "unsupported_schema")
+}

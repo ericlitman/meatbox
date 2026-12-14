@@ -116,6 +116,13 @@ public protocol InboxTransport: Sendable {
     func changes(cursor: UInt64) async throws -> SyncPage
     func config(etag: String?) async throws -> (config: InboxConfig, etag: String)?
     func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt
+    var tokenHash: String? { get }
+}
+
+public extension InboxTransport {
+    var tokenHash: String? {
+        nil
+    }
 }
 
 public struct PendingSubmission: Codable, Equatable, Sendable {

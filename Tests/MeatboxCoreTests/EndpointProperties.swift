@@ -183,3 +183,63 @@ private func pairedTransport(
         #expect(file == nil, "\(served)")
     }
 }
+
+@Test func attachmentsStayInTransportDirectory() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let digest = try ContentDigest("sha256:" + SHA256.hash(data: Data("blob".utf8)).hex)
+    let media = try JSONDecoder().decode(PresentMedia.self, from: JSONEncoder().encode(
+        JSONValue.object(["digest": .string(digest.stringValue), "byteSize": .number(4)])
+    ))
+    let server = try StubServer(responding: """
+    HTTP/1.1 200 OK\r
+    Content-Length: 4\r
+    X-Meatbox-Account-Id: synthetic\r
+    \r
+    blob
+    """)
+    let endpoint = try await server.start()
+    #expect(throws: InboxError.wrongAccount) {
+        try AttachmentStore(transport: HTTPInboxTransport(endpoint: endpoint), byteLimit: 1024)
+    }
+    let transport = try pairedTransport(endpoint, root: root,
+                                        credentials: InMemoryCredentialStore())
+    let attachments = try AttachmentStore(transport: transport, byteLimit: 1024)
+    let file = try await attachments.file(for: media)
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    #expect(file.path == account.blob(digest).path)
+    account.invalidate {}
+    await #expect(throws: CancellationError.self) { try await attachments.file(for: media) }
+}
+
+@Test func newCredentialDropsCachedRows() async throws {
+    let requests = try mixedRequests()
+    let kept = requests[1]
+    let id = kept.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let owner = kept.authority.recipientId
+    let broad = ReplayTransport(snapshot(requests), token: "a")
+    let first = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                               transport: broad)
+    try await first.synchronize()
+    try await InboxActionController(engine: first).answer(.respond("offline"), for: kept)
+    try await first.mute(ProjectId("quiet"), muted: true)
+    try await first.snooze(id, until: .distantFuture)
+    first.drafts.close()
+    let narrow = ReplayTransport(snapshot([kept]), drops: 0, token: "b")
+    let second = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                transport: narrow)
+    let (rescoped, freshness) = try await second.current()
+    #expect(rescoped.requests.isEmpty && rescoped.cursor == nil && freshness == .unavailable)
+    #expect(rescoped.journal.count == 1 && rescoped.muted.count == 1 && rescoped.snoozed[id] != nil)
+    try await second.synchronize()
+    let synced = try await second.current().0
+    let sends = await narrow.sends
+    #expect(sends.count == 1 && synced.journal.isEmpty && synced.requests.count == 1)
+    #expect(synced.requests[id]?.revision.state == .answered)
+    second.drafts.close()
+    let reused = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                transport: ReplayTransport(snapshot([kept]), token: "b"))
+    #expect(try await reused.current().0.requests.count == 1)
+}

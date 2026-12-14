@@ -28,6 +28,7 @@ func unsupportedRequest() throws -> VersionedDecisionRequest {
 
 actor ReplayTransport: InboxTransport {
     nonisolated let accountId: AccountId?
+    nonisolated let tokenHash: String?
     private var initial: SyncSnapshot
     private var pages: [SyncPage] = []
     private var expired = false
@@ -40,8 +41,9 @@ actor ReplayTransport: InboxTransport {
     private(set) var snapshots = 0
     private(set) var configs = 0
 
-    init(_ initial: SyncSnapshot, account: AccountId? = nil, drops: Int = 1) {
+    init(_ initial: SyncSnapshot, account: AccountId? = nil, drops: Int = 1, token: String? = nil) {
         self.drops = drops
+        tokenHash = token
         if case let .supported(first)? = initial.requests.first {
             accountId = account ?? first.authority.recipientId
         } else {

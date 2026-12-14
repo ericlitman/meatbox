@@ -125,7 +125,7 @@ private struct NewerEditDuringUpload: DraftTransport {
             publicKeyEd25519: Data(repeating: 9, count: 32).base64URL,
             credentials: InMemoryCredentialStore()
         )
-        let attachments = AttachmentStore(account: account, transport: transport, byteLimit: 1024)
+        let attachments = try AttachmentStore(transport: transport, byteLimit: 1024)
         let corrupt = try? await attachments.file(for: media)
         try context.assert(corrupt == nil && !FileManager.default.fileExists(atPath: blob.path))
         let twin = AccountDirectory(root: root, accountId: account.accountId)

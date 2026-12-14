@@ -32,8 +32,13 @@ public actor SyncEngine {
                 .allSatisfy({ $0.authority.recipientId == account.accountId })
             else { throw InboxError.wrongAccount }
         }
-        cache = saved ?? InboxCache()
-        freshness = saved?.cursor == nil ? .unavailable : .stale
+        var loaded = saved ?? InboxCache()
+        if let expected = transport.tokenHash, loaded.tokenHash != expected {
+            loaded.rescope(to: expected)
+            try account.access { try account.write(loaded, to: url) }
+        }
+        cache = loaded
+        freshness = loaded.cursor == nil ? .unavailable : .stale
     }
 
     public func current() throws -> (InboxCache, SyncFreshness) {
@@ -136,16 +141,13 @@ public actor SyncEngine {
         syncing = true
         defer { release() }
         do {
+            if cache.cursor == nil {
+                try await bootstrap()
+            }
             repeat {
                 while let pending = cache.journal.first {
                     try Task.checkCancellation()
-                    if pending.isPermission {
-                        try commit {
-                            $0.reject(pending, code: "confirmation_required", winner: nil)
-                        }
-                    } else {
-                        _ = try await submit(pending)
-                    }
+                    try await replay(pending)
                 }
                 try await pull()
                 if let draftSync {
@@ -167,6 +169,16 @@ public actor SyncEngine {
         } catch {
             freshness = cache.cursor == nil ? .unavailable : .stale
             throw error
+        }
+    }
+
+    private func replay(_ pending: PendingSubmission) async throws {
+        if pending.isPermission {
+            try commit { $0.reject(pending, code: "confirmation_required", winner: nil) }
+        } else if cache.unsupported[pending.requestId.stringValue] != nil {
+            try commit { $0.reject(pending, code: "unsupported_schema", winner: nil) }
+        } else {
+            _ = try await submit(pending)
         }
     }
 

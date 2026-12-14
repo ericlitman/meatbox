@@ -6,7 +6,8 @@ public actor AttachmentStore {
     private let transport: HTTPInboxTransport
     private let byteLimit: UInt64
 
-    public init(account: AccountDirectory, transport: HTTPInboxTransport, byteLimit: UInt64) {
+    public init(transport: HTTPInboxTransport, byteLimit: UInt64) throws {
+        guard let account = transport.account else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
         self.byteLimit = byteLimit
@@ -16,7 +17,6 @@ public actor AttachmentStore {
         for media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws -> URL {
-        guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
         let file = account.blob(media.digest)
         if try account.access({ try Self.cached(file, media: media) }) {

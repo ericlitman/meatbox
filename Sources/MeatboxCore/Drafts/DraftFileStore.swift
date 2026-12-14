@@ -71,27 +71,11 @@ public protocol DraftTransport: Sendable {
 public actor DraftSyncCoordinator {
     private let store: DraftFileStore
     private let transport: any DraftTransport
-    private var uploads: [URL: Task<Void, Error>] = [:]
     private var sending: [URL: Task<Void, Error>] = [:]
 
     public init(store: DraftFileStore, transport: any DraftTransport) {
         self.store = store
         self.transport = transport
-    }
-
-    @discardableResult
-    public func schedule(_ draft: DraftDocument, delay: Duration) throws -> Task<Void, Error> {
-        try store.edit(draft)
-        let key = store.account.draft(draft.requestId, revision: draft.baseRevision)
-        let previous = uploads[key]
-        previous?.cancel()
-        let task = Task {
-            _ = await previous?.result
-            try await Task.sleep(for: delay)
-            try await sync(draft.requestId, revision: draft.baseRevision)
-        }
-        uploads[key] = task
-        return task
     }
 
     public func sync(_ id: RequestId, revision: UInt32) async throws {
