@@ -15,9 +15,9 @@ struct VerifiedImage: OrientedImage {
     static func load(
         _ media: PresentMedia, from attachments: AttachmentStore
     ) async throws -> Self {
-        let file = try await attachments.file(for: media)
+        let bytes = try await attachments.data(for: media)
         try Task.checkCancellation()
-        return try decode(Data(contentsOf: file), media: media)
+        return try decode(bytes, media: media)
     }
 
     static func decode(_ bytes: Data, media: PresentMedia) throws -> Self {

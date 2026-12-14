@@ -11,6 +11,7 @@ struct ManifestInspector: View {
                               set: { value in
                                   review.annotations.manifest?.showingAll = value
                                   review.pairKey = nil
+                                  review.frameIndex = 0
                               })
             Picker("Review", selection: all) {
                 Text("Exceptions").tag(false)
@@ -42,6 +43,7 @@ struct ManifestInspector: View {
             Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: {
                 review.pairKey = $0
                 review.baseline = false
+                review.frameIndex = 0
             })) {
                 ForEach(pairs.indices, id: \.self) { index in
                     let item = pairs[index]
@@ -117,7 +119,7 @@ struct ZoomControls: View {
             Stepper(
                 "Zoom \(review.zoom.formatted())×",
                 onIncrement: { review.zoom *= 2 },
-                onDecrement: { review.zoom = max(1, review.zoom / 2) }
+                onDecrement: { review.zoomOut() }
             )
             Button("Reset") { review.reset() }
         }

@@ -54,8 +54,13 @@ final class VisualReview {
 
     private var pairFrames: [VisualFrame] {
         guard let pair else { return [] }
-        return [frame("Before", id: pair.beforeAttachmentId),
-                frame("After", id: pair.afterAttachmentId)]
+        return [pairFrame("Before", id: pair.beforeAttachmentId),
+                pairFrame("After", id: pair.afterAttachmentId)]
+    }
+
+    private func pairFrame(_ label: String, id: AttachmentId?) -> VisualFrame {
+        let choice = id.flatMap { key in choices.first { $0.attachmentIds.contains(key) } }
+        return frame(label, id: id, choice: choice)
     }
 
     private var candidateFrames: [VisualFrame] {
@@ -112,6 +117,13 @@ final class VisualReview {
         actualPixels = false
     }
 
+    func zoomOut() {
+        zoom = max(1, zoom / 2)
+        if zoom == 1, !actualPixels {
+            pan = .zero
+        }
+    }
+
     func canSelect(_ choice: Choice) -> Bool {
         annotations.canSelect(choice.id) && !(choice.requiresFullCoverage == true && needsCoverage)
     }
@@ -131,9 +143,9 @@ final class VisualReview {
         frame.attachment.map { cache.failed.contains($0.id) } ?? false
     }
 
-    private func load(_ frame: VisualFrame, retaining: Bool) async {
+    private func load(_ frame: VisualFrame) async {
         guard let id = frame.attachment?.id, let media = frame.media else { return }
-        await cache.load(id, media: media, retaining: retaining)
+        await cache.load(id, media: media)
         annotations.manifest?.setUnavailable(cache.unverified)
     }
 
@@ -141,7 +153,7 @@ final class VisualReview {
         cache.retain(only: Set(visible.compactMap { $0.attachment?.id }))
         for frame in visible {
             guard !Task.isCancelled else { return }
-            await load(frame, retaining: true)
+            await load(frame)
         }
     }
 
@@ -152,7 +164,7 @@ final class VisualReview {
         } ?? []
         for input in inputs {
             guard !Task.isCancelled else { return }
-            await load(input, retaining: false)
+            await load(input)
         }
         if !Task.isCancelled {
             verified = true
@@ -160,8 +172,7 @@ final class VisualReview {
     }
 
     var alignment: ComparisonAlignmentAnalyzer.Alignment {
-        let compared = annotations.manifest == nil ? frames : pairFrames
-        let sizes = compared.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
+        let sizes = frames.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
             guard let attachment = frame.attachment else { return nil }
             if let size = cache.dimensions[attachment.id] {
                 return .init(label: frame.label, widthPx: UInt32(size.width),
