@@ -824,6 +824,7 @@ dependencies = [
  "clap",
  "hex",
  "meatbox-core",
+ "meatbox-harness",
  "meatbox-server",
  "serde",
  "serde_json",

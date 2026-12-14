@@ -1,0 +1,384 @@
+use super::*;
+use meatbox_core::Transport;
+use meatbox_harness::{
+    HarnessAdapter, HarnessContext, RouteRecord, StandaloneHarnessAdapter, T3HarnessAdapter,
+};
+use sha2::{Digest, Sha256};
+use std::{fs, io::Write};
+
+pub const WEBHOOK_HINT: &str = concat!(
+    "In T3, create a webhook once per conversation with schedule_task ",
+    "({type:'webhook', bindToCurrentThread:true}) and pass --webhook-url <url>, ",
+    "or use --poll on ask."
+);
+
+#[derive(Subcommand)]
+pub enum Command {
+    #[command(
+        about = "Show account, project, git and return route",
+        after_help = "meatbox context --harness standalone -p demo"
+    )]
+    Context {
+        #[arg(short, long, help = "Select a project by slug, alias or ID")]
+        project: Option<String>,
+        #[command(flatten)]
+        routing: Routing,
+    },
+    #[command(subcommand, about = "Register a webhook for this conversation")]
+    Connect(Connect),
+    #[command(
+        about = "Transfer a conversation and its pending events",
+        after_help = "meatbox handoff session --to-owner worker"
+    )]
+    Handoff {
+        #[arg(help = "Conversation ID to transfer")]
+        conversation_id: ConversationId,
+        #[arg(long, help = "Consumer ID taking ownership")]
+        to_owner: ConsumerId,
+        #[arg(long, value_parser=["standalone","t3"],default_value="standalone")]
+        #[arg(help = "Select T3 or standalone delivery")]
+        harness: String,
+        #[arg(long, help = "Register a private webhook URL for this conversation")]
+        webhook_url: Option<String>,
+    },
+    #[command(
+        about = "Publish the exact staged revision",
+        after_help = "meatbox publish req_id --revision 1"
+    )]
+    Publish {
+        #[arg(help = "Request ID")]
+        request_id: RequestId,
+        #[arg(long, help = "Publish only this staged revision")]
+        revision: u32,
+        #[arg(long, help = "Register a private webhook URL for this conversation")]
+        webhook_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Connect {
+    #[command(
+        about = "Register this T3 thread webhook before publishing",
+        after_help = "meatbox connect t3 --webhook-url \"$WEBHOOK_URL\" --publish req --revision 1"
+    )]
+    T3 {
+        #[arg(long, help = "Register a private webhook URL for this conversation")]
+        webhook_url: Option<String>,
+        #[arg(long, conflicts_with = "handoff", help = "Use this conversation ID")]
+        conversation: Option<ConversationId>,
+        #[arg(long, help = "Transfer this conversation to the current thread")]
+        handoff: Option<ConversationId>,
+        #[arg(long, requires = "revision")]
+        #[arg(help = "Publish this staged request after registration")]
+        publish: Option<RequestId>,
+        #[arg(long, requires = "publish", help = "Publish only this staged revision")]
+        revision: Option<u32>,
+    },
+}
+
+#[derive(Args, Default)]
+pub struct Routing {
+    #[arg(long,value_parser=["t3","standalone"], help = "Select T3 or standalone delivery")]
+    pub harness: Option<String>,
+    #[arg(long, help = "Use this standalone consumer ID")]
+    pub owner: Option<ConsumerId>,
+    #[arg(long, help = "Use this conversation ID")]
+    pub conversation: Option<ConversationId>,
+    #[arg(long,conflicts_with_all=["wait","webhook_url"])]
+    #[arg(help = "Use standalone polling and return immediately")]
+    poll: bool,
+    #[arg(long, conflicts_with = "webhook_url")]
+    #[arg(help = "Use standalone polling and wait for the first event")]
+    pub wait: bool,
+    #[arg(long, help = "Register a private webhook URL for this conversation")]
+    webhook_url: Option<String>,
+}
+
+pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId> {
+    let dir = client
+        .state
+        .join("accounts")
+        .join(hex::encode(Sha256::digest(account.as_str())));
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("standalone-owner");
+    if !path.exists() {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(
+            StandaloneHarnessAdapter::default()
+                .resolve_identity()?
+                .as_str()
+                .as_bytes(),
+        )?;
+        if let Err(e) = tmp.persist_noclobber(&path) {
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(fs::read_to_string(path)?.parse()?)
+}
+
+impl Routing {
+    pub fn discover(self, client: &Client) -> Result<HarnessContext> {
+        let account = client.account()?;
+        let mut t3 = T3HarnessAdapter::from_env();
+        let use_t3 = self.harness.as_deref().map_or_else(
+            || t3.detect() && self.owner.is_none() && !self.poll && !self.wait,
+            |v| v == "t3",
+        );
+        let mut ctx = if use_t3 {
+            if self.owner.is_some() || self.poll || self.wait {
+                return Err(invalid(
+                    "Use --harness standalone for --owner, --poll or --wait",
+                ));
+            }
+            t3.webhook_url = self.webhook_url.or(t3.webhook_url);
+            t3.discover(account, self.conversation)?
+        } else {
+            let owner = match self.owner {
+                Some(v) => v,
+                None => default_owner(client, &account)?,
+            };
+            let transport = if self.webhook_url.is_some() {
+                Transport::Webhook
+            } else if self.poll || self.wait {
+                Transport::PollOnly
+            } else {
+                Transport::OutboundConsumer
+            };
+            StandaloneHarnessAdapter::new(Some(owner), Some(transport), self.webhook_url)
+                .discover(account, self.conversation)?
+        };
+        if let Some(record) = client.store()?.route(&ctx.conversation_id)? {
+            if record.route.owner_consumer_id != ctx.owner_consumer_id
+                || record.harness_kind != ctx.harness_kind
+            {
+                return Err(Failure(3, json!({"code":"handoff_required"})).into());
+            }
+            if ctx.webhook_url.is_none() {
+                ctx.webhook_url = record.webhook_url.clone();
+            }
+            ctx.route = record.route;
+        }
+        Ok(ctx)
+    }
+}
+
+pub fn registered_webhook(client: &Client, ctx: &HarnessContext) -> Result<Option<String>> {
+    Ok(
+        AccountStore::open(&client.state, ctx.account_scope.clone())?
+            .route(&ctx.conversation_id)?
+            .filter(|r| {
+                r.harness_kind == ctx.harness_kind
+                    && r.route.owner_consumer_id == ctx.owner_consumer_id
+            })
+            .and_then(|r| r.webhook_url),
+    )
+}
+
+pub fn wire(record: &RouteRecord) -> Value {
+    let mut route = json!(record.route);
+    if let Some(url) = &record.webhook_url {
+        route["transport"] = json!(Transport::Webhook);
+        route["webhookUrl"] = json!(url);
+    }
+    route
+}
+
+pub fn remember(store: &AccountStore, mut record: RouteRecord, version: u32) -> Result<()> {
+    let mut current = match store.route(&record.conversation_id)? {
+        Some(old) => old,
+        None => {
+            record.route.route_revision = 1;
+            store.register(&record)?;
+            record.clone()
+        }
+    };
+    while current.route_version() < version {
+        current = store.handoff(&current, record.clone())?;
+    }
+    record.route.route_revision = version;
+    if current != record {
+        return Err(Failure(3, json!({"code":"route_conflict"})).into());
+    }
+    Ok(())
+}
+
+fn register(client: &Client, record: RouteRecord, handoff: bool) -> Result<Value> {
+    record.validate()?;
+    let store = client.store()?;
+    let cid = &record.conversation_id;
+    let old = store.route(cid)?;
+    if handoff && old.is_none() {
+        return Err(invalid("Unknown local conversation"));
+    }
+    if !handoff
+        && old
+            .as_ref()
+            .is_some_and(|r| r.route.owner_consumer_id != record.route.owner_consumer_id)
+    {
+        return Err(invalid("Use --handoff to transfer ownership"));
+    }
+    let mut body = wire(&record);
+    body["handoff"] = json!(handoff);
+    let result = client.put(
+        &format!("/v1/conversations/{}/route", segment(cid.as_str())),
+        body,
+    )?;
+    if result["ownerConsumerId"] != json!(record.route.owner_consumer_id)
+        || result["conversationId"] != json!(cid)
+    {
+        return Err("route mismatch".into());
+    }
+    let version = serde_json::from_value(result["routeVersion"].clone())?;
+    remember(&store, record, version)?;
+    Ok(result)
+}
+
+fn publish(client: &Client, id: &RequestId, revision: u32) -> Result<Value> {
+    client.post(
+        &format!("/v1/requests/{}/publish", segment(id.as_str())),
+        json!({"revision":revision}),
+    )
+}
+
+impl Command {
+    pub fn execute(self, client: &Client) -> Result<Value> {
+        match self {
+            Self::Context {
+                project: explicit,
+                routing,
+            } => {
+                let ctx = routing.discover(client)?;
+                let config = client.config()?;
+                let mut output = json!(ctx);
+                match project::select(&client.directory()?, &ctx, explicit.as_deref(), None, false)
+                {
+                    Ok(project) => {
+                        output["projectId"] = json!(project.project_id);
+                        output["project"] = json!(project);
+                    }
+                    Err(Failure(_, body))
+                        if explicit.is_none() && body["code"] == "project_ambiguous" =>
+                    {
+                        output["project"] = Value::Null;
+                        output["projectAmbiguous"] = json!(true);
+                        output["availableProjects"] = body["options"].clone();
+                        output["hint"] =
+                            json!("Pass -p <slug> on ask, ready, request-permission, or check.");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                output["accountId"] = config["accountId"].clone();
+                output["accountDisplayName"] = config["accountDisplayName"].clone();
+                output["repo"] = json!(project::repo(&ctx.workspace_path));
+                Ok(output)
+            }
+            Self::Handoff {
+                conversation_id,
+                to_owner,
+                harness,
+                webhook_url,
+            } => {
+                let ctx = if harness == "t3" {
+                    let mut t3 = T3HarnessAdapter::from_env();
+                    t3.webhook_url = webhook_url.or(t3.webhook_url);
+                    if t3.resolve_identity()? != to_owner {
+                        return Err(invalid("T3 owner must match this thread"));
+                    }
+                    t3.discover(client.account()?, Some(conversation_id))?
+                } else {
+                    let transport = webhook_url.is_none().then_some(Transport::OutboundConsumer);
+                    StandaloneHarnessAdapter::new(Some(to_owner), transport, webhook_url)
+                        .discover(client.account()?, Some(conversation_id))?
+                };
+                register(client, ctx.into_record(), true)
+            }
+            Self::Connect(Connect::T3 {
+                webhook_url,
+                conversation,
+                handoff,
+                publish: id,
+                revision,
+            }) => {
+                let mut t3 = T3HarnessAdapter::from_env();
+                t3.webhook_url = webhook_url.or(t3.webhook_url);
+                let transfer = handoff.is_some();
+                let mut cid = conversation.or(handoff);
+                if let Some(id) = &id {
+                    let r = requests::get(client, id)?;
+                    let request = &r["request"];
+                    let actual: ConversationId =
+                        field(&request["identity"], "conversationId")?.parse()?;
+                    if cid.as_ref().is_some_and(|v| v != &actual)
+                        || (!transfer
+                            && request["returnRoute"]["ownerConsumerId"]
+                                != json!(t3.resolve_identity()?))
+                    {
+                        return Err(invalid(
+                            "Staged request belongs to another conversation or owner",
+                        ));
+                    }
+                    if request["revision"]["revision"] != json!(revision)
+                        || request["revision"]["state"] != "staged"
+                    {
+                        return Err(requests::stale(request));
+                    }
+                    cid = Some(actual);
+                }
+                let mut ctx = t3.discover(client.account()?, cid)?;
+                if ctx.webhook_url.is_none() {
+                    ctx.webhook_url = registered_webhook(client, &ctx)?;
+                }
+                if ctx.webhook_url.is_none() {
+                    return Err(Failure(
+                        2,
+                        json!({"code":"invalid_args",
+                        "message":"Supply --webhook-url or T3CODE_WEBHOOK_URL",
+                        "hint":WEBHOOK_HINT}),
+                    )
+                    .into());
+                }
+                let result = register(client, ctx.into_record(), transfer)?;
+                match (id, revision) {
+                    (Some(id), Some(rev)) => publish(client, &id, rev),
+                    _ => Ok(result),
+                }
+            }
+            Self::Publish {
+                request_id,
+                revision,
+                webhook_url,
+            } => {
+                let r = requests::get(client, &request_id)?;
+                let request = &r["request"];
+                if request["returnRoute"]["transport"] == "t3Thread" {
+                    return Self::Connect(Connect::T3 {
+                        webhook_url,
+                        conversation: None,
+                        handoff: None,
+                        publish: Some(request_id),
+                        revision: Some(revision),
+                    })
+                    .execute(client);
+                }
+                if let Some(url) = webhook_url {
+                    let cid = field(&request["identity"], "conversationId")?.parse()?;
+                    let mut record = client
+                        .store()?
+                        .route(&cid)?
+                        .ok_or_else(|| invalid("Unknown conversation"))?;
+                    if request["revision"]["revision"] != revision
+                        || request["revision"]["state"] != "staged"
+                    {
+                        return Err(requests::stale(request));
+                    }
+                    record.route.transport = Transport::Webhook;
+                    record.webhook_url = Some(url);
+                    register(client, record, false)?;
+                }
+                publish(client, &request_id, revision)
+            }
+        }
+    }
+}
