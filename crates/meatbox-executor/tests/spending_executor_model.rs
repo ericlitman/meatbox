@@ -2,7 +2,7 @@ use meatbox_core::{canonical_digest, Approval, GrantDecision, MoneyAmount, Times
 use meatbox_executor::*;
 use serde_json::json;
 use std::{
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -33,6 +33,14 @@ impl LedgerPath {
 }
 impl Drop for LedgerPath {
     fn drop(&mut self) {
+        let metadata = std::fs::metadata(&self.0).unwrap();
+        let prefix = format!(".mbx-{:016x}-{:016x}-", metadata.dev(), metadata.ino());
+        for entry in std::fs::read_dir(std::env::temp_dir()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
         std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
     }
 }
@@ -260,11 +268,7 @@ fn restart_after_crash_and_lost_response() {
         let receipt = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
         assert_eq!(
             receipt.last_key,
-            Some(canonical_digest(&json!([
-                grant.event_id,
-                0,
-                batch.immutable_inputs[0]
-            ])))
+            (!crash).then(|| canonical_digest(&json!([grant.event_id, 0, batch.batch_digest()])))
         );
         let rejection = if crash {
             Rejected::AlreadyReserved
@@ -337,7 +341,7 @@ fn contradictions_and_retries() {
     for change in 0..6 {
         let mut invalid = original.clone();
         match change {
-            0 => invalid.quantity = 7,
+            0 => invalid.immutable_inputs.clear(),
             1 => invalid.total_cap = money("10.001"),
             2 => invalid.total_cap.currency = "EUR".parse().unwrap(),
             3 => invalid.vendor.clear(),
@@ -534,7 +538,8 @@ fn charges_and_reconciliation_bound_to_authorized_vendor() {
         Err(Rejected::Mismatch)
     );
     assert_eq!(
-        path.open().reconcile(&grant.event_id, &vendor(vec![])),
+        path.open()
+            .reconcile(&grant.event_id, &UnreachableStatus(&vendor(vec![]))),
         Ok(lost)
     );
     let settled = path.open().reconcile(&grant.event_id, &studio).unwrap();
@@ -788,11 +793,11 @@ fn execution_lock_failure_persists_nothing() {
     let batch = batch();
     let grant = approve(&batch);
     let vendor = vendor(vec![]);
-    let directory = path.0.parent().unwrap();
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let obstacle = executor.execution_lock_path(&grant.event_id);
+    std::fs::create_dir(&obstacle).unwrap();
     let blocked = executor.execute(&grant, &batch, &vendor, now);
     let untouched = executor.ledger.receipt(&grant.event_id);
-    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir(&obstacle).unwrap();
     assert_eq!(blocked, Err(Rejected::Ledger));
     assert_eq!(untouched, Ok(None));
     check_history(&vendor, 0);
@@ -868,4 +873,123 @@ fn reconcile_fails_reservation_that_never_charged() {
         Err(Rejected::NotUnknown)
     );
     check_history(&vendor, 0);
+}
+
+struct UnreachableStatus<'a>(&'a InstrumentedFakeVendor);
+
+impl FakeVendor for UnreachableStatus<'_> {
+    fn vendor_name(&self) -> &str {
+        self.0.vendor_name()
+    }
+    fn quote(&self, index: usize) -> Quote {
+        self.0.quote(index)
+    }
+    fn charge(&self, key: &meatbox_core::ContentDigest, quote: &Quote) -> Charge {
+        self.0.charge(key, quote)
+    }
+    fn status(&self, _: &meatbox_core::ContentDigest) -> Option<bool> {
+        None
+    }
+}
+
+struct CrashAtCharge<'a>(&'a InstrumentedFakeVendor);
+
+impl FakeVendor for CrashAtCharge<'_> {
+    fn vendor_name(&self) -> &str {
+        self.0.vendor_name()
+    }
+    fn quote(&self, index: usize) -> Quote {
+        self.0.quote(index)
+    }
+    fn charge(&self, _: &meatbox_core::ContentDigest, _: &Quote) -> Charge {
+        panic!("simulated crash")
+    }
+    fn status(&self, key: &meatbox_core::ContentDigest) -> Option<bool> {
+        self.0.status(key)
+    }
+}
+
+#[test]
+fn reconcile_fails_keyed_reservation_that_never_reached_vendor() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let crash = std::panic::catch_unwind(|| {
+        path.open()
+            .execute(&grant, &batch, &CrashAtCharge(&vendor), now)
+    });
+    assert!(crash.is_err());
+    let executor = path.open();
+    let pending = executor.ledger.receipt(&grant.event_id).unwrap().unwrap();
+    assert_eq!(pending.state, State::Reserved);
+    assert!(pending.last_key.is_some());
+    let settled = executor.reconcile(&grant.event_id, &vendor).unwrap();
+    assert_eq!((settled.paid, settled.state), (0, State::Failed));
+    assert_eq!(executor.ledger.receipt(&grant.event_id), Ok(Some(settled)));
+    check_history(&vendor, 0);
+}
+
+#[test]
+fn reconcile_through_hard_link_in_other_directory_sees_worker_in_progress() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let other_directory = path.0.parent().unwrap().join("other");
+    std::fs::create_dir(&other_directory).unwrap();
+    let hard_link = other_directory.join("hardlink.wal");
+    std::fs::hard_link(&path.0, &hard_link).unwrap();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = PausedVendor {
+        inner: &vendor(vec![]),
+        entered: Barrier::new(2),
+        release: Barrier::new(2),
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| executor.execute(&grant, &batch, &vendor, now));
+        vendor.entered.wait();
+        let linked = SpendingExecutor::open(&hard_link).unwrap();
+        let attempt = linked.reconcile(&grant.event_id, vendor.inner);
+        vendor.release.wait();
+        assert_eq!(
+            linked.execution_lock_path(&grant.event_id),
+            executor.execution_lock_path(&grant.event_id)
+        );
+        assert_eq!(attempt, Err(Rejected::InProgress));
+        assert_eq!(worker.join().unwrap().unwrap().state, State::Completed);
+    });
+}
+
+#[test]
+fn clock_reading_own_receipt_does_not_deadlock() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let receipt = executor
+        .execute(&grant, &batch, &vendor, || {
+            executor.ledger.receipt(&grant.event_id).unwrap();
+            now()
+        })
+        .unwrap();
+    assert_eq!(receipt.state, State::Completed);
+    check_history(&vendor, 8);
+}
+
+#[test]
+fn units_share_one_immutable_input() {
+    let mut shared = batch();
+    shared.quantity = 2;
+    shared.immutable_inputs.truncate(1);
+    shared.total_cap = money("2.50");
+    shared.validate().unwrap();
+    let path = LedgerPath::new();
+    let vendor = vendor(vec![]);
+    let receipt = path
+        .open()
+        .execute(&approve(&shared), &shared, &vendor, now)
+        .unwrap();
+    assert_eq!((receipt.paid, receipt.state), (2, State::Completed));
+    check_history(&vendor, 2);
 }

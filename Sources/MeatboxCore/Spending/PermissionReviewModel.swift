@@ -13,7 +13,6 @@ public struct PermissionReviewModel: Equatable, Sendable {
               let expiry = request.revision.expiresAt, request.revision.state == .open,
               ContractCompatibility.checkWriteSupport(request).isEmpty,
               ContractCompatibility.permissionIssues(request, spec).isEmpty,
-              spec.immutableInputs.count == Int(spec.quantity),
               try spec.batchDigest == Self.batchDigest(request, spec, expiry)
         else { throw InboxError.invalidAction("permission terms") }
         self.request = request
@@ -102,7 +101,7 @@ public enum PermissionReviewPhase: Equatable, Sendable {
     ) -> Self {
         let phase: Self = switch outcome {
         case let .success(result): result.map(Self.done) ?? .open
-        case let .failure(error): isUnsent(error) ? .notSent : .uncertain
+        case let .failure(error): failed(error)
         }
         return phase.at(now, deadline: deadline)
     }
@@ -116,10 +115,16 @@ public enum PermissionReviewPhase: Equatable, Sendable {
         old.review == new.review ? self : .open
     }
 
-    private static func isUnsent(_ error: any Error) -> Bool {
+    private static func failed(_ error: any Error) -> Self {
         switch error as? InboxError {
-        case .invalidAction, .preflight: true
-        default: false
+        case .invalidAction, .preflight: return .notSent
+        default: break
+        }
+        return switch SyncEngine.permanentRejection(error)?.0 {
+        case nil: .uncertain
+        case "expired": .expired
+        case "already_answered": .done("Already answered")
+        default: .done("Not accepted")
         }
     }
 }

@@ -189,6 +189,43 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
     #expect(late == [.done("Declined"), .expired, .expired, .expired, .uncertain])
 }
 
+@Test func confirmedRejectionsAreNotUncertain() {
+    let deadline = Date(timeIntervalSince1970: 1000)
+    let before = deadline.addingTimeInterval(-1)
+    let outcomes: [(any Error, PermissionReviewPhase)] = [
+        (InboxError.rejected(403, "forbidden"), .done("Not accepted")),
+        (InboxError.rejected(422, "invalid_answer"), .done("Not accepted")),
+        (InboxError.conflict("expired", 1, nil), .expired),
+        (InboxError.conflict("already_answered", 1, nil), .done("Already answered")),
+        (InboxError.rejected(500, "http_error"), .uncertain),
+        (InboxError.rejected(401, "unauthorized"), .uncertain),
+        (InboxError.rejected(429, "rate_limited"), .uncertain),
+        (URLError(.timedOut), .uncertain),
+        (URLError(.networkConnectionLost), .uncertain),
+    ]
+    for (error, phase) in outcomes {
+        #expect(PermissionReviewPhase.submitted(.failure(error), deadline: deadline, now: before)
+            == phase)
+    }
+}
+
+@Test func batchUnitsMayShareOneInput() throws {
+    let request = try permissionRequest()
+    guard case var .object(interaction) = try JSONValue(encoding: request.interaction),
+          case let .array(inputs)? = interaction["immutableInputs"], let first = inputs.first
+    else { throw ContractError.invalid("permission") }
+    interaction["quantity"] = .number(2)
+    interaction["immutableInputs"] = .array([first])
+    interaction["totalCap"] = .object(["currency": .string("USD"), "amount": .string("2.50")])
+    let shared = try sealed(altered(request, field: "interaction", value: .object(interaction)))
+    guard case let .permission(spec) = shared.interaction else {
+        throw ContractError.invalid("permission")
+    }
+    let review = try PermissionReviewModel(shared)
+    #expect(review.terms.contains("Quantity · 2 × \(spec.unit)"))
+    #expect(review.terms.contains("Input 1 · \(spec.immutableInputs[0].stringValue)"))
+}
+
 @Test func onlyReviewChangesResetPhase() throws {
     let request = try permissionRequest()
     let live = try liveContext(request)

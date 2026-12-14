@@ -53,7 +53,7 @@ impl ExecutorBatchManifest {
         });
         if required.iter().any(|s| s.trim().is_empty())
             || self.quantity == 0
-            || self.immutable_inputs.len() != self.quantity as usize
+            || self.immutable_inputs.is_empty()
             || total.unscaled() < 0
             || !item_cap_fits
         {

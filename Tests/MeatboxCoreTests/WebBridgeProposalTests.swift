@@ -56,7 +56,7 @@ private func brief(
     #expect(try brief(html, desktop: true).needsDesktop(availableWidth: 1024))
     #expect(policy.metadata.mobileSummary == "Chart summary")
     #expect(policy.headers["Content-Security-Policy"]?.contains("connect-src 'none'") == true)
-    #expect(policy.headers["Content-Type"] == "text/html; charset=utf-8")
+    #expect(policy.headers["Content-Type"] == "text/html")
     #expect(try JSONSerialization.jsonObject(with: Data(WebBriefPolicy.rules.utf8)) is [Any])
 }
 
@@ -120,15 +120,16 @@ private func brief(
 @Test func briefMediaTypeCarriesValidatedCharset() throws {
     let html = Data("<h1>Report</h1>".utf8)
     let accepted = [
-        "text/html ; charset=utf-8": "utf-8",
-        "TEXT/HTML;Charset=\"windows-1252\"": "windows-1252",
-        "text/html; charset=\"windows-1252\"": "windows-1252",
-        "text/html; level=\"1;2\"": "utf-8",
-        " text/html": "utf-8",
+        "text/html ; charset=utf-8": "text/html; charset=utf-8",
+        "TEXT/HTML;Charset=\"windows-1252\"": "text/html; charset=windows-1252",
+        "text/html; charset=windows-1252": "text/html; charset=windows-1252",
+        "text/html; level=\"1;2\"": "text/html",
+        " text/html": "text/html",
+        "text/html": "text/html",
     ]
-    for (mediaType, charset) in accepted {
+    for (mediaType, contentType) in accepted {
         let policy = try brief(html, mediaType: mediaType)
-        #expect(policy.headers["Content-Type"] == "text/html; charset=\(charset)")
+        #expect(policy.headers["Content-Type"] == contentType)
         #expect(policy.headers["Content-Security-Policy"] == WebBriefPolicy.contentSecurityPolicy)
     }
     let rejected = [
