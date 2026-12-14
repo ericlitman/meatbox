@@ -22,7 +22,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use credentials::{Credential, Grants};
-use db::{Account, Database};
+use db::{Access, Account, Database};
 use meatbox_core::{APP_NAME, SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -227,7 +227,7 @@ struct Auth {
     db: App,
     headers: HeaderMap,
     origin: endpoint::Origin,
-    write: bool,
+    access: Access,
 }
 
 impl FromRequestParts<App> for Auth {
@@ -249,18 +249,27 @@ impl FromRequestParts<App> for Auth {
             db: db.clone(),
             headers: parts.headers.clone(),
             origin: endpoint::Origin::of(parts),
-            write: !matches!(parts.method, Method::GET | Method::HEAD),
+            access: if matches!(parts.method, Method::GET | Method::HEAD) {
+                Access::Read
+            } else {
+                Access::Write
+            },
         })
     }
 }
 
 impl Auth {
+    fn dispatching(mut self) -> Self {
+        self.access = Access::Dispatch;
+        self
+    }
+
     async fn run<F>(self, action: F) -> Result<Response>
     where
         F: FnOnce(&Connection, &Account, &Credential) -> Result<Response> + Send + 'static,
     {
         self.db
-            .transaction(self.write, move |conn, account| {
+            .transaction(self.access, move |conn, account| {
                 let credential = credentials::authenticate(conn, account, &self.headers)?;
                 let result = action(conn, account, &credential);
                 let commit = result.is_ok();
@@ -340,3 +349,6 @@ mod tests {
 #[cfg(test)]
 #[path = "../tests/support/rollback.rs"]
 mod rollback;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;

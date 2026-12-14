@@ -32,6 +32,14 @@ private struct ServerWire: Decodable {
     #expect(drafts.last == wire.snapshot.drafts.first)
 
     #expect(wire.snapshot.drafts.first?.conflictBranches.count == 1)
+    let cleared = try #require(drafts.last)
+    #expect(cleared.draft.items.isEmpty && cleared.draft.generalNote == nil)
+    #expect(cleared.draftVersion == wire.draft.draftVersion + 1)
+    var device = LocalDraftRecord(draft: wire.draft.draft, draftVersion: wire.draft.draftVersion,
+                                  unsynced: false, observedRemoteVersion: wire.draft.draftVersion)
+    device.reconcile(cleared, sent: nil)
+    #expect(device.draft == cleared.draft)
+    #expect(device.draftVersion == cleared.draftVersion)
     #expect(wire.draftConflict.currentDraft == wire.draft.draft)
     #expect(wire.draftConflict.currentVersion == wire.draft.draftVersion)
     guard case .clarificationQuestion = wire.askReceipt.event.payload else {

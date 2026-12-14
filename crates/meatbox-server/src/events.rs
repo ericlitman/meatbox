@@ -145,29 +145,34 @@ struct Polled {
     lease_expires: Option<i64>,
 }
 
+fn wake(deadline: Instant, lease_expires: Option<i64>) -> Instant {
+    lease_expires
+        .and_then(|end| {
+            let remaining = u64::try_from(end.saturating_sub(now())).unwrap_or(0);
+            Instant::now().checked_add(Duration::from_secs(remaining))
+        })
+        .map_or(deadline, |at| deadline.min(at))
+}
+
 async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
-    let wait = filter.wait_seconds.unwrap_or(0);
-    if wait > 30
-        || filter.limit == Some(0)
-        || !matches!(
-            filter.state.as_deref(),
-            None | Some("pending" | "saved" | "transportAccepted" | "acknowledged" | "retired")
-        )
-    {
+    let readable = match filter.state.as_deref() {
+        None | Some("pending" | "saved" | "transportAccepted") => true,
+        Some("acknowledged" | "retired") => !lease,
+        Some(_) => false,
+    };
+    if !readable || filter.limit == Some(0) {
         return Err(INVALID);
     }
-    let deadline = Instant::now() + Duration::from_secs(wait);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(filter.wait_seconds.unwrap_or(0)))
+        .ok_or(INVALID)?;
     loop {
         let notified = auth.db.changed.notified();
         let f = filter.clone();
         let mut response = auth
             .clone()
             .run(move |conn, account, caller| {
-                let state = if lease {
-                    "pending"
-                } else {
-                    f.state.as_deref().unwrap_or("pending")
-                };
+                let state = f.state.as_deref().unwrap_or("pending");
                 let at = now();
                 let args = params![
                     account.account_id,
@@ -217,17 +222,13 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                 Ok(response)
             })
             .await?;
-        let polled = response
-            .extensions_mut()
-            .remove::<Polled>()
-            .ok_or(INTERNAL)?;
+        let Some(polled) = response.extensions_mut().remove::<Polled>() else {
+            return Ok(response);
+        };
         if !polled.empty || Instant::now() >= deadline {
             return Ok(response);
         }
-        let wake = polled.lease_expires.map_or(deadline, |end| {
-            deadline.min(Instant::now() + Duration::from_secs(end.saturating_sub(now()) as u64))
-        });
-        let _ = timeout_at(wake, notified).await;
+        let _ = timeout_at(wake(deadline, polled.lease_expires), notified).await;
     }
 }
 
@@ -239,6 +240,7 @@ struct Lease {
 }
 
 async fn ack(auth: Auth, Path(eid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         let event = authorize(conn, account, caller, &eid, false)?;
         let receipt: EventAcknowledgement =
@@ -302,8 +304,7 @@ async fn register(
     Path(cid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
-    let db = auth.db.clone();
-    let _dispatch = db.dispatch.lock().await;
+    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         caller.operation("route")?;
         let route = route(conn, account, caller, &cid, &input, true)?;
@@ -384,8 +385,11 @@ pub(super) fn route(
                 verified_conversation_link: verified,
             });
         }
-        if !register && kind != "pollOnly" {
-            return Err(Error::new(StatusCode::CONFLICT, "route_conflict"));
+        if !register {
+            caller.operation("route")?;
+            if kind != "pollOnly" {
+                return Err(Error::new(StatusCode::CONFLICT, "route_conflict"));
+            }
         }
         version = prior.checked_add(1).ok_or(INVALID)?;
     } else if handoff {
@@ -397,10 +401,14 @@ pub(super) fn route(
         }
         credential = conn
             .query_row(
-                "SELECT credential_id FROM credentials WHERE account_id=? AND
-            credential_id=?
-            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)",
-                params![account.account_id, owner, now()],
+                "SELECT credential_id FROM credentials a WHERE account_id=?1 AND
+            credential_id=?2 AND revoked_at IS NULL
+            AND (expires_at IS NULL OR expires_at>?3)
+            AND (allow_all_projects OR NOT EXISTS(SELECT 1 FROM requests r
+            WHERE r.account_id=?1 AND r.conversation_id=?4 AND NOT EXISTS(
+            SELECT 1 FROM credential_project_grants g WHERE g.account_id=?1
+            AND g.credential_id=a.credential_id AND g.project_id=r.project_id)))",
+                params![account.account_id, owner, now(), cid],
                 |r| r.get(0),
             )
             .optional()?
@@ -440,8 +448,7 @@ pub(super) fn route(
         conn.execute(
             "UPDATE delivery_events SET
             owner_consumer_id=?,credential_id=?,lease_until=NULL,lease_id=NULL,
-            next_retry_at=0,attempt_count=0,last_error=NULL,
-            delivery='saved',transport_accepted_at=NULL
+            next_retry_at=0,attempt_count=0,last_error=NULL
             WHERE account_id=? AND conversation_id=? AND delivery IN
             ('saved','transportAccepted')",
             params![owner, credential, account.account_id, cid],
@@ -457,14 +464,20 @@ pub(super) fn route(
             r.return_route = route.clone();
             inbox::save(conn, &r)?;
         }
-        for event in sync::values(
-            conn,
-            "SELECT event_json FROM envelopes WHERE account_id=? AND
-            conversation_id=? AND delivery='saved'",
-            params![account.account_id, cid],
-        )? {
-            delta(conn, event["eventId"].as_str().ok_or(INTERNAL)?)?;
-        }
     }
     Ok(route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_lease_wakes_immediately() {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(wake(deadline, Some(now() - 10)) <= Instant::now());
+        assert!(wake(deadline, Some(i64::MIN)) <= Instant::now());
+        assert_eq!(wake(deadline, Some(i64::MAX)), deadline);
+        assert_eq!(wake(deadline, None), deadline);
+    }
 }

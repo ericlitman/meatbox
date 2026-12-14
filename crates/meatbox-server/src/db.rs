@@ -6,9 +6,16 @@ use std::{
     fs::{DirBuilder, File, OpenOptions},
     net::IpAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Read,
+    Write,
+    Dispatch,
+}
 
 pub(super) struct Database {
     pub account: Account,
@@ -16,7 +23,7 @@ pub(super) struct Database {
     reader: Mutex<Connection>,
     pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     pub changed: tokio::sync::Notify,
-    pub dispatch: tokio::sync::Mutex<()>,
+    pub dispatch: Mutex<()>,
     _lock: File,
 }
 
@@ -117,6 +124,7 @@ impl Database {
         }
         let blobs = dir.join("blobs");
         std::fs::create_dir_all(blobs.join(".tmp"))?;
+        blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
         for entry in std::fs::read_dir(blobs.join(".tmp"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "part") {
@@ -184,31 +192,39 @@ impl Database {
         })
     }
 
+    pub fn run<T>(
+        &self,
+        access: Access,
+        action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let _dispatching = (access == Access::Dispatch)
+            .then(|| self.dispatch.lock().unwrap_or_else(PoisonError::into_inner));
+        let (conn, mode) = if access == Access::Read {
+            (&self.reader, TransactionBehavior::Deferred)
+        } else {
+            (&self.writer, TransactionBehavior::Immediate)
+        };
+        let mut conn = conn.lock().map_err(|_| INTERNAL)?;
+        let changes = conn.total_changes();
+        let tx = conn.transaction_with_behavior(mode)?;
+        let (response, commit) = action(&tx, &self.account)?;
+        if commit {
+            tx.commit()?;
+            if access != Access::Read && changes != conn.total_changes() {
+                self.changed.notify_waiters();
+            }
+        }
+        Ok(response)
+    }
+
     pub async fn transaction<T: Send + 'static>(
         self: Arc<Self>,
-        write: bool,
+        access: Access,
         action: impl FnOnce(&Connection, &Account) -> Result<(T, bool)> + Send + 'static,
     ) -> Result<T> {
-        tokio::task::spawn_blocking(move || {
-            let (conn, mode) = if write {
-                (&self.writer, TransactionBehavior::Immediate)
-            } else {
-                (&self.reader, TransactionBehavior::Deferred)
-            };
-            let mut conn = conn.lock().map_err(|_| INTERNAL)?;
-            let changes = conn.total_changes();
-            let tx = conn.transaction_with_behavior(mode)?;
-            let (response, commit) = action(&tx, &self.account)?;
-            if commit {
-                tx.commit()?;
-                if write && changes != conn.total_changes() {
-                    self.changed.notify_waiters();
-                }
-            }
-            Ok(response)
-        })
-        .await
-        .map_err(|_| INTERNAL)?
+        tokio::task::spawn_blocking(move || self.run(access, action))
+            .await
+            .map_err(|_| INTERNAL)?
     }
 
     pub fn checkpoint(&self) -> std::result::Result<(), ServiceError> {

@@ -1,8 +1,5 @@
-use super::{Service, Webhooks};
+use super::{support::*, Access};
 use serde_json::Value;
-#[path = "mod.rs"]
-mod support;
-use support::*;
 
 #[tokio::test]
 async fn atomic_answer_rollback_on_injected_abort() {
@@ -17,7 +14,7 @@ async fn atomic_answer_rollback_on_injected_abort() {
         .service
         .db
         .clone()
-        .transaction(true, |conn, _| {
+        .transaction(Access::Write, |conn, _| {
             conn.execute_batch(
                 "CREATE TEMP TRIGGER abort_event BEFORE INSERT ON delivery_events
             BEGIN SELECT RAISE(ABORT,'injected'); END;",
@@ -38,7 +35,7 @@ async fn atomic_answer_rollback_on_injected_abort() {
         .service
         .db
         .clone()
-        .transaction(true, |conn, _| {
+        .transaction(Access::Write, |conn, _| {
             conn.execute_batch("DROP TRIGGER abort_event")?;
             Ok(((), true))
         })

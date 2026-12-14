@@ -54,7 +54,7 @@ async fn changes(auth: Auth, Query(page): Query<Page>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         let limit = page.limit.unwrap_or(500);
-        if !(1..=500).contains(&limit) {
+        if limit == 0 {
             return Err(INVALID);
         }
         let (min, latest) = bounds(conn, account)?;
@@ -242,6 +242,20 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
     .await
 }
 
+fn cleared(account: &Account, rid: &str, revision: u32) -> Result<meatbox_core::DraftDocument> {
+    Ok(meatbox_core::DraftDocument {
+        account_id: account.account_id.parse().map_err(|_| INTERNAL)?,
+        request_id: rid.parse().map_err(|_| INVALID)?,
+        base_revision: revision,
+        selected_choice_id: None,
+        items: vec![],
+        general_note: None,
+        scope_extensions: vec![],
+        ask_back_draft: None,
+        updated_at: inbox::clock()?,
+    })
+}
+
 async fn delete_draft(
     auth: Auth,
     Path(rid): Path<String>,
@@ -251,18 +265,31 @@ async fn delete_draft(
         caller.require_owner()?;
         inbox::load(conn, account, caller, &rid)?;
         let branch = base.branch_id.ok_or(INVALID)?;
-        let changed = conn.execute(
-            "UPDATE drafts SET draft_json=NULL,draft_version=draft_version+1
-            WHERE account_id=?1 AND request_id=?2 AND base_revision=?3 AND branch_id=?4
-            AND ?4='main' AND draft_json IS NOT NULL",
-            params![account.account_id, rid, base.base_revision, branch],
-        )? + conn.execute(
-            "DELETE FROM drafts WHERE account_id=?1 AND request_id=?2 AND
-            base_revision=?3 AND branch_id=?4 AND ?4<>'main'",
-            params![account.account_id, rid, base.base_revision, branch],
-        )?;
-        if changed != 0 {
-            if let Some(draft) = remote(conn, account, &rid, base.base_revision)? {
+        let revision = base.base_revision;
+        let current = primary(conn, account, &rid, revision)?;
+        let changed = if branch != "main" {
+            conn.execute(
+                "DELETE FROM drafts WHERE account_id=? AND request_id=? AND
+                base_revision=? AND branch_id=?",
+                params![account.account_id, rid, revision, branch],
+            )? != 0
+        } else if current.draft.is_some() {
+            conn.execute(
+                "UPDATE drafts SET draft_json=?,draft_version=? WHERE account_id=? AND
+                request_id=? AND base_revision=? AND branch_id='main'",
+                params![
+                    serde_json::to_string(&cleared(account, &rid, revision)?)?,
+                    current.version + 1,
+                    account.account_id,
+                    rid,
+                    revision
+                ],
+            )? != 0
+        } else {
+            false
+        };
+        if changed {
+            if let Some(draft) = remote(conn, account, &rid, revision)? {
                 log(conn, &account.account_id, json!({"draft":draft}))?;
             }
         }

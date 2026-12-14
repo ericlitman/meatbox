@@ -19,9 +19,20 @@ impl Account {
     fn blob(&self, hex: &str) -> PathBuf {
         self.blobs.join(&self.account_id).join(&hex[..2]).join(hex)
     }
-    fn part(&self, upload: &str) -> PathBuf {
-        self.blobs.join(".tmp").join(format!("{upload}.part"))
+    fn part(&self, upload: &str) -> Result<PathBuf> {
+        let attempt = B64.encode(random::<16>()?);
+        Ok(self
+            .blobs
+            .join(".tmp")
+            .join(format!("{upload}.{attempt}.part")))
     }
+}
+
+pub(super) fn sync_dirs(from: &std::path::Path, root: &std::path::Path) -> std::io::Result<()> {
+    for dir in from.ancestors().take_while(|d| d.starts_with(root)) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -106,28 +117,21 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     let (hex, size) = auth
         .db
         .clone()
-        .transaction(false, move |conn, account| {
+        .transaction(Access::Read, move |conn, account| {
             let caller = credentials::authenticate(conn, account, &headers)?;
             Ok((pending(conn, account, &caller, &uid)?, true))
         })
         .await?;
-    let part = auth.db.account.part(&upload);
-    let (file, _part) = tokio::task::spawn_blocking(move || {
+    let path = auth.db.account.part(&upload)?;
+    let (file, part) = tokio::task::spawn_blocking(move || {
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(&part)
-            .map(|file| (file, PartFile(part)))
+            .open(&path)
+            .map(|file| (file, PartFile(path)))
     })
     .await
-    .map_err(|_| INTERNAL)?
-    .map_err(|e| {
-        if e.kind() == ErrorKind::AlreadyExists {
-            Error::new(StatusCode::CONFLICT, "upload_in_progress")
-        } else {
-            e.into()
-        }
-    })?;
+    .map_err(|_| INTERNAL)??;
     let mut file = tokio::fs::File::from_std(file);
     let mut bytes = body.into_data_stream();
     let mut hash = Sha256::new();
@@ -154,13 +158,8 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
         let path = account.blob(&hex);
         let shard = path.parent().ok_or(INTERNAL)?;
         fs::create_dir_all(shard)?;
-        fs::rename(account.part(&upload), &path)?;
-        for dir in shard
-            .ancestors()
-            .take_while(|d| d.starts_with(&account.blobs))
-        {
-            fs::File::open(dir)?.sync_all()?;
-        }
+        fs::rename(&part.0, &path)?;
+        sync_dirs(shard, account.blobs.parent().ok_or(INTERNAL)?)?;
         conn.execute(
             "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
             params![account.account_id, hex, size as i64],
@@ -192,7 +191,6 @@ async fn abort(auth: Auth, Path(upload): Path<String>) -> Result<Response> {
         {
             return Err(MISSING);
         }
-        remove(account.part(&upload))?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
@@ -226,16 +224,15 @@ impl Service {
 
 async fn gc(db: &App) -> Result<()> {
     db.clone()
-        .transaction(true, |conn, account| {
+        .transaction(Access::Write, |conn, account| {
             let cutoff = now();
             let mut stmt = conn.prepare(
-                "SELECT upload_id,sha256_hex FROM staged_uploads
+                "SELECT sha256_hex FROM staged_uploads
                 WHERE account_id=? AND expires_at<=?",
             )?;
             let mut rows = stmt.query(params![account.account_id, cutoff])?;
             while let Some(row) = rows.next()? {
-                remove(account.part(&row.get::<_, String>(0)?))?;
-                let hex: String = row.get(1)?;
+                let hex: String = row.get(0)?;
                 let pinned: bool = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM staged_uploads
             WHERE account_id=?1 AND sha256_hex=?2 AND expires_at>?3 AND status IN
@@ -277,9 +274,10 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
             sha256_hex=?2
             AND project_id=?4 AND credential_id=?5 AND status='uploaded' AND
             expires_at>?6)
-            OR EXISTS(SELECT 1 FROM request_revision_blobs JOIN requests
+            OR EXISTS(SELECT 1 FROM request_revision_blobs JOIN active_requests
             USING(account_id,request_id)
-            WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4)))",
+            WHERE account_id=?1 AND sha256_hex=?2 AND project_id=?4
+            AND (request_json->>'$.revision.state'<>'staged' OR publisher_id=?5))))",
             params![
                 account,
                 hex,
@@ -343,9 +341,11 @@ fn visible_size(
         .query_row(
             "SELECT byte_size FROM blobs WHERE account_id=?1 AND sha256_hex=?2
          AND (EXISTS(
-             SELECT 1 FROM request_revision_blobs JOIN requests USING(request_id,account_id)
+             SELECT 1 FROM request_revision_blobs JOIN active_requests
+             USING(request_id,account_id)
              WHERE account_id=?1 AND sha256_hex=?2
-             AND (?3 OR project_id IN (SELECT value FROM json_each(?4))))
+             AND (?3 OR project_id IN (SELECT value FROM json_each(?4)))
+             AND (request_json->>'$.revision.state'<>'staged' OR publisher_id=?5 OR ?7))
          OR EXISTS(
              SELECT 1 FROM staged_uploads WHERE account_id=?1 AND sha256_hex=?2
              AND credential_id=?5 AND status='uploaded' AND expires_at>?6
@@ -356,7 +356,8 @@ fn visible_size(
                 caller.grants.allow_all_projects,
                 serde_json::to_string(&caller.grants.allowed_project_ids)?,
                 caller.credential_id,
-                now()
+                now(),
+                caller.require_owner().is_ok()
             ],
             |r| r.get(0),
         )
@@ -383,7 +384,13 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
                 .body(Body::empty())
                 .map_err(|_| INTERNAL);
         }
-        let mut file = fs::File::open(account.blob(&hex))?;
+        let mut file = fs::File::open(account.blob(&hex)).map_err(|e| {
+            if e.kind() == ErrorKind::NotFound {
+                MISSING
+            } else {
+                e.into()
+            }
+        })?;
         let length = if let Some(value) = headers.get(header::RANGE) {
             let Some((start, end)) = value.to_str().ok().and_then(|s| range(s, size)) else {
                 return response

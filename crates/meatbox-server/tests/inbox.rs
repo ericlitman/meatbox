@@ -66,6 +66,32 @@ impl Inbox {
     }
 }
 
+async fn ask(client: &Client, rid: &str, body: Value, key: &str, expected: u16) -> Value {
+    let path = format!("/requests/{rid}/clarifications");
+    let (status, data) = client
+        .send(
+            "POST",
+            &path,
+            Body::from(body.to_string()),
+            &[("idempotency-key", key)],
+        )
+        .await;
+    assert_eq!(status, expected, "POST {path} {data}");
+    data
+}
+
+fn revised(request: &Value, question: &str) -> Value {
+    let mut replacement = request.clone();
+    let next = replacement["revision"]["revision"].as_u64().unwrap() + 1;
+    replacement["revision"]["revision"] = json!(next);
+    replacement["revision"]["changeSummary"] = json!("Reworded the question");
+    replacement["presentation"]["question"] = json!(question);
+    let typed: meatbox_core::DecisionRequest = serde_json::from_value(replacement.clone()).unwrap();
+    replacement["revision"]["contentDigest"] =
+        json!(meatbox_core::canonical_content_digest(&typed).unwrap());
+    replacement
+}
+
 #[tear_pbt::test]
 fn command_sequence(commands: Vec<u8>) {
     tokio::runtime::Builder::new_current_thread()
@@ -79,7 +105,7 @@ fn command_sequence(commands: Vec<u8>) {
             let mut state = "open";
             let mut question = Value::Null;
             let mut events = 0;
-            for command in commands {
+            for (step, command) in commands.into_iter().enumerate() {
                 let (action, body, expected, next) = match (command % 4, state) {
                     (0, "open") => (
                         "clarifications".into(),
@@ -114,9 +140,13 @@ fn command_sequence(commands: Vec<u8>) {
                         state,
                     ),
                 };
-                let result = caller
-                    .call("POST", &format!("/requests/{rid}/{action}"), body, expected)
-                    .await;
+                let result = if action == "clarifications" {
+                    ask(caller, &rid, body, &format!("ask-{step}"), expected).await
+                } else {
+                    caller
+                        .call("POST", &format!("/requests/{rid}/{action}"), body, expected)
+                        .await
+                };
                 if next == "waitingForReply" && next != state {
                     question = result["event"]["eventId"].clone();
                     events += 1;
@@ -446,6 +476,16 @@ async fn draft_versions_survive_delete_and_reject_malformed_drafts() {
         )
         .await;
     assert_eq!(first["draftVersion"], 1);
+    let branch = owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(0, draft_doc(&account, &rid, "branch")),
+            409,
+        )
+        .await["savedConflictBranchId"]
+        .clone();
+    let cursor = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
     owner
         .call(
             "DELETE",
@@ -454,13 +494,54 @@ async fn draft_versions_survive_delete_and_reject_malformed_drafts() {
             204,
         )
         .await;
+    let deleted = owner.call("GET", &read, Value::Null, 200).await;
+    assert_eq!(deleted["draftVersion"], 2);
+    assert_eq!(deleted["conflictBranches"][0]["branchId"], branch);
+    assert_eq!(deleted["conflictBranches"].as_array().unwrap().len(), 1);
+    let cleared = &deleted["draft"];
     assert_eq!(
-        owner.call("GET", &read, Value::Null, 404).await["code"],
-        "not_found"
+        keys(cleared),
+        [
+            "accountId",
+            "baseRevision",
+            "items",
+            "requestId",
+            "scopeExtensions",
+            "updatedAt"
+        ]
     );
+    assert_eq!(cleared["items"], json!([]));
+    let page = owner
+        .call("GET", &format!("/sync?cursor={cursor}"), Value::Null, 200)
+        .await;
+    let synced: Vec<&Value> = page["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|change| change.get("draft"))
+        .collect();
+    assert_eq!(synced, [&deleted]);
+    let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
+    assert_eq!(snapshot["drafts"], json!([deleted]));
+
+    let delayed = owner
+        .call(
+            "PUT",
+            &path,
+            draft_put(1, draft_doc(&account, &rid, "delayed")),
+            409,
+        )
+        .await;
+    assert_eq!(delayed["code"], "draft_conflict");
+    assert_eq!(delayed["currentVersion"], 2);
+    assert_eq!(&delayed["currentDraft"], cleared);
+    let after = owner.call("GET", &read, Value::Null, 200).await;
+    assert_eq!(&after["draft"], cleared);
+    assert_eq!(after["conflictBranches"].as_array().unwrap().len(), 2);
+
     let recreated = draft_doc(&account, &rid, "two");
     let second = owner
-        .call("PUT", &path, draft_put(0, recreated.clone()), 200)
+        .call("PUT", &path, draft_put(2, recreated.clone()), 200)
         .await;
     assert_eq!(second["draftVersion"], 3);
     let stale = owner
@@ -598,13 +679,11 @@ async fn swift_wire_shapes() {
         .as_str()
         .unwrap()
         .to_owned();
-    let mut replacement = owner
+    let current = owner
         .call("GET", &format!("/requests/{other}"), Value::Null, 200)
         .await["request"]
         .clone();
-    replacement["revision"]["revision"] = json!(2);
-    replacement["revision"]["changeSummary"] = json!("Reworded the question");
-    replacement["presentation"]["question"] = json!("Choose a warmer color");
+    let replacement = revised(&current, "Choose a warmer color");
     let revision_update = json!({"requestId":other,"baseRevision":1,"replacement":replacement});
     let revised = owner
         .call(
@@ -622,6 +701,14 @@ async fn swift_wire_shapes() {
             &format!("/requests/{other}/cancel"),
             cancellation.clone(),
             200,
+        )
+        .await;
+    owner
+        .call(
+            "DELETE",
+            &format!("{path}?baseRevision=1&branchId=main"),
+            Value::Null,
+            204,
         )
         .await;
 
@@ -669,6 +756,9 @@ async fn swift_wire_shapes() {
             .len(),
         1
     );
+    assert_eq!(snapshot["drafts"][0]["draftVersion"], 2);
+    assert_eq!(snapshot["drafts"][0]["draft"]["items"], json!([]));
+    assert!(snapshot["drafts"][0]["draft"].get("generalNote").is_none());
     assert_eq!(
         keys(&conflict),
         [
@@ -792,10 +882,7 @@ async fn strict_revision_cancel_and_ack_commands() {
         .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
         .await["request"]
         .clone();
-    let mut replacement = request.clone();
-    replacement["revision"]["revision"] = json!(2);
-    replacement["revision"]["changeSummary"] = json!("Reworded the question");
-    replacement["presentation"]["question"] = json!("Choose a cooler color");
+    let replacement = revised(&request, "Choose a cooler color");
     let revise = format!("/requests/{rid}/revisions");
     for (body, status) in [
         (
@@ -950,14 +1037,14 @@ async fn reply_rejects_expired_request() {
     let inbox = Inbox::open().await;
     let owner = &inbox.owner;
     let rid = owner.create().await;
-    let event = owner
-        .call(
-            "POST",
-            &format!("/requests/{rid}/clarifications"),
-            json!({"baseRevision":1,"text":"Which?"}),
-            200,
-        )
-        .await["event"]["eventId"]
+    let event = ask(
+        owner,
+        &rid,
+        json!({"baseRevision":1,"text":"Which?"}),
+        "ask",
+        200,
+    )
+    .await["event"]["eventId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1068,14 +1155,14 @@ async fn search_covers_outcomes_every_term_and_time_order() {
     assert_eq!(listed, ids.iter().map(|id| json!(id)).collect::<Vec<_>>());
 
     let rid = owner.create().await;
-    let question = owner
-        .call(
-            "POST",
-            &format!("/requests/{rid}/clarifications"),
-            json!({"baseRevision":1,"text":"Which undertone?"}),
-            200,
-        )
-        .await["event"]["eventId"]
+    let question = ask(
+        owner,
+        &rid,
+        json!({"baseRevision":1,"text":"Which undertone?"}),
+        "ask",
+        200,
+    )
+    .await["event"]["eventId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1131,7 +1218,16 @@ async fn upload_parts_recover_after_drop_and_restart() {
     let inbox = Inbox::open().await;
     let upload = init(&inbox.owner).await;
     let uid = upload["uploadId"].as_str().unwrap().to_owned();
-    let part = inbox.dir.path().join(format!("blobs/.tmp/{uid}.part"));
+    let tmp = inbox.dir.path().join("blobs/.tmp");
+    let parts = || {
+        std::fs::read_dir(&tmp)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with(&format!("{uid}."))
+            })
+            .count()
+    };
     let path = format!("/uploads/{uid}");
     let writer = inbox.owner.clone();
     let target = path.clone();
@@ -1142,13 +1238,13 @@ async fn upload_parts_recover_after_drop_and_restart() {
         writer.raw("PUT", &target, body).await
     });
     let start = Instant::now();
-    while !part.exists() {
+    while parts() == 0 {
         assert!(start.elapsed() < Duration::from_secs(5));
         tokio::task::yield_now().await;
     }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    assert!(!part.exists());
+    assert_eq!(parts(), 0);
     assert_eq!(
         inbox.owner.raw("PUT", &path, Body::from("abc")).await.0,
         204
@@ -1455,4 +1551,409 @@ async fn poll_only_and_private_destinations_never_dispatch() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(receiver.next(Duration::from_millis(500)).await.is_none());
+}
+
+async fn answered(client: &Client, key: &str) -> String {
+    let rid = client.create_with(key).await;
+    let mut input = submission(&rid);
+    input["idempotencyKey"] = json!(key);
+    client
+        .call("POST", &format!("/requests/{rid}/answer"), input, 200)
+        .await["event"]["eventId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn sync_pages_and_event_polls_honor_caller_bounds() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let saved = answered(owner, "saved").await;
+    let accepted = answered(owner, "accepted").await;
+    inbox
+        .sql(&format!(
+            "UPDATE delivery_events SET delivery='transportAccepted' WHERE event_id='{accepted}'"
+        ))
+        .await;
+    owner
+        .call("GET", "/sync?cursor=0&limit=501", Value::Null, 200)
+        .await;
+    owner
+        .call("GET", "/sync?cursor=0&limit=0", Value::Null, 400)
+        .await;
+    let listed = owner
+        .call("GET", "/events?waitSeconds=31", Value::Null, 200)
+        .await;
+    assert_eq!(listed["events"].as_array().unwrap().len(), 2);
+    let pulled = owner
+        .call(
+            "POST",
+            "/events/pull",
+            json!({"waitSeconds":31,"state":"transportAccepted"}),
+            200,
+        )
+        .await;
+    let ids: Vec<&Value> = pulled["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["eventId"])
+        .collect();
+    assert_eq!(ids, [&json!(accepted)]);
+    for body in [
+        json!({"state":"acknowledged"}),
+        json!({"state":"retired"}),
+        json!({"state":"lost"}),
+        json!({"leaseSeconds":0}),
+        json!({"waitSeconds":u64::MAX}),
+    ] {
+        let error = owner.call("POST", "/events/pull", body, 400).await;
+        assert_eq!(error["code"], "invalid_request");
+    }
+    let pending = owner
+        .call("POST", "/events/pull", json!({"state":"saved"}), 200)
+        .await;
+    assert_eq!(pending["events"][0]["eventId"], saved);
+}
+
+#[tokio::test]
+async fn route_changes_need_the_route_grant_and_a_capable_successor() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let (publish_only, _) = inbox.granted("publisher", json!(["publish"])).await;
+    let mut input = command();
+    input["conversationId"] = json!("polled");
+    publish_only
+        .call("POST", "/requests", input.clone(), 200)
+        .await;
+    input["idempotencyKey"] = json!("same");
+    input["returnRoute"] = json!({"transport":"pollOnly"});
+    publish_only
+        .call("POST", "/requests", input.clone(), 200)
+        .await;
+    input["idempotencyKey"] = json!("webhook");
+    input["returnRoute"] = json!({"transport":"webhook","webhookUrl":"https://hooks.example/a"});
+    publish_only
+        .call("POST", "/requests", input.clone(), 403)
+        .await;
+    input["mode"] = json!("staged");
+    input["idempotencyKey"] = json!("staged");
+    input.as_object_mut().unwrap().remove("returnRoute");
+    let staged = publish_only.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    publish_only
+        .call(
+            "POST",
+            &format!("/requests/{staged}/publish"),
+            json!({"revision":1,"returnRoute":{"transport":"webhook",
+                "webhookUrl":"https://hooks.example/a"}}),
+            403,
+        )
+        .await;
+
+    let demo =
+        owner.call("GET", "/projects", Value::Null, 200).await["projects"][0]["projectId"].clone();
+    owner
+        .call("POST", "/projects", json!({"slug":"other"}), 201)
+        .await;
+    let limited = owner
+        .call(
+            "POST",
+            "/credentials",
+            json!({"credentialKind":"publisher","label":"limited",
+                "allowedOperations":["*"],"allowedProjectIds":[demo]}),
+            201,
+        )
+        .await["credentialId"]
+        .clone();
+    let mut shared = command();
+    shared["conversationId"] = json!("shared");
+    shared["idempotencyKey"] = json!("shared-demo");
+    let rid = owner.call("POST", "/requests", shared.clone(), 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    shared["project"] = json!("other");
+    shared["idempotencyKey"] = json!("shared-other");
+    owner.call("POST", "/requests", shared, 200).await;
+    let mut answer = submission(&rid);
+    answer["idempotencyKey"] = json!("shared");
+    let event = owner
+        .call("POST", &format!("/requests/{rid}/answer"), answer, 200)
+        .await["event"]
+        .clone();
+    owner
+        .call(
+            "PUT",
+            "/conversations/shared/route",
+            json!({"ownerConsumerId":limited,"handoff":true}),
+            403,
+        )
+        .await;
+    let unchanged = owner
+        .call(
+            "GET",
+            &format!("/events/{}", event["eventId"].as_str().unwrap()),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(unchanged["ownerConsumerId"], event["ownerConsumerId"]);
+}
+
+#[tokio::test]
+async fn handoff_keeps_delivery_monotonic_for_the_successor() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let (original, _) = inbox.credential("publisher").await;
+    let (successor, successor_id) = inbox.credential("publisher").await;
+    let mut input = command();
+    input["conversationId"] = json!("handed");
+    let rid = original.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let eid = owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await["event"]["eventId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    inbox
+        .sql("UPDATE delivery_events SET delivery='transportAccepted'")
+        .await;
+    let cursor = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
+    original
+        .call(
+            "PUT",
+            "/conversations/handed/route",
+            json!({"ownerConsumerId":successor_id,"handoff":true}),
+            200,
+        )
+        .await;
+    let page = owner
+        .call("GET", &format!("/sync?cursor={cursor}"), Value::Null, 200)
+        .await;
+    assert!(page["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|change| change["deliveryState"]["delivery"] != "saved"));
+    let pulled = successor.call("POST", "/events/pull", json!({}), 200).await["events"][0].clone();
+    assert_eq!(pulled["eventId"], eid);
+    assert_eq!(pulled["delivery"], "transportAccepted");
+    assert_eq!(pulled["ownerConsumerId"], successor_id);
+    let acknowledged = successor
+        .call(
+            "POST",
+            &format!("/events/{eid}/ack"),
+            json!({"eventId":eid,"ownerConsumerId":successor_id,"conversationId":"handed"}),
+            200,
+        )
+        .await;
+    assert_eq!(acknowledged["delivery"], "acknowledged");
+}
+
+#[tokio::test]
+async fn staged_attachments_stay_private_until_published() {
+    let inbox = Inbox::open().await;
+    let (author, _) = inbox.credential("publisher").await;
+    let (peer, _) = inbox.credential("publisher").await;
+    let upload = init(&author).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(author.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let attachments = json!([{"id":"item","mediaType":"text/plain",
+        "accessibleDescription":"text","blindSafe":true,
+        "availability":{"kind":"present","byteSize":3,"digest":digest()}}]);
+    let mut staged = command();
+    staged["mode"] = json!("staged");
+    staged["evidence"]["attachments"] = attachments.clone();
+    let rid = author.call("POST", "/requests", staged, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let blob = format!("/blobs/{}", &digest()[7..]);
+    peer.call("GET", &blob, Value::Null, 404).await;
+    assert_eq!(init(&peer).await["status"], "uploadRequired");
+    let mut reuse = command();
+    reuse["idempotencyKey"] = json!("reuse");
+    reuse["evidence"]["attachments"] = attachments;
+    let error = peer.call("POST", "/requests", reuse.clone(), 422).await;
+    assert_eq!(error["code"], "missing_blob");
+    assert_eq!(
+        inbox.owner.call("GET", &blob, Value::Null, 200).await,
+        "abc"
+    );
+    author
+        .call(
+            "POST",
+            &format!("/requests/{rid}/publish"),
+            json!({"revision":1}),
+            200,
+        )
+        .await;
+    assert_eq!(peer.call("GET", &blob, Value::Null, 200).await, "abc");
+    assert_eq!(init(&peer).await["status"], "alreadyPresent");
+    peer.call("POST", "/requests", reuse, 200).await;
+}
+
+#[tokio::test]
+async fn collected_blob_reads_as_missing() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let upload = init(owner).await;
+    let path = format!("/uploads/{}", upload["uploadId"].as_str().unwrap());
+    assert_eq!(owner.raw("PUT", &path, Body::from("abc")).await.0, 204);
+    let hex = &digest()[7..];
+    let account = account_id(owner).await;
+    let file = inbox
+        .dir
+        .path()
+        .join(format!("blobs/{account}/{}/{hex}", &hex[..2]));
+    std::fs::remove_file(file).unwrap();
+    let error = owner
+        .call("GET", &format!("/blobs/{hex}"), Value::Null, 404)
+        .await;
+    assert_eq!(error["code"], "not_found");
+}
+
+#[tokio::test]
+async fn ask_back_requires_an_idempotency_key() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner.create().await;
+    let body = json!({"requestId":rid,"baseRevision":1,"text":"Which?"});
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/clarifications"),
+            body.clone(),
+            400,
+        )
+        .await;
+    ask(owner, &rid, body, "", 400).await;
+    let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
+    assert_eq!(snapshot["deliveryStates"], json!([]));
+    assert_eq!(snapshot["requests"][0]["revision"]["state"], "open");
+}
+
+#[tokio::test]
+async fn compact_list_and_search_report_expiry() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let expired = owner.create_with("expired").await;
+    let live = owner.create_with("live").await;
+    inbox
+        .sql(&format!(
+            "UPDATE request_revisions SET request_json=json_set(request_json,
+            '$.revision.expiresAt','2000-01-01T00:00:00Z') WHERE request_id='{expired}'"
+        ))
+        .await;
+    for path in ["/requests", "/search?q=Palette"] {
+        let items = owner.call("GET", path, Value::Null, 200).await["requests"].clone();
+        let find = |rid: &str| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["requestId"] == rid)
+                .unwrap()
+                .clone()
+        };
+        let stale = find(&expired);
+        assert_eq!(stale["state"], "expired", "{path}");
+        assert_eq!(stale["expiresAt"], "2000-01-01T00:00:00Z");
+        let open = find(&live);
+        assert_eq!(open["state"], "open");
+        assert!(open.get("expiresAt").is_none());
+    }
+}
+
+fn permission_command() -> Value {
+    json!({"mode":"publish","project":"demo","idempotencyKey":"grant",
+        "explicitProjectConfirmed":true,"expiresAt":"2099-01-01T00:00:00Z",
+        "presentation":{"question":"Approve the eight takes?","title":"Recording"},
+        "evidence":{"attachments":[]},
+        "interaction":{"kind":"permission","action":"Record eight takes",
+            "executorId":"recorder","batchId":"takes","batchRevision":3,
+            "batchDigest":format!("sha256:{}", "a".repeat(64)),
+            "payer":"Atelier","vendor":"Studio","unit":"take","quantity":8,
+            "immutableInputs":[format!("sha256:{}", "b".repeat(64))],
+            "perItemCap":{"amount":"1.25","currency":"USD"},
+            "totalCap":{"amount":"10.00","currency":"USD"},
+            "feesIncluded":true,"maxRetries":0,"refusalOutcome":"Skip recording."}})
+}
+
+#[tokio::test]
+async fn permission_revisions_validate_the_submitted_replacement() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let rid = owner
+        .call("POST", "/requests", permission_command(), 200)
+        .await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let request = owner
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await["request"]
+        .clone();
+    let path = format!("/requests/{rid}/revisions");
+    let replacement = revised(&request, "Approve nine takes?");
+    let mut future = replacement.clone();
+    future["schemaVersion"] = json!(2);
+    let mut forged = replacement.clone();
+    forged["revision"]["contentDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    for bad in [future, forged] {
+        owner
+            .call(
+                "POST",
+                &path,
+                json!({"requestId":rid,"baseRevision":1,"replacement":bad}),
+                422,
+            )
+            .await;
+    }
+    assert_eq!(
+        owner
+            .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+            .await["request"],
+        request
+    );
+    let accepted = owner
+        .call(
+            "POST",
+            &path,
+            json!({"requestId":rid,"baseRevision":1,"replacement":replacement}),
+            200,
+        )
+        .await;
+    assert_eq!(accepted["revision"], 2);
+    assert_eq!(
+        accepted["request"]["authority"]["explicitProjectConfirmed"],
+        true
+    );
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            json!({"requestId":rid,"baseRevision":2,"idempotencyKey":"decline",
+                "answer":{"kind":"permission","decision":{"kind":"decline"}}}),
+            200,
+        )
+        .await;
+    let found = owner
+        .call("GET", "/search?q=decline", Value::Null, 200)
+        .await["requests"]
+        .clone();
+    assert_eq!(found[0]["requestId"], rid);
+    assert_eq!(found.as_array().unwrap().len(), 1);
 }

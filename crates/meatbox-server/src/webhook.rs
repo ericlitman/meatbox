@@ -40,11 +40,12 @@ fn public(ip: IpAddr) -> bool {
                 || (a == 198 && (18..20).contains(&b)))
         }
         IpAddr::V6(ip) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local())
+            let [first, second, ..] = ip.segments();
+            let global_unicast = first & 0xe000 == 0x2000;
+            let ietf_or_documentation = first == 0x2001 && (second < 0x0200 || second == 0x0db8);
+            let six_to_four = first == 0x2002;
+            let documentation = first == 0x3fff && second < 0x1000;
+            global_unicast && !(ietf_or_documentation || six_to_four || documentation)
         }
     }
 }
@@ -106,15 +107,10 @@ struct Job {
     delivery: String,
 }
 
-async fn next(db: &App, current: Option<&Job>) -> Result<Option<Job>> {
-    let event = current.map(|job| job.event_id.clone());
-    let version = current.map(|job| job.version);
-    let url = current.map(|job| job.url.clone());
-    db.clone()
-        .transaction(false, move |conn, account| {
-            let job = conn
-                .query_row(
-                    "SELECT e.event_id,event_json,webhook_url,route_version,next_retry_at,
+fn select(conn: &Connection, account: &Account, current: Option<&Job>) -> Result<Option<Job>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.event_id,event_json,webhook_url,route_version,next_retry_at,
             delivery FROM envelopes e JOIN conversation_routes c
             USING(account_id,conversation_id)
             JOIN credentials a ON a.account_id=e.account_id
@@ -128,55 +124,76 @@ async fn next(db: &App, current: Option<&Job>) -> Result<Option<Job>> {
             WHERE g.credential_id=a.credential_id AND g.project_id=e.project_id))
             AND (?3 IS NULL OR (e.event_id=?3 AND route_version=?4 AND webhook_url=?5))
             ORDER BY next_retry_at,e.seq LIMIT 1",
-                    params![account.account_id, now(), event, version, url],
-                    |r| {
-                        Ok(Job {
-                            event_id: r.get(0)?,
-                            event: r.get(1)?,
-                            url: r.get(2)?,
-                            version: r.get(3)?,
-                            due: r.get(4)?,
-                            delivery: r.get(5)?,
-                        })
-                    },
-                )
-                .optional()?;
-            Ok((job, true))
-        })
-        .await
+            params![
+                account.account_id,
+                now(),
+                current.map(|job| &job.event_id),
+                current.map(|job| job.version),
+                current.map(|job| &job.url)
+            ],
+            |r| {
+                Ok(Job {
+                    event_id: r.get(0)?,
+                    event: r.get(1)?,
+                    url: r.get(2)?,
+                    version: r.get(3)?,
+                    due: r.get(4)?,
+                    delivery: r.get(5)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
-    let Some(job) = next(db, None).await? else {
+    let Some(job) = db
+        .clone()
+        .transaction(Access::Read, |conn, account| {
+            Ok((select(conn, account, None)?, true))
+        })
+        .await?
+    else {
         return Ok(None);
     };
     let wait = job.due - now();
     if wait > 0 {
         return Ok(Some(Duration::from_secs(wait as u64)));
     }
-    let dispatching = db.dispatch.lock().await;
-    let Some(job) = next(db, Some(&job)).await? else {
-        return Ok(Some(Duration::ZERO));
-    };
+    send(db, agent, job).await
+}
+
+async fn send(db: &App, agent: &Agent, job: Job) -> Result<Option<Duration>> {
+    let worker = db.clone();
     let client = agent.clone();
-    let body = job.event.clone();
-    let url = job.url.clone();
-    let error = tokio::task::spawn_blocking(move || {
-        match client
-            .post(&url)
+    let attempt = tokio::task::spawn_blocking(move || -> Result<Option<(Job, Option<String>)>> {
+        let _dispatching = worker
+            .dispatch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(job) = worker.run(Access::Read, |conn, account| {
+            Ok((select(conn, account, Some(&job))?, true))
+        })?
+        else {
+            return Ok(None);
+        };
+        let error = match client
+            .post(&job.url)
             .header("content-type", "application/json")
-            .send(body.as_bytes())
+            .send(job.event.as_bytes())
         {
             Ok(response) if response.status().is_success() => None,
             Ok(response) => Some(response.status().to_string()),
             Err(e) => Some(e.to_string()),
-        }
+        };
+        Ok(Some((job, error)))
     })
     .await
-    .map_err(|_| INTERNAL)?;
-    drop(dispatching);
+    .map_err(|_| INTERNAL)??;
+    let Some((job, error)) = attempt else {
+        return Ok(Some(Duration::ZERO));
+    };
     db.clone()
-        .transaction(true, move |conn, account| {
+        .transaction(Access::Write, move |conn, account| {
             let accepted = error.is_none();
             let changed = conn.execute(
                 "UPDATE delivery_events SET attempt_count=attempt_count+1,last_error=?1,
@@ -204,7 +221,7 @@ async fn deliver(db: &App, agent: &Agent) -> Result<Option<Duration>> {
         .await
 }
 
-pub(super) async fn dispatch(db: App) {
+fn agent(policy: Webhooks) -> Agent {
     let timeout = Some(Duration::from_secs(5));
     let config = Agent::config_builder()
         .tls_config(
@@ -220,8 +237,11 @@ pub(super) async fn dispatch(db: App) {
         .timeout_recv_response(timeout)
         .timeout_recv_body(timeout)
         .build();
-    let resolver = WebhookResolver(db.account.webhooks);
-    let agent = Agent::with_parts(config, DefaultConnector::default(), resolver);
+    Agent::with_parts(config, DefaultConnector::default(), WebhookResolver(policy))
+}
+
+pub(super) async fn dispatch(db: App) {
+    let agent = agent(db.account.webhooks);
     loop {
         let notified = db.changed.notified();
         match deliver(&db, &agent).await {
@@ -260,6 +280,16 @@ mod tests {
             ("http://[fd12::1]/", false, true),
             ("http://[fe80::1]/", false, true),
             ("http://[::ffff:127.0.0.1]/", false, true),
+            ("http://[fec0::1]/", false, true),
+            ("http://[2001:db8::1]/", false, true),
+            ("http://[2001:2::1]/", false, true),
+            ("http://[2002:7f00:1::]/", false, true),
+            ("http://[3fff::1]/", false, true),
+            ("http://[::127.0.0.1]/", false, true),
+            ("http://[::8.8.8.8]/", false, true),
+            ("http://[64:ff9b::a00:1]/", false, true),
+            ("http://[ff02::1]/", false, true),
+            ("http://[2606:4700:4700::1111]/", true, true),
             ("http://localhost/", false, true),
             ("http://api.localhost./", false, true),
             ("http://169.254.169.254/", false, false),
@@ -280,3 +310,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/dispatch.rs"]
+mod dispatch_races;

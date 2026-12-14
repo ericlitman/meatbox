@@ -101,7 +101,7 @@ pub(super) fn resolve(
         .ok_or(MISSING)
 }
 
-fn clock() -> Result<Timestamp> {
+pub(super) fn clock() -> Result<Timestamp> {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|_| INTERNAL)?
@@ -330,10 +330,7 @@ fn words(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::String(text) => out.push(text.clone()),
         Value::Array(items) => items.iter().for_each(|v| words(v, out)),
-        Value::Object(fields) => fields
-            .iter()
-            .filter(|(key, _)| *key != "kind")
-            .for_each(|(_, v)| words(v, out)),
+        Value::Object(fields) => fields.values().for_each(|v| words(v, out)),
         _ => {}
     }
 }
@@ -391,6 +388,14 @@ fn header_key(auth: &Auth) -> Result<Option<String>> {
         .transpose()
 }
 
+fn route_auth(auth: Auth, input: &Value) -> Auth {
+    if input["returnRoute"].is_null() {
+        auth
+    } else {
+        auth.dispatching()
+    }
+}
+
 fn check_key(auth: &Auth, input: &Value) -> Result<()> {
     if let Some(key) = header_key(auth)? {
         if input["idempotencyKey"].as_str() != Some(&key) {
@@ -402,6 +407,7 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
 
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
+    let auth = route_auth(auth, &input);
     auth.run(move |conn, account, caller| {
         let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
         let replay = Replay::new(account, caller, "create", key, &input)?;
@@ -460,6 +466,7 @@ async fn publish(
     Json(input): Json<Value>,
 ) -> Result<Response> {
     let key = header_key(&auth)?;
+    let auth = route_auth(auth, &input);
     auth.run(move |conn, account, caller| {
         let mut r = load(conn, account, caller, &rid)?;
         caller.publisher(&r)?;
@@ -570,31 +577,33 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
         {
             return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_revision"));
         }
-        let payload = json!(update.replacement);
-        let kind = &payload["interaction"]["kind"];
+        let mut replacement = update.replacement;
+        let kind = &json!(replacement.interaction)["kind"];
         caller.operation(kind.as_str().ok_or(INVALID)?)?;
-        let at = clock()?;
-        let mut raw = json!(r);
-        let state = if r.revision.state == RequestState::Staged {
+        replacement.revision.state = if r.revision.state == RequestState::Staged {
             RequestState::Staged
         } else {
             published_state(kind)
         };
-        raw["revision"] =
-            json!({"revision":next,"state":state,"receivedAt":r.revision.received_at});
         if let Some(event) = &command.reply_to_event_id {
             if r.revision.state != RequestState::WaitingForReply {
                 return Err(INVALID);
             }
-            let summary = update.replacement.revision.change_summary.as_deref();
+            let summary = replacement.revision.change_summary.as_deref();
             record_reply(conn, &mut r, event.as_str(), summary.ok_or(INVALID)?)?;
-            raw["clarifications"] = json!(r.clarifications);
         } else if r.revision.state == RequestState::WaitingForReply {
             return Err(conflict("reply_required", &r));
         }
-        let mut replacement = build(raw, &payload, at)?;
+        let at = clock()?;
+        replacement.revision.received_at = r.revision.received_at;
+        replacement.revision.updated_at = at;
         replacement.presentation.project_display = r.presentation.project_display.clone();
-        replacement.authority.explicit_project_confirmed = r.authority.explicit_project_confirmed;
+        replacement.authority.recipient_id = r.authority.recipient_id.clone();
+        replacement.authority.publisher_id = r.authority.publisher_id.clone();
+        replacement.authority.explicit_project_confirmed |= r.authority.explicit_project_confirmed;
+        replacement.return_route = r.return_route.clone();
+        replacement.clarifications = r.clarifications.clone();
+        replacement.outcome = None;
         r.revise(
             core::RevisionUpdate {
                 request_id: update.request_id,
@@ -625,6 +634,7 @@ struct Cancel {
 }
 
 async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
+    let auth = auth.dispatching();
     auth.run(move |conn, account, caller| {
         let command: Cancel = core::decode_write(&input).map_err(Error::validation)?;
         check_request(&rid, &command.request.request_id)?;
@@ -666,7 +676,7 @@ async fn correct(
     Path(rid): Path<String>,
     Json(input): Json<Value>,
 ) -> Result<Response> {
-    commit_answer(auth, rid, input, true).await
+    commit_answer(auth.dispatching(), rid, input, true).await
 }
 
 async fn commit_answer(
@@ -800,19 +810,13 @@ fn text(value: &Value) -> Result<&str> {
 }
 
 async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
-    let key = header_key(&auth)?;
+    let key = header_key(&auth)?.ok_or(INVALID)?;
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         let mut r = load(conn, account, caller, &rid)?;
         let scoped = json!({"requestId":rid,"body":input});
-        let replay = match key.as_deref() {
-            Some(key) => Some(Replay::new(account, caller, "clarify", key, &scoped)?),
-            None => None,
-        };
-        if let Some(response) = match &replay {
-            Some(replay) => replay.read(conn, "replay")?,
-            None => None,
-        } {
+        let replay = Replay::new(account, caller, "clarify", &key, &scoped)?;
+        if let Some(response) = replay.read(conn, "replay")? {
             return Ok(response);
         }
         if input["requestId"].as_str().is_some_and(|v| v != rid) {
@@ -849,10 +853,7 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         save(conn, &r)?;
         let result = json!({"status":"committed","replay":false,
             "event":events::get_event(conn,&eid)?,"currentRevision":rev});
-        match replay {
-            Some(replay) => replay.save(conn, r.identity.project_id.as_str(), result),
-            None => Ok(Json(result).into_response()),
-        }
+        replay.save(conn, r.identity.project_id.as_str(), result)
     })
     .await
 }
@@ -925,9 +926,9 @@ async fn search(
 
 async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        let data = sync::values(
+        let mut data = sync::values(
             conn,
-            "SELECT json_object(
+            "SELECT json_patch(json_object(
             'requestId',request_id,'projectId',project_id,
             'conversationId',conversation_id,'revision',current_revision,
             'state',request_json->>'$.revision.state',
@@ -935,7 +936,8 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
             'summary',request_json->>'$.presentation.summary',
             'question',request_json->>'$.presentation.question',
             'receivedAt',request_json->>'$.revision.receivedAt',
-            'updatedAt',request_json->>'$.revision.updatedAt','deliveryState',delivery_state)
+            'updatedAt',request_json->>'$.revision.updatedAt','deliveryState',delivery_state),
+            json_object('expiresAt',request_json->>'$.revision.expiresAt'))
             FROM active_requests WHERE account_id=?1 AND (?2 OR project_id IN
             (SELECT value FROM json_each(?3)))
             AND (?4 IS NULL OR request_id IN (SELECT request_id FROM requests_fts
@@ -950,6 +952,16 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
                 query
             ],
         )?;
+        let at = clock()?;
+        for item in &mut data {
+            let expiry = item["expiresAt"]
+                .as_str()
+                .and_then(|v| v.parse::<Timestamp>().ok());
+            let live = matches!(item["state"].as_str(), Some("open" | "waitingForReply"));
+            if live && expiry.is_some_and(|end| at >= end) {
+                item["state"] = json!(RequestState::Expired);
+            }
+        }
         Ok(Json(json!({"requests":data})).into_response())
     })
     .await

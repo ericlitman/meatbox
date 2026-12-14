@@ -152,7 +152,7 @@ impl Proof {
 }
 
 async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Response> {
-    db.transaction(false, move |conn, account| {
+    db.transaction(Access::Read, move |conn, account| {
         let offer = proof.pending(conn, account)?;
         let mut data = json!(account);
         data["offerId"] = json!(offer.id);
@@ -168,7 +168,7 @@ async fn inspect(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Resp
 }
 
 async fn exchange(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Response> {
-    db.transaction(true, move |conn, account| {
+    db.transaction(Access::Write, move |conn, account| {
         let device = proof
             .device_name
             .as_deref()
