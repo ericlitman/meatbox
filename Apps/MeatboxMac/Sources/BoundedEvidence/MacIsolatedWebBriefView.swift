@@ -40,7 +40,7 @@ private struct BriefContent: View {
             if failed {
                 Text("Brief unavailable")
             } else {
-                BriefWebView(policy: policy, propose: { proposal in
+                BriefWebView(policy: policy, previewing: pending != nil, propose: { proposal in
                     switch proposal {
                     case .focus: accept(proposal)
                     case .pinLabel: pending = proposal
@@ -59,6 +59,7 @@ private struct BriefContent: View {
 
 private struct BriefWebView: NSViewRepresentable {
     let policy: WebBriefPolicy
+    let previewing: Bool
     let propose: (WebBridgeProposal) -> Void
     let failure: () -> Void
     let escape: () -> Void
@@ -72,6 +73,11 @@ private struct BriefWebView: NSViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
         config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebBriefPolicy.networkLockdown,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -108,9 +114,11 @@ private struct BriefWebView: NSViewRepresentable {
 
         func start(_ webView: WKWebView) {
             let handle: (NSEvent) -> NSEvent? = { [weak self, weak webView] event in
-                guard let self, event.keyCode == 53, let window = webView?.window,
+                guard let self, event.keyCode == 53, let webView, let window = webView.window,
                       event.window === window,
-                      (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+                      (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+                      view.previewing
+                      || (window.firstResponder as? NSView)?.isDescendant(of: webView) == true
                 else { return event }
                 if !event.isARepeat {
                     view.escape()
@@ -159,6 +167,25 @@ private struct BriefWebView: NSViewRepresentable {
             for _: WKNavigationAction, windowFeatures _: WKWindowFeatures
         ) -> WKWebView? {
             nil
+        }
+
+        func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+            fail(error)
+        }
+
+        func webView(
+            _: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error
+        ) {
+            fail(error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
+            fail(nil)
+        }
+
+        private func fail(_ error: (any Error)?) {
+            guard loading != nil, (error as? URLError)?.code != .cancelled else { return }
+            view.failure()
         }
     }
 }

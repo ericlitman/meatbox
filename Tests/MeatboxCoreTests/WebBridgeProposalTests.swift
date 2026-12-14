@@ -5,12 +5,13 @@ import TearPBT
 import Testing
 
 private func brief(
-    _ html: Data, desktop: Bool = false, replacement: Data? = nil
+    _ html: Data, desktop: Bool = false, replacement: Data? = nil, base: Int = 0,
+    blindSafe: Bool = false
 ) throws -> WebBriefPolicy {
     let digest = "sha256:" + SHA256.hash(data: html).hex
     let attachment: JSONValue = .object([
         "id": .string("brief"), "mediaType": .string("text/html"),
-        "accessibleDescription": .string("Synthetic report"), "blindSafe": .bool(false),
+        "accessibleDescription": .string("Synthetic report"), "blindSafe": .bool(blindSafe),
         "availability": .object([
             "kind": .string("present"), "digest": .string(digest),
             "byteSize": .number(Decimal(html.count)),
@@ -20,7 +21,7 @@ private func brief(
             "minimumWidthPt": .number(600), "mobileSummary": .string("Chart summary"),
         ]),
     ])
-    let request = try altered(mixedRequests()[0], field: "evidence", key: "attachments",
+    let request = try altered(mixedRequests()[base], field: "evidence", key: "attachments",
                               value: .array([attachment]))
     return try WebBriefPolicy(
         request: request,
@@ -47,6 +48,12 @@ private func brief(
     #expect(WebBriefPolicy.headers["Content-Security-Policy"]?
         .contains("connect-src 'none'") == true)
     #expect(try JSONSerialization.jsonObject(with: Data(WebBriefPolicy.rules.utf8)) is [Any])
+}
+
+@Test func blindedStudiesRequireBlindSafeBrief() throws {
+    let html = Data("<h1>Report</h1>".utf8)
+    #expect(throws: InboxError.invalidMedia) { try brief(html, base: 5) }
+    #expect(throws: Never.self) { try brief(html, base: 5, blindSafe: true) }
 }
 
 @Test func contextOnly() throws {

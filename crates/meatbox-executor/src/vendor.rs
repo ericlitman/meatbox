@@ -1,5 +1,5 @@
 use meatbox_core::{ContentDigest, MoneyAmount};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +16,7 @@ pub enum Charge {
 }
 
 pub trait FakeVendor {
+    fn vendor_name(&self) -> &str;
     fn quote(&self, index: usize) -> Quote;
     fn charge(&self, key: &ContentDigest, quote: &Quote) -> Charge;
     fn status(&self, key: &ContentDigest) -> Option<bool>;
@@ -24,18 +25,21 @@ pub trait FakeVendor {
 #[derive(Default)]
 pub struct VendorHistory {
     pub calls: usize,
+    pub attempted: HashSet<ContentDigest>,
     pub paid: HashMap<ContentDigest, Quote>,
 }
 
 pub struct InstrumentedFakeVendor {
+    pub name: String,
     pub price: Quote,
     pub responses: Vec<Charge>,
     pub history: Mutex<VendorHistory>,
 }
 
 impl InstrumentedFakeVendor {
-    pub fn new(price: Quote, responses: Vec<Charge>) -> Self {
+    pub fn new(name: &str, price: Quote, responses: Vec<Charge>) -> Self {
         Self {
+            name: name.into(),
             price,
             responses,
             history: Mutex::default(),
@@ -44,6 +48,10 @@ impl InstrumentedFakeVendor {
 }
 
 impl FakeVendor for InstrumentedFakeVendor {
+    fn vendor_name(&self) -> &str {
+        &self.name
+    }
+
     fn quote(&self, _: usize) -> Quote {
         self.price.clone()
     }
@@ -56,6 +64,7 @@ impl FakeVendor for InstrumentedFakeVendor {
             .copied()
             .unwrap_or(Charge::Paid);
         history.calls += 1;
+        history.attempted.insert(key.clone());
         if response != Charge::TransientError {
             history
                 .paid
@@ -66,6 +75,10 @@ impl FakeVendor for InstrumentedFakeVendor {
     }
 
     fn status(&self, key: &ContentDigest) -> Option<bool> {
-        Some(self.history.lock().unwrap().paid.contains_key(key))
+        let history = self.history.lock().unwrap();
+        history
+            .attempted
+            .contains(key)
+            .then(|| history.paid.contains_key(key))
     }
 }

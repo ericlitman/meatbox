@@ -19,6 +19,18 @@ public struct WebBriefPolicy: Hashable, Sendable {
       {"trigger":{"url-filter":"^file://"},"action":{"type":"block"}}
     ]
     """
+    public static let networkLockdown = """
+    for (const [target, names] of [
+      [window, ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel"]],
+      [Navigator.prototype, ["mediaDevices", "sendBeacon"]],
+    ]) {
+      for (const name of names) {
+        Object.defineProperty(target, name, {
+          value: undefined, writable: false, configurable: false,
+        });
+      }
+    }
+    """
 
     public let url: URL
     public let html: Data
@@ -34,6 +46,7 @@ public struct WebBriefPolicy: Hashable, Sendable {
         guard Set(attachments.map(\.id)).count == attachments.count,
               let brief = attachments.first(where: { $0.id == attachmentId }),
               brief.mediaType.split(separator: ";").first?.lowercased() == "text/html",
+              !request.blinded || brief.blindSafe,
               let metadata = brief.webBrief, case let .present(media) = brief.availability,
               media.byteSize.value == html.count,
               media.digest.stringValue == "sha256:" + SHA256.hash(data: html).hex,

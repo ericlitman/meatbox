@@ -5,8 +5,9 @@ struct PermissionReviewMacView: View {
     let context: PermissionContext
     let actions: InboxActionController
     @State private var session: PermissionReviewSession?
-    @State private var sending = false
+    @State private var submission: Task<Void, Never>?
     @State private var result: String?
+    @State private var notice: String?
 
     var body: some View {
         ScrollView {
@@ -19,6 +20,9 @@ struct PermissionReviewMacView: View {
                 if let result {
                     Text(verbatim: result)
                 }
+                if let notice {
+                    Text(verbatim: notice)
+                }
                 Button("Decline", role: .destructive) { submit(nil) }
                 Button {
                     session = PermissionReviewSession(reviewing: context)
@@ -30,18 +34,21 @@ struct PermissionReviewMacView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
-        .disabled(sending || result != nil || !context.canSubmit(at: Date()))
+        .disabled(submission != nil || result != nil || !context.canSubmit(at: Date()))
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in
             PermissionConfirmSheetMacView(review: context.review) {
                 submit(review)
             }
-            .disabled(sending)
+            .disabled(submission != nil)
             .onDisappear { review.dismiss() }
         }
         .onChange(of: context) {
+            submission?.cancel()
+            submission = nil
             closeReview()
             result = nil
+            notice = nil
         }
         .onDisappear { closeReview() }
         .task(id: context) {
@@ -51,7 +58,9 @@ struct PermissionReviewMacView: View {
             }
             guard !Task.isCancelled else { return }
             closeReview()
-            result = "Permission expired"
+            if result == nil {
+                result = "Permission expired"
+            }
         }
     }
 
@@ -61,27 +70,33 @@ struct PermissionReviewMacView: View {
     }
 
     private func submit(_ review: PermissionReviewSession?) {
-        guard !sending, context.canSubmit(at: Date()) else { return }
-        sending = true
-        Task {
-            defer {
-                sending = false
-                closeReview()
-            }
+        guard submission == nil, context.canSubmit(at: Date()) else { return }
+        notice = nil
+        submission = Task {
+            var outcome: String?
+            var unsent = false
             do {
-                if let review {
-                    guard let token = review.activateConfirmation(in: context) else { return }
-                    try await review.submitPermissionAnswer(token, in: context, using: actions)
-                } else {
-                    try await actions.confirmPermission(
-                        for: context.review.request,
-                        approveOnce: false
-                    )
-                }
-                result = review == nil ? "Declined" : "Authorized once"
+                outcome = try await send(review)
+            } catch InboxError.invalidAction, InboxError.preflight {
+                unsent = true
             } catch {
-                result = "Could not confirm the result. Refresh before reviewing again."
+                outcome = "Could not confirm the result. Refresh before reviewing again."
             }
+            guard !Task.isCancelled else { return }
+            submission = nil
+            closeReview()
+            result = outcome ?? result
+            notice = unsent ? "Not sent. Try again." : nil
         }
+    }
+
+    private func send(_ review: PermissionReviewSession?) async throws -> String? {
+        guard let review else {
+            try await actions.confirmPermission(for: context.review.request, approveOnce: false)
+            return "Declined"
+        }
+        guard let token = review.activateConfirmation(in: context) else { return nil }
+        try await review.submitPermissionAnswer(token, in: context, using: actions)
+        return "Authorized once"
     }
 }

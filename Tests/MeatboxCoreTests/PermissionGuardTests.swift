@@ -8,6 +8,15 @@ private func liveContext(_ request: DecisionRequest) throws -> PermissionContext
                           account: request.authority.recipientId, online: true, revoked: false)
 }
 
+func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
+    guard case let .permission(spec) = request.interaction,
+          let expiry = request.revision.expiresAt
+    else { throw ContractError.invalid("permission") }
+    let digest = try PermissionReviewModel.batchDigest(request, spec, expiry)
+    return try altered(request, field: "interaction", key: "batchDigest",
+                       value: .string(digest.stringValue))
+}
+
 @Test func verifiedTermsAndDirection() throws {
     let request = try permissionRequest()
     let review = try PermissionReviewModel(request)
@@ -30,11 +39,21 @@ private func liveContext(_ request: DecisionRequest) throws -> PermissionContext
     #expect(throws: (any Error).self) { try PermissionReviewModel(choice) }
 }
 
+@Test func displayedTermsMatchExecutorBatchDigest() throws {
+    let row = try fixture("permission-verified-batch.json", as: [FixtureRow].self)[0]
+    guard case let .supported(verified) = row.request else {
+        throw ContractError.invalid("permission")
+    }
+    _ = try PermissionReviewModel(verified)
+    let unsealed = try altered(permissionRequest(), field: "interaction", key: "payer",
+                               value: .string("Another payer"))
+    #expect(throws: InboxError.self) { try PermissionReviewModel(unsealed) }
+}
+
 @Test func confirmationInvalidation() async throws {
     let request = try permissionRequest()
     let live = try liveContext(request)
     let newCap: JSONValue = .object(["amount": .string("9.99"), "currency": .string("USD")])
-    let digest = request.revision.contentDigest.stringValue
     let changed = try [
         altered(request, field: "revision", key: "revision", value: .number(2)),
         altered(
@@ -45,10 +64,10 @@ private func liveContext(_ request: DecisionRequest) throws -> PermissionContext
         ),
         altered(request, field: "interaction", key: "batchId", value: .string("replacement")),
         altered(request, field: "interaction", key: "batchRevision", value: .number(7)),
-        altered(request, field: "interaction", key: "batchDigest", value: .string(digest)),
+        altered(request, field: "interaction", key: "maxRetries", value: .number(2)),
         altered(request, field: "interaction", key: "totalCap", value: newCap),
         altered(request, field: "interaction", key: "payer", value: .string("Another payer")),
-    ].map(liveContext)
+    ].map(sealed).map(liveContext)
     let blocked = try [
         PermissionContext(
             review: live.review,

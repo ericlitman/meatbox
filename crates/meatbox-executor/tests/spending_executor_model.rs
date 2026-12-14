@@ -72,6 +72,7 @@ fn approve(batch: &ExecutorBatchManifest) -> Grant {
 }
 fn vendor(responses: Vec<Charge>) -> InstrumentedFakeVendor {
     InstrumentedFakeVendor::new(
+        "Studio",
         Quote {
             item_cost: money("1.2"),
             fee: money("0.05"),
@@ -174,6 +175,9 @@ struct PausedVendor<'a> {
 }
 
 impl FakeVendor for PausedVendor<'_> {
+    fn vendor_name(&self) -> &str {
+        self.inner.vendor_name()
+    }
     fn quote(&self, index: usize) -> Quote {
         self.inner.quote(index)
     }
@@ -390,4 +394,164 @@ fn excluded_fees_never_expand_authority() {
         .unwrap();
     assert_eq!(receipt.state, State::Failed);
     check_history(&vendor, 0);
+}
+
+#[test]
+fn permission_fixture_batch_digest_matches_manifest() {
+    let filename = format!(
+        "{}/../../fixtures/synthetic/contract/v1/permission-verified-batch.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let rows: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(filename).unwrap()).unwrap();
+    let request = &rows[0]["request"];
+    let mut manifest = request["interaction"].clone();
+    let fields = manifest.as_object_mut().unwrap();
+    let expected = fields.remove("batchDigest").unwrap();
+    fields.remove("kind");
+    fields.insert("projectId".into(), request["identity"]["projectId"].clone());
+    fields.insert("expiresAt".into(), request["revision"]["expiresAt"].clone());
+    let manifest: ExecutorBatchManifest = serde_json::from_value(manifest).unwrap();
+    assert_eq!(json!(manifest.batch_digest()), expected);
+}
+
+struct CrashAfterCharge<'a>(&'a InstrumentedFakeVendor);
+
+impl FakeVendor for CrashAfterCharge<'_> {
+    fn vendor_name(&self) -> &str {
+        self.0.vendor_name()
+    }
+    fn quote(&self, index: usize) -> Quote {
+        self.0.quote(index)
+    }
+    fn charge(&self, key: &meatbox_core::ContentDigest, quote: &Quote) -> Charge {
+        self.0.charge(key, quote);
+        panic!("simulated crash");
+    }
+    fn status(&self, key: &meatbox_core::ContentDigest) -> Option<bool> {
+        self.0.status(key)
+    }
+}
+
+#[test]
+fn reconcile_charge_interrupted_before_final_write() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![]);
+    let crash = std::panic::catch_unwind(|| {
+        path.open()
+            .execute(&grant, &batch, &CrashAfterCharge(&vendor), now)
+    });
+    assert!(crash.is_err());
+    let executor = path.open();
+    assert_eq!(
+        executor
+            .ledger
+            .receipt(&grant.event_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        State::Reserved
+    );
+    let receipt = executor.reconcile(&grant.event_id, &vendor).unwrap();
+    assert_eq!((receipt.paid, receipt.state), (1, State::Failed));
+    check_history(&vendor, 1);
+}
+
+#[test]
+fn panicking_transaction_releases_file_lock() {
+    let path = LedgerPath::new();
+    let executor = path.open();
+    let batch = batch();
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor.execute(&approve(&batch), &batch, &vendor(vec![]), || {
+            panic!("simulated crash")
+        })
+    }));
+    assert!(crash.is_err());
+    std::fs::File::open(&path.0).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn refusal_of_known_batch_leaves_receipt() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let vendor = vendor(vec![]);
+    path.open()
+        .execute(&approve(&batch), &batch, &vendor, now)
+        .unwrap();
+    let mut revoked = approve(&batch);
+    revoked.event_id = "revoked".parse().unwrap();
+    revoked.revoked = true;
+    assert_eq!(
+        path.open().execute(&revoked, &batch, &vendor, now),
+        Err(Rejected::Revoked)
+    );
+    let receipt = path.open().ledger.receipt(&revoked.event_id).unwrap();
+    assert_eq!(receipt.unwrap().state, State::Refused(Rejected::Revoked));
+}
+
+#[test]
+fn charges_and_reconciliation_bound_to_authorized_vendor() {
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let mut other = vendor(vec![]);
+    other.name = "Elsewhere".into();
+    assert_eq!(
+        path.open().execute(&grant, &batch, &other, now),
+        Err(Rejected::Mismatch)
+    );
+    check_history(&other, 0);
+    let studio = vendor(vec![Charge::LostResponse]);
+    let lost = path.open().execute(&grant, &batch, &studio, now).unwrap();
+    assert_eq!(lost.state, State::UnknownVendorOutcome);
+    assert_eq!(
+        path.open().reconcile(&grant.event_id, &other),
+        Err(Rejected::Mismatch)
+    );
+    assert_eq!(
+        path.open().reconcile(&grant.event_id, &vendor(vec![])),
+        Ok(lost)
+    );
+    let settled = path.open().reconcile(&grant.event_id, &studio).unwrap();
+    assert_eq!((settled.paid, settled.state), (1, State::Failed));
+}
+
+#[test]
+fn torn_append_keeps_durable_receipts() {
+    use std::io::Write;
+    let path = LedgerPath::new();
+    let batch = batch();
+    let grant = approve(&batch);
+    let vendor = vendor(vec![Charge::LostResponse]);
+    let lost = path.open().execute(&grant, &batch, &vendor, now).unwrap();
+    let torn = b"{\"grant_event_id\":\"gra";
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path.0)
+        .unwrap();
+    file.write_all(torn).unwrap();
+    let executor = path.open();
+    assert_eq!(executor.ledger.receipt(&grant.event_id), Ok(Some(lost)));
+    assert_eq!(
+        executor.reconcile(&grant.event_id, &vendor).unwrap().paid,
+        1
+    );
+    assert_eq!(
+        path.open()
+            .ledger
+            .receipt(&grant.event_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        State::Failed
+    );
+    file.write_all(b"{}\n").unwrap();
+    file.write_all(&std::fs::read(&path.0).unwrap()).unwrap();
+    assert_eq!(
+        path.open().ledger.receipt(&grant.event_id),
+        Err(Rejected::Ledger)
+    );
 }

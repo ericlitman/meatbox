@@ -81,6 +81,11 @@ private struct BriefWebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
         config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebBriefPolicy.networkLockdown,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -152,6 +157,25 @@ private struct BriefWebView: UIViewRepresentable {
             for _: WKNavigationAction, windowFeatures _: WKWindowFeatures
         ) -> WKWebView? {
             nil
+        }
+
+        func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+            fail(error)
+        }
+
+        func webView(
+            _: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error
+        ) {
+            fail(error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
+            fail(nil)
+        }
+
+        private func fail(_ error: (any Error)?) {
+            guard loading != nil, (error as? URLError)?.code != .cancelled else { return }
+            view.failure()
         }
     }
 }

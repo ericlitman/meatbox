@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct PermissionReviewModel: Equatable, Sendable {
@@ -12,7 +13,8 @@ public struct PermissionReviewModel: Equatable, Sendable {
               let expiry = request.revision.expiresAt, request.revision.state == .open,
               ContractCompatibility.checkWriteSupport(request).isEmpty,
               ContractCompatibility.permissionIssues(request, spec).isEmpty,
-              spec.immutableInputs.count == Int(spec.quantity)
+              spec.immutableInputs.count == Int(spec.quantity),
+              try spec.batchDigest == Self.batchDigest(request, spec, expiry)
         else { throw InboxError.invalidAction("permission terms") }
         self.request = request
         expiresAt = expiry
@@ -34,6 +36,19 @@ public struct PermissionReviewModel: Equatable, Sendable {
             "Batch · \(spec.batchId), revision \(spec.batchRevision)",
             spec.batchDigest.stringValue,
         ] + inputs
+    }
+
+    static func batchDigest(
+        _ request: DecisionRequest, _ spec: PermissionSpec, _ expiry: Timestamp
+    ) throws -> ContentDigest {
+        guard case var .object(manifest) = try JSONValue(encoding: spec) else {
+            throw InboxError.invalidAction("permission terms")
+        }
+        manifest["batchDigest"] = nil
+        manifest["projectId"] = .string(request.identity.projectId.stringValue)
+        manifest["expiresAt"] = .string(expiry.stringValue)
+        let bytes = try Data(JSONValue.object(manifest).canonicalJSON().utf8)
+        return try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)
     }
 
     private static func price(_ value: MoneyAmount) -> String {
