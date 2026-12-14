@@ -106,7 +106,8 @@ fn lifecycle(row: &Value, want: &Value, mut request: DecisionRequest, now: Times
     if let Some(raw) = row.get("correction") {
         let correction: AnswerCorrection = round_trip(raw);
         let old = correction.supersedes_event_id.clone();
-        let event = request.correct(correction, "corrected".parse().unwrap(), now);
+        let prior = std::slice::from_ref(&old);
+        let event = request.correct(correction, "corrected".parse().unwrap(), prior, now);
         if let Ok(event) = &event {
             assert_eq!(event.supersedes_event_id, Some(old));
             assert_eq!(event.event_id.as_str(), "corrected");

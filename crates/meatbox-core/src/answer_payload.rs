@@ -1,5 +1,6 @@
 use crate::*;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,7 +11,7 @@ pub struct AnswerSubmission {
     pub answer: AnswerPayload,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum AnswerPayload {
     Choice(ChoiceAnswer),
@@ -20,6 +21,26 @@ pub enum AnswerPayload {
     Rank(RankAnswer),
     Rate(RateAnswer),
     BuildCheck(BuildAnswer),
+    #[serde(untagged)]
+    Unknown(UnknownAnswer),
+}
+
+impl<'de> Deserialize<'de> for AnswerPayload {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(d)?;
+        match raw.get("kind").and_then(Value::as_str) {
+            Some("choice") => serde_json::from_value(raw).map(Self::Choice),
+            Some("response") => serde_json::from_value(raw).map(Self::Response),
+            Some("permission") => serde_json::from_value(raw).map(Self::Permission),
+            Some("subset") => serde_json::from_value(raw).map(Self::Subset),
+            Some("rank") => serde_json::from_value(raw).map(Self::Rank),
+            Some("rate") => serde_json::from_value(raw).map(Self::Rate),
+            Some("buildCheck") => serde_json::from_value(raw).map(Self::BuildCheck),
+            Some(_) => serde_json::from_value(raw).map(Self::Unknown),
+            None => return Err(D::Error::missing_field("kind")),
+        }
+        .map_err(D::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

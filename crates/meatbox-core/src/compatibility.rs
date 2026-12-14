@@ -2,16 +2,27 @@ use crate::*;
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UnknownInteraction {
     pub kind: String,
     #[serde(flatten)]
     pub raw_fields: Map<String, Value>,
 }
+pub type UnknownAnswer = UnknownInteraction;
 
 impl UnknownInteraction {
     pub fn summary(&self) -> Option<&str> {
         self.raw_fields.get("summary")?.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for UnknownInteraction {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut raw_fields = Map::deserialize(d)?;
+        match raw_fields.remove("kind") {
+            Some(Value::String(kind)) => Ok(Self { kind, raw_fields }),
+            _ => Err(D::Error::missing_field("kind")),
+        }
     }
 }
 
@@ -105,7 +116,7 @@ impl DecisionRequest {
         if self.schema_version != SCHEMA_VERSION {
             issues.push(version_issue(self.schema_version));
         }
-        for (index, feature) in self.required_features.iter().enumerate() {
+        for (index, feature) in self.required_features.iter().flatten().enumerate() {
             issues.push(ValidationIssue::new(
                 "unsupported_feature",
                 format!("/requiredFeatures/{index}"),

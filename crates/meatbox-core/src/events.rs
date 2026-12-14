@@ -1,7 +1,8 @@
 use crate::*;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum TerminalOutcome {
     Answered(Box<AnswerRecord>),
@@ -9,6 +10,32 @@ pub enum TerminalOutcome {
     Expired,
     Superseded,
     HandledElsewhere,
+}
+
+impl<'de> Deserialize<'de> for TerminalOutcome {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(d)?;
+        match raw.get("kind").and_then(Value::as_str) {
+            Some("answered") => serde_json::from_value(raw)
+                .map(Self::Answered)
+                .map_err(D::Error::custom),
+            Some("cancelled") => Ok(Self::Cancelled),
+            Some("expired") => Ok(Self::Expired),
+            Some("superseded") => Ok(Self::Superseded),
+            Some("handledElsewhere") => Ok(Self::HandledElsewhere),
+            Some(kind) => Err(D::Error::unknown_variant(
+                kind,
+                &[
+                    "answered",
+                    "cancelled",
+                    "expired",
+                    "superseded",
+                    "handledElsewhere",
+                ],
+            )),
+            None => Err(D::Error::missing_field("kind")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,7 +67,7 @@ pub struct EventEnvelope {
     pub payload: EventPayload,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum EventPayload {
     Answer(Box<AnswerRecord>),
@@ -48,6 +75,35 @@ pub enum EventPayload {
     ClarificationReply(ClarificationReply),
     RevisionUpdate(Box<RevisionUpdate>),
     Cancellation(CancellationRequest),
+}
+
+impl<'de> Deserialize<'de> for EventPayload {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(d)?;
+        match raw.get("kind").and_then(Value::as_str) {
+            Some("answer") => serde_json::from_value(raw).map(Self::Answer),
+            Some("clarificationQuestion") => {
+                serde_json::from_value(raw).map(Self::ClarificationQuestion)
+            }
+            Some("clarificationReply") => serde_json::from_value(raw).map(Self::ClarificationReply),
+            Some("revisionUpdate") => serde_json::from_value(raw).map(Self::RevisionUpdate),
+            Some("cancellation") => serde_json::from_value(raw).map(Self::Cancellation),
+            Some(kind) => {
+                return Err(D::Error::unknown_variant(
+                    kind,
+                    &[
+                        "answer",
+                        "clarificationQuestion",
+                        "clarificationReply",
+                        "revisionUpdate",
+                        "cancellation",
+                    ],
+                ))
+            }
+            None => return Err(D::Error::missing_field("kind")),
+        }
+        .map_err(D::Error::custom)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

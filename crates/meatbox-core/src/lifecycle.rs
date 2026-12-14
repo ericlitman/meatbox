@@ -122,6 +122,7 @@ impl DecisionRequest {
         &mut self,
         correction: AnswerCorrection,
         event_id: EventId,
+        prior_event_ids: &[EventId],
         now: Timestamp,
     ) -> Result<EventEnvelope, Issues> {
         if matches!(self.interaction, InteractionSpec::Permission(_)) {
@@ -140,6 +141,7 @@ impl DecisionRequest {
                 Some(TerminalOutcome::Answered(record))
                     if record.event_id == correction.supersedes_event_id
                         && event_id != record.event_id
+                        && !prior_event_ids.contains(&event_id)
             ),
             "correction_conflict",
             "/supersedesEventId",

@@ -1,15 +1,27 @@
 use meatbox_core::*;
 use serde_json::{json, Value};
 
+fn row(file: &str, index: usize) -> Value {
+    let path = format!(
+        "{}/../../fixtures/synthetic/contract/v1/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let rows: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    rows[index].clone()
+}
 fn inbox(index: usize) -> Value {
-    let rows: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/synthetic/contract/v1/mixed-inbox.json"
-    ))
-    .unwrap();
-    rows[index]["request"].clone()
+    row("mixed-inbox.json", index)["request"].clone()
 }
 fn now() -> Timestamp {
     "2026-06-10T12:00:00Z".parse().unwrap()
+}
+fn codes(issues: &[ValidationIssue]) -> Vec<&str> {
+    issues.iter().map(|issue| issue.code).collect()
+}
+fn resealed(raw: Value) -> Value {
+    let mut request: DecisionRequest = serde_json::from_value(raw).unwrap();
+    request.revision.content_digest = canonical_content_digest(&request).unwrap();
+    json!(request)
 }
 
 #[tear_pbt::test]
@@ -193,4 +205,163 @@ fn exact_scalars(n: i64, seed: u32) {
     ] {
         assert!(bad.parse::<Timestamp>().is_err())
     }
+}
+
+#[test]
+fn approval_requires_passing_checks() {
+    let fixture = row("build-check.json", 0);
+    for status in ["untouched", "later"] {
+        let mut submission = fixture["submissions"][0].clone();
+        submission["answer"]["checks"][0]["result"] = json!(status);
+        let issues = validate_answer(&fixture["request"], &submission, now());
+        assert_eq!(codes(&issues), ["failed_check"]);
+    }
+}
+
+#[test]
+fn rating_all_requires_every_item() {
+    let fixture = row("rate-independent-clips.json", 0);
+    let mut request = fixture["request"].clone();
+    request["interaction"]["completion"] = json!("all");
+    let request = resealed(request);
+    let mut empty = fixture["submissions"][0].clone();
+    empty["answer"]["result"]["ratings"] = json!([]);
+    for submission in [&fixture["submissions"][0], &empty] {
+        let issues = validate_answer(&request, submission, now());
+        assert_eq!(codes(&issues), ["invalid_answer"]);
+    }
+}
+
+#[test]
+fn cancelled_artifact_stays_valid() {
+    let mut request: DecisionRequest = serde_json::from_value(inbox(2)).unwrap();
+    let command = CancellationRequest {
+        request_id: request.identity.request_id.clone(),
+        base_revision: request.revision.revision,
+        reason: "Withdrawn".into(),
+    };
+    request.cancel(&command, now()).unwrap();
+    assert_eq!(request.validate(now()), vec![]);
+}
+
+#[test]
+fn answered_unknown_action_reads_but_rejects_writes() {
+    let mut raw = row("compatibility-future.json", 2)["request"].clone();
+    raw["revision"]["state"] = json!("answered");
+    raw["outcome"] = json!({
+        "kind": "answered",
+        "eventId": "signed",
+        "answeredAt": "2026-06-10T10:00:00Z",
+        "submission": {
+            "requestId": "record",
+            "baseRevision": 1,
+            "idempotencyKey": "sign",
+            "answer": {"kind": "signature", "releases": ["r1"], "count": 2}
+        }
+    });
+    let envelope: VersionedDecisionRequest = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(json!(envelope), raw);
+    assert_eq!(
+        codes(&validate_publish(&raw, now())),
+        ["unsupported_action"]
+    );
+}
+
+#[test]
+fn empty_request_lists_only_on_requests() {
+    let fixture = row("lifecycle-events-and-drafts.json", 0);
+    let mut request = inbox(0);
+    request["requiredFeatures"] = json!([]);
+    request["clarifications"] = json!([]);
+    assert_eq!(validate_publish(&request, now()), vec![]);
+    let mut update = fixture["update"].clone();
+    update["replacement"]["requiredFeatures"] = json!([]);
+    update["replacement"]["clarifications"] = json!([]);
+    assert!(decode_write::<RevisionUpdate>(&update).is_ok());
+    let mut cancel = fixture["cancellation"].clone();
+    cancel["clarifications"] = json!([]);
+    let issues = decode_write::<CancellationRequest>(&cancel).unwrap_err();
+    assert_eq!(codes(&issues), ["unknown_field"]);
+}
+
+#[test]
+fn positional_arrays_are_not_wire_objects() {
+    let cancel = &row("lifecycle-events-and-drafts.json", 0)["cancellation"];
+    let positional = json!([
+        cancel["requestId"],
+        cancel["baseRevision"],
+        cancel["reason"]
+    ]);
+    let issues = decode_write::<CancellationRequest>(&positional).unwrap_err();
+    assert_eq!(codes(&issues), ["invalid_payload"]);
+    let mut request = inbox(0);
+    let identity = request["identity"].as_object().unwrap().values().cloned();
+    request["identity"] = Value::Array(identity.collect());
+    assert_eq!(
+        codes(&validate_publish(&request, now())),
+        ["invalid_payload"]
+    );
+}
+
+#[test]
+fn choice_scopes_are_distinct_text() {
+    for scopes in [json!([" "]), json!(["cover", "cover"])] {
+        let mut request = inbox(0);
+        request["interaction"]["optionalScopes"] = scopes;
+        let request = resealed(request);
+        assert_eq!(
+            codes(&validate_publish(&request, now())),
+            ["invalid_scopes"]
+        );
+    }
+}
+
+#[test]
+fn corrections_never_reuse_event_ids() {
+    let fixture = row("lifecycle-events-and-drafts.json", 1);
+    let mut request: DecisionRequest = serde_json::from_value(fixture["request"].clone()).unwrap();
+    let correction: AnswerCorrection =
+        serde_json::from_value(fixture["correction"].clone()).unwrap();
+    let first: EventId = "first".parse().unwrap();
+    let second: EventId = "second".parse().unwrap();
+    let mut prior = vec![first.clone()];
+    request
+        .correct(correction.clone(), second.clone(), &prior, now())
+        .unwrap();
+    prior.push(second.clone());
+    let back = AnswerCorrection {
+        supersedes_event_id: second,
+        ..correction
+    };
+    let issues = request.correct(back, first, &prior, now()).unwrap_err();
+    assert_eq!(codes(&issues), ["correction_conflict"]);
+}
+
+#[test]
+fn opaque_numbers_round_trip_exactly() {
+    let numbers: Value = serde_json::from_str("[18446744073709551617,9007199254740993.0]").unwrap();
+    let mut raw = row("compatibility-future.json", 2)["request"].clone();
+    raw["interaction"]["scope"] = numbers.clone();
+    raw["revision"]["state"] = json!("answered");
+    raw["outcome"] = json!({
+        "kind": "answered",
+        "eventId": "signed",
+        "answeredAt": "2026-06-10T10:00:00Z",
+        "submission": {
+            "requestId": "record",
+            "baseRevision": 1,
+            "idempotencyKey": "sign",
+            "answer": {"kind": "signature", "scope": numbers}
+        }
+    });
+    let envelope: VersionedDecisionRequest = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(json!(envelope), raw);
+    let update = json!({
+        "kind": "revisionUpdate",
+        "requestId": "record",
+        "baseRevision": 1,
+        "replacement": raw
+    });
+    let payload: EventPayload = serde_json::from_value(update.clone()).unwrap();
+    assert_eq!(json!(payload), update);
 }

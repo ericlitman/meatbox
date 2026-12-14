@@ -5,6 +5,7 @@ public enum JSONValue: Sendable, Hashable, Codable {
     case bool(Bool)
     case string(String)
     case number(Decimal)
+    case double(Double)
     case array([JSONValue])
     case object([String: JSONValue])
 
@@ -18,6 +19,8 @@ public enum JSONValue: Sendable, Hashable, Codable {
             self = .string(text)
         } else if let number = try? container.decode(Decimal.self) {
             self = .number(number)
+        } else if let number = try? container.decode(Double.self) {
+            self = .double(number)
         } else if let array = try? container.decode([JSONValue].self) {
             self = .array(array)
         } else {
@@ -32,6 +35,7 @@ public enum JSONValue: Sendable, Hashable, Codable {
         case let .bool(value): try container.encode(value)
         case let .string(value): try container.encode(value)
         case let .number(value): try container.encode(value)
+        case let .double(value): try container.encode(value)
         case let .array(value): try container.encode(value)
         case let .object(value): try container.encode(value)
         }
@@ -92,6 +96,8 @@ public struct UnknownInteraction: Codable, Equatable, Sendable {
         try fields.encode(to: encoder)
     }
 }
+
+public typealias UnknownAnswer = UnknownInteraction
 
 public struct UnsupportedEnvelope: Equatable, Sendable {
     public let schemaVersion: UInt32

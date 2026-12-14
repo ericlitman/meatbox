@@ -67,6 +67,10 @@ public enum ContractCompatibility {
         }
         issues += authorityIssues(request)
         issues += request.evidenceIssues()
+        if let declared = request.evidence.declaredItemCount, Int(declared) != request.itemCount {
+            issues.append(ValidationIssue("incomplete_baseline", "/evidence/declaredItemCount",
+                                          "Incomplete baseline.", "Supply every declared item."))
+        }
         issues += answerIssues(request, submission.answer)
         return issues
     }

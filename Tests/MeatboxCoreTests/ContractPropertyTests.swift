@@ -162,3 +162,84 @@ private func fields(_ raw: JSONValue?) throws -> [String: JSONValue] {
         try context.assert(decimal == nil && date == nil)
     }
 }
+
+private func setting(_ value: JSONValue, _ path: [String], _ new: JSONValue) throws -> JSONValue {
+    guard let key = path.first else { return new }
+    let rest = Array(path.dropFirst())
+    switch value {
+    case var .object(fields):
+        fields[key] = try setting(fields[key] ?? .null, rest, new)
+        return .object(fields)
+    case var .array(items):
+        let index = try #require(Int(key))
+        items[index] = try setting(items[index], rest, new)
+        return .array(items)
+    default:
+        throw ContractError.invalid(key)
+    }
+}
+
+private func preflight(_ row: JSONValue) throws -> [String] {
+    guard case let .array(submissions)? = row["submissions"] else {
+        throw ContractError.invalid("submissions")
+    }
+    let request = try decode(DecisionRequest.self, #require(row["request"]))
+    let submission = try decode(AnswerSubmission.self, submissions[0])
+    let issues = try ContractCompatibility.validateAnswerPreFlight(
+        request: request, submission: submission, now: Timestamp("2026-06-10T12:00:00Z")
+    )
+    return issues.map(\.code)
+}
+
+@Test func approvalRequiresPassingChecks() throws {
+    let row = try fixture("build-check.json", as: [JSONValue].self)[0]
+    for status in ["untouched", "later"] {
+        let path = ["submissions", "0", "answer", "checks", "0", "result"]
+        #expect(try preflight(setting(row, path, .string(status))) == ["failed_check"])
+    }
+}
+
+@Test func ratingAllRequiresEveryItem() throws {
+    var row = try fixture("rate-independent-clips.json", as: [JSONValue].self)[0]
+    row = try setting(row, ["request", "interaction", "completion"], .string("all"))
+    #expect(try preflight(row) == ["invalid_answer"])
+    row = try setting(row, ["submissions", "0", "answer", "result", "ratings"], .array([]))
+    #expect(try preflight(row) == ["invalid_answer"])
+}
+
+@Test func declaredCountMatchesItems() throws {
+    let row = try fixture("rank-blind-study.json", as: [JSONValue].self)[0]
+    let edited = try setting(row, ["request", "evidence", "declaredItemCount"], .number(3))
+    #expect(try preflight(edited) == ["incomplete_baseline"])
+}
+
+@Test func choiceScopesNeedText() throws {
+    var row = try fixture("choice-direction-with-price.json", as: [JSONValue].self)[0]
+    row = try setting(row, ["request", "interaction", "optionalScopes"], .array([.string(" ")]))
+    row = try setting(row, ["submissions", "0", "answer", "scopes"], .array([.string(" ")]))
+    #expect(try preflight(row) == ["invalid_answer"])
+}
+
+@Test func answeredUnknownActionReadsLosslessly() throws {
+    var raw = try #require(fixture("compatibility-future.json", as: [JSONValue].self)[2]["request"])
+    raw = try setting(raw, ["revision", "state"], .string("answered"))
+    let submission = JSONValue.object([
+        "requestId": .string("record"), "baseRevision": .number(1),
+        "idempotencyKey": .string("sign"),
+        "answer": .object(["kind": .string("signature"), "releases": .array([.string("r1")])]),
+    ])
+    raw = try setting(raw, ["outcome"], .object([
+        "kind": .string("answered"), "eventId": .string("signed"),
+        "answeredAt": .string("2026-06-10T10:00:00Z"), "submission": submission,
+    ]))
+    let model = try decode(VersionedDecisionRequest.self, raw)
+    #expect(try JSONValue(encoding: model) == raw)
+    #expect(ContractCompatibility.checkWriteSupport(model).map(\.code) == ["unsupported_action"])
+}
+
+@Test func largeNumbersStayReadable() throws {
+    let text = #"{"kind":"future","limit":1e200,"count":18446744073709551617}"#
+    let action = try JSONDecoder().decode(InteractionSpec.self, from: Data(text.utf8))
+    let encoded = try JSONEncoder().encode(action)
+    #expect(try JSONDecoder().decode(InteractionSpec.self, from: encoded) == action)
+}

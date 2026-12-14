@@ -91,10 +91,10 @@ impl DecisionRequest {
                     );
                     check(
                         &mut issues,
-                        !a.checks.iter().any(|x| x.result == CheckStatus::Fail),
+                        a.checks.iter().all(|x| x.result == CheckStatus::Pass),
                         "failed_check",
                         "/answer/checks",
-                        "Resolve all failed checks.",
+                        "Pass every check before approving.",
                     );
                 }
                 a.checks.len() == c.checks.len()
@@ -159,7 +159,11 @@ impl RankSpec {
 impl RateSpec {
     fn accepts(&self, result: &RatingResult) -> bool {
         let ratings = match result {
-            RatingResult::Complete(r) => &r.ratings,
+            RatingResult::Complete(r)
+                if self.completion != Completion::All || r.ratings.len() == self.items.len() =>
+            {
+                &r.ratings
+            }
             RatingResult::EarlyStop(r)
                 if self.completion == Completion::AllowEarlyStop
                     && !r.feedback.trim().is_empty() =>

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct DecisionRequest {
     pub schema_version: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_features: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_features: Option<Vec<String>>,
     pub identity: Identity,
     pub revision: Revision,
     pub presentation: Presentation,
@@ -14,8 +14,8 @@ pub struct DecisionRequest {
     pub authority: Authority,
     pub return_route: ReturnRoute,
     pub interaction: InteractionSpec,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub clarifications: Vec<Clarification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clarifications: Option<Vec<Clarification>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<TerminalOutcome>,
 }

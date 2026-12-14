@@ -49,19 +49,15 @@ fn unexpected(raw: &Value, decoded: &Value, path: &str, issues: &mut Issues) {
         (Value::Object(input), Value::Object(known)) => {
             for (key, value) in input {
                 let pointer = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
-                if let Some(child) = known.get(key) {
-                    unexpected(value, child, &pointer, issues)
-                } else if !(path.is_empty()
-                    && matches!(key.as_str(), "requiredFeatures" | "clarifications")
-                    && value == &json!([]))
-                {
-                    check(
+                match known.get(key) {
+                    Some(child) => unexpected(value, child, &pointer, issues),
+                    None => check(
                         issues,
                         false,
                         "unknown_field",
                         pointer,
                         "Remove the field or use its contract spelling.",
-                    );
+                    ),
                 }
             }
         }
@@ -70,6 +66,13 @@ fn unexpected(raw: &Value, decoded: &Value, path: &str, issues: &mut Issues) {
                 unexpected(a, b, &format!("{path}/{i}"), issues)
             }
         }
+        (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => check(
+            issues,
+            false,
+            "invalid_payload",
+            path,
+            "Send each object and array in its contract shape.",
+        ),
         _ => {}
     }
 }
@@ -246,6 +249,13 @@ impl DecisionRequest {
                     "/interaction/choices",
                     "Supply at least two distinct choices.",
                 );
+                check(
+                    issues,
+                    distinct(spec.optional_scopes.iter()),
+                    "invalid_scopes",
+                    "/interaction/optionalScopes",
+                    "Supply distinct, non-blank scopes.",
+                );
                 for id in [&spec.recommended_choice_id, &spec.wrap_up_choice_id]
                     .into_iter()
                     .flatten()
@@ -350,10 +360,16 @@ impl DecisionRequest {
                 );
                 check(
                     issues,
-                    self.revision.state == RequestState::Reference,
+                    matches!(
+                        self.revision.state,
+                        RequestState::Reference
+                            | RequestState::Cancelled
+                            | RequestState::Superseded
+                            | RequestState::HandledElsewhere
+                    ),
                     "invalid_state",
                     "/revision/state",
-                    "Use reference state.",
+                    "Use reference state until the artifact is withdrawn.",
                 );
                 self.evidence.attachments.len()
             }

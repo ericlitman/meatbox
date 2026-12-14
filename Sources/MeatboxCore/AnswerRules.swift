@@ -9,7 +9,8 @@ extension String {
 extension [String] {
     func validSubset(of options: [String]) -> Bool {
         let ids = Set(map { Data($0.utf8) })
-        return count == ids.count && ids.isSubset(of: options.map { Data($0.utf8) })
+        return allSatisfy(\.hasText) && count == ids.count
+            && ids.isSubset(of: options.map { Data($0.utf8) })
     }
 }
 
@@ -71,7 +72,8 @@ extension RateSpec {
     func accepts(_ result: RatingResult) -> Bool {
         let ratings: [Rating]
         switch result {
-        case let .complete(value): ratings = value.ratings
+        case let .complete(value) where completion != .all || value.ratings.count == items.count:
+            ratings = value.ratings
         case let .earlyStop(value) where completion == .allowEarlyStop && value.feedback.hasText:
             ratings = value.observations
         default: return false
@@ -94,7 +96,7 @@ extension BuildCheckSpec {
                 issues.append(ValidationIssue("build_mismatch", "/answer/observedBuild",
                                               "Wrong build.", "Use the required build."))
             }
-            if answer.checks.contains(where: { $0.result == .fail }) {
+            if !answer.checks.allSatisfy({ $0.result == .pass }) {
                 issues.append(ValidationIssue("failed_check", "/answer/checks",
                                               "Failed check.", "Resolve failures."))
             }
@@ -147,5 +149,17 @@ extension DecisionRequest {
         default: break
         }
         return issues
+    }
+
+    var itemCount: Int {
+        switch interaction {
+        case let .choice(spec): spec.choices.count
+        case let .permission(spec): Int(spec.quantity)
+        case let .subset(spec): spec.items.count
+        case let .rank(spec): spec.sets.count
+        case let .rate(spec): spec.items.count
+        case let .buildCheck(spec): spec.checks.count
+        case .artifact, .response, .unknown: evidence.attachments.count
+        }
     }
 }

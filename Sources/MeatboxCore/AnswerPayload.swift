@@ -15,6 +15,7 @@ public enum AnswerPayload: Codable, Equatable, Sendable {
     case rank(RankAnswer)
     case rate(RateAnswer)
     case buildCheck(BuildAnswer)
+    case unknown(UnknownAnswer)
     public init(from decoder: Decoder) throws {
         let tag = try WireTag(from: decoder)
         switch tag.kind {
@@ -25,7 +26,7 @@ public enum AnswerPayload: Codable, Equatable, Sendable {
         case "rank": self = try .rank(RankAnswer(from: decoder))
         case "rate": self = try .rate(RateAnswer(from: decoder))
         case "buildCheck": self = try .buildCheck(BuildAnswer(from: decoder))
-        default: throw ContractError.unknownKind(tag.kind)
+        default: self = try .unknown(UnknownAnswer(from: decoder))
         }
     }
 
@@ -52,6 +53,7 @@ public enum AnswerPayload: Codable, Equatable, Sendable {
         case let .buildCheck(value):
             try WireTag(kind: "buildCheck").encode(to: encoder)
             try value.encode(to: encoder)
+        case let .unknown(value): try value.encode(to: encoder)
         }
     }
 }
