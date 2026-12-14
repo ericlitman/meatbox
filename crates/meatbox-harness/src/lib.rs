@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Error, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use url::Url;
 
 fn invalid(reason: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, reason)
@@ -62,17 +63,29 @@ impl RouteRecord {
         if requires_webhook != self.webhook_url.is_some() {
             return Err(invalid("webhook target does not match transport"));
         }
-        if let Some(url) = &self.webhook_url {
-            let host = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .and_then(|rest| rest.split(['/', '?', '#']).next())
-                .unwrap_or_default();
-            if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(invalid("invalid webhook target"));
-            }
+        if self.route.transport == Transport::T3Thread
+            && self.route.verified_conversation_link.is_none()
+        {
+            return Err(invalid("T3 route requires a verified thread link"));
         }
-        Ok(())
+        self.webhook().map(drop)
+    }
+
+    pub(crate) fn webhook(&self) -> io::Result<Option<Url>> {
+        let Some(raw) = &self.webhook_url else {
+            return Ok(None);
+        };
+        let url = Url::parse(raw).map_err(|_| invalid("invalid webhook target"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none_or(str::is_empty)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(invalid("invalid webhook target"));
+        }
+        Ok(Some(url))
     }
 
     pub fn validate_consumer_ownership(&self, event: &EventEnvelope) -> io::Result<()> {
@@ -142,9 +155,44 @@ fn repository(path: &Path) -> (Option<String>, Option<String>) {
         .take_while(|line| !line.starts_with('['))
         .filter_map(|line| line.split_once('='))
         .find(|(key, _)| key.trim() == "url")
-        .map(|(_, value)| value.trim().to_owned())
+        .and_then(|(_, value)| config_value(value))
         .filter(|url| !url.contains("://") || !url.contains('@'));
     (branch, remote)
+}
+
+fn config_value(raw: &str) -> Option<String> {
+    let mut value = String::new();
+    let mut kept = 0;
+    let mut quoted = false;
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        let literal = match c {
+            '"' => {
+                quoted = !quoted;
+                continue;
+            }
+            '#' | ';' if !quoted => break,
+            '\\' => match chars.next()? {
+                '\\' => '\\',
+                '"' => '"',
+                'n' => '\n',
+                't' => '\t',
+                'b' => '\u{8}',
+                _ => return None,
+            },
+            c if c.is_whitespace() && !quoted => {
+                if !value.is_empty() {
+                    value.push(c);
+                }
+                continue;
+            }
+            c => c,
+        };
+        value.push(literal);
+        kept = value.len();
+    }
+    value.truncate(kept);
+    (!quoted).then_some(value)
 }
 
 impl HarnessContext {
@@ -225,8 +273,9 @@ pub trait HarnessAdapter {
         &self,
         request_id: &meatbox_core::RequestId,
         event: &EventEnvelope,
+        question: Option<&EventEnvelope>,
     ) -> io::Result<WakeEnvelope> {
-        WakeEnvelope::new(request_id, event)
+        WakeEnvelope::new(request_id, event, question)
     }
 }
 
@@ -284,45 +333,5 @@ impl HarnessAdapter for StandaloneHarnessAdapter {
             verified_conversation_link: None,
             transport,
         })
-    }
-}
-
-pub struct HarnessRegistry {
-    adapters: Vec<Box<dyn HarnessAdapter>>,
-}
-
-impl Default for HarnessRegistry {
-    fn default() -> Self {
-        Self {
-            adapters: vec![
-                Box::new(T3HarnessAdapter::from_env()),
-                Box::<StandaloneHarnessAdapter>::default(),
-            ],
-        }
-    }
-}
-
-impl HarnessRegistry {
-    pub fn register(&mut self, adapter: impl HarnessAdapter + 'static) {
-        if let Some(existing) = self
-            .adapters
-            .iter_mut()
-            .find(|a| a.kind() == adapter.kind())
-        {
-            *existing = Box::new(adapter);
-        } else {
-            self.adapters.insert(0, Box::new(adapter));
-        }
-    }
-
-    pub fn select(&self, explicit: Option<&str>) -> io::Result<&dyn HarnessAdapter> {
-        self.adapters
-            .iter()
-            .find(|adapter| match explicit {
-                Some(kind) => adapter.kind() == kind,
-                None => adapter.detect(),
-            })
-            .map(Box::as_ref)
-            .ok_or_else(|| invalid("unknown harness"))
     }
 }

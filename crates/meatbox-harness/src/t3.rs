@@ -3,8 +3,6 @@ use meatbox_core::{ConsumerId, RequestId, ReturnRoute, Transport};
 use serde_json::{json, Value};
 use std::{env, fs, io, path::PathBuf};
 
-pub(crate) const ROUTES: &str = "t3-routes.json";
-
 #[derive(Default)]
 pub struct T3HarnessAdapter {
     pub t3_thread_id: Option<String>,
@@ -89,13 +87,10 @@ impl HarnessAdapter for T3HarnessAdapter {
     }
 
     fn resolve_identity(&self) -> io::Result<ConsumerId> {
-        let thread = self
-            .t3_thread_id
-            .as_deref()
-            .and_then(segment)
-            .ok_or_else(|| invalid("missing or invalid T3 thread ID"))?;
-        let identity = self.verify_deep_link().unwrap_or(thread);
-        Ok(format!("t3-{}", digest(&identity)).parse().unwrap())
+        let link = self
+            .verify_deep_link()
+            .ok_or_else(|| invalid("missing or invalid T3 environment or thread ID"))?;
+        Ok(format!("t3-{}", digest(&link)).parse().unwrap())
     }
 
     fn resolve_return_route(&self, owner: ConsumerId) -> io::Result<ReturnRoute> {

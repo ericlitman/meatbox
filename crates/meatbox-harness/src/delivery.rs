@@ -17,7 +17,11 @@ pub struct WakeEnvelope {
 }
 
 impl WakeEnvelope {
-    pub fn new(request: &RequestId, event: &EventEnvelope) -> io::Result<Self> {
+    pub fn new(
+        request: &RequestId,
+        event: &EventEnvelope,
+        question: Option<&EventEnvelope>,
+    ) -> io::Result<Self> {
         let (event_kind, id) = match &event.payload {
             EventPayload::Answer(a) => {
                 if a.event_id != event.event_id {
@@ -26,7 +30,18 @@ impl WakeEnvelope {
                 ("answer", &a.submission.request_id)
             }
             EventPayload::ClarificationQuestion(q) => ("clarificationQuestion", &q.request_id),
-            EventPayload::ClarificationReply(_) => ("clarificationReply", request),
+            EventPayload::ClarificationReply(reply) => {
+                let question = question
+                    .filter(|q| {
+                        q.event_id == reply.question_event_id
+                            && q.conversation_id == event.conversation_id
+                    })
+                    .ok_or_else(|| invalid("reply does not match its question"))?;
+                let EventPayload::ClarificationQuestion(q) = &question.payload else {
+                    return Err(invalid("reply anchor is not a question"));
+                };
+                ("clarificationReply", &q.request_id)
+            }
             EventPayload::Cancellation(c) => ("cancellation", &c.request_id),
             EventPayload::RevisionUpdate(u) => ("revisionUpdate", &u.request_id),
         };
@@ -53,19 +68,35 @@ impl WakeEnvelope {
         output.flush()
     }
 
-    pub fn exec(&self, command: &mut Command) -> io::Result<()> {
+    pub fn exec(&self, command: &mut Command) -> Result<(), SendError> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .map_err(SendError::PreSend)?;
         let written = self.write_jsonl(child.stdin.take().unwrap());
-        let status = child.wait()?;
-        written?;
+        let status = child.wait().map_err(SendError::Uncertain)?;
+        written.map_err(SendError::Uncertain)?;
         if !status.success() {
-            return Err(io::Error::other(format!("delivery hook failed: {status}")));
+            return Err(SendError::Uncertain(io::Error::other(format!(
+                "delivery hook failed: {status}"
+            ))));
         }
         Ok(())
     }
+}
+
+/// `PreSend` guarantees the wake had no effect. `Uncertain` means it may have taken effect.
+#[derive(Debug)]
+pub enum SendError {
+    PreSend(io::Error),
+    Uncertain(io::Error),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ReconcileResolution {
+    ConfirmedNotDelivered,
+    ConfirmedDelivered,
 }
 
 #[derive(Debug, PartialEq)]

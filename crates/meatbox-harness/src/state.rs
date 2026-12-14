@@ -1,10 +1,10 @@
 use crate::{
-    digest, invalid, random_id, t3::ROUTES, AckEligibility, DeliveryDisposition, DeliveryReceipt,
-    HarnessAdapter, RouteRecord, WakeEnvelope,
+    digest, invalid, random_id, AckEligibility, DeliveryDisposition, DeliveryReceipt,
+    HarnessAdapter, ReconcileResolution, RouteRecord, SendError, WakeEnvelope,
 };
 use meatbox_core::{
     AccountId, AttemptId, ConsumerId, ConversationId, DeliveryState, EventAcknowledgement,
-    EventEnvelope, EventId, RequestId,
+    EventEnvelope, EventId, RequestId, Transport,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -12,6 +12,7 @@ use std::io::{self, Error, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+const ROUTES: &str = "routes.json";
 const HANDLED: &str = "handled-events.jsonl";
 
 pub struct AccountStore {
@@ -19,12 +20,22 @@ pub struct AccountStore {
     account: AccountId,
 }
 
-pub struct HandoffOutcome {
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteTable {
+    routes: Vec<RouteRecord>,
+    handoffs: Vec<PendingHandoff>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHandoff {
+    pub handoff_id: String,
     previous: RouteRecord,
     pub current: RouteRecord,
 }
 
-impl HandoffOutcome {
+impl PendingHandoff {
     pub fn retarget(&self, event: &mut EventEnvelope) -> io::Result<()> {
         self.previous.validate_consumer_ownership(event)?;
         pending(event)?;
@@ -43,12 +54,44 @@ fn pending(event: &EventEnvelope) -> io::Result<()> {
     Ok(())
 }
 
+fn thread_webhook_conflict(routes: &[RouteRecord], record: &RouteRecord) -> io::Result<()> {
+    if record.route.transport != Transport::T3Thread {
+        return Ok(());
+    }
+    let Some(url) = record.webhook()? else {
+        return Ok(());
+    };
+    for other in routes
+        .iter()
+        .filter(|r| r.route.transport == Transport::T3Thread)
+    {
+        if other.webhook()?.as_ref() == Some(&url)
+            && other.route.verified_conversation_link != record.route.verified_conversation_link
+        {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                "webhook is bound to another T3 thread",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Handled {
+    conversation_id: ConversationId,
     event_id: EventId,
     owner_consumer_id: ConsumerId,
     completed: bool,
+}
+
+impl Handled {
+    fn records(&self, event: &EventEnvelope) -> bool {
+        self.conversation_id == event.conversation_id
+            && self.event_id == event.event_id
+            && self.owner_consumer_id == event.owner_consumer_id
+    }
 }
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -104,15 +147,19 @@ impl AccountStore {
         Ok(file)
     }
 
-    fn routes(&self) -> io::Result<Vec<RouteRecord>> {
+    fn table(&self) -> io::Result<RouteTable> {
         let Some(bytes) = read(&self.dir.join(ROUTES))? else {
-            return Ok(vec![]);
+            return Ok(RouteTable::default());
         };
-        let routes = serde_json::from_slice::<Vec<RouteRecord>>(&bytes)?;
-        for record in &routes {
+        let table = serde_json::from_slice::<RouteTable>(&bytes)?;
+        for record in &table.routes {
             self.validate(record)?;
         }
-        Ok(routes)
+        Ok(table)
+    }
+
+    fn save_table(&self, table: &RouteTable) -> io::Result<()> {
+        replace(&self.dir.join(ROUTES), &serde_json::to_vec(table)?)
     }
 
     fn validate(&self, record: &RouteRecord) -> io::Result<()> {
@@ -124,7 +171,8 @@ impl AccountStore {
 
     pub fn route(&self, conversation: &ConversationId) -> io::Result<Option<RouteRecord>> {
         Ok(self
-            .routes()?
+            .table()?
+            .routes
             .into_iter()
             .find(|r| &r.conversation_id == conversation))
     }
@@ -132,8 +180,9 @@ impl AccountStore {
     pub fn register(&self, record: &RouteRecord) -> io::Result<()> {
         self.validate(record)?;
         let _lock = self.lock()?;
-        let mut routes = self.routes()?;
-        if let Some(current) = routes
+        let mut table = self.table()?;
+        if let Some(current) = table
+            .routes
             .iter()
             .find(|r| r.conversation_id == record.conversation_id)
         {
@@ -145,35 +194,54 @@ impl AccountStore {
         if record.route_version() != 1 {
             return Err(invalid("initial route revision must be one"));
         }
-        routes.push(record.clone());
-        replace(&self.dir.join(ROUTES), &serde_json::to_vec(&routes)?)
+        thread_webhook_conflict(&table.routes, record)?;
+        table.routes.push(record.clone());
+        self.save_table(&table)
     }
 
+    /// The route change and its pending handoff are saved together. Retarget the previous
+    /// owner's pending events, then call `complete_handoff`.
     pub fn handoff(
         &self,
         previous: &RouteRecord,
         mut next: RouteRecord,
-    ) -> io::Result<HandoffOutcome> {
+    ) -> io::Result<PendingHandoff> {
         self.validate(&next)?;
         if previous.conversation_id != next.conversation_id {
             return Err(invalid("conversation mismatch"));
         }
         let _lock = self.lock()?;
-        let mut routes = self.routes()?;
-        let current = routes
-            .iter_mut()
-            .find(|r| *r == previous)
+        let mut table = self.table()?;
+        let index = table
+            .routes
+            .iter()
+            .position(|r| r == previous)
             .ok_or_else(|| invalid("stale route"))?;
+        thread_webhook_conflict(&table.routes, &next)?;
         next.route.route_revision = previous
             .route_version()
             .checked_add(1)
             .ok_or_else(|| invalid("route revision overflow"))?;
-        *current = next.clone();
-        replace(&self.dir.join(ROUTES), &serde_json::to_vec(&routes)?)?;
-        Ok(HandoffOutcome {
+        let handoff = PendingHandoff {
+            handoff_id: random_id()?,
             previous: previous.clone(),
-            current: next,
-        })
+            current: next.clone(),
+        };
+        table.routes[index] = next;
+        table.handoffs.push(handoff.clone());
+        self.save_table(&table)?;
+        Ok(handoff)
+    }
+
+    pub fn pending_handoffs(&self) -> io::Result<Vec<PendingHandoff>> {
+        Ok(self.table()?.handoffs)
+    }
+
+    pub fn complete_handoff(&self, handoff_id: &str) -> io::Result<()> {
+        let _lock = self.lock()?;
+        let mut table = self.table()?;
+        table.handoffs.retain(|h| h.handoff_id != handoff_id);
+        self.save_table(&table)
     }
 
     fn handled(&self) -> io::Result<Vec<Handled>> {
@@ -192,55 +260,51 @@ impl AccountStore {
         replace(&self.dir.join(HANDLED), &bytes)
     }
 
-    /// A successful send is durable before a receipt can authorize an ACK. A crash during
-    /// the send leaves the outcome uncertain and blocks automatic replay of that event.
+    /// Sends the wake at most once per conversation, event and owner. The attempt is durable
+    /// before `send` runs, and a handoff waits until the send finishes. A crash during the send
+    /// or a `SendError::Uncertain` blocks automatic replay until `reconcile_interrupted`.
     pub fn deliver(
         &self,
         adapter: &dyn HarnessAdapter,
         record: &RouteRecord,
         request: &RequestId,
         event: &EventEnvelope,
-        send: impl FnOnce(&WakeEnvelope) -> io::Result<()>,
+        question: Option<&EventEnvelope>,
+        send: impl FnOnce(&WakeEnvelope) -> Result<(), SendError>,
     ) -> io::Result<DeliveryReceipt> {
         pending(event)?;
         adapter.validate_consumer_ownership(record, event)?;
-        let wake = adapter.format_wake(request, event)?;
-        let lock = self.lock()?;
+        let wake = adapter.format_wake(request, event, question)?;
+        let _lock = self.lock()?;
         if self.route(&record.conversation_id)?.as_ref() != Some(record) {
             return Err(invalid("stale route"));
         }
-        let matches = |row: &Handled| {
-            row.event_id == event.event_id && row.owner_consumer_id == event.owner_consumer_id
-        };
         let mut log = self.handled()?;
-        let disposition = if let Some(row) = log.iter().find(|row| matches(row)) {
-            if !row.completed {
-                return Err(Error::other("delivery in progress or interrupted"));
+        let disposition = match log.iter().find(|row| row.records(event)) {
+            Some(row) if row.completed => DeliveryDisposition::Duplicate,
+            Some(_) => return Err(Error::other("delivery outcome uncertain; reconcile it")),
+            None => {
+                log.push(Handled {
+                    conversation_id: event.conversation_id.clone(),
+                    event_id: event.event_id.clone(),
+                    owner_consumer_id: event.owner_consumer_id.clone(),
+                    completed: false,
+                });
+                self.save_handled(&log)?;
+                match send(&wake) {
+                    Ok(()) => log.last_mut().unwrap().completed = true,
+                    Err(SendError::PreSend(e)) => {
+                        log.pop();
+                        self.save_handled(&log)?;
+                        return Err(e);
+                    }
+                    Err(SendError::Uncertain(e)) => {
+                        return Err(Error::other(format!("delivery outcome uncertain: {e}")))
+                    }
+                }
+                self.save_handled(&log)?;
+                DeliveryDisposition::Delivered
             }
-            DeliveryDisposition::Duplicate
-        } else {
-            log.push(Handled {
-                event_id: event.event_id.clone(),
-                owner_consumer_id: event.owner_consumer_id.clone(),
-                completed: false,
-            });
-            self.save_handled(&log)?;
-            drop(lock);
-            let result = send(&wake);
-            let _lock = self.lock()?;
-            let mut log = self.handled()?;
-            let index = log
-                .iter()
-                .position(matches)
-                .ok_or_else(|| invalid("missing delivery"))?;
-            if result.is_ok() {
-                log[index].completed = true;
-            } else {
-                log.remove(index);
-            }
-            self.save_handled(&log)?;
-            result?;
-            DeliveryDisposition::Delivered
         };
         Ok(DeliveryReceipt {
             disposition,
@@ -252,6 +316,29 @@ impl AccountStore {
                 conversation_id: event.conversation_id.clone(),
             },
         })
+    }
+
+    pub fn reconcile_interrupted(
+        &self,
+        adapter: &dyn HarnessAdapter,
+        record: &RouteRecord,
+        event: &EventEnvelope,
+        resolution: ReconcileResolution,
+    ) -> io::Result<()> {
+        adapter.validate_consumer_ownership(record, event)?;
+        let _lock = self.lock()?;
+        let mut log = self.handled()?;
+        let index = log
+            .iter()
+            .position(|row| !row.completed && row.records(event))
+            .ok_or_else(|| invalid("no uncertain delivery"))?;
+        match resolution {
+            ReconcileResolution::ConfirmedNotDelivered => {
+                log.remove(index);
+            }
+            ReconcileResolution::ConfirmedDelivered => log[index].completed = true,
+        }
+        self.save_handled(&log)
     }
 
     pub fn ack_eligibility(&self, receipt: &DeliveryReceipt) -> io::Result<AckEligibility> {
