@@ -146,3 +146,27 @@ private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
         }
     }
 }
+
+@Test func letterboxedDragKeepsSharedFocusOnFittedAxis() throws {
+    let viewport = PixelSize(width: 320, height: 320)
+    let focus = try NormalizedPoint(x: 0.5, y: 0.25)
+    let centered = try #require(SourceCoordinateMapper(
+        sourcePixelSize: PixelSize(width: 1000, height: 100), exifOrientation: .upright,
+        viewportSize: viewport, zoomScale: 2
+    ))
+    let wide = try #require(SourceCoordinateMapper(
+        sourcePixelSize: PixelSize(width: 1000, height: 100), exifOrientation: .upright,
+        viewportSize: viewport, zoomScale: 2,
+        panOffset: SourceCoordinateMapper.clampedPanOffset(
+            focus: focus, imageSize: centered.imageSize, viewportSize: viewport
+        )
+    ))
+    let start = wide.viewportCenter
+    #expect(start.vertical == 0.5)
+    for translation in [ViewportPoint(x: -64, y: 0), ViewportPoint(x: -64, y: 12)] {
+        let panned = wide.panning(focus, from: start, by: translation)
+        #expect(abs(panned.horizontal - 0.6) < 1e-9)
+        #expect(panned.vertical == 0.25)
+    }
+    #expect(wide.panning(focus, from: start, by: .zero) == focus)
+}

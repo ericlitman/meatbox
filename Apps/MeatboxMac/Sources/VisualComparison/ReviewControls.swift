@@ -99,7 +99,7 @@ struct BaselineButton: View {
         if review.viewedIndex == 0 {
             review.inspect(1)
         } else {
-            review.baseline.toggle()
+            review.toggleBaseline()
         }
     }
 }
@@ -123,13 +123,13 @@ struct ZoomControls: View {
     }
 }
 
-struct ReviewFooter: View {
+struct NoteEditor: View {
     let review: VisualReview
-    let onSend: (ChoiceAnswer) -> Void
+    let displayed: [VisualFrame]
     @FocusState private var editing: Bool
 
     var body: some View {
-        if let editor = review.annotations.editor, review.editsCurrentFrames {
+        if let editor = review.annotations.editor, review.edits(displayed) {
             HStack {
                 TextField("Note", text: Binding(
                     get: { review.annotations.text(for: editor) },
@@ -142,6 +142,15 @@ struct ReviewFooter: View {
             }
             .id(editor)
         }
+    }
+}
+
+struct ReviewFooter: View {
+    let review: VisualReview
+    let request: DecisionRequest
+    let onSend: (ChoiceAnswer) -> Void
+
+    var body: some View {
         let stalePins = review.annotations.pins.filter { review.annotations.isStale($0) }
         ForEach(stalePins, id: \.number) { pin in
             Text("Previous image · Pin \(pin.number) \(pin.note ?? "")")
@@ -167,11 +176,11 @@ struct ReviewFooter: View {
                 .textFieldStyle(.roundedBorder)
         }
         Button("Send") {
-            if let answer = review.answer {
+            if review.accepts(request), let answer = review.answer {
                 onSend(answer)
             }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(review.answer == nil)
+        .disabled(!review.accepts(request) || review.answer == nil)
     }
 }

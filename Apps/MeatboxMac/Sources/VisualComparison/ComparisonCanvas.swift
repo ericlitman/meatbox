@@ -14,7 +14,7 @@ struct ComparisonCanvas: View {
                 let image = review.image(for: frame)
                 if let image, let mapper = mapper(image, size: geometry.size) {
                     ZStack(alignment: .topLeading) {
-                        imageLayer(image, mapper: mapper, viewport: geometry.size)
+                        imageLayer(image, mapper: mapper)
                         if let source = review.activeSource(frame) {
                             ForEach(review.annotations.pins(for: source), id: \.number) { pin in
                                 pinMarker(pin, mapper: mapper)
@@ -60,7 +60,7 @@ struct ComparisonCanvas: View {
     }
 
     private func imageLayer(
-        _ image: VerifiedImage, mapper: SourceCoordinateMapper, viewport: CGSize
+        _ image: VerifiedImage, mapper: SourceCoordinateMapper
     ) -> some View {
         ZStack(alignment: .topLeading) {
             Image(image.pixels, scale: 1, orientation: .up,
@@ -78,26 +78,20 @@ struct ComparisonCanvas: View {
                     review.annotations.placePin(on: source, at: point)
                 }
                 .gesture(
-                    panGesture(mapper, viewport: viewport),
+                    panGesture(mapper),
                     including: review.zoom > 1 || review.actualPixels ? .all : .subviews
                 )
         }
     }
 
-    private func panGesture(
-        _ mapper: SourceCoordinateMapper, viewport: CGSize
-    ) -> some Gesture {
+    private func panGesture(_ mapper: SourceCoordinateMapper) -> some Gesture {
         DragGesture(coordinateSpace: .named(canvas))
             .onChanged { drag in
-                let start = dragStart ?? NormalizedPoint(
-                    clampingX: (viewport.width / 2 - mapper.imageOrigin.horizontal)
-                        / mapper.imageSize.width,
-                    y: (viewport.height / 2 - mapper.imageOrigin.vertical) / mapper.imageSize.height
-                )
+                let start = dragStart ?? mapper.viewportCenter
                 dragStart = start
-                review.focus = NormalizedPoint(
-                    clampingX: start.horizontal - drag.translation.width / mapper.imageSize.width,
-                    y: start.vertical - drag.translation.height / mapper.imageSize.height
+                review.focus = mapper.panning(
+                    review.focus, from: start,
+                    by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
                 )
             }
             .onEnded { _ in dragStart = nil }

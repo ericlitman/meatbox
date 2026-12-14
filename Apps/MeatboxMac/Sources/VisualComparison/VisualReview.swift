@@ -31,8 +31,8 @@ final class VisualReview {
         self.attachments = attachments
         cache = VerifiedImageCache(verifier: { media in
             try await VerifiedImage.verify(media, from: attachments)
-        }, loader: { media in
-            try await VerifiedImage.load(media, from: attachments)
+        }, loader: { media, limit in
+            try await VerifiedImage.load(media, maxPixelSize: limit, from: attachments)
         })
         pairKey = annotations.manifest?.visiblePairs.first.map { Data($0.id.utf8) }
     }
@@ -143,8 +143,8 @@ final class VisualReview {
         } ?? frame.sources.first
     }
 
-    var editsCurrentFrames: Bool {
-        let active = frames.compactMap { activeSource($0) }
+    func edits(_ displayed: [VisualFrame]) -> Bool {
+        let active = displayed.compactMap { activeSource($0) }
         switch annotations.editor {
         case let .candidate(source): return active.contains(source)
         case let .pin(number):
@@ -163,6 +163,21 @@ final class VisualReview {
         }
         baseline = false
         frameIndex = index
+    }
+
+    func toggleBaseline() {
+        annotations.endNoteEdit()
+        baseline.toggle()
+    }
+
+    func peek(_ held: Bool) {
+        guard held != peeking else { return }
+        annotations.endNoteEdit()
+        peeking = held
+    }
+
+    func accepts(_ request: DecisionRequest) -> Bool {
+        request.revision.state == .open && annotations.reviews(request)
     }
 
     func reset() {
@@ -293,15 +308,18 @@ private struct ReviewBody: View {
             ForEach(extras.indices, id: \.self) { index in
                 ChoiceButton(review: review, choice: extras[index])
             }
-            ReviewFooter(review: review, onSend: onSend)
+            ReviewFooter(review: review, request: request, onSend: onSend)
         }
         .id(ObjectIdentifier(review))
-        .disabled(!review.annotations.reviews(request))
+        .disabled(!review.accepts(request))
         .task(id: request) {
             if !review.annotations.reviews(request) {
                 var annotations = review.annotations
                 annotations.revise(request)
                 review = VisualReview(annotations: annotations, attachments: review.attachments)
+            }
+            if !review.accepts(request) {
+                review.annotations.endNoteEdit()
             }
             await review.verify()
         }

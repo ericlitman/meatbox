@@ -1,0 +1,60 @@
+import CryptoKit
+import Foundation
+@preconcurrency import ImageIO
+
+public struct VerifiedImage: OrientedImage {
+    public let pixels: CGImage
+    public let sourceSize: PixelSize
+    public let orientation: ExifOrientation
+
+    public var orientedSize: PixelSize {
+        orientation.orientedSize(sourceSize)
+    }
+
+    public static func verify(_ bytes: Data, media: PresentMedia) throws -> PixelSize {
+        let header = try Header(bytes, media: media)
+        guard header.raster(maxPixelSize: 64) != nil else { throw InboxError.invalidMedia }
+        return header.orientation.orientedSize(header.size)
+    }
+
+    public static func decode(
+        _ bytes: Data, media: PresentMedia, maxPixelSize: Int
+    ) throws -> Self {
+        let header = try Header(bytes, media: media)
+        guard let pixels = header.raster(maxPixelSize: maxPixelSize) else {
+            throw InboxError.invalidMedia
+        }
+        return Self(pixels: pixels, sourceSize: header.size, orientation: header.orientation)
+    }
+}
+
+private struct Header {
+    let source: CGImageSource
+    let size: PixelSize
+    let orientation: ExifOrientation
+
+    init(_ bytes: Data, media: PresentMedia) throws {
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        guard bytes.count == media.byteSize.value, media.digest.stringValue == "sha256:\(hash)",
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int,
+              let height = info[kCGImagePropertyPixelHeight] as? Int,
+              let orientation = ExifOrientation(rawValue: info[kCGImagePropertyOrientation]
+                  as? Int ?? 1) else { throw InboxError.invalidMedia }
+        self.source = source
+        size = PixelSize(width: Double(width), height: Double(height))
+        self.orientation = orientation
+    }
+
+    func raster(maxPixelSize: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}

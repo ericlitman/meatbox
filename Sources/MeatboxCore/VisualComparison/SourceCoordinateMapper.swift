@@ -110,6 +110,29 @@ public struct SourceCoordinateMapper: Sendable {
         )
     }
 
+    public var viewportCenter: NormalizedPoint {
+        NormalizedPoint(
+            clampingX: (viewport.width / 2 - imageOrigin.horizontal) / imageSize.width,
+            y: (viewport.height / 2 - imageOrigin.vertical) / imageSize.height
+        )
+    }
+
+    public func panning(
+        _ focus: NormalizedPoint, from start: NormalizedPoint, by translation: ViewportPoint
+    ) -> NormalizedPoint {
+        func axis(
+            _ focus: Double, _ start: Double, _ delta: Double, _ image: Double, _ viewport: Double
+        ) -> Double {
+            image > viewport && delta != 0 ? start - delta / image : focus
+        }
+        return NormalizedPoint(
+            clampingX: axis(focus.horizontal, start.horizontal, translation.horizontal,
+                            imageSize.width, viewport.width),
+            y: axis(focus.vertical, start.vertical, translation.vertical,
+                    imageSize.height, viewport.height)
+        )
+    }
+
     public func sourceToViewport(_ point: NormalizedPoint) -> ViewportPoint {
         ViewportPoint(x: imageOrigin.horizontal + point.horizontal * imageSize.width,
                       y: imageOrigin.vertical + point.vertical * imageSize.height)

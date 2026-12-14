@@ -38,13 +38,15 @@ struct PlatformComparison: View {
                     .gesture(DragGesture(minimumDistance: 0).updating($holding) { _, state, _ in
                         state = true
                     })
+                    .onChange(of: holding) { review.peek(holding) }
                     .accessibilityHidden(true)
             }
         }
-        let frame = review.frames[holding ? 0 : review.displayedIndex]
+        let frame = review.frames[review.displayedIndex]
         ComparisonCanvas(review: review, frame: frame)
             .frame(maxWidth: .infinity)
         FrameChoices(review: review, frame: frame)
+        NoteEditor(review: review, displayed: [frame])
         let framedChoice = frame.sources.contains { review.annotations.isSelected($0.candidateId) }
         if let chosen = review.annotations.selectedChoice, !framedChoice {
             Label("Chosen \(chosen.label)", systemImage: "checkmark.circle.fill")

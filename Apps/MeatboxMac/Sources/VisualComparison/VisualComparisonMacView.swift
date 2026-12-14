@@ -35,10 +35,11 @@ struct PlatformComparison: View {
                 Toggle("Flip in place", isOn: $flipping)
                     .toggleStyle(.button)
                     .onChange(of: flipping) {
+                        review.annotations.endNoteEdit()
                         if flipping, review.viewedIndex == 0 {
                             review.inspect(1)
                         }
-                        review.peeking = false
+                        review.peek(false)
                     }
                 Toggle("1:1", isOn: Binding(
                     get: { review.actualPixels && review.zoom == 1 },
@@ -66,12 +67,12 @@ struct PlatformComparison: View {
                 .focusable()
                 .focused($focused)
                 .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
-                    review.peeking = press.phase != .up
+                    review.peek(press.phase != .up)
                     return .handled
                 }
                 .onChange(of: focused) {
                     if !focused {
-                        review.peeking = false
+                        review.peek(false)
                     }
                 }
         } else {
@@ -85,6 +86,11 @@ struct PlatformComparison: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
+        NoteEditor(review: review, displayed: displayedFrames)
+    }
+
+    private var displayedFrames: [VisualFrame] {
+        flipping ? [review.frames[review.displayedIndex]] : review.frames
     }
 
     private func column(_ frame: VisualFrame) -> some View {

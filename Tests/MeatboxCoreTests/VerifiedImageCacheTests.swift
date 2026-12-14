@@ -1,6 +1,5 @@
 import Foundation
 @testable import MeatboxCore
-import os
 import Testing
 
 private struct TestImage: OrientedImage {
@@ -53,7 +52,8 @@ private let imageSize = PixelSize(width: 4, height: 3)
 
 @MainActor @Test func latestFailureDecidesCoverage() async throws {
     let script = Script([true, true, false, false, true])
-    let cache = VerifiedImageCache<TestImage> { _ in try await script.next() }
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize },
+                                              loader: { _, _ in try await script.next() })
     let first = try AttachmentId("image-a")
     let second = try AttachmentId("image-b")
     let never = try AttachmentId("image-c")
@@ -88,7 +88,7 @@ private let imageSize = PixelSize(width: 4, height: 3)
     let cache = VerifiedImageCache<TestImage>(verifier: { _ in
         await gate.enter()
         return imageSize
-    }, loader: { _ in throw InboxError.invalidMedia })
+    }, loader: { _, _ in throw InboxError.invalidMedia })
     let id = try AttachmentId("image-a")
     let media = try media()
     cache.retain(only: [id])
@@ -104,7 +104,7 @@ private let imageSize = PixelSize(width: 4, height: 3)
 
 @MainActor @Test func rasterizeFailureAfterVerifyMarksFailed() async throws {
     let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize },
-                                              loader: { _ in throw InboxError.invalidMedia })
+                                              loader: { _, _ in throw InboxError.invalidMedia })
     let id = try AttachmentId("image-a")
     let media = try media()
     cache.retain(only: [id])
@@ -119,7 +119,7 @@ private let imageSize = PixelSize(width: 4, height: 3)
 @MainActor @Test func verifyLeavesLiveRasterizeToPublish() async throws {
     for cancelled in [false, true] {
         let gate = Gate()
-        let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _ in
+        let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _, _ in
             await gate.enter()
             try Task.checkCancellation()
             return TestImage(orientedSize: imageSize)
@@ -144,67 +144,33 @@ private let imageSize = PixelSize(width: 4, height: 3)
     }
 }
 
-private actor Turnstile {
-    private var arrivals = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-    private var watcher: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+private actor LimitLog {
+    private(set) var limits: [Int] = []
 
-    func pass() async {
-        arrivals += 1
-        if let watcher, arrivals >= watcher.count {
-            watcher.continuation.resume()
-            self.watcher = nil
-        }
-        await withCheckedContinuation { waiting.append($0) }
-    }
-
-    func waitFor(_ count: Int) async {
-        guard arrivals < count else { return }
-        await withCheckedContinuation { watcher = (count, $0) }
-    }
-
-    func open() {
-        for continuation in waiting {
-            continuation.resume()
-        }
-        waiting.removeAll()
+    func record(_ limit: Int) {
+        limits.append(limit)
     }
 }
 
-@Test func rasterizerDecodesOneImageAtATime() async throws {
-    let rasterizer = Rasterizer()
-    let turnstile = Turnstile()
-    let activity = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0, decodes: 0))
-    let requests = (0 ..< 8).map { _ in
-        Task {
-            try await rasterizer.rasterize {
-                await turnstile.pass()
-                return Data()
-            } decode: { _ in
-                activity.withLock { state in
-                    state.active += 1
-                    state.peak = max(state.peak, state.active)
-                    state.decodes += 1
-                }
-                usleep(2000)
-                activity.withLock { $0.active -= 1 }
-            }
-        }
+@MainActor @Test func retainedRastersShareOnePixelBudget() async throws {
+    let log = LimitLog()
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _, limit in
+        await log.record(limit)
+        return TestImage(orientedSize: imageSize)
+    })
+    let media = try media()
+    let ids = try (0 ..< 40).map { try AttachmentId("image-\($0)") }
+    cache.retain(only: [ids[0]])
+    await cache.load(ids[0], media: media)
+    await cache.load(ids[0], media: media)
+    cache.retain(only: Set(ids))
+    for id in ids {
+        await cache.load(id, media: media)
     }
-    await turnstile.waitFor(requests.count)
-    for request in requests.indices where request % 2 == 1 {
-        requests[request].cancel()
-    }
-    await turnstile.open()
-    var cancellations = 0
-    for request in requests {
-        do {
-            try await request.value
-        } catch is CancellationError {
-            cancellations += 1
-        }
-    }
-    #expect(cancellations == 4)
-    #expect(activity.withLock { $0.peak } == 1)
-    #expect(activity.withLock { $0.decodes } == 4)
+    let limits = await log.limits
+    #expect(limits.count == 41)
+    #expect(limits.first == 2048)
+    let shared = try #require(limits.last)
+    #expect(Set(limits.dropFirst()) == [shared])
+    #expect(ids.count * shared * shared * 4 <= 64 << 20)
 }
