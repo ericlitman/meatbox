@@ -74,6 +74,7 @@ public actor AttachmentStore {
                 try manager.linkItem(at: blob, to: export)
             } catch {
                 try manager.copyItem(at: blob, to: export)
+                try evict(in: blob.deletingLastPathComponent(), reserving: 0, keeping: blob)
             }
         }
         return export
@@ -122,26 +123,59 @@ public actor AttachmentStore {
         else { throw InboxError.invalidMedia }
     }
 
-    private func evict(in folder: URL, reserving size: UInt64) throws {
+    private func evict(in folder: URL, reserving size: UInt64, keeping kept: URL? = nil) throws {
+        let manager = FileManager.default
+        let exports = account.directory.appending(path: "exports")
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-        let files = try FileManager.default.contentsOfDirectory(
+        let files = try manager.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: Array(keys)
         )
+        let names = Set(files.map(\.lastPathComponent))
+        let orphans = try Self.contents(of: exports).filter {
+            !names.contains($0.lastPathComponent)
+        }
+        for orphan in orphans {
+            try manager.removeItem(at: orphan)
+        }
         let entries = try files.map { file in
             let values = try file.resourceValues(forKeys: keys)
-            return (
+            let export = exports.appending(component: file.lastPathComponent)
+            return try (
                 file,
+                export,
                 values.contentModificationDate ?? .distantPast,
-                UInt64(values.fileSize ?? 0)
+                UInt64(values.fileSize ?? 0) + Self.copiedBytes(in: export, besides: file)
             )
         }
-        var total = entries.reduce(size) { $0 + $1.2 }
-        for (url, _, bytes) in entries.sorted(by: { $0.1 < $1.1 }) {
+        var total = entries.reduce(size) { $0 + $1.3 }
+        for (blob, export, _, bytes) in entries.sorted(by: { $0.2 < $1.2 }) where blob != kept {
             if total <= byteLimit {
                 break
             }
-            try FileManager.default.removeItem(at: url)
+            try manager.removeItem(at: blob)
+            if manager.fileExists(atPath: export.path) {
+                try manager.removeItem(at: export)
+            }
             total -= bytes
+        }
+    }
+
+    private static func contents(of folder: URL) throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: folder,
+                                                               includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private static func copiedBytes(in export: URL, besides blob: URL) throws -> UInt64 {
+        let manager = FileManager.default
+        let original = try manager.attributesOfItem(atPath: blob.path)[.systemFileNumber] as? Int
+        return try contents(of: export).reduce(0) { sum, file in
+            let attributes = try manager.attributesOfItem(atPath: file.path)
+            guard attributes[.systemFileNumber] as? Int != original else { return sum }
+            return sum + ((attributes[.size] as? NSNumber)?.uint64Value ?? 0)
         }
     }
 }

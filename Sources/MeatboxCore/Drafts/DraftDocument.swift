@@ -41,6 +41,15 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         items.removeAll { $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8) }
     }
 
+    var askBackAnchorIds: [AttachmentId] {
+        get throws {
+            guard let note = items.first(where: {
+                $0.itemId.utf8.elementsEqual(Self.askBackAnchors.utf8)
+            })?.note, !note.isEmpty else { return [] }
+            return try JSONDecoder().decode([AttachmentId].self, from: Data(note.utf8))
+        }
+    }
+
     func matches(_ other: Self) -> Bool {
         accountId == other.accountId && requestId == other.requestId
             && baseRevision == other.baseRevision

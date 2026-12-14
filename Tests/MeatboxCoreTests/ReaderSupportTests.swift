@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Testing
@@ -98,12 +99,52 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
     #expect(request.recoveryLines(saved) == [
         "Set 1 · \(samples.joined(separator: ", "))",
         "Set 2 · Broken · Silent clip",
-        "Stopped early · Stopped at set 2",
+        "Feedback · Stopped at set 2",
     ])
     #expect(newer.recoveryLines(saved) == [
-        "Set 1 · ranking saved for revision 1",
-        "Set 2 · Broken · Silent clip",
-        "Stopped early · Stopped at set 2",
+        "Previous set · ranking saved for revision 1",
+        "Previous set · Broken · Silent clip",
+        "Feedback · Stopped at set 2",
+    ])
+    saved.items = [
+        note("tie:\(ordered.id)", whole, "yes"),
+        note("broken:removed", whole, "yes"),
+        note("reason:removed", whole, "Old clip"),
+    ]
+    #expect(request.recoveryLines(saved) == ["Set 1 · No preference"])
+    #expect(newer.recoveryLines(saved) == [
+        "Previous set · No preference", "Previous set · Broken · Old clip",
+    ])
+}
+
+@Test func rateRecoveryKeepsUnlistedAndOlderScores() throws {
+    let request = try mixedRequests()[6]
+    guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
+    let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
+    let (first, second) = (spec.items[0], spec.items[1])
+    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    saved.items = [
+        note("rating:\(first.id)", first.attachmentDigest, "#\(spec.scale[0].id)"),
+        note("rating:\(second.id)", second.attachmentDigest, "#retired"),
+    ]
+    #expect(request.recoveryLines(saved) == [
+        "Sample 1 · \(spec.scale[0].label)", "Sample 2 · Score · retired",
+    ])
+    #expect(newer.recoveryLines(saved) == [
+        "Sample 1 · Score · \(spec.scale[0].id)", "Sample 2 · Score · retired",
+    ])
+}
+
+@Test func subsetRecoveryNamesSavedItems() throws {
+    let request = try mixedRequests()[4]
+    guard case let .subset(spec) = request.interaction else {
+        throw ContractError.invalid("subset")
+    }
+    let item = spec.items[0]
+    var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    saved.scopeExtensions = [item.id, "removed"]
+    #expect(request.recoveryLines(saved) == [
+        "Recheck · \(item.paths.joined(separator: ", "))", "Recheck · removed",
     ])
 }
 
@@ -148,4 +189,48 @@ private func note(_ key: String, _ digest: ContentDigest, _ text: String) -> Ite
     #expect(older.map(\.draft.baseRevision) == [1])
     #expect(older.first?.conflictBranches.map(\.branchId) == ["b1"])
     #expect(older.first?.conflictBranches.first?.draft.generalNote == "mine")
+}
+
+@Test func typedExportsCountTowardAttachmentBudget() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bodies = ["one!", "two!"]
+    let digests = bodies.map { SHA256.hash(data: Data($0.utf8)).hex }
+    let server = try StubServer { line in
+        guard let index = digests.firstIndex(where: { line.contains($0) }) else { return nil }
+        return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+            + "X-Meatbox-Account-Id: synthetic\r\n\r\n\(bodies[index])"
+    }
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: InMemoryCredentialStore())
+    let attachments = try AttachmentStore(transport: transport, byteLimit: 4)
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let exports = account.directory.appending(path: "exports")
+    var opened: [URL] = []
+    for (index, digest) in digests.enumerated() {
+        let attachment = try JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(
+            JSONValue.object([
+                "id": .string("note\(index)"), "mediaType": .string("text/plain"),
+                "label": .string("Note \(index)"), "accessibleDescription": .string("Note"),
+                "blindSafe": .bool(true),
+                "availability": .object([
+                    "kind": .string("present"), "digest": .string("sha256:" + digest),
+                    "byteSize": .number(4),
+                ]),
+            ])
+        ))
+        try await opened.append(attachments.typedFile(for: attachment, label: "Note \(index)"))
+    }
+    #expect(!FileManager.default.fileExists(atPath: exports.appending(component: digests[0]).path))
+    #expect(try String(contentsOf: opened[1], encoding: .utf8) == "two!")
+    let stored = try [account.directory.appending(path: "blobs"), exports].flatMap { folder in
+        try FileManager.default.subpathsOfDirectory(atPath: folder.path)
+            .compactMap { path -> Int? in
+                let attributes = try FileManager.default
+                    .attributesOfItem(atPath: folder.appending(path: path).path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+                return attributes[.systemFileNumber] as? Int
+            }
+    }
+    #expect(Set(stored).count * 4 <= 4)
 }

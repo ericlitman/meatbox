@@ -4,18 +4,22 @@ import Testing
 
 private actor ClarifyingTransport: InboxTransport {
     nonisolated let accountId: AccountId?
-    private let request: DecisionRequest
+    private let requests: [DecisionRequest]
     private let drops: Int
     private(set) var sends = 0
 
     init(_ request: DecisionRequest, drops: Int) {
-        accountId = request.authority.recipientId
-        self.request = request
+        self.init([request], drops: drops)
+    }
+
+    init(_ requests: [DecisionRequest], drops: Int) {
+        accountId = requests.first?.authority.recipientId
+        self.requests = requests
         self.drops = drops
     }
 
     func snapshot() -> SyncSnapshot {
-        MeatboxCoreTests.snapshot([request])
+        MeatboxCoreTests.snapshot(requests)
     }
 
     func changes(cursor: UInt64) -> SyncPage {
@@ -31,7 +35,9 @@ private actor ClarifyingTransport: InboxTransport {
         if sends <= drops {
             throw URLError(.networkConnectionLost)
         }
-        guard case let .askBack(question, _, _) = pending.operation else {
+        guard case let .askBack(question, _, _) = pending.operation,
+              let request = requests.first(where: { $0.identity.requestId == question.requestId })
+        else {
             throw ContractError.invalid("question")
         }
         let event = try EventEnvelope(eventId: EventId("question"),
@@ -92,4 +98,70 @@ private actor ClarifyingTransport: InboxTransport {
         let anchored = saved?.draft.items.contains { $0.itemId == DraftDocument.askBackAnchors }
         #expect(anchored == retyped, "\(label)")
     }
+}
+
+private func askable() throws -> [DecisionRequest] {
+    try mixedRequests().filter {
+        $0.revision.state == .open && ContractCompatibility.checkWriteSupport($0).isEmpty
+            && $0.revision.expiresAt.map { $0.date > Date() } != false
+    }
+}
+
+@Test func unreadableDraftDoesNotBlockAcceptedAskBack() async throws {
+    let requests = try Array(askable().prefix(2))
+    try #require(requests.count == 2)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: requests[0].authority.recipientId)
+    let engine = try SyncEngine(account: account,
+                                transport: ClarifyingTransport(requests, drops: 0))
+    try await engine.synchronize()
+    let corrupt = account.draft(requests[0].identity.requestId,
+                                revision: requests[0].revision.revision)
+    try FileManager.default.createDirectory(at: corrupt.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    try Data("{".utf8).write(to: corrupt)
+    for request in requests {
+        try await InboxActionController(engine: engine)
+            .askBack(AskBackComposerModel(text: "Which scale?"), for: request)
+    }
+    try await engine.synchronize()
+    let cache = try await engine.current().0
+    #expect(cache.journal.isEmpty)
+    for request in requests {
+        #expect(cache.requests[request.identity.requestId]?.revision.state == .waitingForReply)
+    }
+    #expect(try Data(contentsOf: corrupt) == Data("{".utf8))
+}
+
+@Test func changedAnchorsKeepNewerAskBackDraft() async throws {
+    let candidates = try askable()
+    let request = try #require(candidates.first)
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try SyncEngine(
+        account: AccountDirectory(root: root, accountId: request.authority.recipientId),
+        transport: ClarifyingTransport(request, drops: 0)
+    )
+    try await engine.synchronize()
+    func anchored(_ ids: [AttachmentId]) throws -> ItemDraft {
+        try ItemDraft(itemId: DraftDocument.askBackAnchors,
+                      attachmentDigest: request.revision.contentDigest,
+                      note: JSONValue(encoding: ids).canonicalJSON(), pins: [], viewport: nil,
+                      playheadMs: nil, ratingDraft: nil)
+    }
+    var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    draft.askBackDraft = "Which scale?"
+    draft.items = try [anchored([])]
+    try engine.drafts.edit(draft)
+    try await InboxActionController(engine: engine)
+        .askBack(AskBackComposerModel(text: "Which scale?"), for: request)
+    let shared = try [AttachmentId("shot")]
+    try engine.drafts.edit(draft) { $0.items = try [anchored(shared)] }
+    try await engine.synchronize()
+    #expect(try await engine.current().0.journal.isEmpty)
+    let saved = try engine.drafts.load(id, revision: request.revision.revision)
+    #expect(saved?.draft.askBackDraft == "Which scale?")
+    #expect(try saved?.draft.askBackAnchorIds == shared)
 }

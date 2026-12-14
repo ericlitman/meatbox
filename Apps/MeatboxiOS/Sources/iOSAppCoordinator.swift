@@ -124,26 +124,25 @@ final class IOSAppCoordinator {
                                           saved: known.endpoint, key: known.key)
             else { throw InboxError.wrongAccount }
         }
-        try await sessions.prepare(paired.accountId, endpoint: paired.publicUrl,
-                                   key: paired.publicKeyEd25519, token: paired.token)
+        let prepared = try await sessions.prepare(paired.accountId, endpoint: paired.publicUrl,
+                                                  key: paired.publicKeyEd25519,
+                                                  token: paired.token)
         guard epoch == accountEpoch else { throw CancellationError() }
         accountEpoch += 1
         let committed = accountEpoch
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: paired.publicUrl, key: paired.publicKeyEd25519)
         let existed = known != nil || sessions.stored(account.id)
-        let previous = existed ? try credentials.token(for: account.id) : nil
         foreground?.cancel()
-        try sessions.close()
+        path = []
+        demo = nil
+        unsupported = []
         do {
-            try credentials.setToken(paired.token, for: account.id)
-            try await activate(account)
-            try adopt(account, epoch: committed)
+            try await sessions.commit(prepared, endpoint: account.endpoint, key: account.key) {
+                try adopt(account, epoch: committed)
+            }
         } catch {
-            if existed {
-                try? sessions.close()
-                try? credentials.setToken(previous, for: account.id)
-            } else {
+            if !existed {
                 try? sessions.revoke(account.id)
             }
             if let current = accounts.first {
@@ -151,7 +150,6 @@ final class IOSAppCoordinator {
             }
             throw error
         }
-        try? await sessions.inbox?.refresh()
     }
 
     func select(_ account: InboxAccount) async throws {
@@ -206,6 +204,8 @@ extension IOSAppCoordinator {
         case InboxError.wrongAccount:
             "This code is for a different account or server than the one saved here."
         case URLError.timedOut: "This pairing code expired. Create a new one."
+        case InboxError.invalidAction("endpoint moved"):
+            "The server moved while pairing. Nothing on this iPhone changed. Pair again."
         case InboxError.rejected(401, _), InboxError.rejected(403, _),
              URLError.userAuthenticationRequired:
             "The server didn’t accept this pairing. Nothing on this iPhone changed."

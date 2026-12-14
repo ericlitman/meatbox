@@ -109,6 +109,12 @@
         }
     }
 
+    public struct PreparedPairing: Sendable {
+        public let accountId: AccountId
+        let token: String
+        let endpointRecord: Data?
+    }
+
     @MainActor @Observable
     public final class AccountSessionManager {
         public private(set) var inbox: InboxStore?
@@ -148,7 +154,7 @@
 
         public func prepare(
             _ id: AccountId, endpoint: URL, key: String, token: String
-        ) async throws {
+        ) async throws -> PreparedPairing {
             let scratch = FileManager.default.temporaryDirectory
                 .appending(component: UUID().uuidString)
             let account = AccountDirectory(root: scratch, accountId: id)
@@ -156,15 +162,8 @@
                 account.invalidate {}
                 try? FileManager.default.removeItem(at: scratch)
             }
-            let live = AccountDirectory(root: root, accountId: id)
-            let saved = try live.access { () throws -> Data? in
-                do {
-                    return try Data(contentsOf: live.directory
-                        .appending(component: "endpoint.json"))
-                } catch CocoaError.fileReadNoSuchFile {
-                    return nil
-                }
-            }
+            let saved = try contents(of: "endpoint.json", in: AccountDirectory(root: root,
+                                                                               accountId: id))
             if let saved {
                 try FileManager.default.createDirectory(at: account.directory,
                                                         withIntermediateDirectories: true)
@@ -176,11 +175,61 @@
                                                publicKeyEd25519: key, credentials: credentials)
             do {
                 _ = try await probe.sessionInfo()
+                var verified = InboxCache()
+                try await verified.reset(probe.snapshot(), account: id)
             } catch {
                 await probe.stop()
                 throw error
             }
             await probe.stop()
+            return PreparedPairing(accountId: id, token: token, endpointRecord: saved)
+        }
+
+        public func commit(
+            _ prepared: PreparedPairing, endpoint: URL, key: String,
+            adopting adopt: () throws -> Void
+        ) async throws {
+            try close()
+            let id = prepared.accountId
+            let live = AccountDirectory(root: root, accountId: id)
+            guard try contents(of: "endpoint.json", in: live) == prepared.endpointRecord else {
+                throw InboxError.invalidAction("endpoint moved")
+            }
+            let token = try credentials.token(for: id)
+            let cached = try contents(of: "inbox.json", in: live)
+            do {
+                try credentials.setToken(prepared.token, for: id)
+                try await activate(id, endpoint: endpoint, key: key)
+                try await inbox?.refresh()
+                try adopt()
+            } catch {
+                try? close()
+                try? credentials.setToken(token, for: id)
+                try? restore(cached, as: "inbox.json", in: AccountDirectory(root: root,
+                                                                            accountId: id))
+                throw error
+            }
+        }
+
+        private func contents(of name: String, in account: AccountDirectory) throws -> Data? {
+            try account.access {
+                do {
+                    return try Data(contentsOf: account.directory.appending(component: name))
+                } catch CocoaError.fileReadNoSuchFile {
+                    return nil
+                }
+            }
+        }
+
+        private func restore(_ data: Data?, as name: String, in account: AccountDirectory) throws {
+            let file = account.directory.appending(component: name)
+            try account.access {
+                if let data {
+                    try data.write(to: file, options: .atomic)
+                } else if FileManager.default.fileExists(atPath: file.path) {
+                    try FileManager.default.removeItem(at: file)
+                }
+            }
         }
 
         public func close() throws {

@@ -16,7 +16,7 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage), text(TextPreview, URL), media(AVPlayer), file(URL)
+    case loading, failed, image(UIImage), text(TextPreview, URL), media(AVPlayer, URL), file(URL)
 
     var resolved: Bool {
         switch self {
@@ -43,7 +43,7 @@ struct IOSAttachmentView: View {
     }
 
     private var player: AVPlayer? {
-        if case let .media(player) = content {
+        if case let .media(player, _) = content {
             return player
         }
         return nil
@@ -69,7 +69,7 @@ struct IOSAttachmentView: View {
                         .scaledToFit()
                         .accessibilityLabel(label)
                 case let .text(preview, file): text(preview, file: file)
-                case let .media(player): media(player)
+                case let .media(player, _): media(player)
                 case let .file(file): document(file)
                 }
             }
@@ -82,6 +82,7 @@ struct IOSAttachmentView: View {
             player?.pause()
             player?.seek(to: .zero)
         }
+        .onReceive(playbackFailures) { _ in fallBack() }
         .onDisappear { player?.pause() }
         .quickLookPreview($previewURL)
     }
@@ -96,6 +97,28 @@ struct IOSAttachmentView: View {
         return NotificationCenter.default
             .publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             .eraseToAnyPublisher()
+    }
+
+    private var playbackFailures: AnyPublisher<Void, Never> {
+        guard let player, let item = player.currentItem else {
+            return Empty().eraseToAnyPublisher()
+        }
+        let itemFailed = item.publisher(for: \.status).filter { $0 == .failed }.map { _ in () }
+        let playerFailed = player.publisher(for: \.status).filter { $0 == .failed }.map { _ in () }
+        let interrupted = NotificationCenter.default
+            .publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            .map { _ in () }
+        return itemFailed.merge(with: playerFailed, interrupted)
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    }
+
+    private func fallBack() {
+        guard case let .media(player, file) = content else { return }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        status = .paused
+        content = .file(file)
     }
 
     private func load() async {
@@ -137,7 +160,7 @@ struct IOSAttachmentView: View {
             let asset = AVURLAsset(url: typed,
                                    options: [AVURLAssetOverrideMIMETypeKey: attachment.mediaType])
             let playable = await (try? asset.load(.isPlayable)) ?? false
-            return playable ? .media(AVPlayer(playerItem: AVPlayerItem(asset: asset))) :
+            return playable ? .media(AVPlayer(playerItem: AVPlayerItem(asset: asset)), typed) :
                 .file(typed)
         }
         return .file(typed)

@@ -298,14 +298,15 @@ extension ReaderDraft {
 
     func restore(_ saved: DraftDocument) {
         edit { current in
-            let question = current.askBackDraft
-            let anchors = current.items.filter {
-                $0.itemId.utf8.elementsEqual(DraftDocument.askBackAnchors.utf8)
+            let anchored = { (item: ItemDraft) in
+                item.itemId.utf8.elementsEqual(DraftDocument.askBackAnchors.utf8)
             }
+            let asking = saved.askBackDraft != nil || saved.items.contains(where: anchored)
+            let kept = asking ? saved : current
             current = saved
             current.clearAskBack()
-            current.askBackDraft = question
-            current.items += anchors
+            current.askBackDraft = kept.askBackDraft
+            current.items += kept.items.filter(anchored)
         }
     }
 }

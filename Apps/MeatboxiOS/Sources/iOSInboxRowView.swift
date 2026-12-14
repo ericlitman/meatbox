@@ -66,7 +66,8 @@ struct IOSInboxRowView: View {
         case .missingEvidence: Label("Missing evidence", systemImage: "exclamationmark.triangle")
         case let .study(count): Text(row.kind == .rank ? "\(count) sets" : "\(count) items")
         case let .duration(milliseconds): Text("\(milliseconds) ms")
-        default: EmptyView()
+        case .thumbnail: Label("Image", systemImage: "photo")
+        case .waiting, nil: EmptyView()
         }
         if let expiry, row.group == .open {
             Label {

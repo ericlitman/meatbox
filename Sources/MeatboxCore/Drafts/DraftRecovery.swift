@@ -19,8 +19,9 @@ public extension DecisionRequest {
         }
         lines += interactionLines(notes)
         let feedback = notes["feedback"]
-        if notes["earlyStop"] == "yes" || !feedback.isEmpty {
-            lines.append(feedback.isEmpty ? "Stopped early" : "Stopped early · \(feedback)")
+        let heading = notes["earlyStop"] == "yes" ? "Stopped early" : "Feedback"
+        if heading == "Stopped early" || !feedback.isEmpty {
+            lines.append(feedback.isEmpty ? heading : "\(heading) · \(feedback)")
         }
         return lines
     }
@@ -30,7 +31,10 @@ public extension DecisionRequest {
         switch interaction {
         case let .choice(spec): return choiceLines(spec, notes)
         case let .response(spec): return responseLines(spec, notes)
-        case .subset: return scopes.isEmpty ? [] : ["\(scopes.count) selected for recheck"]
+        case let .subset(spec): return scopes.map { id in
+                let paths = spec.items.first { $0.id.utf8.elementsEqual(id.utf8) }?.paths ?? []
+                return "Recheck · \(paths.isEmpty ? id : paths.joined(separator: ", "))"
+            }
         case let .rank(spec): return rankLines(spec, notes)
         case let .rate(spec): return rateLines(spec, notes)
         case let .buildCheck(spec): return checkLines(spec, notes)
@@ -66,28 +70,36 @@ public extension DecisionRequest {
     }
 
     private func rankLines(_ spec: RankSpec, _ notes: SavedNotes) -> [String] {
-        spec.sets.enumerated().compactMap { index, set in
-            let result: String
-            let reason = notes["reason:\(set.id)"]
-            if notes["tie:\(set.id)"] == "yes" {
-                result = "No preference"
-            } else if notes["broken:\(set.id)"] == "yes" {
-                result = reason.isEmpty ? "Broken" : "Broken · \(reason)"
-            } else {
-                let order = notes["rank:\(set.id)"]
-                let ids = (try? JSONDecoder().decode([String].self, from: Data(order.utf8))) ?? []
-                guard !ids.isEmpty else { return nil }
-                let revision = notes.draft.baseRevision
-                guard revision == self.revision.revision else {
-                    return "Set \(index + 1) · ranking saved for revision \(revision)"
-                }
-                result = ids.compactMap { id in
+        let saved = notes.draft.baseRevision
+        guard saved == revision.revision else {
+            return notes.setIds.compactMap { id in
+                rankResult(id, notes) { _ in "ranking saved for revision \(saved)" }
+                    .map { "Previous set · \($0)" }
+            }
+        }
+        return spec.sets.enumerated().compactMap { index, set in
+            rankResult(set.id, notes) { ids in
+                ids.compactMap { id in
                     set.variants.firstIndex { $0.id.utf8.elementsEqual(id.utf8) }
                         .map { sampleLabel(set.variants[$0], index: $0) }
                 }.joined(separator: ", ")
-            }
-            return "Set \(index + 1) · \(result)"
+            }.map { "Set \(index + 1) · \($0)" }
         }
+    }
+
+    private func rankResult(
+        _ id: String, _ notes: SavedNotes, ordered: ([String]) -> String
+    ) -> String? {
+        let reason = notes["reason:\(id)"]
+        if notes["tie:\(id)"] == "yes" {
+            return "No preference"
+        }
+        if notes["broken:\(id)"] == "yes" {
+            return reason.isEmpty ? "Broken" : "Broken · \(reason)"
+        }
+        let order = notes["rank:\(id)"]
+        let ids = (try? JSONDecoder().decode([String].self, from: Data(order.utf8))) ?? []
+        return ids.isEmpty ? nil : ordered(ids)
     }
 
     private func rateLines(_ spec: RateSpec, _ notes: SavedNotes) -> [String] {
@@ -99,8 +111,10 @@ public extension DecisionRequest {
             let result: String? = switch choice {
             case "skip": "Skipped as negative"
             case "broken": reason.isEmpty ? "Broken" : "Broken · \(reason)"
-            default: StudyRating.score(choice).flatMap { id in
-                    spec.scale.first { $0.id.utf8.elementsEqual(id.utf8) }?.label
+            default: StudyRating.score(choice).map { id in
+                    let label = notes.draft.baseRevision == revision.revision
+                        ? spec.scale.first { $0.id.utf8.elementsEqual(id.utf8) }?.label : nil
+                    return label ?? "Score · \(id)"
                 }
             }
             return result.map { "\(sampleLabel(item, index: index)) · \($0)" }
@@ -134,5 +148,15 @@ private struct SavedNotes {
 
     subscript(_ key: String) -> String {
         draft.items.first { $0.itemId.utf8.elementsEqual(key.utf8) }?.note ?? ""
+    }
+
+    var setIds: [String] {
+        var seen: Set<String> = []
+        return draft.items.compactMap { item in
+            let id = ["tie:", "broken:", "rank:"].lazy.compactMap { prefix in
+                item.itemId.hasPrefix(prefix) ? String(item.itemId.dropFirst(prefix.count)) : nil
+            }.first
+            return id.flatMap { seen.insert($0).inserted ? $0 : nil }
+        }
     }
 }

@@ -66,6 +66,25 @@ public final class DraftFileStore: Sendable {
         account.invalidate {}
     }
 
+    func settle(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
+        let url = account.draft(question.requestId, revision: question.baseRevision)
+        try account.access {
+            guard var record = try account.load(LocalDraftRecord.self, at: url),
+                  record.draft.askBackDraft == question.text,
+                  try record.draft.askBackAnchorIds == anchors
+            else { return }
+            guard record.draft.accountId == account.accountId,
+                  record.draft.requestId == question.requestId,
+                  record.draft.baseRevision == question.baseRevision
+            else { throw InboxError.wrongAccount }
+            var next = record.draft
+            next.clearAskBack()
+            record.unsynced = record.unsynced || record.draft.synced != next.synced
+            record.draft = next
+            try account.write(record, to: url)
+        }
+    }
+
     func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
         guard sent?.matches(remote.draft) != false,
               remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })

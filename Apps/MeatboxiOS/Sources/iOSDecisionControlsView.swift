@@ -22,6 +22,9 @@ struct IOSDecisionControlsView: View {
     }
 
     @ViewBuilder private func choices(_ spec: ChoiceSpec) -> some View {
+        let pairs = spec.comparisonManifest?.pairs ?? []
+        let paired = pairs.flatMap(\.attachmentIds)
+        ForEach(pairs, id: \.id) { comparison($0) }
         ForEach(spec.choices, id: \.id) { choice in
             let chosen = draft.document.selectedChoiceId == choice.id
             Button {
@@ -32,7 +35,8 @@ struct IOSDecisionControlsView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(chosen ? .isSelected : [])
             .disabled(!editable)
-            ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
+            let unpaired = choice.attachmentIds.filter { !paired.contains($0) }
+            ForEach(unpaired.compactMap { shown($0) }, id: \.id) { attachment in
                 evidence(attachment, label: attachment.label ?? attachment.accessibleDescription)
             }
         }
@@ -42,6 +46,20 @@ struct IOSDecisionControlsView: View {
         ForEach(spec.optionalScopes, id: \.self) { scope in
             Toggle("Also include \(scope)", isOn: draft.selected(scope)).frame(minHeight: 44)
                 .disabled(!editable)
+        }
+    }
+
+    @ViewBuilder private func comparison(_ pair: ComparisonPair) -> some View {
+        Text(pair.name).font(.headline)
+        if pair.isException {
+            Label(pair.exceptionSummary ?? "Exception", systemImage: "exclamationmark.triangle")
+        }
+        let roles = [("Before", pair.beforeAttachmentId), ("After", pair.afterAttachmentId)]
+        ForEach(roles, id: \.0) { role, id in
+            if let attachment = shown(id) {
+                Text(role).font(.subheadline.weight(.medium))
+                evidence(attachment, label: "\(pair.name) · \(role)")
+            }
         }
     }
 

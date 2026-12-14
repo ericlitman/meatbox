@@ -73,11 +73,15 @@ import Testing
     }
 }
 
-private final class StubServer: Sendable {
+final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())
 
-    init(responding response: String) throws {
+    convenience init(responding response: String) throws {
+        try self.init { _ in response }
+    }
+
+    init(routing route: @escaping @Sendable (String) -> String?) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -86,6 +90,12 @@ private final class StubServer: Sendable {
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 received.withLock { $0.append(data ?? Data()) }
+                let line = (data.flatMap { String(bytes: $0, encoding: .utf8) } ?? "")
+                    .prefix { $0 != "\r" && $0 != "\n" }
+                guard let response = route(String(line)) else {
+                    connection.cancel()
+                    return
+                }
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
                     connection.cancel()
                 })
@@ -116,7 +126,7 @@ private final class StubServer: Sendable {
     }
 }
 
-private func pairedTransport(
+func pairedTransport(
     _ endpoint: URL,
     root: URL,
     credentials: InMemoryCredentialStore

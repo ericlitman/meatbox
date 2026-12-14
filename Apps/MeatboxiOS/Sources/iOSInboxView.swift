@@ -49,8 +49,8 @@ struct IOSInboxView: View {
             .navigationTitle("Inbox")
             .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
             .toolbar {
-                if buffer.updateCount > 0 {
-                    let count = buffer.updateCount
+                let count = buffer.updateCount + envelopeUpdates
+                if count > 0 {
                     Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
                         .disabled(scrolling)
                 }
@@ -60,6 +60,11 @@ struct IOSInboxView: View {
                 scrolling = switch phase {
                 case .tracking, .interacting, .decelerating: true
                 default: false
+                }
+            }
+            .onChange(of: scrolling) { _, active in
+                if !active {
+                    advance()
                 }
             }
             .refreshable {
@@ -75,6 +80,11 @@ struct IOSInboxView: View {
                     buffer.update(rows, holding: true)
                 }
             }
+            .onChange(of: store.cache.unsupported) {
+                if buffer.rows.isEmpty {
+                    applyLive()
+                }
+            }
             .onChange(of: store.filter) { applyLive() }
             .onChange(of: app.path) { old, next in
                 if next.isEmpty {
@@ -85,11 +95,12 @@ struct IOSInboxView: View {
             .task(id: deadline) {
                 guard let deadline else { return }
                 try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
-                guard !Task.isCancelled, let shown else { return }
-                if !scrolling {
-                    buffer.update(project(shown, now: Date()), holding: false)
+                guard !Task.isCancelled else { return }
+                if scrolling {
+                    buffer.update(store.projection.rows, holding: true)
+                } else {
+                    advance()
                 }
-                buffer.update(store.projection.rows, holding: true)
             }
             .navigationDestination(for: RequestId.self) { id in
                 if let request = store.cache.requests[id], request.revision.state != .staged {
@@ -107,6 +118,18 @@ struct IOSInboxView: View {
                                  unsynced: store.unsynced)
         shown = live
         buffer.update(project(live, now: Date()), holding: false)
+    }
+
+    private func advance() {
+        guard let shown else { return }
+        buffer.update(project(shown, now: Date()), holding: false)
+        buffer.update(store.projection.rows, holding: true)
+    }
+
+    private var envelopeUpdates: Int {
+        let live = store.cache.unsupported
+        let seen = shown?.cache.unsupported ?? [:]
+        return Set(live.keys).union(seen.keys).filter { live[$0] != seen[$0] }.count
     }
 
     private func project(_ snapshot: InboxSnapshot, now: Date) -> [PendingDecisionSummary] {
