@@ -84,15 +84,73 @@ import Testing
         "publicKeyEd25519": .string(key),
     ]), to: account.endpointFile)
     let credentials = InMemoryCredentialStore()
-    credentials.setToken("new-token", for: id)
+    credentials.setToken("old-token", for: id)
     let sessions = AccountSessionManager(root: root, credentials: credentials)
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     try await sessions.activate(id, endpoint: paired, key: key)
     #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
-    try sessions.forgetEndpoint(of: id)
-    #expect(sessions.inbox == nil && sessions.transport == nil)
-    try await sessions.activate(id, endpoint: paired, key: key)
+    var committed = false
+    try await sessions.pair(id, token: "new-token", endpoint: paired, key: key) { committed = true }
+    #expect(committed && credentials.token(for: id) == "new-token")
     #expect(await sessions.transport?.endpoint.absoluteString == paired.absoluteString)
+    #expect(!FileManager.default.fileExists(atPath: account.endpointFile.path))
+    try sessions.close()
+}
+
+private struct Refused: Error {}
+
+@MainActor @Test func failedRepairKeepsPriorCredentialAndEndpoint() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let key = Data(repeating: 2, count: 32).base64URL
+    let account = AccountDirectory(root: root, accountId: id)
+    try account.write(JSONValue.object([
+        "url": .string("https://moved.example.invalid"), "sequence": .number(5),
+        "publicKeyEd25519": .string(key),
+    ]), to: account.endpointFile)
+    let moved = try Data(contentsOf: account.endpointFile)
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("old-token", for: id)
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let paired = try #require(URL(string: "https://paired.example.invalid"))
+    func repair(_ commit: () throws -> Void) async throws {
+        try await sessions.pair(id, token: "new-token", endpoint: paired, key: key, commit: commit)
+    }
+    func expectRolledBack(_ step: Comment) async throws {
+        #expect(credentials.token(for: id) == "old-token", step)
+        #expect(try Data(contentsOf: account.endpointFile) == moved, step)
+        #expect(sessions.inbox == nil && sessions.transport == nil, step)
+    }
+
+    let path = account.endpointFile.path
+    try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: path)
+    await #expect(throws: (any Error).self) {
+        try await repair { Issue.record("committed with an immutable endpoint.json") }
+    }
+    try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path)
+    try await expectRolledBack("immutable endpoint.json")
+
+    await #expect(throws: Refused.self) { try await repair { throw Refused() } }
+    try await expectRolledBack("failed commit")
+
+    let cancelled = Task { @MainActor in
+        try await repair { Issue.record("committed after cancellation") }
+    }
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    try await expectRolledBack("cancelled")
+
+    let fresh = try AccountId("fresh")
+    await #expect(throws: Refused.self) {
+        try await sessions.pair(fresh, token: "new-token", endpoint: paired, key: key) {
+            throw Refused()
+        }
+    }
+    #expect(credentials.token(for: fresh) == nil)
+
+    try await sessions.activate(id, endpoint: paired, key: key)
+    #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
     try sessions.close()
 }
 

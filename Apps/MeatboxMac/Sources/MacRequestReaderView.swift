@@ -207,9 +207,9 @@ private struct MacReceiptView: View {
         if prior != nil || !inputs.isEmpty {
             DisclosureGroup("Draft from revision \(editor.request.revision.revision - 1)") {
                 if let prior {
-                    DraftSummary(draft: prior, labels: labels)
+                    DraftSummary(draft: prior, labels: labels.previous)
                 }
-                ForEach(inputs, id: \.self) { Text($0).textSelection(.enabled) }
+                ForEach(inputs.indices, id: \.self) { Text(inputs[$0]).textSelection(.enabled) }
             }
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in

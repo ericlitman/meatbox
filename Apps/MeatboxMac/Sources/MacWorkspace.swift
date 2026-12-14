@@ -78,16 +78,16 @@ final class MacWorkspace {
         if let store {
             do {
                 try await store.refresh()
+            } catch {
                 guard self.store === store else { return }
+                report(error)
+            }
+            guard self.store === store else { return }
+            do {
                 for review in reviews.values {
                     try review.reload()
                 }
-            } catch {
-                guard self.store === store else { return }
-                if !(error is URLError) {
-                    message = String(describing: error)
-                }
-            }
+            } catch { report(error) }
         } else if !preview {
             let status = try? await MeatboxRuntime.fetchHealth()
             guard store == nil, !switching else { return }
@@ -116,28 +116,37 @@ final class MacWorkspace {
         if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
             throw InboxError.wrongAccount
         }
-        try credentials.setToken(pair.token, for: saved.id)
-        try reset()
-        try sessions.forgetEndpoint(of: saved.id)
-        try await activate(saved)
+        try await switchAccount {
+            try await sessions.pair(saved.id, token: pair.token, endpoint: endpoint,
+                                    key: saved.key) { try commit(saved) }
+        }
         await refresh()
     }
 
     func activate(_ account: SavedAccount) async throws {
+        try await switchAccount {
+            try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
+            try commit(account)
+        }
+    }
+
+    private func switchAccount(_ open: () async throws -> Void) async throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot switch accounts.") }
         guard !switching else { throw CancellationError() }
         switching = true
         defer { switching = false }
         try reset()
-        try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
+        try await open()
+    }
+
+    private func commit(_ account: SavedAccount) throws {
+        let attachments = try sessions.transport.map {
+            try AttachmentStore(transport: $0, byteLimit: .max)
+        }
+        try save([account] + accounts.filter { $0.id != account.id })
         current = account
         store = sessions.inbox
-        if let transport = sessions.transport {
-            media = try AttachmentStore(transport: transport, byteLimit: .max)
-        }
-        accounts.removeAll { $0.id == account.id }
-        accounts.insert(account, at: 0)
-        try saveAccounts()
+        media = attachments
         coordinator?.openQueuedLinks()
     }
 
@@ -145,16 +154,22 @@ final class MacWorkspace {
         guard let current, !switching else { return }
         try reset()
         try sessions.revoke(current.id)
-        accounts.removeAll { $0.id == current.id }
-        try saveAccounts()
+        try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
             try await activate(next)
         }
         await refresh()
     }
 
-    private func saveAccounts() throws {
-        try UserDefaults.standard.set(JSONEncoder().encode(accounts), forKey: "accounts")
+    private func save(_ list: [SavedAccount]) throws {
+        try UserDefaults.standard.set(JSONEncoder().encode(list), forKey: "accounts")
+        accounts = list
+    }
+
+    private func report(_ error: any Error) {
+        if !(error is URLError) {
+            message = String(describing: error)
+        }
     }
 
     private func reset() throws {

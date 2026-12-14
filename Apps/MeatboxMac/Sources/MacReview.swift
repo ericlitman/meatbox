@@ -47,8 +47,16 @@ final class MacReview {
         return correction
     }
 
+    private var answered: Inputs? {
+        guard active == nil, case let .answered(record) = request.outcome else { return nil }
+        var document = local.document
+        guard let selections = try? MacSelections(correcting: record.submission.answer,
+                                                  document: &document) else { return nil }
+        return Inputs(document: document, selections: selections)
+    }
+
     var document: DraftDocument {
-        (active?.inputs ?? local).document
+        (active?.inputs ?? answered ?? local).document
     }
 
     var selections: MacSelections {
@@ -64,10 +72,7 @@ final class MacReview {
     }
 
     var displayedSelections: MacSelections {
-        guard active == nil, case let .answered(record) = request.outcome else { return selections }
-        var scratch = local.document
-        return (try? MacSelections(correcting: record.submission.answer, document: &scratch))
-            ?? selections
+        (active?.inputs ?? answered ?? local).selections
     }
 
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
@@ -83,9 +88,9 @@ final class MacReview {
             selections: Self.selections(at: file) ?? MacSelections()
         )
         if revision > 1 {
-            previous = try store.engine.drafts.load(id, revision: revision - 1)?.draft
+            previous = try? store.engine.drafts.load(id, revision: revision - 1)?.draft
             let prior = Self.file(id, revision: revision - 1, in: directory)
-            previousInputs = try Self.selections(at: prior)?
+            previousInputs = (try? Self.selections(at: prior))?
                 .summary(for: request, revision: revision - 1) ?? []
         }
         try reload()
