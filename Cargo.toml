@@ -1,8 +1,16 @@
 [workspace]
-members = ["crates/meatbox-core", "crates/meatbox-server", "crates/meatbox-cli"]
+members = ["crates/meatbox-core", "crates/meatbox-server", "crates/meatbox-cli", "crates/meatbox-executor", "crates/meatbox-harness"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90.0"
+
+[workspace.dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+time = { version = "=0.3.55", features = ["formatting", "parsing"] }
+url = "=2.5.9"
+tokio = { version = "=1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }

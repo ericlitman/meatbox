@@ -122,7 +122,7 @@ public actor SyncEngine {
         }
     }
 
-    private static func permanentRejection(_ error: any Error) -> (String, TerminalOutcome?)? {
+    static func permanentRejection(_ error: any Error) -> (String, TerminalOutcome?)? {
         switch error {
         case let InboxError.conflict(code, _, winner): (code, winner)
         case let InboxError.rejected(status, code)

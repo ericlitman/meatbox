@@ -1,0 +1,307 @@
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{request::Builder, HeaderMap, Request},
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use ed25519_dalek::{Signer, SigningKey};
+use meatbox_core::migration::Migration;
+use meatbox_server::{endpoint, Service};
+use serde_json::{json, Value};
+use std::{net::SocketAddr, sync::Arc};
+use time::{Duration, OffsetDateTime};
+use tokio::sync::Barrier;
+use tower::ServiceExt;
+
+fn request(method: &str, path: &str, token: Option<&str>) -> Builder {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("x-meatbox-schema-version", "1")
+        .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
+    match token {
+        Some(token) => request.header("authorization", format!("Bearer {token}")),
+        None => request,
+    }
+}
+
+async fn send(router: Router, request: Builder, body: Value) -> (u16, HeaderMap, Value) {
+    let response = router
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, headers, body)
+}
+
+async fn post(router: Router, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
+    let (status, _, body) = send(router, request("POST", path, token), body).await;
+    (status, body)
+}
+
+#[tear_pbt::test]
+fn pairing_single_use(seed: u8) {
+    let count = usize::from(seed % 7) + 2;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let service = Service::open(dir.path().into(), "https://inbox.example".into(), true)
+                .await
+                .unwrap();
+            let router = service.router();
+            let (status, offer) = post(
+                router.clone(),
+                "/v1/pair/offers",
+                service.bootstrap_token.as_deref(),
+                json!({"credentialKind":"publisher","label":"job","allowedOperations":["publish"],
+                   "allowAllProjects":false,"allowedProjectIds":[],"ttlSeconds":60,
+                   "includeShortCode":true}),
+            )
+            .await;
+            assert_eq!(status, 201);
+            let barrier = Arc::new(Barrier::new(count));
+            let mut tasks = tokio::task::JoinSet::new();
+            for i in 0..count {
+                let barrier = barrier.clone();
+                let router = router.clone();
+                let field = if i % 2 == 0 { "token" } else { "shortCode" };
+                let input = json!({(field):offer[field],"deviceName":"job",
+                "credentialKind":"owner_device","allowAllProjects":true});
+                tasks.spawn(async move {
+                    barrier.wait().await;
+                    post(router, "/v1/pair/exchange", None, input).await
+                });
+            }
+            let mut winners = 0;
+            while let Some(result) = tasks.join_next().await {
+                let (status, data) = result.unwrap();
+                match status {
+                    200 => {
+                        winners += 1;
+                        assert_eq!(data["credentialKind"], "publisher");
+                        let token = data["token"].as_str();
+                        let session = request("GET", "/v1/session", token);
+                        let (_, _, session) = send(router.clone(), session, Value::Null).await;
+                        assert_eq!(session["label"], "job (job)");
+                    }
+                    409 => assert_eq!(data["code"], "pairing_token_used"),
+                    _ => panic!("{status} {data}"),
+                }
+            }
+            assert_eq!(winners, 1);
+        });
+}
+
+#[tear_pbt::test]
+fn migration_requires_a_fresh_signed_move(seed: u8) {
+    let key = SigningKey::from_bytes(&[seed; 32]);
+    let pin = B64.encode(key.verifying_key().as_bytes());
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let mut migration = Migration {
+        account_id: "example".into(),
+        from_endpoint: "https://old.example".into(),
+        to_endpoint: "https://new.example".into(),
+        seq: u64::from(seed) + 1,
+        issued_at: "2027-01-15T08:00:00Z".parse().unwrap(),
+        expires_at: "2027-01-15T08:01:00Z".parse().unwrap(),
+    };
+    let sign = |m: &Migration, tamper: bool| {
+        let body = m.canonical();
+        let mut sig = key.sign(&Migration::message(body.as_bytes())).to_bytes();
+        if tamper {
+            sig[usize::from(seed) % 64] ^= 1;
+        }
+        format!("{}.{}", B64.encode(body), B64.encode(sig))
+    };
+    let valid = sign(&migration, false);
+    let verify = |header: &str, account: &str, from: &str, seq: u64, at: OffsetDateTime| {
+        endpoint::verify(header, &pin, account, from, seq, at).is_some()
+    };
+    let from = "https://old.example/";
+    assert!(verify(&valid, "example", from, migration.seq - 1, now));
+    assert!(!verify(&sign(&migration, true), "example", from, 0, now));
+    assert!(!verify(&valid, "other", from, 0, now));
+    assert!(!verify(&valid, "example", "https://other.example", 0, now));
+    assert!(!verify(&valid, "example", from, migration.seq, now));
+    assert!(!verify(
+        &valid,
+        "example",
+        from,
+        0,
+        now + Duration::seconds(60)
+    ));
+    assert!(!verify(
+        &valid,
+        "example",
+        from,
+        0,
+        now - Duration::seconds(301)
+    ));
+    migration.to_endpoint = "http://new.example".into();
+    assert!(!verify(&sign(&migration, false), "example", from, 0, now));
+    migration.to_endpoint = "http://127.0.0.1:7420".into();
+    assert!(verify(&sign(&migration, false), "example", from, 0, now));
+}
+
+#[tokio::test]
+async fn owner_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(dir.path().into(), "https://inbox.example".into(), true)
+        .await
+        .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.clone();
+    let owner = owner.as_deref();
+    let id = owner
+        .unwrap()
+        .split_once('.')
+        .unwrap()
+        .0
+        .split_once("_cred_")
+        .unwrap()
+        .1;
+    let revoke = format!("/v1/credentials/cred_{id}/revoke");
+    let (status, data) = post(router.clone(), &revoke, owner, json!({})).await;
+    assert_eq!(
+        (status, data["code"].as_str()),
+        (409, Some("last_owner_credential"))
+    );
+
+    let session = request("GET", "/v1/session", None)
+        .header("authorization", format!("bearer  {}", owner.unwrap()));
+    assert_eq!(send(router.clone(), session, Value::Null).await.0, 200);
+
+    let (_, project) = post(
+        router.clone(),
+        "/v1/projects",
+        owner,
+        json!({"slug":"alpha","mark":"A"}),
+    )
+    .await;
+    let path = format!("/v1/projects/{}", project["projectId"].as_str().unwrap());
+    for (method, target) in [("POST", "/v1/projects"), ("PATCH", path.as_str())] {
+        let clash = request(method, target, owner);
+        let (status, _, _) = send(router.clone(), clash, json!({"slug":"prj_alpha"})).await;
+        assert_eq!(status, 400, "{method}");
+    }
+    let patch = |body| send(router.clone(), request("PATCH", &path, owner), body);
+    assert_eq!(patch(json!({})).await.2["mark"], "A");
+    assert_eq!(patch(json!({"mark":null})).await.2["mark"], Value::Null);
+
+    let duplicate = json!({"credentialKind":"publisher","label":"job",
+        "allowedProjectIds":[project["projectId"], project["projectId"]],"ttlSeconds":60});
+    assert_eq!(
+        post(router.clone(), "/v1/pair/offers", owner, duplicate)
+            .await
+            .0,
+        400
+    );
+
+    let (_, config, _) = send(
+        router.clone(),
+        request("GET", "/v1/config", owner),
+        Value::Null,
+    )
+    .await;
+    let etag = config["etag"].to_str().unwrap().to_owned();
+    for path in ["/v1/projects", "/v1/session", "/v1/credentials"] {
+        let (status, headers, _) =
+            send(router.clone(), request("GET", path, owner), Value::Null).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(headers["cache-control"], "private, no-cache", "{path}");
+        assert_eq!(headers["vary"], "Authorization", "{path}");
+    }
+    for (candidates, status) in [
+        (vec!["\"other\"", etag.as_str()], 304),
+        (vec!["\"a,*,b\""], 200),
+    ] {
+        let mut cached = request("GET", "/v1/config", owner);
+        for candidate in candidates {
+            cached = cached.header("if-none-match", candidate);
+        }
+        let (code, headers, _) = send(router.clone(), cached, Value::Null).await;
+        assert_eq!(code, status);
+        assert_eq!(headers["cache-control"], "private, no-cache");
+        assert_eq!(headers["vary"], "Authorization");
+    }
+
+    let manager = json!({"credentialKind":"owner_device","label":"phone","ttlSeconds":60,
+        "allowedOperations":["*"],"allowAllProjects":true});
+    let (_, manager) = post(router.clone(), "/v1/pair/offers", owner, manager).await;
+    let inspect = json!({"token":manager["token"]});
+    let (_, inspected) = post(router.clone(), "/v1/pair/inspect", None, inspect).await;
+    assert_eq!(inspected["manages"], true);
+    let offer = json!({"credentialKind":"publisher","label":"job","ttlSeconds":60,
+        "includeShortCode":true});
+    let (_, offer) = post(router.clone(), "/v1/pair/offers", owner, offer).await;
+    for field in ["token", "shortCode"].repeat(6) {
+        let inspect = json!({(field):offer[field]});
+        let (status, inspected) = post(router.clone(), "/v1/pair/inspect", None, inspect).await;
+        assert_eq!(
+            (status, &inspected["manages"]),
+            (200, &json!(false)),
+            "{field}"
+        );
+    }
+    let exchange = json!({"shortCode":offer["shortCode"],"deviceName":"job"});
+    let (status, joined) = post(router.clone(), "/v1/pair/exchange", None, exchange).await;
+    assert_eq!((status, &joined["manages"]), (200, &json!(false)));
+    let guess = json!({"token":"guess"});
+    for status in [404; 10].into_iter().chain([429]) {
+        assert_eq!(
+            post(router.clone(), "/v1/pair/inspect", None, guess.clone())
+                .await
+                .0,
+            status
+        );
+    }
+
+    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60});
+    assert_eq!(
+        post(router.clone(), "/v1/endpoint-migration", owner, moved)
+            .await
+            .0,
+        201
+    );
+    drop((router, service));
+    let service = Service::open(dir.path().into(), "https://new.example".into(), false)
+        .await
+        .unwrap();
+    for (host, forwarded, proto, notified) in [
+        ("inbox.example", None, Some("https"), true),
+        ("new.example", None, Some("https"), false),
+        ("inbox.example", None, Some("http"), false),
+        ("inbox.example", None, None, false),
+        ("127.0.0.1:7420", Some("inbox.example"), Some("https"), true),
+        (
+            "127.0.0.1:7420",
+            Some("new.example, proxy.example"),
+            Some("https"),
+            false,
+        ),
+    ] {
+        let mut call =
+            request("POST", "/v1/credentials/missing/revoke", owner).header("host", host);
+        if let Some(proto) = proto {
+            call = call.header("x-forwarded-proto", proto);
+        }
+        if let Some(forwarded) = forwarded {
+            call = call.header("x-forwarded-host", forwarded);
+        }
+        let (status, headers, _) = send(service.router(), call, json!({})).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            headers.contains_key("x-meatbox-endpoint-moved"),
+            notified,
+            "{host} {forwarded:?}"
+        );
+    }
+}

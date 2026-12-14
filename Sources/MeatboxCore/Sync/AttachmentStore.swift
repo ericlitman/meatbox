@@ -17,20 +17,33 @@ public actor AttachmentStore {
         for media: PresentMedia,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws -> URL {
+        try await stored(media, progress: progress) { $0 }
+    }
+
+    public func data(for media: PresentMedia) async throws -> Data {
+        try await stored(media, progress: { _ in }, read: { try Data(contentsOf: $0) })
+    }
+
+    private func stored<Value: Sendable>(
+        _ media: PresentMedia,
+        progress: @escaping @Sendable (Int64) -> Void,
+        read: (URL) throws -> Value
+    ) async throws -> Value {
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
         let file = account.blob(media.digest)
-        if try account.access({ try Self.cached(file, media: media) }) {
-            return file
+        let hit = try account.access { try Self.cached(file, media: media) ? read(file) : nil }
+        if let hit {
+            return hit
         }
         let temp = try await transport.download(media.digest, progress: progress)
         defer { try? FileManager.default.removeItem(at: temp) }
         try account.access {}
         try Self.verify(temp, media: media)
-        try account.access {
+        return try account.access {
             let folder = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if try Self.cached(file, media: media) {
-                return
+                return try read(file)
             }
             try evict(in: folder, reserving: media.byteSize.value)
             let staged = folder.appending(component: UUID().uuidString)
@@ -41,8 +54,8 @@ public actor AttachmentStore {
                 ofItemAtPath: staged.path
             )
             try FileManager.default.moveItem(at: staged, to: file)
+            return try read(file)
         }
-        return file
     }
 
     private static func cached(_ file: URL, media: PresentMedia) throws -> Bool {
