@@ -3,10 +3,14 @@ import Foundation
 @preconcurrency import ImageIO
 import MeatboxCore
 
-struct VerifiedImage: Sendable {
+struct VerifiedImage: OrientedImage {
     let pixels: CGImage
     let sourceSize: PixelSize
     let orientation: ExifOrientation
+
+    var orientedSize: PixelSize {
+        orientation.orientedSize(sourceSize)
+    }
 
     static func load(
         _ media: PresentMedia, from attachments: AttachmentStore

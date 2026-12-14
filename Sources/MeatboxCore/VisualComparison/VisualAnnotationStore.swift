@@ -26,26 +26,46 @@ public struct VisualAnnotationStore: Sendable {
     public var manifest: ComparisonManifestEngine?
     public private(set) var viewedCandidateId: String?
     public private(set) var selectedChoiceId: String?
+    public private(set) var customResponse = ""
     public private(set) var pins: [AnchoredPin] = []
     public private(set) var candidateNotes: [CandidateNote] = []
     public private(set) var scopes: [String] = []
     public private(set) var editor: Editor?
     private var nextNumber: UInt32 = 1
+    private let accountId: AccountId
+    private let requestId: RequestId
+    private let revision: UInt32
 
-    public init(spec: ChoiceSpec, evidence: Evidence) {
+    public init?(request: DecisionRequest) {
+        guard case let .choice(spec) = request.interaction else { return nil }
         self.spec = spec
-        self.evidence = evidence
+        evidence = request.evidence
+        accountId = request.authority.recipientId
+        requestId = request.identity.requestId
+        revision = request.revision.revision
         manifest = spec.comparisonManifest.map {
-            ComparisonManifestEngine(manifest: $0, evidence: evidence)
+            ComparisonManifestEngine(manifest: $0, evidence: request.evidence)
         }
         viewedCandidateId = spec.choices.first?.id
     }
 
-    public mutating func revise(spec: ChoiceSpec, evidence: Evidence) {
-        var revised = Self(spec: spec, evidence: evidence)
-        revised.pins = pins
-        revised.candidateNotes = candidateNotes
-        revised.nextNumber = nextNumber
+    public func reviews(_ request: DecisionRequest) -> Bool {
+        guard case let .choice(spec) = request.interaction else { return false }
+        return drafts(for: request) && revision == request.revision.revision && self.spec == spec
+            && evidence == request.evidence
+    }
+
+    private func drafts(for request: DecisionRequest) -> Bool {
+        accountId == request.authority.recipientId && requestId == request.identity.requestId
+    }
+
+    public mutating func revise(_ request: DecisionRequest) {
+        guard var revised = Self(request: request) else { return }
+        if drafts(for: request) {
+            revised.pins = pins
+            revised.candidateNotes = candidateNotes
+            revised.nextNumber = nextNumber
+        }
         self = revised
     }
 
@@ -85,9 +105,30 @@ public struct VisualAnnotationStore: Sendable {
         return choice.requiresFullCoverage != true || manifest?.coverageStatus == .complete
     }
 
+    public var selectedChoice: Choice? {
+        selectedChoiceId.flatMap(spec.candidate)
+    }
+
+    public func isSelected(_ id: String) -> Bool {
+        selectedChoiceId?.utf8.elementsEqual(id.utf8) == true
+    }
+
     public mutating func select(_ id: String) {
         guard canSelect(id) else { return }
         selectedChoiceId = id
+        customResponse = ""
+    }
+
+    public mutating func setCustomResponse(_ text: String) {
+        guard spec.allowCustomResponse else { return }
+        customResponse = text
+        if text.hasText {
+            selectedChoiceId = nil
+        }
+    }
+
+    public func includesScope(_ scope: String) -> Bool {
+        scopes.contains { $0.utf8.elementsEqual(scope.utf8) }
     }
 
     public mutating func setScope(_ scope: String, enabled: Bool) {
@@ -125,10 +166,6 @@ public struct VisualAnnotationStore: Sendable {
                                   attachmentId: pin.attachmentId,
                                   attachmentDigest: pin.attachmentDigest, point: point,
                                   frameMs: pin.frameMs, note: note)
-    }
-
-    public var keyboardFocusRequested: Bool {
-        editor != nil
     }
 
     public mutating func beginNoteEdit(for target: Editor) {
@@ -170,11 +207,14 @@ public struct VisualAnnotationStore: Sendable {
     }
 
     public func answer() -> ChoiceAnswer? {
-        guard let selectedChoiceId, canSelect(selectedChoiceId) else { return nil }
+        if let selectedChoiceId, !canSelect(selectedChoiceId) {
+            return nil
+        }
         let activePins = pins.filter { !isStale($0) }
         let notes = candidateNotes.filter { !isStale($0) }
         let flags = manifest?.flaggedPairIds ?? []
-        let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, customResponse: nil,
+        let custom = selectedChoiceId == nil ? customResponse : nil
+        let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, customResponse: custom,
                                   scopes: scopes, pins: activePins.isEmpty ? nil : activePins,
                                   candidateNotes: notes.isEmpty ? nil : notes,
                                   flaggedPairIds: flags.isEmpty ? nil : flags)

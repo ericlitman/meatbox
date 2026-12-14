@@ -16,6 +16,7 @@ struct VisualFrame: Equatable {
 final class VisualReview {
     var annotations: VisualAnnotationStore
     let attachments: AttachmentStore
+    let cache: VerifiedImageCache<VerifiedImage>
     var zoom = 1.0
     var pan = ViewportPoint.zero
     var actualPixels = false
@@ -23,48 +24,57 @@ final class VisualReview {
     var baseline = false
     var peeking = false
     var frameIndex = 0
-    var pairId: String?
+    var pairKey: Data?
     var verified = false
-    private var images: [AttachmentId: VerifiedImage] = [:]
-    var dimensions: [AttachmentId: PixelSize] = [:]
-    var unavailable: Set<AttachmentId> = [] {
-        didSet { annotations.manifest?.setUnavailable(unavailable) }
-    }
 
-    init(spec: ChoiceSpec, evidence: Evidence, attachments: AttachmentStore) {
-        annotations = VisualAnnotationStore(spec: spec, evidence: evidence)
+    init(annotations: VisualAnnotationStore, attachments: AttachmentStore) {
+        self.annotations = annotations
         self.attachments = attachments
+        cache = VerifiedImageCache { media in
+            try await VerifiedImage.load(media, from: attachments)
+        }
     }
 
     var choices: [Choice] {
         annotations.spec.choices
     }
 
-    var chosen: Choice? {
-        choices.first { $0.id == annotations.selectedChoiceId }
-    }
-
     func choice(for source: VisualSource) -> Choice? {
-        choices.first { $0.id == source.candidateId }
+        annotations.spec.candidate(source.candidateId)
     }
 
     var pair: ComparisonPair? {
         let pairs = annotations.manifest?.visiblePairs ?? []
-        return pairs.first { $0.id == pairId } ?? pairs.first
+        return pairs.first { Data($0.id.utf8) == pairKey } ?? pairs.first
     }
 
     var frames: [VisualFrame] {
-        if annotations.manifest != nil {
-            guard let pair else { return [] }
-            return [frame("Before", id: pair.beforeAttachmentId),
-                    frame("After", id: pair.afterAttachmentId)]
-        }
+        pairFrames + candidateFrames
+    }
+
+    private var pairFrames: [VisualFrame] {
+        guard let pair else { return [] }
+        return [frame("Before", id: pair.beforeAttachmentId),
+                frame("After", id: pair.afterAttachmentId)]
+    }
+
+    private var candidateFrames: [VisualFrame] {
+        let paired = Set((annotations.spec.comparisonManifest?.pairs ?? []).flatMap {
+            [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
+        })
         return choices.flatMap { choice in
-            choice.attachmentIds.map { id in
-                let suffix = choice.attachmentIds.count == 1 ? "" : " · \(id.stringValue)"
+            let ids = choice.attachmentIds.filter { !paired.contains($0) }
+            return ids.map { id in
+                let suffix = ids.count == 1 ? "" : " · \(id.stringValue)"
                 return frame(choice.label + suffix, id: id, choice: choice)
             }
         }
+    }
+
+    var flipFrames: [VisualFrame] {
+        let frames = frames
+        guard let first = frames.first else { return [] }
+        return viewedIndex == 0 ? [first] : [first, frames[viewedIndex]]
     }
 
     var viewedIndex: Int {
@@ -107,39 +117,31 @@ final class VisualReview {
     }
 
     var answer: ChoiceAnswer? {
-        guard let choice = choices.first(where: { $0.id == annotations.selectedChoiceId }),
-              canSelect(choice) else { return nil }
+        if let choice = annotations.selectedChoice, !canSelect(choice) {
+            return nil
+        }
         return annotations.answer()
     }
 
     func image(for frame: VisualFrame) -> VerifiedImage? {
-        frame.attachment.flatMap { images[$0.id] }
+        frame.attachment.flatMap { cache.images[$0.id] }
     }
 
-    private func load(_ frame: VisualFrame) async {
-        guard let id = frame.attachment?.id, let media = frame.media, images[id] == nil
-        else { return }
-        do {
-            let image = try await VerifiedImage.load(media, from: attachments)
-            try Task.checkCancellation()
-            dimensions[id] = image.orientation.orientedSize(image.sourceSize)
-            unavailable.remove(id)
-            if frames.contains(frame) {
-                images[id] = image
-            }
-        } catch {
-            if !Task.isCancelled {
-                unavailable.insert(id)
-            }
-        }
+    func failed(_ frame: VisualFrame) -> Bool {
+        frame.attachment.map { cache.failed.contains($0.id) } ?? false
     }
 
-    func prepareFrames() async {
-        let visible = Set(frames.compactMap { $0.attachment?.id })
-        images = images.filter { visible.contains($0.key) }
-        for frame in frames {
+    private func load(_ frame: VisualFrame, retaining: Bool) async {
+        guard let id = frame.attachment?.id, let media = frame.media else { return }
+        await cache.load(id, media: media, retaining: retaining)
+        annotations.manifest?.setUnavailable(cache.unverified)
+    }
+
+    func prepare(_ visible: [VisualFrame]) async {
+        cache.retain(only: Set(visible.compactMap { $0.attachment?.id }))
+        for frame in visible {
             guard !Task.isCancelled else { return }
-            await load(frame)
+            await load(frame, retaining: true)
         }
     }
 
@@ -150,9 +152,7 @@ final class VisualReview {
         } ?? []
         for input in inputs {
             guard !Task.isCancelled else { return }
-            if let id = input.attachment?.id, dimensions[id] == nil {
-                await load(input)
-            }
+            await load(input, retaining: false)
         }
         if !Task.isCancelled {
             verified = true
@@ -160,9 +160,10 @@ final class VisualReview {
     }
 
     var alignment: ComparisonAlignmentAnalyzer.Alignment {
-        let sizes = frames.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
+        let compared = annotations.manifest == nil ? frames : pairFrames
+        let sizes = compared.compactMap { frame -> ComparisonAlignmentAnalyzer.Item? in
             guard let attachment = frame.attachment else { return nil }
-            if let size = dimensions[attachment.id] {
+            if let size = cache.dimensions[attachment.id] {
                 return .init(label: frame.label, widthPx: UInt32(size.width),
                              heightPx: UInt32(size.height))
             }
@@ -181,30 +182,37 @@ struct ComparisonReview: View {
     let onAskBack: () -> Void
 
     var body: some View {
-        if case let .choice(spec) = request.interaction {
-            ReviewBody(spec: spec, evidence: request.evidence, attachments: attachments,
+        if let annotations = VisualAnnotationStore(request: request) {
+            ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        onSend: onSend, onAskBack: onAskBack)
-                .id(request.identity.requestId)
+                .id(DraftOwner(accountId: request.authority.recipientId,
+                               requestId: request.identity.requestId,
+                               attachments: ObjectIdentifier(attachments)))
         }
     }
 }
 
+private struct DraftOwner: Hashable {
+    let accountId: AccountId
+    let requestId: RequestId
+    let attachments: ObjectIdentifier
+}
+
 private struct ReviewBody: View {
-    let spec: ChoiceSpec
-    let evidence: Evidence
+    let request: DecisionRequest
     let onSend: (ChoiceAnswer) -> Void
     let onAskBack: () -> Void
     @State private var review: VisualReview
 
     init(
-        spec: ChoiceSpec, evidence: Evidence, attachments: AttachmentStore,
-        onSend: @escaping (ChoiceAnswer) -> Void, onAskBack: @escaping () -> Void
+        request: DecisionRequest, annotations: VisualAnnotationStore,
+        attachments: AttachmentStore, onSend: @escaping (ChoiceAnswer) -> Void,
+        onAskBack: @escaping () -> Void
     ) {
-        self.spec = spec
-        self.evidence = evidence
+        self.request = request
         self.onSend = onSend
         self.onAskBack = onAskBack
-        _review = State(initialValue: VisualReview(spec: spec, evidence: evidence,
+        _review = State(initialValue: VisualReview(annotations: annotations,
                                                    attachments: attachments))
     }
 
@@ -216,42 +224,31 @@ private struct ReviewBody: View {
             alignment
             if !review.frames.isEmpty {
                 PlatformComparison(review: review)
-                    .task(id: review.frames) { await review.prepareFrames() }
                 ZoomControls(review: review)
             }
-            ForEach(extraChoices, id: \.id) { choice in
-                ChoiceButton(review: review, choice: choice)
+            let extras = extraChoices
+            ForEach(extras.indices, id: \.self) { index in
+                ChoiceButton(review: review, choice: extras[index])
             }
             ReviewFooter(review: review, onSend: onSend)
         }
         .id(ObjectIdentifier(review))
-        .disabled(review.annotations.evidence != evidence || review.annotations.spec != spec)
-        .task(id: reviewID) {
-            if review.annotations.evidence != evidence || review.annotations.spec != spec {
-                let revised = VisualReview(spec: spec, evidence: evidence,
-                                           attachments: review.attachments)
-                revised.annotations = review.annotations
-                revised.annotations.revise(spec: spec, evidence: evidence)
-                review = revised
+        .disabled(!review.annotations.reviews(request))
+        .task(id: request) {
+            if !review.annotations.reviews(request) {
+                var annotations = review.annotations
+                annotations.revise(request)
+                review = VisualReview(annotations: annotations, attachments: review.attachments)
             }
             await review.verify()
         }
     }
 
     private var extraChoices: [Choice] {
-        if review.annotations.manifest != nil {
-            return review.choices
+        let framed = review.frames.compactMap(\.source?.candidateId)
+        return review.choices.filter { choice in
+            !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
         }
-        return review.choices.filter(\.attachmentIds.isEmpty)
-    }
-
-    private struct ReviewID: Equatable {
-        let spec: ChoiceSpec
-        let evidence: Evidence
-    }
-
-    private var reviewID: ReviewID {
-        ReviewID(spec: spec, evidence: evidence)
     }
 
     @ViewBuilder private var alignment: some View {

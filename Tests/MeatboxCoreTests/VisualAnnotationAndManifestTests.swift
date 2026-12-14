@@ -22,15 +22,51 @@ private func choice(_ id: String, _ ids: [AttachmentId], approval: Bool = false)
            requiresFullCoverage: approval)
 }
 
-private func spec(_ choices: [Choice], pairs: [ComparisonPair]? = nil) -> ChoiceSpec {
-    ChoiceSpec(choices: choices, allowCustomResponse: false, optionalScopes: ["cover"],
+private func spec(
+    _ choices: [Choice], pairs: [ComparisonPair]? = nil, custom: Bool = false,
+    scopes: [String] = ["cover"]
+) -> ChoiceSpec {
+    ChoiceSpec(choices: choices, allowCustomResponse: custom, optionalScopes: scopes,
                recommendedChoiceId: nil, wrapUpChoiceId: nil,
                comparisonManifest: pairs.map { ComparisonManifest(pairs: $0) })
 }
 
-private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) throws {
+private func baseRequest() throws -> DecisionRequest {
     let rows = try fixture("choice-direction-with-price.json", as: [FixtureRow].self)
     guard case let .supported(base) = rows[0].request else { throw ContractError.invalid("base") }
+    return base
+}
+
+private func request(
+    _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil
+) throws -> DecisionRequest {
+    let base = try baseRequest()
+    let current = base.revision
+    let authority = try account.map {
+        try Authority(recipientId: AccountId($0), publisherId: base.authority.publisherId,
+                      kind: base.authority.kind,
+                      explicitProjectConfirmed: base.authority.explicitProjectConfirmed)
+    } ?? base.authority
+    return DecisionRequest(
+        schemaVersion: 1, requiredFeatures: [], identity: base.identity,
+        revision: Revision(revision: revision ?? current.revision, state: current.state,
+                           receivedAt: current.receivedAt, updatedAt: current.updatedAt,
+                           expiresAt: current.expiresAt, contentDigest: current.contentDigest,
+                           changeSummary: nil, invalidatedIds: nil),
+        presentation: base.presentation, evidence: evidence, authority: authority,
+        returnRoute: base.returnRoute, interaction: .choice(options),
+        clarifications: [], outcome: nil
+    )
+}
+
+private func annotations(
+    _ options: ChoiceSpec, _ evidence: Evidence
+) throws -> VisualAnnotationStore {
+    try #require(VisualAnnotationStore(request: request(options, evidence)))
+}
+
+private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) throws {
+    let base = try baseRequest()
     let request = DecisionRequest(
         schemaVersion: 1, requiredFeatures: [], identity: base.identity, revision: base.revision,
         presentation: base.presentation, evidence: store.evidence, authority: base.authority,
@@ -55,24 +91,24 @@ private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) thro
     let second = try image("image-b")
     let evidence = Evidence(declaredItemCount: 2, attachments: [first, second])
     let options = spec([choice("a", [first.id]), choice("b", [second.id])])
-    var store = VisualAnnotationStore(spec: options, evidence: evidence)
+    var store = try annotations(options, evidence)
     let source = try #require(store.source(candidateId: "b", attachmentId: second.id))
     store.inspect("b")
     #expect(store.viewedCandidateId == "b")
     #expect(store.scopes.isEmpty)
     let point = try NormalizedPoint(x: 0.2, y: 0.4)
     store.placePin(on: source, at: point)
-    #expect(!store.keyboardFocusRequested)
+    #expect(store.editor == nil)
     store.beginNoteEdit(for: .pin(1))
-    #expect(store.keyboardFocusRequested)
+    #expect(store.editor == .pin(1))
     store.setNote("Roofline")
     let moved = try NormalizedPoint(x: 0.6, y: 0.3)
     store.movePin(1, to: moved)
-    #expect(!store.keyboardFocusRequested)
+    #expect(store.editor == nil)
     store.placePin(on: source, at: point)
     store.beginNoteEdit(for: .pin(2))
     store.removePin(2)
-    #expect(!store.keyboardFocusRequested)
+    #expect(store.editor == nil)
     store.beginNoteEdit(for: .candidate(source))
     store.setNote("Keep the trim")
     #expect(store.selectedChoiceId == nil)
@@ -89,8 +125,8 @@ private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) thro
     #expect(answer.candidateNotes?.first?.candidateId == "b")
     try validate(store, answer: answer)
     let replacement = try image("image-b", hash: "b")
-    store.revise(spec: options, evidence: Evidence(declaredItemCount: 2,
-                                                   attachments: [first, replacement]))
+    try store.revise(request(options, Evidence(declaredItemCount: 2,
+                                               attachments: [first, replacement])))
     #expect(try store.isStale(#require(store.pins.first)))
     #expect(try store.isStale(#require(store.candidateNotes.first)))
     #expect(store.scopes.isEmpty)
@@ -114,8 +150,7 @@ private func review(
     }
     let options = spec([choice("approve", [], approval: true), choice("changes", [])],
                        pairs: pairs)
-    return VisualAnnotationStore(spec: options, evidence: Evidence(declaredItemCount: declared,
-                                                                   attachments: attachments))
+    return try annotations(options, Evidence(declaredItemCount: declared, attachments: attachments))
 }
 
 @Test func manifestStartsWithExceptionsAndGuardsEveryApproval() throws {
@@ -161,7 +196,7 @@ private func review(
     let images = try (1 ... 6).map { try image("after-\($0)") }
     let evidence = Evidence(declaredItemCount: 6, attachments: images)
     let directions = images.map { choice($0.id.stringValue, [$0.id]) }
-    var store = VisualAnnotationStore(spec: spec(directions), evidence: evidence)
+    var store = try annotations(spec(directions), evidence)
     store.select("after-2")
     try validate(store, answer: #require(store.answer()))
     let pairs = images.map {
@@ -170,7 +205,7 @@ private func review(
     }
     let approval = choice("approve", images.map(\.id), approval: true)
     for options in [spec([approval]), spec([approval], pairs: pairs)] {
-        let attempt = VisualAnnotationStore(spec: options, evidence: evidence)
+        let attempt = try annotations(options, evidence)
         #expect(!attempt.canSelect("approve"))
     }
 }
@@ -184,4 +219,121 @@ private func review(
     #expect(ComparisonAlignmentAnalyzer.analyze([first, scaled]) == .scaledSameAspect)
     #expect(ComparisonAlignmentAnalyzer.analyze([first, crop])
         == .mismatchedDimensions(details: [first, crop]))
+}
+
+@Test func allowedCustomResponseSendsWithoutAChoice() throws {
+    let first = try image("image-a")
+    let evidence = Evidence(declaredItemCount: 1, attachments: [first])
+    let options = [choice("a", [first.id])]
+    var store = try annotations(spec(options, custom: true), evidence)
+    store.setCustomResponse("  ")
+    #expect(store.answer() == nil)
+    store.setCustomResponse("Something warmer")
+    let answer = try #require(store.answer())
+    #expect(answer.selectedChoiceId == nil)
+    #expect(answer.customResponse == "Something warmer")
+    try validate(store, answer: answer)
+    store.select("a")
+    #expect(store.customResponse.isEmpty)
+    #expect(store.answer()?.customResponse == nil)
+    store.setCustomResponse("Neither")
+    #expect(store.selectedChoiceId == nil)
+    var closed = try annotations(spec(options), evidence)
+    closed.setCustomResponse("Neither")
+    #expect(closed.answer() == nil)
+}
+
+@Test func choiceScopeAndPairIdsCompareUTF8Bytes() throws {
+    let composed = "\u{E9}"
+    let decomposed = "e\u{301}"
+    #expect(composed == decomposed)
+    let first = try image("image-a")
+    let second = try image("image-b")
+    let pairs = [composed, decomposed].map {
+        ComparisonPair(id: $0, name: $0, beforeAttachmentId: first.id,
+                       afterAttachmentId: second.id, isException: true, exceptionSummary: nil)
+    }
+    let options = spec([choice(composed, []), choice(decomposed, [])], pairs: pairs,
+                       scopes: [composed, decomposed])
+    var store = try annotations(
+        options,
+        Evidence(declaredItemCount: 2, attachments: [first, second])
+    )
+    store.select(decomposed)
+    #expect(store.isSelected(decomposed))
+    #expect(!store.isSelected(composed))
+    #expect(store.selectedChoice?.id.utf8.elementsEqual(decomposed.utf8) == true)
+    #expect(options.candidate(composed)?.id.utf8.elementsEqual(composed.utf8) == true)
+    store.setScope(decomposed, enabled: true)
+    #expect(store.includesScope(decomposed))
+    #expect(!store.includesScope(composed))
+    store.manifest?.toggleFlag(decomposed)
+    #expect(store.manifest?.isFlagged(decomposed) == true)
+    #expect(store.manifest?.isFlagged(composed) == false)
+    let answer = try #require(store.answer())
+    #expect(answer.selectedChoiceId?.utf8.elementsEqual(decomposed.utf8) == true)
+    #expect(answer.scopes.map { Data($0.utf8) } == [Data(decomposed.utf8)])
+    #expect(answer.flaggedPairIds?.map { Data($0.utf8) } == [Data(decomposed.utf8)])
+}
+
+@Test func newRevisionClearsTheVoteButKeepsMatchingPins() throws {
+    let first = try image("image-a")
+    let evidence = Evidence(declaredItemCount: 1, attachments: [first])
+    let pair = ComparisonPair(id: "p", name: "p", beforeAttachmentId: first.id,
+                              afterAttachmentId: first.id, isException: true,
+                              exceptionSummary: nil)
+    let options = spec([choice("a", [first.id])], pairs: [pair], custom: true)
+    let original = try request(options, evidence)
+    var store = try #require(VisualAnnotationStore(request: original))
+    let source = try #require(store.source(candidateId: "a", attachmentId: first.id))
+    try store.placePin(on: source, at: NormalizedPoint(x: 0.5, y: 0.5))
+    store.select("a")
+    store.setScope("cover", enabled: true)
+    store.manifest?.toggleFlag("p")
+    #expect(store.reviews(original))
+    let next = try request(options, evidence, revision: original.revision.revision + 1)
+    #expect(!store.reviews(next))
+    store.revise(next)
+    #expect(store.reviews(next))
+    #expect(store.selectedChoiceId == nil)
+    #expect(store.scopes.isEmpty)
+    #expect(store.manifest?.flaggedPairIds.isEmpty == true)
+    #expect(store.pins.count == 1)
+    #expect(store.answer() == nil)
+    store.setCustomResponse("Later")
+    try store.revise(request(options, evidence, revision: original.revision.revision + 2))
+    #expect(store.customResponse.isEmpty)
+}
+
+@Test func anotherAccountNeverInheritsAnnotations() throws {
+    let first = try image("image-a")
+    let evidence = Evidence(declaredItemCount: 1, attachments: [first])
+    let options = spec([choice("a", [first.id])])
+    var store = try annotations(options, evidence)
+    let source = try #require(store.source(candidateId: "a", attachmentId: first.id))
+    try store.placePin(on: source, at: NormalizedPoint(x: 0.25, y: 0.75))
+    store.beginNoteEdit(for: .candidate(source))
+    store.setNote("Private")
+    let other = try request(options, evidence, account: "other-account")
+    #expect(!store.reviews(other))
+    store.revise(other)
+    #expect(store.reviews(other))
+    #expect(store.pins.isEmpty)
+    #expect(store.candidateNotes.isEmpty)
+    #expect(store.editor == nil)
+}
+
+@Test func defaultFitTapPlacesAPin() throws {
+    let first = try image("image-a")
+    var store = try annotations(spec([choice("a", [first.id])]),
+                                Evidence(declaredItemCount: 1, attachments: [first]))
+    let mapper = try #require(SourceCoordinateMapper(
+        sourcePixelSize: PixelSize(width: 100, height: 100), exifOrientation: .upright,
+        viewportSize: PixelSize(width: 300, height: 200)
+    ))
+    let point = try #require(mapper.viewportToSource(.init(x: 150, y: 100)))
+    #expect(mapper.viewportToSource(.init(x: 10, y: 100)) == nil)
+    let source = try #require(store.source(candidateId: "a", attachmentId: first.id))
+    store.placePin(on: source, at: point)
+    #expect(store.pins.first?.point == point)
 }

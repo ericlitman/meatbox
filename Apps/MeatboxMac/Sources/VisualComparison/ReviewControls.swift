@@ -10,7 +10,7 @@ struct ManifestInspector: View {
             let all = Binding(get: { review.annotations.manifest?.showingAll == true },
                               set: { value in
                                   review.annotations.manifest?.showingAll = value
-                                  review.pairId = nil
+                                  review.pairKey = nil
                               })
             Picker("Review", selection: all) {
                 Text("Exceptions").tag(false)
@@ -36,15 +36,17 @@ struct ManifestInspector: View {
     @ViewBuilder private func pairControls(
         _ pair: ComparisonPair, _ manifest: ComparisonManifestEngine
     ) -> some View {
-        let flagged = manifest.flaggedPairIds.contains(pair.id)
+        let flagged = manifest.isFlagged(pair.id)
+        let pairs = manifest.visiblePairs
         HStack {
-            Picker("Pair", selection: Binding(get: { pair.id }, set: {
-                review.pairId = $0
+            Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: {
+                review.pairKey = $0
                 review.baseline = false
             })) {
-                ForEach(manifest.visiblePairs, id: \.id) { item in
-                    let flag = manifest.flaggedPairIds.contains(item.id) ? "⚑ " : ""
-                    Text("\(flag)\(item.name)").tag(item.id)
+                ForEach(pairs.indices, id: \.self) { index in
+                    let item = pairs[index]
+                    let flag = manifest.isFlagged(item.id) ? "⚑ " : ""
+                    Text("\(flag)\(item.name)").tag(Data(item.id.utf8))
                 }
             }
             Spacer()
@@ -71,7 +73,7 @@ struct ChoiceButton: View {
     let choice: Choice
 
     var body: some View {
-        let chosen = review.annotations.selectedChoiceId == choice.id
+        let chosen = review.annotations.isSelected(choice.id)
         Button {
             review.annotations.select(choice.id)
         } label: {
@@ -108,11 +110,15 @@ struct ZoomControls: View {
 
     var body: some View {
         HStack {
-            if review.annotations.manifest == nil {
+            if review.frames.contains(where: { $0.source != nil }) {
                 Toggle("Pin", systemImage: "mappin", isOn: $review.annotating)
                     .toggleStyle(.button)
             }
-            Slider(value: $review.zoom, in: 1 ... 8) { Text("Zoom") }
+            Stepper(
+                "Zoom \(review.zoom.formatted())×",
+                onIncrement: { review.zoom *= 2 },
+                onDecrement: { review.zoom = max(1, review.zoom / 2) }
+            )
             Button("Reset") { review.reset() }
         }
     }
@@ -146,11 +152,20 @@ struct ReviewFooter: View {
             let note = staleNotes[index]
             Text("Previous image · \(note.candidateId) · \(note.text)")
         }
-        ForEach(review.annotations.spec.optionalScopes, id: \.self) { scope in
+        let scopes = review.annotations.spec.optionalScopes
+        ForEach(scopes.indices, id: \.self) { index in
+            let scope = scopes[index]
             Toggle(scope, isOn: Binding(
-                get: { review.annotations.scopes.contains(scope) },
+                get: { review.annotations.includesScope(scope) },
                 set: { review.annotations.setScope(scope, enabled: $0) }
             ))
+        }
+        if review.annotations.spec.allowCustomResponse {
+            TextField("Other response", text: Binding(
+                get: { review.annotations.customResponse },
+                set: { review.annotations.setCustomResponse($0) }
+            ), axis: .vertical)
+                .textFieldStyle(.roundedBorder)
         }
         Button("Send") {
             if let answer = review.answer {

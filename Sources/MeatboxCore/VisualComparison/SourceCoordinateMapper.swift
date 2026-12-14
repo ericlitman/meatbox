@@ -53,35 +53,6 @@ public enum ExifOrientation: Int, CaseIterable, Sendable {
     public func orientedSize(_ size: PixelSize) -> PixelSize {
         rawValue >= 5 ? PixelSize(width: size.height, height: size.width) : size
     }
-
-    public func displayPoint(fromRaw point: NormalizedPoint) -> NormalizedPoint {
-        let horizontal = point.horizontal
-        let vertical = point.vertical
-        switch self {
-        case .upright: return point
-        case .upMirrored: return point.reoriented(1 - horizontal, vertical)
-        case .down: return point.reoriented(1 - horizontal, 1 - vertical)
-        case .downMirrored: return point.reoriented(horizontal, 1 - vertical)
-        case .leftMirrored: return point.reoriented(vertical, horizontal)
-        case .right: return point.reoriented(1 - vertical, horizontal)
-        case .rightMirrored: return point.reoriented(1 - vertical, 1 - horizontal)
-        case .left: return point.reoriented(vertical, 1 - horizontal)
-        }
-    }
-
-    public func rawPoint(fromDisplay point: NormalizedPoint) -> NormalizedPoint {
-        switch self {
-        case .right: Self.left.displayPoint(fromRaw: point)
-        case .left: Self.right.displayPoint(fromRaw: point)
-        default: displayPoint(fromRaw: point)
-        }
-    }
-}
-
-private extension NormalizedPoint {
-    func reoriented(_ horizontal: Double, _ vertical: Double) -> Self {
-        (try? Self(x: horizontal, y: vertical)) ?? self
-    }
 }
 
 /// Pins and crops use the full post-EXIF image with a top-left origin.
@@ -100,8 +71,8 @@ public struct SourceCoordinateMapper: Sendable {
         cropRectNormalized crop: NormalizedCrop = .full, viewportSize: PixelSize,
         fitMode: FitMode = .fit, zoomScale: Double = 1, panOffset: ViewportPoint = .zero
     ) {
-        guard sourcePixelSize.valid, viewportSize.valid, crop.valid,
-              (1 ... 8).contains(zoomScale) else { return nil }
+        guard sourcePixelSize.valid, viewportSize.valid, crop.valid, zoomScale > 0,
+              zoomScale.isFinite else { return nil }
         let size = exifOrientation.orientedSize(sourcePixelSize)
         let horizontal = viewportSize.width / (size.width * crop.width)
         let vertical = viewportSize.height / (size.height * crop.height)

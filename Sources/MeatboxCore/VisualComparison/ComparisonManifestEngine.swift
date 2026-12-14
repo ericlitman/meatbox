@@ -46,6 +46,10 @@ public struct ComparisonManifestEngine: Sendable {
         unavailable = ids
     }
 
+    public func isFlagged(_ id: String) -> Bool {
+        flaggedPairIds.contains { $0.utf8.elementsEqual(id.utf8) }
+    }
+
     public mutating func toggleFlag(_ id: String) {
         guard pairs.contains(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return }
         if let index = flaggedPairIds.firstIndex(where: { $0.utf8.elementsEqual(id.utf8) }) {

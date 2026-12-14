@@ -42,17 +42,11 @@ import Testing
     }
 }
 
-@Test func exifUsesTopLeftDisplayCoordinates() throws {
-    let point = try NormalizedPoint(x: 0.125, y: 0.25)
-    let expected = [(0.125, 0.25), (0.875, 0.25), (0.875, 0.75), (0.125, 0.75),
-                    (0.25, 0.125), (0.75, 0.125), (0.75, 0.875), (0.25, 0.875)]
-    for (orientation, pair) in zip(ExifOrientation.allCases, expected) {
-        let display = orientation.displayPoint(fromRaw: point)
-        #expect(display.horizontal == pair.0)
-        #expect(display.vertical == pair.1)
-        #expect(orientation.rawPoint(fromDisplay: display) == point)
-        let size = PixelSize(width: 100, height: 50)
-        let other = PixelSize(width: 50, height: 100)
+@Test func exifTransposesOnlyRotatedOrientations() {
+    let size = PixelSize(width: 100, height: 50)
+    let other = PixelSize(width: 50, height: 100)
+    #expect(ExifOrientation.allCases.count == 8)
+    for orientation in ExifOrientation.allCases {
         #expect(orientation.orientedSize(size) == (orientation.rawValue > 4 ? other : size))
     }
 }
@@ -70,7 +64,10 @@ import Testing
     #expect(mapper(size, empty) == nil)
     #expect(mapper(empty, size) == nil)
     #expect(mapper(size, size, crop) == nil)
-    #expect(mapper(size, size, zoom: 8.1) == nil)
+    for zoom in [0, -1, .infinity, .nan] {
+        #expect(mapper(size, size, zoom: zoom) == nil)
+    }
+    #expect(mapper(size, size, zoom: 64) != nil)
     let fit = try #require(mapper(size, size))
     #expect(fit.viewportToSource(.init(x: 119, y: 80)) == nil)
     #expect(fit.viewportToSource(.init(x: 120, y: 0))?.horizontal == 0)

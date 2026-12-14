@@ -8,6 +8,13 @@ struct PlatformComparison: View {
     @GestureState private var holding = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .task(id: review.flipFrames) { await review.prepare(review.flipFrames) }
+    }
+
+    @ViewBuilder private var content: some View {
         if review.frames.count > 1 {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 108))]) {
                 ForEach(review.frames.indices, id: \.self) { index in
@@ -41,7 +48,8 @@ struct PlatformComparison: View {
             ChoiceButton(review: review, choice: choice)
             FrameNotes(review: review, source: source)
         }
-        if let chosen = review.chosen, chosen.id != frame.source?.candidateId {
+        let framedChoice = frame.source.map { review.annotations.isSelected($0.candidateId) }
+        if let chosen = review.annotations.selectedChoice, framedChoice != true {
             Label("Chosen \(chosen.label)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(Color(red: 0.52, green: 0.3, blue: 0.87))
         }

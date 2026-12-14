@@ -4,7 +4,7 @@ import SwiftUI
 typealias VisualComparisonMacView = ComparisonReview
 
 struct PlatformComparison: View {
-    @Bindable var review: VisualReview
+    let review: VisualReview
     @State private var flipping = false
     @State private var width = 0.0
     @FocusState private var focused: Bool
@@ -14,6 +14,17 @@ struct PlatformComparison: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .task(id: visibleFrames) { await review.prepare(visibleFrames) }
+    }
+
+    private var visibleFrames: [VisualFrame] {
+        single ? review.flipFrames : review.frames
+    }
+
+    @ViewBuilder private var content: some View {
         if review.frames.count > 1 {
             HStack {
                 if review.frames.count <= 3 {
@@ -26,12 +37,15 @@ struct PlatformComparison: View {
                             review.peeking = false
                         }
                 }
-                Toggle("1:1", isOn: $review.actualPixels)
-                    .toggleStyle(.button)
-                    .onChange(of: review.actualPixels) {
+                Toggle("1:1", isOn: Binding(
+                    get: { review.actualPixels && review.zoom == 1 },
+                    set: { actual in
+                        review.actualPixels = actual
                         review.zoom = 1
                         review.pan = .zero
                     }
+                ))
+                .toggleStyle(.button)
                 if single {
                     BaselineButton(review: review)
                     Text("Hold Space for baseline").foregroundStyle(.secondary)
@@ -74,7 +88,7 @@ struct PlatformComparison: View {
         VStack(alignment: .leading) {
             ComparisonCanvas(review: review, frame: frame)
                 .simultaneousGesture(TapGesture().onEnded {
-                    if single {
+                    if single, review.annotations.editor == nil {
                         focused = true
                     }
                 })

@@ -39,8 +39,7 @@ struct ComparisonCanvas: View {
     }
 
     private var loading: Bool {
-        guard let id = frame.attachment?.id else { return false }
-        return frame.media != nil && !review.unavailable.contains(id)
+        frame.media != nil && !review.failed(frame)
     }
 
     private func mapper(_ image: VerifiedImage, size: CGSize) -> SourceCoordinateMapper? {
@@ -70,7 +69,7 @@ struct ComparisonCanvas: View {
                 }
                 .gesture(
                     panGesture,
-                    including: review.zoom > 1 || review.actualPixels ? .all : .none
+                    including: review.zoom > 1 || review.actualPixels ? .all : .subviews
                 )
         }
     }
