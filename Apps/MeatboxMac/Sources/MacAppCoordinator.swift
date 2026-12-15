@@ -14,6 +14,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     private var monitor: Any?
     private var updates: Task<Void, Never>?
     private var links: [URL] = []
+    private var routing = 0
 
     func applicationDidFinishLaunching(_: Notification) {
         if Bundle.main.bundleURL.pathExtension == "app" {
@@ -35,6 +36,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             await workspace.start()
             restored = true
             openQueuedLinks()
+            await workspace.refresh()
             if !workspace.preview, workspace.store == nil, !panel.surface.visiting {
                 openInbox()
             }
@@ -54,7 +56,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil
         )
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(displaysChanged),
+            self, selector: #selector(reposition),
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
         )
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -62,7 +64,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didActivateApplicationNotification, object: nil
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(displaysChanged),
+            self, selector: #selector(reposition),
             name: NSWindow.didChangeBackingPropertiesNotification, object: panel.panel
         )
         for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
@@ -99,11 +101,13 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func follow(_ route: NotificationRoute) async {
+        routing += 1
+        let generation = routing
         switch route {
         case .review, .receipt:
             let store = workspace.store
             await workspace.refresh()
-            guard let store, workspace.store === store else { return }
+            guard routing == generation, let store, workspace.store === store else { return }
             show(route.confirmed(by: store.cache))
         case .unavailable:
             show(route)
@@ -125,7 +129,11 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        openInbox()
+        if panel.surface.detached {
+            panel.resume()
+        } else {
+            openInbox()
+        }
         return false
     }
 
@@ -148,13 +156,16 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
                 panel.visit(.pairing)
             } else if let account = workspace.current {
                 if let id = try? InboxActionController.resolve(url, account: account.id) {
+                    routing += 1
+                    let generation = routing
                     if workspace.store?.cache.requests[id] != nil {
                         open(id)
                         Task { await workspace.refresh() }
                     } else {
                         Task {
                             await workspace.refresh()
-                            guard workspace.current?.id == account.id else { return }
+                            guard routing == generation, workspace.current?.id == account.id
+                            else { return }
                             open(id)
                         }
                     }
@@ -208,6 +219,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     @objc private func displaysChanged() {
         panel.displayChanged()
+    }
+
+    @objc private func reposition() {
+        panel.position()
     }
 
     @objc private func activeAppChanged() {

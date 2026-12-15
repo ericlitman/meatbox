@@ -90,9 +90,11 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         }
         guard detached != nil || display() != nil, surface.save() else { return }
         hoverTask?.cancel()
+        cancelDrag()
         if let detached {
             if case .review = page {
                 surface.navigate(page)
+                NSApp.activate()
                 detached.makeKeyAndOrderFront(nil)
                 visibilityChanged()
                 return

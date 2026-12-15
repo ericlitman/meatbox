@@ -30,12 +30,12 @@ final class MacWorkspace {
     let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
-    private(set) var joining = false
     private(set) var manualRefreshes = 0
     var message: String?
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
+    private var pairing: Task<PairedAccount, any Error>?
 
     init() {
         helper = MacServiceHelperController(preview: preview)
@@ -48,6 +48,10 @@ final class MacWorkspace {
         case .stale: return "Offline"
         case .live: return "Connected"
         }
+    }
+
+    var joining: Bool {
+        pairing != nil
     }
 
     var count: ActionableCountDisplay {
@@ -82,7 +86,6 @@ final class MacWorkspace {
                 }
             }
         } catch { message = error.localizedDescription }
-        await refresh()
     }
 
     func refreshManually() async {
@@ -139,16 +142,22 @@ final class MacWorkspace {
     }
 
     func join(_ offer: PairingOffer, code: PairingCode, endpoint: URL) async throws {
-        joining = true
-        defer { joining = false }
-        let pair = try await Task {
+        let exchange = Task {
             try await HTTPInboxTransport(endpoint: endpoint)
                 .exchange(code, deviceName: "Meatbox for Mac")
-        }.value
+        }
+        pairing = exchange
+        defer { pairing = nil }
+        let pair = try await exchange.value
+        guard !exchange.isCancelled else { throw CancellationError() }
         guard pair.accountId == offer.accountId,
               pair.publicKeyEd25519 == offer.publicKeyEd25519
         else { throw InboxError.wrongAccount }
         try join(pair, endpoint: endpoint)
+    }
+
+    func cancelJoin() {
+        pairing?.cancel()
     }
 
     private func join(_ pair: PairedAccount, endpoint: URL) throws {
@@ -164,6 +173,9 @@ final class MacWorkspace {
         try save([saved] + accounts.filter { $0.id != saved.id })
         Task {
             do { try await activate(saved) } catch { report(error) }
+            if !pairingLink.isEmpty {
+                coordinator?.panel.visit(.pairing)
+            }
             await refresh()
         }
     }

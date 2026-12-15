@@ -133,6 +133,12 @@ struct MacQueueView: View {
                 moving = press.phase != .up
                 return .ignored
             }
+            .onChange(of: navigating) { _, focused in
+                if !focused {
+                    moving = false
+                }
+            }
+            .onDisappear { moving = false }
             .onHover { hovering = $0 }
             .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
             .onChange(of: rows, initial: true) { _, next in

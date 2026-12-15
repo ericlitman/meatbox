@@ -214,6 +214,7 @@ struct PairingView: View {
 
     private func cancel() {
         stopAttempt()
+        workspace.cancelJoin()
         workspace.coordinator?.panel.dismiss()
     }
 
@@ -276,12 +277,9 @@ struct PairingView: View {
         Task {
             do {
                 try await workspace.join(offer, code: code, endpoint: url)
-                guard !workspace.pairingLink.isEmpty else {
+                if workspace.pairingLink.isEmpty {
                     workspace.coordinator?.panel.dismiss()
-                    return
                 }
-                step = .entry
-                receive(workspace.pairingLink)
             } catch {
                 step = .offer(offer, endpoint: url, code: code)
                 problem = "Pairing failed. Check the service address and code."

@@ -150,6 +150,10 @@ struct MacInboxSplitView: View {
             } else {
                 Text(workspace.count == .live(0) ? "Nothing to answer" : workspace.connection)
             }
-        }.padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .onTapGesture { controller?.resume() }
     }
 }
