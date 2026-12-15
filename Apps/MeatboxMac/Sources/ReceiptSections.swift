@@ -138,3 +138,65 @@ struct ReceiptScreenshot: View {
         }
     }
 }
+
+struct ReceiptFooterBar: View {
+    let request: DecisionRequest
+    let conversation: ConversationLink
+    let canChange: Bool
+    let retry: Bool
+    let target: RequestId?
+    let change: () -> Void
+    let attempt: () -> Void
+    let replace: (RequestId) -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let hasAction = canChange || retry || target != nil
+        let hasConversation = InboxActionController.openSource(for: request) != nil
+        #if os(macOS)
+            HStack(spacing: 12) {
+                conversation
+                Spacer()
+                actions.buttonStyle(SecondaryAction(tinted: true))
+            }
+            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Appearance.inset).frame(height: 52)
+            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .top) { ReaderDivider() }
+        #else
+            if hasConversation || hasAction {
+                HStack(spacing: 12) {
+                    conversation
+                    if hasAction {
+                        actions.buttonStyle(ReaderButton(selected: true, tinted: true))
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                .background(.bar)
+            }
+        #endif
+    }
+
+    @ViewBuilder private var actions: some View {
+        if canChange {
+            labelButton("Change answer", action: change)
+        }
+        if retry {
+            labelButton("Retry replacement", action: attempt)
+        } else if let target {
+            labelButton("View replacement") { replace(target) }
+        }
+    }
+
+    private func labelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+            #if os(iOS)
+                .frame(maxWidth: .infinity)
+            #endif
+        }
+    }
+}

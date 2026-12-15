@@ -20,9 +20,13 @@ struct MacActionBar: View {
                 } repair: { workspace.coordinator?.panel.visit(.pairing) }
             }
             if editor.writable, !editor.embedsSubmission || editor.visual {
+                let enabled = editor.answer != nil && editor.review.replaced == nil
+                let hint = enabled ? nil : editor.review.document.sendHint(
+                    for: request,
+                    correcting: editor.review.correcting
+                )
                 DecisionButtons(conversation: editor.surface.conversation(request),
-                                correcting: editor.review.correcting,
-                                enabled: editor.answer != nil && editor.review.replaced == nil,
+                                correcting: editor.review.correcting, enabled: enabled, hint: hint,
                                 cancel: editor.review.cancelCorrection, send: editor.send)
             } else if editor.writable {
                 HStack {
@@ -35,7 +39,9 @@ struct MacActionBar: View {
                 }
             }
         }
-        .padding(.horizontal, request.wide ? Appearance.wideInset : Appearance.inset)
+        .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Appearance.inset)
         .padding(.vertical, 8)
         .sheet(isPresented: $asking) { AskBackView(editor: editor) }
     }

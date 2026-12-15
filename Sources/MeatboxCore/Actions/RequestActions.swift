@@ -28,6 +28,30 @@ public extension DraftDocument {
         return request.validReply(payload)
     }
 
+    func sendHint(for request: DecisionRequest, correcting: Bool) -> String? {
+        let hasNote = replyText?.hasText == true
+        switch request.interaction {
+        case let .choice(spec):
+            let selected = selectedChoiceId ?? visualDraft?.selectedChoiceId
+            if selected == nil {
+                if spec.allowCustomResponse {
+                    return hasNote ? (correcting ? "Change your answer to update" : nil) :
+                        "Select an option or write a note"
+                }
+                return spec.noteRequired == true ?
+                    "Select an option and add a note" : "Select an option"
+            }
+            if spec.noteRequired == true, !hasNote {
+                return "Add a note to send"
+            }
+            return correcting ? "Change your answer to update" : nil
+        case .response:
+            return hasNote ? (correcting ? "Change your answer to update" : nil) :
+                "Write a response to send"
+        default: return nil
+        }
+    }
+
     func legacyReply(for request: DecisionRequest, custom: String? = nil) -> String? {
         guard replyText == nil else { return nil }
         let response = item("response", digest: request.revision.contentDigest)?.note

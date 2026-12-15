@@ -49,9 +49,10 @@ struct ReaderButton: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
             let dark = scheme == .dark || palette.coloredStatus
-            let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x7E7E8A) :
+            let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x8E8E99) :
                 (enabled ? .white : Color(sRGB: 0x59595F))
-            let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : 0x1C1C22) :
+            let darkDisabled = palette.coloredStatus ? 0x222228 : 0x2C2C32
+            let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : darkDisabled) :
                 (enabled ? Color.meatbox : Color(sRGB: 0xE5E5EA))
         #else
             let ink: Color = enabled ? (scheme == .dark ? .black : .white) :

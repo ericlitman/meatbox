@@ -85,7 +85,12 @@ struct ReceiptContent<EvidenceView: View>: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            #else
             .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
             .padding(.horizontal, Appearance.inset)
             .padding(.top, 8).padding(.bottom, 24)
             .font(Appearance.body)
@@ -197,37 +202,11 @@ struct ReceiptContent<EvidenceView: View>: View {
         let retry = replaced && lookupFailed
         let target = replaced && !lookupFailed
             ? replacement.flatMap { store.cache.requests[$0] == nil ? nil : $0 } : nil
-        let action = Group {
-            if detail.canChange {
-                Button("Change answer", action: change)
-            }
-            if retry {
-                Button("Retry replacement") { attempt += 1 }
-            } else if let target {
-                Button("View replacement") { replace(target) }
-            }
-        }
-        let hasConversation = InboxActionController.openSource(for: request) != nil
-        #if os(macOS)
-            HStack(spacing: 12) {
-                conversation
-                Spacer()
-                action.buttonStyle(SecondaryAction(tinted: true))
-            }
-            .padding(.horizontal, Appearance.inset).frame(height: 52)
-            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { ReaderDivider() }
-        #else
-            if hasConversation || detail.canChange || retry || target != nil {
-                HStack(spacing: 12) {
-                    conversation
-                    Spacer(minLength: 8)
-                    action.buttonStyle(ReaderButton(selected: true, tinted: true))
-                }
-                .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                .background(.bar)
-            }
-        #endif
+        ReceiptFooterBar(
+            request: request, conversation: conversation, canChange: detail.canChange,
+            retry: retry, target: target, change: change, attempt: { attempt += 1 },
+            replace: replace
+        )
     }
 
     private func load(_ detail: RequestDetailPresentation) async {

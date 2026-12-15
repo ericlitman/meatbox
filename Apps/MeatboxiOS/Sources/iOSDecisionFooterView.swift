@@ -13,9 +13,14 @@ struct IOSDecisionFooterView: View {
         let answer = visual ? draft.comparisonAnswer : draft.answer()
         Group {
             if !embeds || visual {
+                let enabled = answer != nil
+                let hint = enabled ? nil : draft.document.sendHint(
+                    for: request,
+                    correcting: correcting
+                )
                 DecisionButtons(
                     conversation: ConversationLink(request: request),
-                    correcting: correcting, enabled: answer != nil,
+                    correcting: correcting, enabled: enabled, hint: hint,
                     cancel: { correcting = false },
                     send: {
                         if let answer {

@@ -21,7 +21,7 @@ private func detail(
     #expect(receipt.delivery?.unconfirmedDelivery?.symbol == "questionmark.circle")
     #expect(receipt.options.first(where: \.selected)?.estimate?.isEmpty == false)
     #expect(receipt.facts.first == option.label)
-    #expect(receipt.facts.contains("cover"))
+    #expect(receipt.facts.contains("Add-ons · cover"))
     #expect(receipt.options.map(\.effect) == spec.orderedChoices.map(\.effect))
     #expect(receipt.options.filter(\.selected).map(\.label) == [option.label])
     var cache = InboxCache()

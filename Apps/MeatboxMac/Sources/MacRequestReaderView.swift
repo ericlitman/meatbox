@@ -147,8 +147,9 @@ struct MacRequestReaderView: View {
                         actions
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, request.wide ? Appearance.wideInset : Appearance.inset)
+                .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Appearance.inset)
                 .padding(.top, 8).padding(.bottom, 16)
                 .readerTypography(scheme)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in

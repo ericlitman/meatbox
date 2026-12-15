@@ -59,6 +59,10 @@ struct UnifiedNoteField: View {
                 Text(requirement).font(Appearance.metadata).foregroundStyle(palette.detail)
             }
             .accessibilityHidden(true)
+            if let hint {
+                Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             TextField("Note", text: $text, prompt: prompt, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Appearance.body)
@@ -92,9 +96,17 @@ struct UnifiedNoteField: View {
     }
 
     private var prompt: Text {
-        let prompt = hint ?? (spec?.allowCustomResponse == true ?
-            "Add a note or write your own answer" : "")
-        return Text(verbatim: prompt).foregroundColor(palette.detail)
+        let text: String = if let spec {
+            if spec.noteRequired == true {
+                spec.allowCustomResponse ?
+                    "Explain your choice or write your own answer" : "Explain your choice"
+            } else {
+                spec.allowCustomResponse ? "Add a note or write your own answer" : "Add a note"
+            }
+        } else {
+            "Write your response"
+        }
+        return Text(verbatim: text).foregroundColor(palette.detail)
     }
 }
 
@@ -113,6 +125,7 @@ struct SourceLinksSection: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             let issue = source.kind == .issue
                             Image(systemName: issue ? "circle.dashed" : "arrow.triangle.pull")
+                                .frame(width: 18, alignment: .center)
                                 .foregroundStyle(palette.metadata)
                                 .accessibilityLabel(issue ? "Issue" : "Pull request")
                             let label = Text(verbatim: source.label)
@@ -200,14 +213,20 @@ struct DecisionButtons: View {
     let conversation: ConversationLink
     let correcting: Bool
     let enabled: Bool
+    var hint: String?
     let cancel: () -> Void
     let send: () -> Void
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if correcting {
                 Button("Cancel", action: cancel).buttonStyle(ReaderButton(link: true))
+            }
+            if !enabled, let hint {
+                Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) :
                 AnyLayout(HStackLayout(spacing: 12))
