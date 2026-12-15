@@ -16,6 +16,7 @@ struct IOSRequestReaderView: View {
     @State var asking = false
     @State private var loaded = false
     @State private var keyboard = false
+    @State private var noteFocused = false
     @State private var sending = false
     @State private var snoozing = false
     @State private var expired = false
@@ -81,24 +82,39 @@ struct IOSRequestReaderView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                status
-                if supported, loaded {
-                    VStack(alignment: .leading, spacing: 20) { details }
-                } else if !supported {
-                    Label("Update Meatbox to review this request.", systemImage: "arrow.up.circle")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    status
+                    if supported, loaded {
+                        VStack(alignment: .leading, spacing: 20) { details }
+                    } else if !supported {
+                        Label("Update Meatbox to review this request.",
+                              systemImage: "arrow.up.circle")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Appearance.inset).padding(.top, 8).padding(.bottom, 16)
+                .readerTypography(scheme)
+                if inline, editable {
+                    footer
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Appearance.inset).padding(.top, 8).padding(.bottom, 16)
-            .readerTypography(scheme)
-            if inline, editable {
-                footer
+            .modifier(ReaderScroll(viewport: loaded && request.reviewsVisually ? draft.position :
+                    nil))
+            .onPreferenceChange(NoteFocus.self) { focused in
+                noteFocused = focused
+                if focused {
+                    proxy.scrollTo("replyText", anchor: .bottom)
+                }
+            }
+            .onReceive(notifications.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if noteFocused {
+                    proxy.scrollTo("replyText", anchor: .bottom)
+                }
             }
         }
-        .modifier(ReaderScroll(viewport: loaded && request.reviewsVisually ? draft.position : nil))
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inline, editable {
@@ -160,7 +176,7 @@ struct IOSRequestReaderView: View {
 extension IOSRequestReaderView {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let showLink = kind != .choice && kind != .response
+            let showLink = kind != .choice && kind != .response || !editable
             IdentityHeader(request: request,
                            conversation: showLink ? ConversationLink(request: request) : nil)
             ForEach(request.clarifications.indices, id: \.self) { index in

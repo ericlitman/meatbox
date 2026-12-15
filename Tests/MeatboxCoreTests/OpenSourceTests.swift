@@ -17,6 +17,11 @@ private func linked(_ link: String) throws -> DecisionRequest {
         + "%253Adelegate-task%253Ameat-9-head-4"
     let url = try #require(InboxActionController.openSource(for: linked(link)))
     #expect(url.absoluteString == link)
+    let links = try ThreadLinkResolver(#require(URL(string: "t3-thread://v2/env/thread")))
+    #expect(links.openCandidates.map(\.absoluteString) == [
+        "t3code://threads/env/thread", "https://app.t3.codes/threads/env/thread",
+    ])
+    #expect(links.portableCopyURL.absoluteString == "https://app.t3.codes/threads/env/thread")
 }
 
 @Test func refusesMalformedThreadLinks() throws {

@@ -78,8 +78,8 @@ pub struct Presentation {
     pub provenance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_url: Option<ThreadUrl>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<SourceReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<SourceReference>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_wrong: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

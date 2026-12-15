@@ -149,7 +149,6 @@ struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
-    @State private var noteFocused = false
     @State private var height: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -160,21 +159,6 @@ struct ReaderScroll: ViewModifier {
         #endif
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .scrollPosition($position)
-        #if os(iOS)
-            .onPreferenceChange(NoteFocus.self) { focused in
-                noteFocused = focused
-                if focused {
-                    position.scrollTo(id: "replyText", anchor: .bottom)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardDidShowNotification
-            )) { _ in
-                if noteFocused {
-                    position.scrollTo(id: "replyText", anchor: .bottom)
-                }
-            }
-        #endif
             .onChange(of: viewport != nil, initial: true) {
                 if let saved = viewport?.wrappedValue.scrollAnchor, let offset = Double(saved) {
                     position.scrollTo(y: offset)

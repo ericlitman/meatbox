@@ -32,7 +32,8 @@ public extension DraftDocument {
         let hasNote = replyText?.hasText == true
         switch request.interaction {
         case let .choice(spec):
-            let selected = selectedChoiceId ?? visualDraft?.selectedChoiceId
+            let visual = request.reviewsVisually ? visualDraft : nil
+            let selected = visual == nil ? selectedChoiceId : visual?.selectedChoiceId
             if selected == nil {
                 if spec.allowCustomResponse {
                     return hasNote ? (correcting ? "Change your answer to update" : nil) :
@@ -52,16 +53,26 @@ public extension DraftDocument {
         }
     }
 
+    mutating func migrateLegacyReply(
+        for request: DecisionRequest, custom: String? = nil, replacing earlier: String? = nil
+    ) {
+        if let reply = legacyReply(for: request, custom: custom) {
+            replyText = reply
+        } else if replyText == nil, earlier?.hasText == true {
+            replyText = ""
+        }
+    }
+
     func legacyReply(for request: DecisionRequest, custom: String? = nil) -> String? {
         guard replyText == nil else { return nil }
         let response = item("response", digest: request.revision.contentDigest)?.note
         switch request.interaction {
         case .choice:
-            let visual = visualDraft
-            let original = visual?.selectedChoiceId == nil ? visual?.customResponse : nil
-            return [original, response, custom].compactMap(\.self).first(where: \.hasText)
+            guard selectedChoiceId == nil, visualDraft?.selectedChoiceId == nil else { return nil }
+            return [visualDraft?.customResponse, response, custom].compactMap(\.self)
+                .first(where: \.hasText)
         case .response:
-            return response ?? generalNote
+            return response?.hasText == true ? response : nil
         default: return nil
         }
     }

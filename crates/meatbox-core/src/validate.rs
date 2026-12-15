@@ -150,7 +150,7 @@ impl DecisionRequest {
     pub fn validate(&self, now: Timestamp) -> Issues {
         let mut issues = self.check_write_support();
         let copy = &self.presentation;
-        for (index, source) in copy.sources.iter().enumerate() {
+        for (index, source) in copy.sources.iter().flatten().enumerate() {
             check(
                 &mut issues,
                 !source.label.trim().is_empty()

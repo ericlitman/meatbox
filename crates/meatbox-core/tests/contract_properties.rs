@@ -309,6 +309,10 @@ fn empty_request_lists_only_on_requests() {
     request["requiredFeatures"] = json!([]);
     request["clarifications"] = json!([]);
     assert_eq!(validate_publish(&request, now()), vec![]);
+    request["presentation"]["sources"] = json!([]);
+    assert_eq!(validate_publish(&request, now()), vec![]);
+    request["presentation"]["sourcesExtra"] = json!([]);
+    assert_eq!(codes(&validate_publish(&request, now())), ["unknown_field"]);
     let mut update = fixture["update"].clone();
     update["replacement"]["requiredFeatures"] = json!([]);
     update["replacement"]["clarifications"] = json!([]);

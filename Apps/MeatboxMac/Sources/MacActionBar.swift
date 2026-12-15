@@ -12,6 +12,14 @@ struct MacActionBar: View {
         editor.surface.workspace
     }
 
+    private var ordinary: Bool {
+        !editor.embedsSubmission || editor.visual
+    }
+
+    private var talks: Bool {
+        ordinary && InboxActionController.openSource(for: request) != nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if editor.store.failure != nil {
@@ -19,7 +27,7 @@ struct MacActionBar: View {
                     Task { await workspace.refreshManually() }
                 } repair: { workspace.coordinator?.panel.visit(.pairing) }
             }
-            if editor.writable, !editor.embedsSubmission || editor.visual {
+            if editor.writable, ordinary {
                 let enabled = editor.answer != nil && editor.review.replaced == nil
                 let hint = enabled ? nil : editor.review.document.sendHint(
                     for: request,
@@ -35,6 +43,17 @@ struct MacActionBar: View {
                         Button("Cancel") { editor.review.cancelCorrection() }
                     } else {
                         Button("Ask back") { asking = true }.buttonStyle(ReaderButton())
+                    }
+                }
+            } else if talks || editor.review.correcting {
+                HStack(spacing: 12) {
+                    if talks {
+                        editor.surface.conversation(request)
+                    }
+                    Spacer()
+                    if editor.review.correcting {
+                        Button("Cancel") { editor.review.cancelCorrection() }
+                            .buttonStyle(ReaderButton(link: true))
                     }
                 }
             }

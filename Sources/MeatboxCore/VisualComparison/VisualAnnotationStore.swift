@@ -204,6 +204,10 @@ public struct VisualAnnotationStore: Sendable {
         }
     }
 
+    public mutating func removeCandidateNote(for image: VisualSource) {
+        candidateNotes.removeAll { image.matches($0) }
+    }
+
     public func answer(replyText: String? = nil) -> ChoiceAnswer? {
         if let selectedChoiceId, !canSelect(selectedChoiceId) {
             return nil

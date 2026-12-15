@@ -37,7 +37,7 @@ private func baseRequest() throws -> DecisionRequest {
     return base
 }
 
-private func request(
+func request(
     _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil,
     features: [String] = [], expiresAt: Timestamp? = nil
 ) throws -> DecisionRequest {
@@ -125,6 +125,9 @@ private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) thro
     #expect(answer.pins?.first?.point == moved)
     #expect(answer.pins?.first?.note == "Roofline")
     #expect(answer.candidateNotes?.first?.candidateId == "b")
+    var removed = store
+    removed.removeCandidateNote(for: source)
+    #expect(removed.answer()?.candidateNotes == nil && removed.answer()?.pins == answer.pins)
     try validate(store, answer: answer)
     let replacement = try image("image-b", hash: "b")
     try store.revise(request(options, Evidence(declaredItemCount: 2,

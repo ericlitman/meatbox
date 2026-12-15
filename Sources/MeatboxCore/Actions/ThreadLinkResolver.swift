@@ -16,10 +16,6 @@ public struct ThreadLinkResolver: Sendable {
         let hosted = URL(string: "https://app.t3.codes/threads/" + path)
         let native = URL(string: "t3code://threads/" + path)
         portableCopyURL = hosted ?? url
-        #if os(macOS)
-            openCandidates = [native, hosted].compactMap(\.self)
-        #else
-            openCandidates = [hosted, native].compactMap(\.self)
-        #endif
+        openCandidates = [native, hosted].compactMap(\.self)
     }
 }

@@ -50,8 +50,8 @@ final class ReaderDraft {
             if let saved {
                 document = saved.draft
                 viewport = saved.viewport
-                if request.revision.state == .open, let reply = document.legacyReply(for: request) {
-                    edit { $0.replyText = reply }
+                if request.revision.state == .open, document.legacyReply(for: request) != nil {
+                    edit { $0.migrateLegacyReply(for: request) }
                 }
             }
             recovered = try drafts.recovered(document.requestId, below: revision, saved: saved)
@@ -77,8 +77,11 @@ final class ReaderDraft {
             let timestamp = Date().ISO8601Format(.init(includingFractionalSeconds: true))
             let updatedAt = try Timestamp(timestamp)
             document = try store.edit(document, viewport: viewport, surface: surface) { next in
+                let before = next
                 try change(&next)
-                next.updatedAt = updatedAt
+                if next != before {
+                    next.updatedAt = updatedAt
+                }
             }
             issue = nil
         } catch { issue = "Couldn’t save this edit." }
@@ -151,10 +154,9 @@ extension ReaderDraft {
 
     func restore(_ saved: DraftDocument) {
         edit { document in
+            let earlier = document.replyText
             document.restore(saved)
-            if let reply = document.legacyReply(for: request) {
-                document.replyText = reply
-            }
+            document.migrateLegacyReply(for: request, replacing: earlier)
         }
     }
 }

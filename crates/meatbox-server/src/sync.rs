@@ -212,7 +212,7 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
         inbox::load(conn, account, caller, &rid)?;
-        let edit: Edit = meatbox_core::decode_write(&input).map_err(Error::validation)?;
+        let mut edit: Edit = meatbox_core::decode_write(&input).map_err(Error::validation)?;
         let base = edit.base_revision;
         if edit.draft.request_id.as_str() != rid
             || edit.draft.account_id.as_str() != account.account_id
@@ -220,9 +220,16 @@ async fn save(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> 
         {
             return Err(INVALID);
         }
-        let stored = serde_json::to_string(&edit.draft)?;
         let current = primary(conn, account, &rid, base)?;
         let stale = current.stale(edit.expected_version);
+        if !stale && input["draft"].get("replyText").is_none() {
+            edit.draft.reply_text = current
+                .draft
+                .as_ref()
+                .and_then(|draft| draft["replyText"].as_str())
+                .map(str::to_owned);
+        }
+        let stored = serde_json::to_string(&edit.draft)?;
         if let Some(existing) = current.draft.filter(|_| stale) {
             if existing == json!(edit.draft) {
                 let saved = remote(conn, account, &rid, base)?.ok_or(INTERNAL)?;

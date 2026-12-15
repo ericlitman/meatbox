@@ -76,7 +76,8 @@ struct MacEditor {
     func choose(_ choice: String?) {
         edit { document in
             document.selectedChoiceId = choice
-            guard visual, var annotations = VisualAnnotationStore(request: request) else { return }
+            guard request.reviewsVisually, var annotations = VisualAnnotationStore(request: request)
+            else { return }
             if let saved = document.visualDraft {
                 annotations.restore(saved)
             }
@@ -100,10 +101,9 @@ struct MacEditor {
 
     func adopt(_ branch: DraftBranch) {
         guard edit({ document in
+            let earlier = document.replyText
             document = branch.draft
-            if let reply = document.legacyReply(for: request) {
-                document.replyText = reply
-            }
+            document.migrateLegacyReply(for: request, replacing: earlier)
         }) else { return }
         review.session?.reload()
     }

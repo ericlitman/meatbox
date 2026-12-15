@@ -41,6 +41,9 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
     copy.remove("projectDisplay");
     copy.remove("provenance");
     copy.remove("threadUrl");
+    if copy.get("sources") == Some(&json!([])) {
+        copy.remove("sources");
+    }
     let evidence = r
         .evidence
         .attachments

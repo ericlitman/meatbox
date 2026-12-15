@@ -134,9 +134,10 @@ final class MacReview {
             viewport = record.viewport
             conflicts = record.conflictBranches
         }
-        let reply = local.document.legacyReply(for: request, custom: local.selections.custom)
-        if request.revision.state == .open, let surface = store.editOwners[id], let reply {
-            try mutate(from: surface) { $0.replyText = reply }
+        let custom = local.selections.custom
+        let legacy = local.document.legacyReply(for: request, custom: custom) != nil
+        if request.revision.state == .open, let surface = store.editOwners[id], legacy {
+            try mutate(from: surface) { $0.migrateLegacyReply(for: request, custom: custom) }
         }
         session?.reload()
     }

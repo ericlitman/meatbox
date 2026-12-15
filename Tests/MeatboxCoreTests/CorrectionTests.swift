@@ -263,3 +263,35 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     #expect(InboxActionController.issues(for: .respond("Edited"), request: reply,
                                          correcting: true).isEmpty)
 }
+
+@Test func visualCorrectionHintFollowsTheVisualSelection() throws {
+    let shot = try image("shot")
+    let visual = try request(spec([choice("a", [shot.id])], custom: true),
+                             Evidence(declaredItemCount: 1, attachments: [shot]))
+    let cleared = VisualDraft(selectedChoiceId: nil, customResponse: nil, scopes: [], pins: [],
+                              candidateNotes: [], flaggedPairIds: [])
+    var draft = blank(visual)
+    draft.selectedChoiceId = "a"
+    draft.setVisualDraft(cleared)
+    #expect(draft.sendHint(for: visual, correcting: true) == "Select an option or write a note")
+    let plain = try request(0)
+    var ordinary = blank(plain)
+    ordinary.selectedChoiceId = "fast"
+    ordinary.setVisualDraft(cleared)
+    #expect(ordinary.sendHint(for: plain, correcting: true) == "Change your answer to update")
+}
+
+@Test func legacyReplySkipsAbandonedCustomTextAndPrivateNotes() throws {
+    let choice = try request(0)
+    var picked = blank(choice)
+    picked.edit("response", digest: choice.revision.contentDigest) { $0.note = "custom text" }
+    #expect(picked.legacyReply(for: choice) == "custom text")
+    picked.selectedChoiceId = "fast"
+    #expect(picked.legacyReply(for: choice, custom: "old custom") == nil)
+    let response = try request(1)
+    var reply = blank(response)
+    reply.generalNote = "private thought"
+    #expect(reply.legacyReply(for: response) == nil)
+    reply.edit("response", digest: response.revision.contentDigest) { $0.note = "public reply" }
+    #expect(reply.legacyReply(for: response) == "public reply")
+}
