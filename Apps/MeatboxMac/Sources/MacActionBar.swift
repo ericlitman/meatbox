@@ -37,7 +37,7 @@ struct MacActionBar: View {
 
     @ViewBuilder private var actions: some View {
         Button("Refresh") { Task { await workspace.refreshManually() } }
-        Button("Copy Link") {
+        Button("Copy request link") {
             do {
                 let url = try InboxActionController.copyLink(for: request)
                 NSPasteboard.general.clearContents()
@@ -80,29 +80,18 @@ struct MacActionBar: View {
                     request,
                     choice: editor.review.document.selectedChoiceId
                 )
-                Button(editor.review.correcting ? "Send Correction" : title.primary) {
+                let answer = try? editor.review.selections.answer(
+                    for: request,
+                    draft: editor.review.document
+                )
+                Button(editor.review.correcting ? request.updateTitle(answer) : title.primary) {
                     editor.send()
                 }
                 .buttonStyle(.borderedProminent)
                 .fixedSize(horizontal: false, vertical: true)
-                .disabled(!ready)
+                .disabled(!ready || (editor.review.correcting && !request.changesAnswer(answer)))
                 .help("Send answer (⌘↩)")
             }
-        } else if correctable {
-            Button("Correct") {
-                do {
-                    try editor.review.correct()
-                } catch { editor.review.problem = error.localizedDescription }
-            }
-        }
-    }
-
-    private var correctable: Bool {
-        guard request.revision.state == .answered, !editor.expired, !editor.review.busy
-        else { return false }
-        switch InteractionKind(request.interaction) {
-        case .permission, .artifact, .unknown: return false
-        default: return true
         }
     }
 

@@ -1,0 +1,146 @@
+import Foundation
+@testable import MeatboxCore
+import Testing
+
+private func detail(
+    _ source: DecisionRequest, _ answer: AnswerPayload
+) throws -> RequestDetailPresentation {
+    try RequestDetailPresentation(answered(source, answer), cache: InboxCache(),
+                                  now: source.revision.receivedAt.date)
+}
+
+@Test func receiptMatchesSubmittedChoiceAndSearch() throws {
+    let request = try mixedRequests()[0]
+    guard case let .choice(spec) = request.interaction else { throw InboxError.invalidMedia }
+    let option = try #require(spec.choices.first)
+    let payload = AnswerPayload.choice(ChoiceAnswer(selectedChoiceId: option.id,
+                                                    customResponse: nil, scopes: ["cover"]))
+    let receipt = try detail(request, payload)
+    #expect(receipt.canChange)
+    #expect(receipt.facts.first == option.label)
+    #expect(receipt.facts.contains("Also included · cover"))
+    #expect(receipt.options.map(\.effect) == spec.choices.map(\.effect))
+    #expect(receipt.options.filter(\.selected).map(\.label) == [option.label])
+    var cache = InboxCache()
+    try cache.reset(snapshot([answered(request, payload)]), account: request.authority.recipientId)
+    var filter = InboxFilter()
+    filter.search = option.label
+    #expect(InboxOrdering.project(cache, freshness: .live, filter: filter).rows.count == 1)
+}
+
+@Test func mismatchedRevisionNeverUsesNewerLabels() async throws {
+    let source = try mixedRequests()[0]
+    let chosen = AnswerPayload.choice(ChoiceAnswer(selectedChoiceId: "fast", customResponse: nil,
+                                                   scopes: []))
+    let current = try altered(answered(source, chosen), field: "revision", key: "revision",
+                              value: .number(2))
+    let receipt = RequestDetailPresentation(current, cache: InboxCache())
+    #expect(receipt.original == nil && receipt.options.isEmpty && !receipt.canChange)
+    #expect(!receipt.facts.contains("Sketch"))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: source.authority.recipientId)
+    let drafts = DraftFileStore(account: account)
+    try drafts.remember(source)
+    let cached = try await receipt.loadOriginal(for: current, drafts: drafts, transport: nil)
+    #expect(cached == source)
+    #expect(try drafts.load(source.identity.requestId, revision: 1) == nil)
+    let resolved = RequestDetailPresentation(current, cache: InboxCache(), revision: cached)
+    #expect(resolved.facts.first == "Sketch")
+    let wrong = try altered(source, field: "identity", key: "projectId", value: .string("other"))
+    let rejected = RequestDetailPresentation(current, cache: InboxCache(), revision: wrong)
+    #expect(rejected.original == nil)
+    let otherId = try altered(current, field: "identity", key: "requestId", value: .string("other"))
+    let missing = RequestDetailPresentation(otherId, cache: InboxCache())
+    #expect(missing.status == .unavailable && missing.facts.isEmpty)
+}
+
+@Test func textAndPermissionReceiptsKeepTheSubmittedTerms() throws {
+    let requests = try mixedRequests()
+    let text = try detail(requests[1], .respond("  keep\nthese lines  ", wrapUp: true))
+    #expect(text.facts == ["  keep\nthese lines  ", "Wrap up"])
+    let artifact = RequestDetailPresentation(requests[2], cache: InboxCache())
+    #expect(!artifact.canChange && !artifact.facts.isEmpty)
+    let request = requests[3]
+    guard case let .permission(spec) = request.interaction else { throw InboxError.invalidMedia }
+    let approval = try Approval(batchId: spec.batchId, batchRevision: spec.batchRevision,
+                                batchDigest: spec.batchDigest, totalCap: spec.totalCap,
+                                expiresAt: #require(request.revision.expiresAt))
+    let grant = try detail(request, .permission(PermissionAnswer(decision: .approve(approval))))
+    #expect(!grant.canChange)
+    #expect(grant.facts.contains("Payer · \(spec.payer)"))
+    #expect(grant.facts.contains("Vendor · \(spec.vendor)"))
+    #expect(grant.facts.contains("Maximum retries · \(spec.maxRetries)"))
+    let refusal = try detail(request, .permission(PermissionAnswer(decision: .decline)))
+    #expect(refusal.facts.first == "Declined")
+    #expect(!refusal.canChange)
+    var cache = InboxCache()
+    let submission = try #require(grant.record?.submission)
+    cache.journal = [PendingSubmission(operation: .answer(submission))]
+    let uncertain = RequestDetailPresentation(
+        request,
+        cache: cache,
+        now: request.revision.receivedAt.date
+    )
+    #expect(uncertain.status == .confirmation && uncertain.status.needsRefresh)
+    #expect(uncertain.status.section == .waiting && !uncertain.canChange)
+}
+
+@Test func subsetAndBuildReceiptsPreserveRecheckAndScreenshot() throws {
+    let requests = try mixedRequests()
+    guard case let .subset(spec) = requests[4].interaction else { throw InboxError.invalidMedia }
+    let first = try #require(spec.items.first)
+    let subset = try detail(requests[4], .subset(SubsetAnswer(selectedItemIds: [first.id],
+                                                              permittedAction: .recheck)))
+    #expect(subset.facts.contains("Recheck only"))
+    #expect(subset.facts.contains(first.paths.joined(separator: ", ")))
+    #expect(subset.options.filter(\.selected).count == 1)
+    let build = try buildAnswer(requests[7])
+    let checked = try detail(requests[7], .buildCheck(build))
+    #expect(checked.facts.contains("Map loads"))
+    #expect(checked.original?.searchableAnswer.contains("Map loads") == true)
+    #expect(checked.facts.contains("Observed build 12.4"))
+    let shot = try #require(build.checks.first?.attachmentIds.first)
+    #expect(checked.facts.contains("Screenshot · \(shot.stringValue)"))
+}
+
+@Test func studyReceiptsUseOnlyBlindLabelsAndSubmittedNotes() throws {
+    let requests = try mixedRequests()
+    let rank = try detail(requests[5], .rank(rankAnswer(requests[5])))
+    #expect(rank.facts.contains { $0.contains(" → ") })
+    #expect(rank.facts.contains { $0.contains("1200 ms · Clipped intro") })
+    let rate = try detail(requests[6], .rate(rateAnswer(requests[6])))
+    #expect(rate.facts.contains("Stopped after one clip"))
+    #expect(rate.facts.contains("Stopped early · Partial ratings"))
+    #expect(rate.facts.contains { $0.contains("Blind Study · Sample A") })
+    #expect(rate.original?.searchableAnswer.isEmpty == true)
+}
+
+@Test func terminalStateWinsOverQueuedWorkWithoutImplyingConsent() throws {
+    let source = try mixedRequests()[1]
+    let sent = try answered(source, .respond("local"))
+    let record = try #require(sent.recordedAnswer)
+    var cache = InboxCache()
+    cache.journal = [PendingSubmission(operation: .answer(record.submission))]
+    let cases: [(RequestState, InboxStatus)] = [
+        (.expired, .expired), (.cancelled, .cancelled), (.superseded, .replaced),
+        (.handledElsewhere, .handled),
+    ]
+    for (state, status) in cases {
+        let receipt = RequestDetailPresentation(source.updating(state), cache: cache)
+        #expect(receipt.status == status && !receipt.canChange)
+        #expect(receipt.heading == "No answer recorded" && receipt.localFacts == ["local"])
+    }
+    #expect(RequestDetailPresentation(source, cache: cache).status == .pending)
+    let change = AnswerCorrection(supersedesEventId: record.eventId, submission: record.submission)
+    cache.journal = [PendingSubmission(operation: .correct(change))]
+    #expect(RequestDetailPresentation(sent, cache: cache).status == .correction)
+    let expiring = try altered(source, field: "revision", key: "expiresAt",
+                               value: .string("2026-06-10T12:00:00Z"))
+    let expired = RequestDetailPresentation(expiring.updating(.waitingForReply), cache: cache,
+                                            now: .distantFuture)
+    #expect(expired.status == .expired)
+    let committed = try RequestDetailPresentation(answered(expiring, .respond("confirmed")),
+                                                  cache: InboxCache(), now: .distantFuture)
+    #expect(committed.facts == ["confirmed"] && !committed.canChange)
+}

@@ -300,6 +300,7 @@ extension MacAppCoordinator {
 
     private func selectChoice(_ ordinal: Int, on surface: MacSurface) -> Bool {
         guard let id = surface.selection, let store = workspace.store,
+              store.editOwners[id] == surface.id,
               let request = store.cache.requests[id], case let .choice(spec) = request.interaction,
               spec.choices.indices.contains(ordinal - 1),
               let review = try? workspace.review(request, in: store) else { return false }

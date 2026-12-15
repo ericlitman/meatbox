@@ -1,0 +1,231 @@
+import Foundation
+
+extension AnswerPayload {
+    func lines(for original: DecisionRequest?) -> [String] {
+        switch self {
+        case let .response(value): [value.text] + (value.wrapUp ? ["Wrap up"] : [])
+        case let .choice(value): value.lines(original)
+        case let .permission(value): value.lines(original)
+        case let .subset(value): value.lines(original)
+        case let .rank(value): value.lines(original)
+        case let .rate(value): value.lines(original)
+        case let .buildCheck(value): value.lines(original)
+        case .unknown: ["Update Meatbox to read this answer."]
+        }
+    }
+}
+
+private extension ChoiceAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        let spec = if case let .choice(spec) = original?.interaction {
+            spec
+        } else {
+            ChoiceSpec?.none
+        }
+        func label(_ id: String, _ digest: ContentDigest? = nil) -> String {
+            guard let choice = spec?.choices.first(where: { $0.id == id }) else {
+                return "Option unavailable"
+            }
+            if let digest, original?.evidence.attachments.contains(where: {
+                guard choice.attachmentIds.contains($0.id),
+                      case let .present(file) = $0.availability
+                else { return false }
+                return file.digest == digest
+            }) != true {
+                return "Previous image"
+            }
+            return choice.label
+        }
+        var lines = [customResponse ?? selectedChoiceId.map { label($0) } ?? "Option unavailable"]
+        if let selectedChoiceId, selectedChoiceId == spec?.wrapUpChoiceId {
+            lines.append("Wrap up")
+        }
+        lines += scopes.map { "Also included · \($0)" }
+        for note in candidateNotes ?? [] {
+            lines.append("\(label(note.candidateId, note.attachmentDigest)) · \(note.text)")
+        }
+        for pin in pins ?? [] {
+            let name = label(pin.candidateId, pin.attachmentDigest)
+            let position = "\(pin.point.horizontal), \(pin.point.vertical)"
+            let time = pin.frameMs.map { " · \($0.value) ms" } ?? ""
+            lines.append("Pin \(pin.number) · \(name) · \(position)\(time) · \(pin.note ?? "")")
+        }
+        for id in flaggedPairIds ?? [] {
+            let pair = spec?.comparisonManifest?.pairs.first { $0.id == id }
+            lines.append("Flagged · \(pair?.name ?? id)")
+        }
+        return lines
+    }
+}
+
+private extension MoneyAmount {
+    var amountText: String {
+        "\(currency.stringValue) \(amount.stringValue)"
+    }
+}
+
+private extension PermissionAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        var lines: [String] = switch decision {
+        case .decline: ["Declined"]
+        case let .approve(grant):
+            ["Authorized once · \(grant.totalCap.amountText)",
+             "Batch \(grant.batchId) · Revision \(grant.batchRevision)",
+             "Expires \(grant.expiresAt.date.formatted())"]
+        }
+        guard case let .permission(spec) = original?.interaction else { return lines }
+        if case .decline = decision {
+            lines.append("Batch \(spec.batchId) · Revision \(spec.batchRevision)")
+            if let expiry = original?.revision.expiresAt {
+                lines.append("Expires \(expiry.date.formatted())")
+            }
+        }
+        lines += [spec.action, "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
+                  "\(spec.quantity) \(spec.unit)", "Total cap · \(spec.totalCap.amountText)",
+                  spec.feesIncluded ? "Fees included" : "Fees excluded",
+                  "Maximum retries · \(spec.maxRetries)"]
+        if let cap = spec.perItemCap {
+            lines.append("Per item · \(cap.amountText)")
+        }
+        return lines
+    }
+}
+
+private extension SubsetAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        guard case let .subset(spec) = original?.interaction else { return ["Recheck only"] }
+        func measurement(_ quantity: MeasuredQuantity) -> String {
+            "\(quantity.value.stringValue) \(quantity.unit)"
+        }
+        let names = selectedItemIds.map { id in
+            spec.items.first { $0.id == id }?.paths.joined(separator: ", ") ?? "Item unavailable"
+        }
+        return ["Recheck only"] + names + ["Measured \(spec.measurementTime.date.formatted())",
+                                           "Baseline · \(measurement(spec.baseline))",
+                                           "Target · \(measurement(spec.target))",
+                                           "Maximum gain · \(measurement(spec.maximumGain))"] +
+            [spec.sharedBlocksNote].compactMap(\.self)
+            + (spec.exclusions ?? []).map { "Excluded · \($0)" }
+    }
+}
+
+private extension BuildAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        let spec = if case let .buildCheck(value) = original?.interaction {
+            value
+        } else {
+            BuildCheckSpec?.none
+        }
+        var lines = ["Observed build \(observedBuild)",
+                     disposition == .needsChanges ? "Needs changes" : disposition.rawValue
+                         .capitalized]
+        if let spec {
+            lines.insert("Required build \(spec.requiredBuild)", at: 0)
+        }
+        for check in checks {
+            let label = spec?.checks.first { $0.id == check.id }?.label ?? "Check"
+            lines.append("\(label) · \(check.result.rawValue.capitalized)")
+            if let note = check.note {
+                lines.append(note)
+            }
+            lines += check.attachmentIds.map { "Screenshot · \($0.stringValue)" }
+        }
+        return lines
+    }
+}
+
+public extension DecisionRequest {
+    var receiptSamples: [(item: StudyItem, label: String)] {
+        func labels(_ items: [StudyItem], set: Int? = nil) -> [(StudyItem, String)] {
+            items.enumerated().map {
+                ($1, BlindMetadataSanitizer.label(for: $1, blind: blinded, index: $0, set: set))
+            }
+        }
+        switch interaction {
+        case let .rank(spec): return spec.sets.enumerated().flatMap { labels(
+                $1.variants,
+                set: $0 + 1
+            ) }
+        case let .rate(spec): return labels(spec.items)
+        default: return []
+        }
+    }
+}
+
+private extension MediaItemNote {
+    func line(_ original: DecisionRequest?) -> String {
+        let name = original?.receiptSamples.first {
+            $0.item.id == itemId && $0.item.attachmentDigest == attachmentDigest
+        }?.label ?? "Sample"
+        let time = playheadMs.map { " · \($0.value) ms" } ?? ""
+        let location = point.map { " · \($0.horizontal), \($0.vertical)" } ?? ""
+        return "\(name)\(time)\(location) · \(text)"
+    }
+}
+
+private extension RankAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        var lines: [String] = []
+        let rankings: [Ranking]
+        switch result {
+        case let .complete(value): rankings = value.rankings
+        case let .earlyStop(value):
+            rankings = value.observations
+            lines = ["Stopped early · Partial rankings", value.feedback]
+        }
+        for ranking in rankings {
+            let sets = if case let .rank(spec) = original?.interaction {
+                spec.sets
+            } else {
+                [RankSet]()
+            }
+            let index = sets.firstIndex { $0.id == ranking.setId }
+            let name = index.map { "Set \($0 + 1)" } ?? "Set unavailable"
+            switch ranking.preference {
+            case let .ordered(order):
+                let labels = order.variantIds.map { id -> String in
+                    guard let index,
+                          let position = sets[index].variants.firstIndex(where: { $0.id == id })
+                    else { return "Sample unavailable" }
+                    return BlindMetadataSanitizer.label(for: sets[index].variants[position],
+                                                        blind: original?.blinded ?? true,
+                                                        index: position, set: index + 1)
+                }
+                lines.append(name + " · " + labels.joined(separator: " → "))
+            case .noPreference: lines.append("\(name) · No preference")
+            case let .broken(value): lines.append("\(name) · Broken · \(value.reason)")
+            }
+        }
+        return lines + (itemNotes ?? []).map { $0.line(original) }
+    }
+}
+
+private extension RateAnswer {
+    func lines(_ original: DecisionRequest?) -> [String] {
+        var lines: [String] = []
+        let ratings: [Rating]
+        switch result {
+        case let .complete(value): ratings = value.ratings
+        case let .earlyStop(value):
+            ratings = value.observations
+            lines = ["Stopped early · Partial ratings", value.feedback]
+        }
+        let samples = original?.receiptSamples ?? []
+        for rating in ratings {
+            let label = samples.first { $0.item.id == rating.itemId }?.label ?? "Sample unavailable"
+            switch rating.evaluation {
+            case let .rated(score):
+                let scale = if case let .rate(spec) = original?.interaction {
+                    spec.scale
+                } else {
+                    [ScaleValue]()
+                }
+                let value = scale.first { $0.id == score.valueId }?.label ?? "Score unavailable"
+                lines.append("\(label) · \(value)")
+            case .skippedNegative: lines.append("\(label) · Skipped · Negative")
+            case let .broken(value): lines.append("\(label) · Broken · \(value.reason)")
+            }
+        }
+        return lines + (itemNotes ?? []).map { $0.line(original) }
+    }
+}

@@ -100,19 +100,14 @@ struct BlindStudyView: View {
         }
     }
 
-    @ViewBuilder private func submission(_ engine: BlindStudyEngine) -> some View {
-        let complete = engine.answer()
-        Button("Submit rankings") { send(complete) }.disabled(!accepts(complete))
-            .onChange(of: accepts(complete) ? complete : nil, initial: true) {
-                offer($1.map(AnswerPayload.rank))
-            }
-        if engine.spec.completion == .allowEarlyStop {
-            TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
-                change(engine) { $0.setFeedback(text) }
-            }), axis: .vertical)
-            let early = engine.answer(earlyStop: engine.feedback)
-            Button("Stop early with feedback") { send(early) }.disabled(!accepts(early))
-        }
+    private func submission(_ engine: BlindStudyEngine) -> some View {
+        StudySubmission(request: request, session: session, correcting: correcting,
+                        completion: engine.spec.completion, feedback: Binding(
+                            get: { engine.feedback },
+                            set: { text in change(engine) { $0.setFeedback(text) } }
+                        ), complete: engine.answer().map(AnswerPayload.rank),
+                        partial: engine.answer(earlyStop: engine.feedback).map(AnswerPayload.rank),
+                        offer: offer, submit: submit)
     }
 
     private func change(
@@ -128,21 +123,6 @@ struct BlindStudyView: View {
             engine.go(to: index)
             edit(&engine)
             document = engine.document
-        }
-    }
-
-    private func accepts(_ answer: RankAnswer?) -> Bool {
-        answer.map {
-            InboxActionController.issues(for: .rank($0), request: request,
-                                         correcting: correcting).isEmpty
-        } ?? false
-    }
-
-    private func send(_ answer: RankAnswer?) {
-        guard writable, let answer, accepts(answer) else { return }
-        Task {
-            await session.flush()
-            submit(.rank(answer))
         }
     }
 
@@ -206,5 +186,72 @@ struct BlindStudyView: View {
                 change(engine) { $0.undoLastPick(showing: shown, preference) }
             }
         }
+    }
+}
+
+struct StudySubmission: View {
+    let request: DecisionRequest
+    let session: DraftSession
+    let correcting: Bool
+    let completion: Completion
+    @Binding var feedback: String
+    let complete: AnswerPayload?
+    let partial: AnswerPayload?
+    let offer: (AnswerPayload?) -> Void
+    let submit: (AnswerPayload) -> Void
+    @State private var early: Bool?
+
+    private var stopped: Bool {
+        guard case let .answered(record) = request.outcome else { return false }
+        switch record.submission.answer {
+        case let .rank(answer):
+            if case .earlyStop = answer.result {
+                return true
+            }
+        case let .rate(answer):
+            if case .earlyStop = answer.result {
+                return true
+            }
+        default: break
+        }
+        return false
+    }
+
+    var body: some View {
+        let stopping = correcting && (early ?? stopped)
+        let title = DecisionActionPresenter(request).primary
+        let answer = accepted(stopping ? partial : complete)
+        if completion == .allowEarlyStop {
+            if correcting {
+                Toggle("Stop early with feedback", isOn: Binding(
+                    get: { stopping }, set: { early = $0 }
+                ))
+            }
+            if stopping || !correcting {
+                TextField("Feedback", text: $feedback, axis: .vertical)
+            }
+        }
+        action(correcting ? "Update answer" : title, answer)
+            .onChange(of: answer, initial: true) { offer($1) }
+        if !correcting, completion == .allowEarlyStop {
+            action("Stop early with feedback", accepted(partial))
+        }
+    }
+
+    private func accepted(_ answer: AnswerPayload?) -> AnswerPayload? {
+        guard let answer, InboxActionController.issues(
+            for: answer, request: request, correcting: correcting
+        ).isEmpty else { return nil }
+        return answer
+    }
+
+    private func action(_ title: String, _ answer: AnswerPayload?) -> some View {
+        Button(title) {
+            guard let answer else { return }
+            Task {
+                await session.flush()
+                submit(answer)
+            }
+        }.disabled(answer == nil)
     }
 }

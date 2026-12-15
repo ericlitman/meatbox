@@ -1,22 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-private enum InboxTab: String, CaseIterable {
-    case open = "Open"
-    case waiting = "Waiting"
-    case answered = "Answered"
-    case history = "History"
-
-    func includes(_ row: PendingDecisionSummary) -> Bool {
-        switch self {
-        case .open: row.section == .needsYou
-        case .waiting: row.section == .waiting
-        case .answered: row.group == .answered && row.waiting == nil
-        case .history: row.group == .history && row.waiting == nil
-        }
-    }
-}
-
 private struct InboxSnapshot {
     let cache: InboxCache
     let freshness: SyncFreshness
@@ -32,8 +16,8 @@ struct IOSInboxView: View {
     @Bindable var app: IOSAppCoordinator
     @Bindable var store: InboxStore
     @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var type
-    @State private var tab = InboxTab.open
+    @State private var changed: RequestId?
+    @State private var anchor: RequestId?
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var scrolling = false
     @State private var shown: InboxSnapshot?
@@ -42,23 +26,44 @@ struct IOSInboxView: View {
 
     var body: some View {
         NavigationStack(path: $app.path) {
-            List {
-                if app.firstSyncFailed {
-                    Text("Paired · Couldn’t load inbox")
-                    Button("Try again") { Task { await app.refresh() } }
-                } else if let confirmation = app.confirmation {
-                    Label(confirmation, systemImage: "checkmark.circle")
+            ScrollViewReader { proxy in
+                List {
+                    if app.firstSyncFailed {
+                        Text("Paired · Couldn’t load inbox")
+                        Button("Try again") { Task { await app.refresh() } }
+                    } else if let confirmation = app.confirmation {
+                        Label(confirmation, systemImage: "checkmark.circle")
+                    }
+                    if app.notifications?.needsFirstVisit == true {
+                        Text(
+                            "Decision notifications are on for this inbox."
+                        )
+                    }
+                    filters
+                        .listRowSeparator(.hidden)
+                    content
                 }
-                if app.notifications?.needsFirstVisit == true {
-                    Text(
-                        "Decision notifications are on for this inbox."
-                    )
+                .listStyle(.plain)
+                .focusable()
+                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                    guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
+                    else { return .ignored }
+                    returned = next.id
+                    proxy.scrollTo(next.id)
+                    return .handled
                 }
-                filters
-                    .listRowSeparator(.hidden)
-                content
+                .onKeyPress(.return) {
+                    guard let row = buffer.rows.first(where: { $0.id == returned })
+                    else { return .ignored }
+                    open(row)
+                    return .handled
+                }
+                .onChange(of: anchor) {
+                    if let anchor {
+                        proxy.scrollTo(anchor)
+                    }
+                }
             }
-            .listStyle(.plain)
             .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
             .navigationTitle("Inbox")
             .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
@@ -106,14 +111,21 @@ struct IOSInboxView: View {
             }
             .onChange(of: store.filter) { applyLive() }
             .task(id: store.cache.cursor) { await app.synced(store) }
+            .task(id: store.projection.globalActionableCount) {
+                await app.notifications?.reconcile(store.cache, freshness: store.freshness)
+            }
             .onChange(of: app.path, initial: true) { old, next in
                 guard old != next || !next.isEmpty else { return }
                 Task {
                     await app.notifications?.setActiveReview(next.last, surface: app.readerSurface)
                 }
                 if next.isEmpty {
-                    returned = old.last
+                    let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
+                    changed = nil
                     applyLive()
+                    returned = buffer.rows.first { $0.id == old.first }?.id ??
+                        buffer.rows.prefix(oldIndex + 1).last?.id
+                    anchor = returned
                 }
             }
             .task(id: deadline) {
@@ -128,8 +140,8 @@ struct IOSInboxView: View {
             }
             .navigationDestination(for: RequestId.self) { id in
                 if let request = store.cache.requests[id], request.revision.state != .staged {
-                    IOSRequestReaderView(store: store, request: request, files: app.attachments,
-                                         transport: app.sessions.transport)
+                    IOSReaderDestination(app: app, store: store, request: request,
+                                         changed: $changed)
                         .id("\(id.stringValue):\(request.revision.revision)")
                 } else {
                     ContentUnavailableView("Request unavailable", systemImage: "tray")
@@ -173,29 +185,16 @@ struct IOSInboxView: View {
     }
 
     private var deadline: Date? {
-        guard let cache = shown?.cache else { return nil }
-        let now = Date()
-        let expiries = cache.requests.values.compactMap { $0.revision.expiresAt?.instant }
-        return (expiries + cache.snoozed.values).filter { $0 > now }.min()
+        shown?.cache.nextInboxDeadline
     }
 
     private var unsupported: [KeyedEnvelope] {
-        let term = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let project = store.filter.project?.stringValue
         let fixtures = app.unsupported.indices.map {
             KeyedEnvelope(id: "fixture:\($0)", envelope: app.unsupported[$0])
         }
         let cached = (shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
             .map { KeyedEnvelope(id: $0.key, envelope: $0.value) }
-        return (fixtures + cached).filter { keyed in
-            let envelope = keyed.envelope
-            let owner = envelope.raw["identity"]?["projectId"]?.string
-            return (project == nil || owner == project) && (term.isEmpty || [
-                envelope.title, envelope.summary,
-            ].contains {
-                $0?.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            })
-        }
+        return (fixtures + cached).filter { store.filter.includes($0.envelope) }
     }
 
     private var filters: some View {
@@ -203,7 +202,7 @@ struct IOSInboxView: View {
             if app.demo != nil {
                 Text("Local preview").font(.caption.weight(.medium))
             }
-            InboxStatus(display: store.projection.globalActionableCount)
+            IOSInboxStatus(display: store.projection.globalActionableCount)
             ForEach(pinnedChecks, id: \.identity.requestId) { request in
                 Button {
                     app.path = [request.identity.requestId]
@@ -220,52 +219,38 @@ struct IOSInboxView: View {
                 }
                 .buttonStyle(.bordered)
             }
-            if type.isAccessibilitySize {
-                Menu {
-                    Picker("Show", selection: $tab) {
-                        ForEach(InboxTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    Label(tab.rawValue, systemImage: "line.3.horizontal.decrease.circle")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.borderless)
-            } else {
-                Picker("Show", selection: $tab) {
-                    ForEach(InboxTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(minHeight: 44)
-            }
-            projects
+            InboxMenus(store: store)
         }
     }
 
     @ViewBuilder private var content: some View {
-        let rows = buffer.rows.filter(tab.includes)
-        let references = buffer.rows.filter { $0.section == .forReference }
         let envelopes = unsupported
-        let showReferences = tab == .open && (!references.isEmpty || !envelopes.isEmpty)
-        if rows.isEmpty, !showReferences {
-            ContentUnavailableView("No matching requests", systemImage: "tray")
+        if buffer.rows.isEmpty, envelopes.isEmpty {
+            InboxEmpty(store: store) { Task { await app.refresh() } }
                 .listRowSeparator(.hidden)
         }
-        entries(rows)
-        if showReferences {
-            Section("For reference") {
-                entries(references)
-                ForEach(envelopes) { keyed in
-                    let envelope = keyed.envelope
-                    VStack(alignment: .leading) {
-                        Text(envelope.title ?? "Unsupported request").font(.headline)
-                        if let summary = envelope.summary {
-                            Text(summary)
-                        }
-                        Text(envelope.unsupportedReason).foregroundStyle(.secondary)
+        ForEach(InboxSection.allCases, id: \.self) { section in
+            let rows = buffer.rows.filter { $0.section == section }
+            if !rows.isEmpty || (section == .reference && !envelopes.isEmpty) {
+                Section(section.rawValue) {
+                    entries(rows)
+                    if section == .reference {
+                        ForEach(envelopes) { UnsupportedRow(envelope: $0.envelope) }
                     }
                 }
             }
         }
+    }
+
+    private func open(_ row: PendingDecisionSummary) {
+        guard let live = try? store.currentRequest(for: row) else {
+            app.error = "Request unavailable. Refresh the inbox."
+            return
+        }
+        changed = live.revision.revision == row.expectedRevision ? nil : row.id
+        anchor = nil
+        returned = row.id
+        app.path = [row.id]
     }
 
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
@@ -274,12 +259,9 @@ struct IOSInboxView: View {
                 .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
             let files = app.attachments
             IOSInboxRowView(row: row, request: request, files: files, refreshes: refreshes) {
-                guard (try? store.request(for: row)) != nil else {
-                    app.error = "This request changed. Apply updates to see the new revision."
-                    return
-                }
-                app.path = [row.id]
+                open(row)
             }
+            .id(row.id)
             .listRowBackground(returned == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
         }
     }
@@ -293,52 +275,15 @@ extension IOSInboxView {
         }
         .sorted { $0.identity.requestId.stringValue < $1.identity.requestId.stringValue }
     }
-
-    private var projects: some View {
-        let names = Dictionary(store.cache.requests.values.filter { $0.revision.state != .staged }
-            .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
-            uniquingKeysWith: { first, _ in first })
-        return ScrollView(.horizontal) {
-            HStack {
-                project("All", id: nil)
-                ForEach(names.keys.sorted { $0.stringValue < $1.stringValue }, id: \.self) { key in
-                    project(names[key] ?? key.stringValue, id: key)
-                }
-            }
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private func project(_ name: String, id: ProjectId?) -> some View {
-        let selected = store.filter.project == id
-        return Button {
-            store.filter.project = id
-        } label: {
-            HStack(spacing: 5) {
-                if selected {
-                    Image(systemName: "checkmark")
-                }
-                Text(name)
-            }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(selected ? Color.accentColor.opacity(0.14) :
-                Color(uiColor: .secondarySystemBackground), in: Capsule())
-            .frame(minHeight: 44)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
 }
 
-struct InboxStatus: View {
+struct IOSInboxStatus: View {
     let display: ActionableCountDisplay
 
     var body: some View {
         Group {
             switch display {
-            case let .live(value): Text(value == 1 ? "1 needs you" : "\(value) need you")
+            case let .live(value): Text(value == 0 ? "Nothing to answer" : "\(value) to answer")
             case let .stale(value):
                 Label("Offline · \(value) at last sync", systemImage: "wifi.slash")
             case .unknownUnavailable: Label("Unavailable", systemImage: "wifi.exclamationmark")

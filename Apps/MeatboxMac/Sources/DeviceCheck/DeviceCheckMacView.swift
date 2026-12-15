@@ -7,6 +7,7 @@ struct DeviceCheckMacView: View {
     let store: AttachmentStore?
     let writable: Bool
     let correcting: Bool
+    @State private var disposition: Disposition?
     let submit: (AnswerPayload) -> Void
 
     var body: some View {
@@ -35,10 +36,7 @@ struct DeviceCheckMacView: View {
                 section(item, engine)
             }
             Section {
-                send("Approve build", engine.answer(.approved))
-                send("Request changes", engine.answer(.needsChanges))
-                send("Reject build", engine.answer(.rejected))
-                send("Submit as later", engine.answer(.later))
+                dispositionControls(engine)
                 if let status = session.status {
                     Text(status).foregroundStyle(.red)
                 }
@@ -92,6 +90,30 @@ struct DeviceCheckMacView: View {
     ) {
         guard writable else { return }
         session.check(spec, edit)
+    }
+
+    @ViewBuilder private func dispositionControls(_ engine: DeviceCheckEngine) -> some View {
+        if correcting {
+            Picker("Disposition", selection: $disposition) {
+                Text("Approve build").tag(Disposition.approved as Disposition?)
+                Text("Request changes").tag(Disposition.needsChanges as Disposition?)
+                Text("Reject build").tag(Disposition.rejected as Disposition?)
+                Text("Later").tag(Disposition.later as Disposition?)
+            }
+            .onAppear {
+                let answer = request.outcome
+                guard case let .answered(record) = answer else { return }
+                if case let .buildCheck(value) = record.submission.answer {
+                    disposition = value.disposition
+                }
+            }
+            send("Update answer", disposition.flatMap { engine.answer($0) })
+        } else {
+            send("Approve build", engine.answer(.approved))
+            send("Request changes", engine.answer(.needsChanges))
+            send("Reject build", engine.answer(.rejected))
+            send("Submit as later", engine.answer(.later))
+        }
     }
 
     private func send(_ label: String, _ answer: BuildAnswer?) -> some View {

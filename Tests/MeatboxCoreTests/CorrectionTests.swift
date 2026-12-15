@@ -6,7 +6,7 @@ private func request(_ index: Int) throws -> DecisionRequest {
     try mixedRequests()[index]
 }
 
-private func answered(
+func answered(
     _ request: DecisionRequest, _ answer: AnswerPayload
 ) throws -> DecisionRequest {
     let submission = try AnswerSubmission(requestId: request.identity.requestId,
@@ -22,7 +22,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     DraftDocument(request: request, updatedAt: request.revision.updatedAt)
 }
 
-private func rankAnswer(_ request: DecisionRequest) throws -> RankAnswer {
+func rankAnswer(_ request: DecisionRequest) throws -> RankAnswer {
     guard case let .rank(spec) = request.interaction else { throw InboxError.invalidMedia }
     var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence,
                                       document: blank(request))
@@ -39,7 +39,7 @@ private func rankAnswer(_ request: DecisionRequest) throws -> RankAnswer {
     return try #require(engine.answer())
 }
 
-private func rateAnswer(_ request: DecisionRequest) throws -> RateAnswer {
+func rateAnswer(_ request: DecisionRequest) throws -> RateAnswer {
     guard case let .rate(spec) = request.interaction else { throw InboxError.invalidMedia }
     var engine = MediaReviewEngine(spec: spec, document: blank(request))
     let value = try #require(spec.scale.first)
@@ -47,7 +47,7 @@ private func rateAnswer(_ request: DecisionRequest) throws -> RateAnswer {
     return try #require(engine.answer(earlyStop: "Stopped after one clip"))
 }
 
-private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
+func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     guard case let .buildCheck(spec) = request.interaction else { throw InboxError.invalidMedia }
     var engine = DeviceCheckEngine(spec: spec, document: blank(request))
     engine.observe("12.4")
@@ -121,13 +121,13 @@ private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     #expect(try store.load(build.identity.requestId, revision: build.revision.revision) == nil)
 }
 
-@Test func correctionPreflightOpensTheAnsweredRequest() throws {
+@Test func correctionPreflightRejectsAnUnchangedRanking() throws {
     let rank = try request(5)
     let answer = try AnswerPayload.rank(rankAnswer(rank))
     let recorded = try answered(rank, answer)
     #expect(!InboxActionController.issues(for: answer, request: recorded, correcting: false)
         .isEmpty)
-    #expect(InboxActionController.issues(for: answer, request: recorded, correcting: true)
+    #expect(!InboxActionController.issues(for: answer, request: recorded, correcting: true)
         .isEmpty)
 }
 
@@ -240,4 +240,27 @@ private func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     let lines = rank.recoveryLines(draft)
     #expect(lines.contains("Feedback · Second set clipped"))
     #expect(lines.contains("Note · Private aside"))
+}
+
+@Test func updateRequiresChangedSubmittedContent() throws {
+    let choice = try request(0)
+    guard case let .choice(spec) = choice.interaction else { throw InboxError.invalidMedia }
+    let first = try #require(spec.choices.first)
+    let last = try #require(spec.choices.last)
+    let previous = AnswerPayload.choose(first.id, scopes: ["a", "b"], carrying: blank(choice))
+    let recorded = try answered(choice, previous)
+    let changed = AnswerPayload.choose(last.id, scopes: ["b", "a"], carrying: blank(choice))
+    #expect(!recorded.changesAnswer(nil))
+    #expect(!recorded.changesAnswer(previous))
+    #expect(recorded.changesAnswer(changed))
+    #expect(recorded.updateTitle(changed) == "Update answer · \(last.label)")
+    let reverted = AnswerPayload.choose(first.id, scopes: ["b", "a"], carrying: blank(choice))
+    #expect(!recorded.changesAnswer(reverted))
+    let reply = try answered(request(1), .respond("Original"))
+    #expect(!reply.changesAnswer(.respond("Original")))
+    #expect(reply.changesAnswer(.respond("Edited")))
+    #expect(reply.changesAnswer(.respond("Original", wrapUp: true)))
+    #expect(reply.updateTitle(.respond("Edited")) == "Update answer")
+    #expect(InboxActionController.issues(for: .respond("Edited"), request: reply,
+                                         correcting: true).isEmpty)
 }

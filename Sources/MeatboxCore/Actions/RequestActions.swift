@@ -82,7 +82,15 @@ public struct InboxActionController: Sendable {
         request: DecisionRequest,
         correcting: Bool
     ) -> [ValidationIssue] {
-        issues(for: payload, request: correcting ? request.updating(.open) : request)
+        if correcting, !request.changesAnswer(payload) {
+            return [ValidationIssue(
+                "unchanged",
+                "/answer",
+                "Answer unchanged.",
+                "Edit the answer."
+            )]
+        }
+        return issues(for: payload, request: correcting ? request.updating(.open) : request)
     }
 
     public func submit(
@@ -120,8 +128,8 @@ public struct InboxActionController: Sendable {
     }
 
     public func correct(_ payload: AnswerPayload, for request: DecisionRequest) async throws {
-        guard request.revision.state == .answered, case let .answered(old) = request.outcome,
-              InteractionKind(request.interaction) != .permission
+        guard request.canChangeAnswer(at: Date()), let old = request.recordedAnswer,
+              request.changesAnswer(payload)
         else {
             throw InboxError.invalidAction("not correctable")
         }

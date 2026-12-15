@@ -28,12 +28,11 @@ public extension DecisionRequest {
     }
 }
 
-public enum InboxSection: Sendable, CaseIterable {
-    case needsYou, waiting, forReference, outcomes
-}
-
-public enum InboxGroup: Sendable, CaseIterable {
-    case open, answered, history, reference
+public enum InboxSection: String, Sendable, CaseIterable {
+    case toAnswer = "To answer"
+    case waiting = "Waiting"
+    case reference = "Reference"
+    case answeredAndClosed = "Answered & closed"
 }
 
 public enum ActionableCountDisplay: Equatable, Sendable {
@@ -45,14 +44,26 @@ public enum ActionableCountDisplay: Equatable, Sendable {
 public struct InboxFilter: Equatable, Sendable {
     public var project: ProjectId?
     public var kind: InteractionKind?
-    public var group: InboxGroup?
+    public var section: InboxSection?
     public var search = ""
 
     public init() {}
 
+    public func includes(_ envelope: UnsupportedEnvelope) -> Bool {
+        guard section == nil || section == .reference,
+              envelope.raw["revision"]?["state"]?.string != "staged",
+              project == nil || envelope.raw["identity"]?["projectId"]?.string == project?
+              .stringValue
+        else { return false }
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || [envelope.title, envelope.summary].contains {
+            $0?.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
     func includes(_ row: PendingDecisionSummary) -> Bool {
         guard project == nil || project == row.projectId, kind == nil || kind == row.kind,
-              group == nil || group == row.group else { return false }
+              section == nil || section == row.section else { return false }
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty || row.searchFields.contains {
             $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
@@ -69,6 +80,14 @@ public struct InboxProjection: Equatable, Sendable {
     }
 }
 
+public extension InboxCache {
+    var nextInboxDeadline: Date? {
+        let now = Date()
+        let expiries = requests.values.compactMap { $0.revision.expiresAt?.date }
+        return (expiries + snoozed.values).filter { $0 > now }.min()
+    }
+}
+
 public enum InboxOrdering {
     public static func project(
         _ cache: InboxCache,
@@ -77,23 +96,20 @@ public enum InboxOrdering {
         now: Date = Date(),
         unsynced: Set<RequestId> = []
     ) -> InboxProjection {
-        let pending = Set(cache.journal.map(\.requestId))
+        let pending = Dictionary(cache.journal.map { ($0.requestId, $0.operation) },
+                                 uniquingKeysWith: { first, _ in first })
         let all = cache.requests.values.filter { $0.revision.state != .staged }.map { request in
             let id = request.identity.requestId
-            let muted = cache.muted.contains(request.identity.projectId)
-            let snoozed = (cache.snoozed[id] ?? .distantPast) > now
-            let row = PendingDecisionSummary(request, deliveries: cache.deliveries,
-                                             now: now, pending: pending.contains(id),
-                                             unsynced: unsynced.contains(id))
-            return (row, muted || snoozed)
+            return PendingDecisionSummary(request, cache: cache, now: now, pending: pending[id],
+                                          unsynced: unsynced.contains(id))
         }
-        let count = all.filter { $0.0.actionable && !$0.1 }.count
+        let count = all.filter(\.counted).count
         let display: ActionableCountDisplay = switch freshness {
         case .unavailable: .unknownUnavailable
         case .stale: .stale(lastKnown: count)
         case .live: .live(count)
         }
-        let rows = all.map(\.0).filter(filter.includes).sorted {
+        let rows = all.filter(filter.includes).sorted {
             if $0.updatedAt != $1.updatedAt {
                 return $0.updatedAt > $1.updatedAt
             }
@@ -126,6 +142,15 @@ public struct HitTargetStabilityBuffer: Sendable {
             rows = next
             incoming = nil
         }
+    }
+
+    public func neighbor(of id: RequestId?, down: Bool) -> PendingDecisionSummary? {
+        let ordered = InboxSection.allCases
+            .flatMap { section in rows.filter { $0.section == section } }
+        guard let index = ordered.firstIndex(where: { $0.id == id }) else {
+            return down ? ordered.first : ordered.last
+        }
+        return ordered[min(max(index + (down ? 1 : -1), 0), ordered.count - 1)]
     }
 
     public mutating func applyUpdates() {

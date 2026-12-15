@@ -55,8 +55,8 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         let count = rows.filter { $0.revision.state == .open && $0.identity.projectId != muted }
             .count
         try context.assert(original.globalActionableCount == .live(count))
-        try context.assert(original[.waiting].map(\.waiting) == [.reply])
-        try context.assert(original[.outcomes].map(\.group) == [.history])
+        try context.assert(original[.waiting].map(\.status) == [.reply])
+        try context.assert(original[.answeredAndClosed].map(\.status) == [.handled])
         rows.swapAt(index, seed / rows.count % rows.count)
         try cache.reset(snapshot(rows), account: account)
         let reordered = InboxOrdering.project(cache, freshness: .live, now: now)
@@ -181,4 +181,77 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
     let sends = await server.sends
     #expect(sends.isEmpty && cache.journal.isEmpty && cache.cursor == 2)
     #expect(cache.conflicts[request.identity.requestId] == "unsupported_schema")
+}
+
+@Test func oneSectionPerRequestAndOneGlobalCount() throws {
+    let all = try mixedRequests()
+    let rows = [all[0], all[1].updating(.waitingForReply), all[2].updating(.reference),
+                all[3].updating(.cancelled), all[4].updating(.staged)]
+    var cache = InboxCache()
+    try cache.reset(snapshot(rows), account: rows[0].authority.recipientId)
+    let sections = InboxSection.allCases
+    #expect(sections.map(\.rawValue) == ["To answer", "Waiting", "Reference", "Answered & closed"])
+    for (index, section) in sections.enumerated() {
+        var filter = InboxFilter()
+        filter.section = section
+        let result = InboxOrdering.project(cache, freshness: .live, filter: filter)
+        #expect(result.rows.map(\.id) == [rows[index].identity.requestId])
+        #expect(result.globalActionableCount == .live(1))
+    }
+    cache.snoozed[rows[0].identity.requestId] = .distantFuture
+    #expect(InboxOrdering.project(cache, freshness: .live).globalActionableCount == .live(0))
+    #expect(InboxOrdering.project(cache, freshness: .stale)
+        .globalActionableCount == .stale(lastKnown: 0))
+    let unknown = InboxOrdering.project(cache, freshness: .unavailable)
+    #expect(unknown.globalActionableCount == .unknownUnavailable)
+    #expect(unknown.rows.count == 4)
+    #expect(unknown[.toAnswer].first?.snoozed == true)
+}
+
+@Test func currentEventAloneDeterminesDelivery() throws {
+    let request = try answered(mixedRequests()[1], .respond("The ultramarine version"))
+    let record = try #require(request.recordedAnswer)
+    let cases: [(DeliveryState?, InboxStatus)] = [
+        (nil, .unknown), (.saved, .agent), (.transportAccepted, .agent),
+        (.acknowledged, .received), (.retired, .retired),
+    ]
+    for (delivery, expected) in cases {
+        var updates = try [DeliveryUpdate(eventId: EventId("superseded"), delivery: .acknowledged)]
+        if let delivery {
+            updates.append(DeliveryUpdate(eventId: record.eventId, delivery: delivery))
+        }
+        var cache = InboxCache()
+        let state = SyncSnapshot(cursor: 1, configVersion: 1, projects: [],
+                                 requests: [.supported(request)], deliveryStates: updates,
+                                 drafts: [])
+        try cache.reset(state, account: request.authority.recipientId)
+        var filter = InboxFilter()
+        filter.search = "ULTRAMARINE"
+        let result = InboxOrdering.project(cache, freshness: .live, filter: filter)
+        #expect(result.rows.map(\.status) == [expected])
+        #expect(result.globalActionableCount == .live(0))
+        #expect(RequestDetailPresentation(request, cache: cache).delivery == expected)
+    }
+}
+
+@Test func unsupportedAndConflictedRequestsRemainDiscoverable() throws {
+    let open = try mixedRequests()[1]
+    let newer = try altered(open, field: "requiredFeatures", value: .array([.string("future")]))
+    var cache = InboxCache()
+    try cache.reset(snapshot([newer]), account: open.authority.recipientId)
+    let update = InboxOrdering.project(cache, freshness: .live)
+    #expect(update[.toAnswer].first?.status == .update)
+    #expect(update.globalActionableCount == .live(0))
+    try cache.reset(snapshot([open]), account: open.authority.recipientId)
+    cache.conflicts[open.identity.requestId] = "stale_revision"
+    let result = InboxOrdering.project(cache, freshness: .live, unsynced: [open.identity.requestId])
+    #expect(result[.toAnswer].first?.status == .conflict)
+    guard case let .unsupported(envelope) = try unsupportedRequest() else {
+        throw InboxError.invalidMedia
+    }
+    for section in InboxSection.allCases {
+        var filter = InboxFilter()
+        filter.section = section
+        #expect(filter.includes(envelope) == (section == .reference))
+    }
 }

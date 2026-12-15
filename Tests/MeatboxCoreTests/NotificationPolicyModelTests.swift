@@ -84,7 +84,7 @@ private struct NotificationModel {
         let expectedRoute: NotificationRoute = switch (switched, request.revision.state) {
         case (true, _): .unavailable(.wrongAccount)
         case (_, .answered): .receipt(event.requestId)
-        case (_, .cancelled): .unavailable(.cancelled)
+        case (_, .cancelled): .receipt(event.requestId)
         default: .review(event.requestId, revision: request.revision.revision)
         }
         try context.assert(route == expectedRoute)
@@ -116,12 +116,11 @@ private struct NotificationModel {
     #expect(await resolve() == .unavailable(.refreshFailed))
     let replacement = try altered(base, field: "identity", key: "requestId",
                                   value: .string("replacement"))
-    let nextId = replacement.identity.requestId
     await server.update(snapshot([base.updating(.superseded), replacement], cursor: 4),
-                        replacement: nextId)
-    #expect(await resolve() == .review(nextId, revision: replacement.revision.revision))
+                        replacement: replacement.identity.requestId)
+    #expect(await resolve() == .receipt(event.requestId))
     await server.update(snapshot([base.updating(.expired)], cursor: 5))
-    #expect(await resolve() == .unavailable(.expired))
+    #expect(await resolve() == .receipt(event.requestId))
     let artifact = try #require(requests.first { InteractionKind($0.interaction) == .artifact })
     var cache = InboxCache()
     try cache.reset(snapshot([artifact, base], cursor: 5), account: account)

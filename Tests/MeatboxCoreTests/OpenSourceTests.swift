@@ -93,3 +93,14 @@ private struct ThreadLinkVectors: Decodable {
     #expect(throws: ContractError.self) { try ThreadURL(link) }
     #expect(try InboxActionController.openSource(for: linked(link))?.absoluteString == link)
 }
+
+@Test func receiptConversationUsesCurrentVerifiedRouteOnly() throws {
+    let source = try linked("https://example.invalid/old")
+    let current = try altered(source.updating(.cancelled), field: "returnRoute",
+                              key: "verifiedConversationLink", value: .string("t3://thread/new"))
+    #expect(InboxActionController.openSource(for: current)?.absoluteString == "t3://thread/new")
+    let standalone = try altered(current, field: "returnRoute", key: "verifiedConversationLink",
+                                 value: .null)
+    #expect(InboxActionController.openSource(for: standalone) == nil)
+    #expect(try InboxActionController.copyLink(for: standalone).scheme == "meatbox")
+}

@@ -32,12 +32,12 @@ struct IOSDecisionFooterView: View {
                         send(answer)
                     }
                 } label: {
-                    Text(correcting ? "Send correction" : title)
+                    Text(correcting ? request.updateTitle(answer) : title)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(answer == nil)
+                .disabled(answer == nil || (correcting && !request.changesAnswer(answer)))
             }
         }
         .disabled(sending)

@@ -19,7 +19,6 @@ extension MoneyAmount {
 
 struct MacInboxRow: View {
     let row: PendingDecisionSummary
-    let expiry: Timestamp?
     private let colors: [Color] = [.blue, .teal, .green, .orange, .pink, .brown, .cyan, .red]
 
     var body: some View {
@@ -30,20 +29,17 @@ struct MacInboxRow: View {
                     colors[row.project.paletteIndex].opacity(0.22),
                     in: .rect(cornerRadius: 9)
                 )
-                .accessibilityLabel(row.project.name).help(row.project.name)
+                .accessibilityHidden(true).help(row.project.name)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(row.kind == .buildCheck ? "Build check" : row.kind.rawValue.capitalized)
+                    Text(row.project.name)
                     if row.unsynced {
                         Image(systemName: "circle.fill").font(.caption2)
                             .accessibilityLabel("Unsynced draft").help("Unsynced draft")
                     }
                     Spacer()
-                    Text(
-                        row.receivedAt.instant,
-                        format: .relative(presentation: .named, unitsStyle: .abbreviated)
-                    )
-                    .monospacedDigit().help(row.receivedAt.local)
+                    Text(row.receivedAt.instant.formatted())
+                        .monospacedDigit().help(row.receivedAt.local)
                 }.font(.caption).foregroundStyle(.secondary)
                 Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 if let summary = row.summary {
@@ -63,11 +59,8 @@ struct MacInboxRow: View {
         case let .duration(milliseconds): Text("\(milliseconds) ms").monospacedDigit()
         default: EmptyView()
         }
-        if let waiting = row.waiting {
-            Text(waiting.rawValue).padding(.horizontal, 7).padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
-        }
-        if let expiry, row.group == .open {
+        RowStatus(row: row)
+        if let expiry = row.expiresAt, row.section == .toAnswer {
             Label("Expires \(expiry.local)", systemImage: "clock").monospacedDigit()
         }
     }

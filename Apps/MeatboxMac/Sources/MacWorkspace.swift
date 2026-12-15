@@ -13,9 +13,8 @@ struct SavedAccount: Codable, Identifiable {
 final class MacWorkspace {
     private let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
     @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
-    @ObservationIgnored private lazy var sessions = AccountSessionManager(
-        root: root, credentials: credentials
-    )
+    @ObservationIgnored private lazy var sessions = AccountSessionManager(root: root,
+                                                                          credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
     let shortcut = GlobalShortcutController()
@@ -42,6 +41,10 @@ final class MacWorkspace {
 
     init() {
         helper = MacServiceHelperController(preview: preview)
+    }
+
+    var transport: HTTPInboxTransport? {
+        sessions.transport
     }
 
     var connection: String {
@@ -286,9 +289,7 @@ extension MacWorkspace {
         guard let current, !switching, !joining else { return }
         await notifications?.disconnect()
         try reset()
-        if let transport = pushTransports.removeValue(forKey: current.id) {
-            await transport.stop()
-        }
+        await pushTransports.removeValue(forKey: current.id)?.stop()
         try sessions.revoke(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
@@ -356,13 +357,12 @@ final class MacServiceHelperController {
         guard !preview, !running else { return }
         let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            problem = "Embedded meatbox helper is not bundled in this build"
-            return
+            problem = "Embedded meatbox helper is not bundled in this build"; return
         }
         let task = Process()
         task.executableURL = helper
-        let bind = network ? "0.0.0.0:7420" : "127.0.0.1:7420"
-        task.arguments = ["serve", "--bind", bind, "--exit-on-stdin-eof"]
+        task.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420",
+                          "--exit-on-stdin-eof"]
         let pipe = Pipe()
         task.standardInput = pipe
         defer { try? pipe.fileHandleForReading.close() }
@@ -383,8 +383,8 @@ final class MacServiceHelperController {
     func stop() {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
-        if let process, process.isRunning {
-            process.terminate()
+        if process?.isRunning == true {
+            process?.terminate()
         }
     }
 

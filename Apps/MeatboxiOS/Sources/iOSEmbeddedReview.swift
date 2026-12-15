@@ -10,13 +10,6 @@ extension IOSRequestReaderView {
         }
     }
 
-    var correctable: Bool {
-        switch InteractionKind(request.interaction) {
-        case .permission, .artifact, .unknown: false
-        default: true
-        }
-    }
-
     @ViewBuilder var embedded: some View {
         let deliver = delivery
         switch request.interaction {
@@ -29,9 +22,14 @@ extension IOSRequestReaderView {
             }
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
-            SubsetSelectioniOSView(spec: spec, selected: selection(spec), writable: editable,
-                                   recheck: { deliver(.subset($0)) })
-                .containerRelativeFrame(.vertical)
+            SubsetSelectioniOSView(
+                request: request,
+                spec: spec,
+                selected: selection(spec),
+                writable: editable,
+                recheck: { deliver(.subset($0)) }
+            )
+            .containerRelativeFrame(.vertical)
         default: study.containerRelativeFrame(.vertical)
         }
     }
@@ -43,7 +41,7 @@ extension IOSRequestReaderView {
 
     @ViewBuilder private var study: some View {
         let (correcting, target, deliver) = (correcting, request, delivery)
-        if let session = correction ?? receipt ?? session {
+        if let session = correction ?? session {
             switch request.interaction {
             case .buildCheck:
                 DeviceCheckiOSView(request: request, session: session,

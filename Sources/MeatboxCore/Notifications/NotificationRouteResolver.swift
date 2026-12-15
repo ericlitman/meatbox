@@ -24,44 +24,39 @@ public enum NotificationRouteResolver {
             guard snapshot.cursor >= event.eventSeq else { return .unavailable(.refreshFailed) }
             var cache = InboxCache()
             try cache.reset(snapshot, account: event.accountId)
-            var current = event.requestId
-            var visited = Set<RequestId>()
-            while visited.insert(current).inserted, let request = cache.requests[current] {
-                let revision = request.revision
-                if current == event.requestId, revision.revision < event.revision {
-                    return .unavailable(.refreshFailed)
-                }
-                guard revision.state == .superseded else {
-                    return destination(for: request, now: now())
-                }
-                guard let next = try await transport.replacementRequestId(for: current),
-                      cache.requests[next]?.identity.projectId == request.identity.projectId
-                else { return .unavailable(.noLongerActive) }
-                guard event.accountId == activeAccountId() else {
-                    return .unavailable(.wrongAccount)
-                }
-                current = next
+            guard let request = cache.requests[event.requestId],
+                  request.revision.state != .staged else { return .unavailable(.noLongerActive) }
+            guard request.revision.revision >= event.revision else {
+                return .unavailable(.refreshFailed)
             }
-            return .unavailable(.noLongerActive)
+            let detail = RequestDetailPresentation(request, cache: cache, now: now())
+            return detail.status.editable
+                ? .review(event.requestId, revision: request.revision.revision)
+                : .receipt(event.requestId)
         } catch {
             return .unavailable(.refreshFailed)
         }
     }
 
-    private static func destination(for request: DecisionRequest, now: Date) -> NotificationRoute {
-        let current = request.identity.requestId
-        let revision = request.revision
-        switch revision.state {
-        case .answered: return .receipt(current)
-        case .expired: return .unavailable(.expired)
-        case .cancelled, .handledElsewhere: return .unavailable(.cancelled)
-        case .open, .reference:
-            guard (revision.expiresAt?.date ?? .distantFuture) > now else {
-                return .unavailable(.expired)
-            }
-            return .review(current, revision: revision.revision)
-        default: return .unavailable(.noLongerActive)
+    public static func replacement(
+        for source: DecisionRequest, cache: InboxCache, transport: any PushInboxTransport
+    ) async throws -> DecisionRequest? {
+        let account = source.authority.recipientId
+        guard source.revision.state == .superseded, account == transport.accountId,
+              cache.requests[source.identity.requestId] == source else { return nil }
+        var current = source
+        var visited: Set<RequestId> = [source.identity.requestId]
+        while current.revision.state == .superseded {
+            guard let next = try await transport
+                .replacementRequestId(for: current.identity.requestId),
+                visited.insert(next).inserted, let request = cache.requests[next],
+                request.identity.requestId == next, request.revision.state != .staged,
+                request.authority.recipientId == account,
+                request.identity.workspaceId == source.identity.workspaceId,
+                request.identity.projectId == source.identity.projectId else { return nil }
+            current = request
         }
+        return current
     }
 }
 
@@ -71,8 +66,13 @@ public extension NotificationRoute {
         case let .review(id, revision)
             where (cache.requests[id]?.revision.revision ?? 0) < revision:
             .unavailable(.refreshFailed)
-        case let .receipt(id) where cache.requests[id]?.revision.state != .answered:
-            .unavailable(.refreshFailed)
+        case let .receipt(id):
+            if let request = cache.requests[id], request.revision.state != .staged {
+                RequestDetailPresentation(request, cache: cache).status.editable
+                    ? .unavailable(.refreshFailed) : self
+            } else {
+                .unavailable(.refreshFailed)
+            }
         default: self
         }
     }

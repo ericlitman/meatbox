@@ -231,7 +231,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
         try await Task.sleep(for: .milliseconds(50))
     }
     await server.release()
-    #expect(await resolving.value == .unavailable(.expired))
+    #expect(await resolving.value == .receipt(event.requestId))
 }
 
 @Test @MainActor func unmutedReferenceArtifactAlertsAndRoutes() async throws {
@@ -250,7 +250,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     let server = PushFixture(snapshot([artifact]), account: account)
     let route = await NotificationRouteResolver.resolve(event, transport: server,
                                                         activeAccountId: { account })
-    #expect(route == .review(artifact.identity.requestId, revision: artifact.revision.revision))
+    #expect(route == .receipt(event.requestId))
     let kept = NotificationPolicyEngine.reconciliation(
         cache: current, freshness: .live, accountId: account, delivered: ["artifact": event]
     )

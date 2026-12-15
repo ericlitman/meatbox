@@ -19,6 +19,8 @@ final class MacSurface {
     var constrained = false
     var pairingDetails = false
     var highlight: PendingDecisionSummary?
+    var anchorIndex = 0
+    var changed: RequestId?
     var stale = false
     var submit: (() -> Void)?
     var retrySave = false
@@ -53,10 +55,7 @@ final class MacSurface {
 
     var eligible: [PendingDecisionSummary] {
         guard let store = workspace.store else { return [] }
-        return InboxOrdering.project(store.cache, freshness: store.freshness).rows.filter {
-            $0.actionable && !store.cache.muted.contains($0.projectId)
-                && (store.cache.snoozed[$0.id] ?? .distantPast) <= Date()
-        }
+        return InboxOrdering.project(store.cache, freshness: store.freshness).rows.filter(\.counted)
     }
 
     var inbox: Page {
@@ -81,7 +80,7 @@ final class MacSurface {
     func navigate(_ next: Page) {
         let previous = selection
         page = next
-        highlight = nil
+        changed = nil
         stale = false
         pairingDetails = false
         if next == .inbox {
@@ -94,7 +93,6 @@ final class MacSurface {
         }
         if let selection {
             resume = selection
-            workspace.store?.editHere(selection, surface: id)
         }
         trackReview()
     }
@@ -113,6 +111,7 @@ final class MacSurface {
     func reset() {
         navigate(.collapsed)
         resume = nil
+        highlight = nil
         detached = false
         retrySave = false
     }

@@ -17,7 +17,7 @@ struct MacSelections: Codable, Equatable {
         case .subset, .rank, .rate, .buildCheck:
             break
         default:
-            throw InboxError.invalidAction("This answer cannot be corrected here.")
+            throw InboxError.invalidAction("This answer can’t be changed here.")
         }
     }
 

@@ -5,7 +5,7 @@ import SwiftUI
 struct IOSIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
     let accept: (WebBridgeProposal) -> Void
-    let askBack: () -> Void
+    let askBack: (() -> Void)?
     let continueOnMac: () -> Void
 
     var body: some View {
@@ -18,7 +18,9 @@ struct IOSIsolatedWebBriefView: View {
                             Text(verbatim: summary).fixedSize(horizontal: false, vertical: true)
                         }
                         Button("Continue on Mac", action: continueOnMac)
-                        Button("Ask back", action: askBack)
+                        if let askBack {
+                            Button("Ask back", action: askBack)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
@@ -225,7 +227,7 @@ struct IOSBriefEvidence: View {
     let request: DecisionRequest
     let item: Attachment
     let files: AttachmentStore
-    let askBack: () -> Void
+    let askBack: (() -> Void)?
     @State private var policy: WebBriefPolicy?
     @State private var failed = false
     @State private var tooLarge = false
@@ -250,7 +252,9 @@ struct IOSBriefEvidence: View {
                     Text(summary)
                 }
                 Button("Continue on Mac", action: continueOnMac)
-                Button("Ask back", action: askBack)
+                if let askBack {
+                    Button("Ask back", action: askBack)
+                }
             } else if failed {
                 Label("Brief unavailable", systemImage: "exclamationmark.triangle")
             } else {

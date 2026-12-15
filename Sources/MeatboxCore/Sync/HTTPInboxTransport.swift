@@ -123,6 +123,19 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return result
     }
 
+    func revision(_ id: RequestId, number: UInt32) async throws -> DecisionRequest {
+        struct Detail: Decodable {
+            let request: VersionedDecisionRequest
+        }
+        var call = try resource(id, "revisions")
+        call.url = call.url?.appending(component: String(number))
+        let (data, _) = try await send(call)
+        guard case let .supported(original) = try JSONDecoder().decode(Detail.self, from: data)
+            .request
+        else { throw InboxError.invalidAction("Update Meatbox") }
+        return original
+    }
+
     private func verified(
         _ response: URLResponse,
         for request: URLRequest,
