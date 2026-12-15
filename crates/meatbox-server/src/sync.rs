@@ -272,6 +272,7 @@ fn cleared(account: &Account, rid: &str, revision: u32) -> Result<meatbox_core::
         selected_choice_id: None,
         items: vec![],
         general_note: None,
+        reply_text: None,
         scope_extensions: vec![],
         ask_back_draft: None,
         updated_at: inbox::clock()?,

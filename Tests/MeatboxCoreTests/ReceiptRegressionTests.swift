@@ -77,8 +77,6 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
                                            now: request.revision.receivedAt.date)
     #expect(detail.facts.first == "Decomposed")
     #expect(detail.options.filter(\.selected).map(\.label) == ["Decomposed"])
-    #expect(recorded.updateTitle(choose(decomposed)) == "Update answer · Decomposed")
-    #expect(recorded.updateTitle(choose(composed)) == "Update answer · Composed")
     #expect(recorded.searchableAnswer == ["Decomposed"])
 }
 
@@ -100,13 +98,12 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
     #expect(detail.facts == ["\(request.receiptSamples[1].label) · \(spec.scale[0].label)"])
 }
 
-@Test func choiceReceiptsKeepEstimatesAndDisclosure() throws {
+@Test func choiceReceiptsKeepEstimatesInRecommendedOrder() throws {
     let request = try mixedRequests()[0]
     let detail = try RequestDetailPresentation(record(request, choose("fast"), event: "chosen"),
                                                cache: InboxCache(),
                                                now: request.revision.receivedAt.date)
-    #expect(detail.options.map(\.estimate) == ["$18–36 · 2–3 hrs · loss of concept review", nil])
-    #expect(detail.disclosure == "No spend")
+    #expect(detail.options.map(\.estimate) == [nil, "$18–36 · 2–3 hrs · loss of concept review"])
 }
 
 @Test func reopeningAStudyCorrectionNeedsAnEdit() throws {

@@ -11,12 +11,18 @@
     "state": "open",
     "receivedAt": "2026-04-01T12:00:00Z",
     "updatedAt": "2026-04-01T12:00:00Z",
-    "contentDigest": "sha256:a4af0420e7a08d87f4bbdbd67fc38dcfb3af85c8a9045fa0f0a76c5293b1bb90"
+    "contentDigest": "sha256:d0af84ed1bfe4bb4e1b2938c1922a9b817d79976896666c26301677d9d9c09e9"
   },
   "presentation": {
     "question": "Does the chart export pass the release checks?",
     "projectDisplay": "Chart kit",
-    "whatWaits": "Release recommendation."
+    "sources": [
+      {
+        "kind": "issue",
+        "label": "DEMO-12",
+        "url": "https://example.com/issues/12"
+      }
+    ]
   },
   "evidence": {
     "attachments": []

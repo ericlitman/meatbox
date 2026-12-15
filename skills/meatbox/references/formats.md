@@ -32,7 +32,7 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 | requiredFeatures? | Omit or use an empty array |
 | identity | requestId, workspaceId, projectId, conversationId |
 | revision | revision, state, receivedAt, updatedAt, expiresAt?, contentDigest, changeSummary?, invalidatedIds? |
-| presentation | question, projectDisplay, title?, summary?, lead?, context?, whatWaits?, provenance?, threadUrl? |
+| presentation | question, projectDisplay, title?, summary?, lead?, context?, sources?[], ifWrong?, toUndo?, provenance?, threadUrl? |
 | evidence | attachments[], declaredItemCount? |
 | authority | recipientId, publisherId, kind, explicitProjectConfirmed |
 | returnRoute | routeRevision, ownerConsumerId, transport, verifiedConversationLink? |
@@ -61,7 +61,7 @@ identifying metadata and labels from the bytes and description before setting `b
 Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 - **choice** requires `choices[]` (at least two), `allowCustomResponse`, `optionalScopes[]`.
-  Optional fields are `recommendedChoiceId` and `wrapUpChoiceId`. Each choice has `id`, `label`,
+  Optional fields are `recommendedChoiceId`, `wrapUpChoiceId` and `noteRequired`. Each choice has `id`, `label`,
   `effect`, `attachmentIds[]` and optional `nonBindingEstimate` with `priceRange?`,
   `timeEstimate?` and `tradeoff?`.
 - **response** accepts `promptHint?`, `suggestedNextSteps?[]` and `allowWrapUp?`.
@@ -94,7 +94,15 @@ meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --
 ```
 
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
-Use `--recommend ID` for one choice and repeat `--scope ID` for optional additions.
+Use `--recommend ID` for one choice. Repeat `--scope LABEL` for add-ons. Labels appear verbatim.
+Use `--if-wrong` for consequences and `--to-undo` for reversal instructions.
+With a file, put these in `presentation.ifWrong` and `presentation.toUndo`.
+Each source has `kind` (`issue` or `pullRequest`), `label`, optional `title` and an HTTPS `url`.
+Repeat `--issue 'LABEL|TITLE|URL'` or `--pr 'LABEL|URL'` to append links to a request,
+including one read from a file. Either flag accepts an optional title.
+Use `--note-required` to require a nonblank `note` with `selectedChoiceId`. An allowed
+`customResponse` stands alone. Use `meatbox answer <request-id> --choice d --note 'Keep weekends.'`.
+
 For a grant from flags, `--executor ID`, `--batch-id ID`, `--batch-revision N` and
 `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, are required. Write
 each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-at <RFC3339>`

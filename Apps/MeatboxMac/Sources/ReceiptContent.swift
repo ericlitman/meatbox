@@ -40,8 +40,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             layout {
                 VStack(alignment: .leading, spacing: 20) {
                     if let original = detail.original {
-                        IdentityHeader(request: original, conversation: conversation,
-                                       showDirection: false)
+                        IdentityHeader(request: original, conversation: conversation)
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             ProjectLine(request: request)
@@ -169,7 +168,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             let items = original.evidence.attachments.filter { !ids.contains($0.id) }
             ForEach(items, id: \.contentKey) { item in
                 if case let .choice(spec) = original.interaction {
-                    ForEach(spec.choices.filter { $0.attachmentIds.contains(item.id) }, id: \.id) {
+                    ForEach(
+                        spec.orderedChoices.filter { $0.attachmentIds.contains(item.id) },
+                        id: \.id
+                    ) {
                         Text($0.label).font(Appearance.section)
                     }
                 }
@@ -187,7 +189,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         let images = Set(original.evidence.attachments.filter {
             $0.mediaType.hasPrefix("image/")
         }.map(\.id))
-        return (paired + spec.choices.flatMap(\.attachmentIds)).filter(images.contains)
+        return (paired + spec.orderedChoices.flatMap(\.attachmentIds)).filter(images.contains)
     }
 
     @ViewBuilder private func footer(_ detail: RequestDetailPresentation) -> some View {
@@ -300,10 +302,6 @@ extension ReceiptContent {
                 ForEach(detail.localFacts.indices, id: \.self) { index in
                     Text(verbatim: detail.localFacts[index])
                 }
-            }
-            if let disclosure = detail.disclosure {
-                Label(disclosure, systemImage: "info.circle").font(.footnote)
-                    .foregroundStyle(Appearance.detail)
             }
             if let record = detail.record, let status = detail.delivery {
                 let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()

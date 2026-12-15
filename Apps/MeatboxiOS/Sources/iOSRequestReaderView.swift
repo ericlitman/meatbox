@@ -77,12 +77,12 @@ struct IOSRequestReaderView: View {
     }
 
     private var inline: Bool {
-        size.isAccessibilitySize || keyboard
+        size.isAccessibilitySize || (keyboard && kind != .choice && kind != .response)
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: request.reviewsVisually ? 0 : 20) {
+            VStack(alignment: .leading, spacing: 20) {
                 header
                 status
                 if supported, loaded {
@@ -160,7 +160,9 @@ struct IOSRequestReaderView: View {
 extension IOSRequestReaderView {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            IdentityHeader(request: request, conversation: ConversationLink(request: request))
+            let showLink = kind != .choice && kind != .response
+            IdentityHeader(request: request,
+                           conversation: showLink ? ConversationLink(request: request) : nil)
             ForEach(request.clarifications.indices, id: \.self) { index in
                 let clarification = request.clarifications[index]
                 Text(clarification.question.text).font(.headline)
@@ -228,7 +230,9 @@ extension IOSRequestReaderView {
             IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         }
 
-        if editable, !correcting, kind != .permission {
+        if case let .choice(spec) = request.interaction {
+            UnifiedNoteField(text: draft.replyText, spec: spec).disabled(!editable)
+        } else if editable, !correcting, kind != .permission, kind != .response {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
                     .lineLimit(3...).draftField()

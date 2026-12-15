@@ -228,21 +228,18 @@ func manifestReview(
     let evidence = Evidence(declaredItemCount: 1, attachments: [first])
     let options = [choice("a", [first.id])]
     var store = try annotations(spec(options, custom: true), evidence)
-    store.setCustomResponse("  ")
-    #expect(store.answer() == nil)
-    store.setCustomResponse("Something warmer")
-    let answer = try #require(store.answer())
+    #expect(store.answer(replyText: "  ") == nil)
+    let answer = try #require(store.answer(replyText: "Something warmer"))
     #expect(answer.selectedChoiceId == nil)
     #expect(answer.customResponse == "Something warmer")
     try validate(store, answer: answer)
     store.select("a")
-    #expect(store.customResponse.isEmpty)
-    #expect(store.answer()?.customResponse == nil)
-    store.setCustomResponse("Neither")
-    #expect(store.selectedChoiceId == nil)
-    var closed = try annotations(spec(options), evidence)
-    closed.setCustomResponse("Neither")
-    #expect(closed.answer() == nil)
+    let selected = try #require(store.answer(replyText: "Something warmer"))
+    #expect(selected.customResponse == nil)
+    #expect(selected.note == "Something warmer")
+    #expect(selected.selectedChoiceId == "a")
+    let closed = try annotations(spec(options), evidence)
+    #expect(closed.answer(replyText: "Neither") == nil)
 }
 
 @Test func choiceScopeAndPairIdsCompareUTF8Bytes() throws {
@@ -302,9 +299,6 @@ func manifestReview(
     #expect(store.manifest?.flaggedPairIds.isEmpty == true)
     #expect(store.pins.count == 1)
     #expect(store.answer() == nil)
-    store.setCustomResponse("Later")
-    try store.revise(request(options, evidence, revision: original.revision.revision + 2))
-    #expect(store.customResponse.isEmpty)
 }
 
 @Test func anotherAccountNeverInheritsAnnotations() throws {

@@ -149,6 +149,29 @@ impl DecisionRequest {
 
     pub fn validate(&self, now: Timestamp) -> Issues {
         let mut issues = self.check_write_support();
+        let copy = &self.presentation;
+        for (index, source) in copy.sources.iter().enumerate() {
+            check(
+                &mut issues,
+                !source.label.trim().is_empty()
+                    && source
+                        .title
+                        .as_ref()
+                        .is_none_or(|title| !title.trim().is_empty()),
+                "invalid_source",
+                format!("/presentation/sources/{index}"),
+                "Supply a label and omit an empty title.",
+            );
+        }
+        for (key, value) in [("ifWrong", &copy.if_wrong), ("toUndo", &copy.to_undo)] {
+            check(
+                &mut issues,
+                value.as_ref().is_none_or(|text| !text.trim().is_empty()),
+                "empty_context",
+                format!("/presentation/{key}"),
+                "Supply text or omit this field.",
+            );
+        }
         let revision = &self.revision;
         check(
             &mut issues,

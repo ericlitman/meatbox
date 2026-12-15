@@ -256,9 +256,7 @@ struct FrameNotes: View {
 
     var body: some View {
         let candidate = review.annotations.text(for: .candidate(source))
-        if review.editable {
-            noteButton(candidate.isEmpty ? "Add note" : candidate, target: .candidate(source))
-        } else if !candidate.isEmpty {
+        if !candidate.isEmpty {
             Text(candidate)
         }
         ForEach(review.annotations.pins(for: source), id: \.number) { pin in

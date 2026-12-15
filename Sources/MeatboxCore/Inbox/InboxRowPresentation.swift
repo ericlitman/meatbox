@@ -129,6 +129,9 @@ extension DecisionRequest {
         case let .choice(answer):
             var text = (answer.candidateNotes ?? []).map(\.text)
             text += (answer.pins ?? []).compactMap(\.note)
+            if let note = answer.note {
+                text.append(note)
+            }
             if let custom = answer.customResponse {
                 return text + [custom]
             }

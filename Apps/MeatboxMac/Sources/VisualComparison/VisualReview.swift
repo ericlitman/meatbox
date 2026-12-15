@@ -48,7 +48,7 @@ final class VisualReview {
     }
 
     var choices: [Choice] {
-        annotations.spec.choices
+        annotations.spec.orderedChoices
     }
 
     func choice(for source: VisualSource) -> Choice? {
@@ -223,11 +223,11 @@ final class VisualReview {
         annotations.canSelect(choice.id) && !(choice.requiresFullCoverage == true && needsCoverage)
     }
 
-    var answer: ChoiceAnswer? {
+    func answer(replyText: String?) -> ChoiceAnswer? {
         if let choice = annotations.selectedChoice, !canSelect(choice) {
             return nil
         }
-        return annotations.answer()
+        return annotations.answer(replyText: replyText)
     }
 
     func image(for frame: VisualFrame) -> VerifiedImage? {

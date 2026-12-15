@@ -63,8 +63,25 @@ pub enum Command {
         #[arg(long, requires = "choice", value_name = "ID")]
         #[arg(help = "Offer an optional scope (repeatable)")]
         scope: Vec<String>,
-        #[arg(long, conflicts_with = "file")]
-        #[arg(help = "Name the action blocked on this answer")]
+        #[arg(
+            long,
+            conflicts_with = "file",
+            help = "Explain the risk of a wrong decision"
+        )]
+        if_wrong: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "file",
+            help = "Explain how to undo the decision"
+        )]
+        to_undo: Option<String>,
+        #[arg(
+            long,
+            requires = "choice",
+            help = "Require a note with the selected choice"
+        )]
+        note_required: bool,
+        #[arg(long, conflicts_with = "file", hide = true)]
         what_waits: Option<String>,
     },
     #[command(
@@ -146,6 +163,18 @@ pub struct Input {
     summary: Option<String>,
     #[arg(long, help = "Open the originating T3 thread or HTTPS conversation")]
     thread_url: Option<core::ThreadUrl>,
+    #[arg(
+        long,
+        value_name = "LABEL|[TITLE|]URL",
+        help = "Link an issue (repeatable)"
+    )]
+    issue: Vec<String>,
+    #[arg(
+        long,
+        value_name = "LABEL|[TITLE|]URL",
+        help = "Link a pull request (repeatable)"
+    )]
+    pr: Vec<String>,
     #[arg(long, help = "Upload a local file (repeatable)")]
     attach: Vec<PathBuf>,
     #[arg(long, help = "Reuse this key when retrying the same submission")]
@@ -750,6 +779,9 @@ impl Command {
                 choice,
                 recommend,
                 scope,
+                if_wrong,
+                to_undo,
+                note_required,
                 what_waits,
             } => {
                 let interaction = if choice.is_empty() {
@@ -770,6 +802,9 @@ impl Command {
                     }
                     let mut spec = json!({"kind":"choice","choices":choices,
                         "allowCustomResponse":false,"optionalScopes":scope});
+                    if note_required {
+                        spec["noteRequired"] = json!(true);
+                    }
                     if let Some(id) = recommend {
                         spec["recommendedChoiceId"] = json!(id);
                     }
@@ -777,6 +812,12 @@ impl Command {
                 };
                 let mut data =
                     json!({"presentation":{"question":question},"interaction":interaction});
+                if let Some(text) = if_wrong {
+                    data["presentation"]["ifWrong"] = json!(text);
+                }
+                if let Some(text) = to_undo {
+                    data["presentation"]["toUndo"] = json!(text);
+                }
                 if let Some(v) = what_waits {
                     data["presentation"]["whatWaits"] = json!(v);
                 }
@@ -832,6 +873,29 @@ impl Command {
         }
         if let Some(summary) = input.summary {
             data["presentation"]["summary"] = json!(summary);
+        }
+        for (kind, values) in [("issue", input.issue), ("pullRequest", input.pr)] {
+            for value in values {
+                let (label, rest) = value
+                    .split_once('|')
+                    .ok_or_else(|| invalid("Use LABEL|[TITLE|]URL"))?;
+                let (title, url) = rest
+                    .rsplit_once('|')
+                    .map_or((None, rest), |(title, url)| (Some(title.trim()), url));
+                let url = url.trim().parse::<core::SourceUrl>().map_err(invalid)?;
+                let mut source = json!({"kind":kind,"label":label.trim(),"url":url});
+                if let Some(title) = title {
+                    source["title"] = json!(title);
+                }
+                data["presentation"]
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("Supply presentation"))?
+                    .entry("sources")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| invalid("Supply sources as an array"))?
+                    .push(source);
+            }
         }
         if let Some(url) = input.thread_url {
             data["presentation"]["threadUrl"] = json!(url);

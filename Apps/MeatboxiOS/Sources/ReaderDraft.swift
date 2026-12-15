@@ -33,15 +33,8 @@ final class ReaderDraft {
         if correcting, case let .answered(record) = request.outcome {
             let answer = record.submission.answer
             document.seed(answer, for: request)
-            switch answer {
-            case let .response(value):
-                self.value("response").wrappedValue = value.text
+            if case let .response(value) = answer {
                 flag("wrapUp").wrappedValue = value.wrapUp
-            case let .choice(choice):
-                if let custom = choice.customResponse {
-                    value("response").wrappedValue = custom
-                }
-            default: break
             }
         }
     }
@@ -57,6 +50,9 @@ final class ReaderDraft {
             if let saved {
                 document = saved.draft
                 viewport = saved.viewport
+                if request.revision.state == .open, let reply = document.legacyReply(for: request) {
+                    edit { $0.replyText = reply }
+                }
             }
             recovered = try drafts.recovered(document.requestId, below: revision, saved: saved)
         } catch { issue = "Couldn’t read the saved draft." }
@@ -121,38 +117,14 @@ final class ReaderDraft {
                        set: { field.wrappedValue = $0 ? "yes" : "" })
     }
 
-    func selected(_ option: String) -> Binding<Bool> {
-        Binding(get: { self.document.scopeExtensions.contains(option) }, set: { selected in
-            self.edit {
-                $0.scopeExtensions.removeAll { $0 == option }
-                if selected {
-                    $0.scopeExtensions.append(option)
-                }
-            }
+    var replyText: Binding<String> {
+        Binding(get: { self.document.replyText ?? "" }, set: { text in
+            self.edit { $0.replyText = text }
         })
     }
 
-    var response: String {
-        value("response").wrappedValue
-    }
-
-    private var choiceAnswer: AnswerPayload? {
-        if let choice = document.selectedChoiceId {
-            return .choose(choice, scopes: document.scopeExtensions, carrying: document)
-        }
-        guard !response.isBlank else { return nil }
-        return .choose(nil, custom: response, scopes: document.scopeExtensions,
-                       carrying: document)
-    }
-
     func answer() -> AnswerPayload? {
-        switch request.interaction {
-        case .choice: return choiceAnswer
-        case .response:
-            guard !response.isBlank else { return nil }
-            return .respond(response, wrapUp: flag("wrapUp").wrappedValue)
-        default: return nil
-        }
+        document.reply(for: request, wrapUp: flag("wrapUp").wrappedValue)
     }
 }
 
@@ -178,7 +150,12 @@ extension ReaderDraft {
     }
 
     func restore(_ saved: DraftDocument) {
-        edit { $0.restore(saved) }
+        edit { document in
+            document.restore(saved)
+            if let reply = document.legacyReply(for: request) {
+                document.replyText = reply
+            }
+        }
     }
 }
 

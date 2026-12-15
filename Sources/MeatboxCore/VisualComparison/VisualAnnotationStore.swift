@@ -26,7 +26,6 @@ public struct VisualAnnotationStore: Sendable {
     public var manifest: ComparisonManifestEngine?
     public private(set) var viewedCandidateId: String?
     public private(set) var selectedChoiceId: String?
-    public private(set) var customResponse = ""
     public private(set) var pins: [AnchoredPin] = []
     public private(set) var candidateNotes: [CandidateNote] = []
     public private(set) var scopes: [String] = []
@@ -46,7 +45,7 @@ public struct VisualAnnotationStore: Sendable {
         manifest = spec.comparisonManifest.map {
             ComparisonManifestEngine(manifest: $0, evidence: request.evidence)
         }
-        viewedCandidateId = spec.choices.first?.id
+        viewedCandidateId = spec.orderedChoices.first?.id
     }
 
     public func reviews(_ request: DecisionRequest) -> Bool {
@@ -119,18 +118,11 @@ public struct VisualAnnotationStore: Sendable {
         selectedChoiceId?.utf8.elementsEqual(id.utf8) == true
     }
 
-    public mutating func select(_ id: String) {
-        guard canSelect(id) else { return }
-        selectedChoiceId = id
-        customResponse = ""
-    }
-
-    public mutating func setCustomResponse(_ text: String) {
-        guard spec.allowCustomResponse else { return }
-        customResponse = text
-        if text.hasText {
-            selectedChoiceId = nil
+    public mutating func select(_ id: String?) {
+        if let id, !canSelect(id) {
+            return
         }
+        selectedChoiceId = id
     }
 
     public func includesScope(_ scope: String) -> Bool {
@@ -212,18 +204,17 @@ public struct VisualAnnotationStore: Sendable {
         }
     }
 
-    public func answer() -> ChoiceAnswer? {
+    public func answer(replyText: String? = nil) -> ChoiceAnswer? {
         if let selectedChoiceId, !canSelect(selectedChoiceId) {
             return nil
         }
         let activePins = pins.filter { !isStale($0) }
         let notes = candidateNotes.filter { !isStale($0) }
         let flags = manifest?.flaggedPairIds ?? []
-        let custom = selectedChoiceId == nil ? customResponse : nil
-        let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, customResponse: custom,
-                                  scopes: scopes, pins: activePins.isEmpty ? nil : activePins,
-                                  candidateNotes: notes.isEmpty ? nil : notes,
-                                  flaggedPairIds: flags.isEmpty ? nil : flags)
+        let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, replyText: replyText,
+                                  scopes: scopes, pins: activePins,
+                                  candidateNotes: notes,
+                                  flaggedPairIds: flags)
         return spec.accepts(answer, evidence: evidence) ? answer : nil
     }
 }
@@ -239,7 +230,7 @@ public extension DecisionRequest {
 
 public struct VisualDraft: Codable, Equatable, Sendable {
     let selectedChoiceId: String?
-    let customResponse: String
+    let customResponse: String?
     let scopes: [String]
     let pins: [AnchoredPin]
     let candidateNotes: [CandidateNote]
@@ -248,7 +239,7 @@ public struct VisualDraft: Codable, Equatable, Sendable {
 
 public extension VisualAnnotationStore {
     var draft: VisualDraft {
-        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: customResponse,
+        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: nil,
                     scopes: scopes, pins: pins, candidateNotes: candidateNotes,
                     flaggedPairIds: manifest?.flaggedPairIds ?? [])
     }
@@ -256,12 +247,10 @@ public extension VisualAnnotationStore {
     mutating func restore(_ draft: VisualDraft) {
         endNoteEdit()
         selectedChoiceId = nil
-        customResponse = ""
         scopes = []
         if let id = draft.selectedChoiceId {
             select(id)
         }
-        setCustomResponse(draft.customResponse)
         for scope in draft.scopes {
             setScope(scope, enabled: true)
         }

@@ -36,6 +36,18 @@ public enum ContractCompatibility {
             issues.append(ValidationIssue("unsupported_feature", "/requiredFeatures/\(index)",
                                           "Unknown feature \(feature).", "Upgrade the client."))
         }
+        let copy = request.presentation
+        for (index, source) in copy.sources.enumerated() {
+            guard !source.label.hasText || source.title?.hasText == false else { continue }
+            issues.append(ValidationIssue("invalid_source", "/presentation/sources/\(index)",
+                                          "Missing source text.",
+                                          "Supply a label and omit an empty title."))
+        }
+        let context = [("ifWrong", copy.ifWrong), ("toUndo", copy.toUndo)]
+        for (field, text) in context where text?.hasText == false {
+            issues.append(ValidationIssue("empty_context", "/presentation/\(field)",
+                                          "Empty context.", "Supply text or omit this field."))
+        }
         if case let .unknown(action) = request.interaction {
             issues.append(ValidationIssue("unsupported_action", "/interaction/kind",
                                           "Unknown action \(action.kind).", "Upgrade the client."))
@@ -142,7 +154,7 @@ public enum ContractCompatibility {
         let valid: Bool
         switch (request.interaction, answer) {
         case let (.choice(spec), .choice(value)):
-            valid = spec.accepts(value, evidence: request.evidence)
+            return spec.answerIssues(value, evidence: request.evidence)
         case let (.response(spec), .response(value)):
             valid = value.text.hasText && (!value.wrapUp || spec.allowWrapUp == true)
         case let (.permission(spec), .permission(value)):

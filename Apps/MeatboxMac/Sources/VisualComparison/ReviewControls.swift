@@ -86,7 +86,8 @@ struct ChoiceButton: View {
     var body: some View {
         let chosen = review.annotations.isSelected(choice.id)
         Button {
-            review.annotations.select(choice.id)
+            let deselect = chosen && review.annotations.spec.allowCustomResponse
+            review.annotations.select(deselect ? nil : choice.id)
             #if os(iOS)
                 if !chosen {
                     UISelectionFeedbackGenerator().selectionChanged()
@@ -114,17 +115,16 @@ struct ChoiceButton: View {
                 .animation(reduced ? nil : .easeOut(duration: 0.14), value: selected)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(choice.label).font(Appearance.section)
-                Text(choice.effect).font(Appearance.effect).foregroundStyle(palette.detail)
+                let recommended = choice.id.sameBytes(review.annotations.spec.recommendedChoiceId)
+                OptionTitle(label: choice.label, recommended: recommended)
+                if choice.effect != choice.label {
+                    Text(choice.effect).font(Appearance.effect).foregroundStyle(palette.detail)
+                }
                 if let estimate = choice.nonBindingEstimate {
                     let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]
                     Text(terms.compactMap(\.self).joined(separator: " · "))
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                 }
-            }
-            if review.annotations.spec.recommendedChoiceId == choice.id {
-                Spacer(minLength: 0)
-                RecommendedTag()
             }
         }
         .lineSpacing(Appearance.leading)
@@ -300,7 +300,7 @@ struct NoteEditor: View {
     var body: some View {
         if let editor = review.annotations.editor, review.edits(displayed) {
             HStack {
-                TextField("Note", text: Binding(
+                TextField("Pin note", text: Binding(
                     get: { review.annotations.text(for: editor) },
                     set: { review.annotations.setNote($0) }
                 ), axis: .vertical)
@@ -327,22 +327,9 @@ struct ReviewFooter: View {
             let note = staleNotes[index]
             Text("Previous image · \(note.candidateId) · \(note.text)")
         }
-        let scopes = review.annotations.spec.optionalScopes
-        Group {
-            ForEach(scopes.indices, id: \.self) { index in
-                let scope = scopes[index]
-                Toggle(ReplyStrings.include(scope), isOn: Binding(
-                    get: { review.annotations.includesScope(scope) },
-                    set: { review.annotations.setScope(scope, enabled: $0) }
-                ))
-            }
-            if review.annotations.spec.allowCustomResponse {
-                TextField(ReplyStrings.custom, text: Binding(
-                    get: { review.annotations.customResponse },
-                    set: { review.annotations.setCustomResponse($0) }
-                ), axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-            }
+        OptionalAddonsSection(scopes: review.annotations.spec.optionalScopes) { scope in
+            Binding(get: { review.annotations.includesScope(scope) },
+                    set: { review.annotations.setScope(scope, enabled: $0) })
         }
         .disabled(!review.editable)
     }

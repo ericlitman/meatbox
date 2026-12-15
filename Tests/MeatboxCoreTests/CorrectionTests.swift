@@ -145,7 +145,7 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
                               pins: [pin], candidateNotes: [note], flaggedPairIds: ["pair"])
     let session = try DraftSession(correcting: answered(choice, .choice(answer)))
     let draft = try #require(session.document.visualDraft)
-    #expect(draft == VisualDraft(selectedChoiceId: option, customResponse: "",
+    #expect(draft == VisualDraft(selectedChoiceId: option, customResponse: nil,
                                  scopes: answer.scopes, pins: [pin], candidateNotes: [note],
                                  flaggedPairIds: ["pair"]))
 }
@@ -253,16 +253,13 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     let changed = AnswerPayload.choose(last.id, scopes: ["b", "a"], carrying: blank(choice))
     #expect(!recorded.changesAnswer(nil))
     #expect(!recorded.changesAnswer(previous))
-    #expect(recorded.updateTitle(previous) == "Update answer")
     #expect(recorded.changesAnswer(changed))
-    #expect(recorded.updateTitle(changed) == "Update answer · \(last.label)")
     let reverted = AnswerPayload.choose(first.id, scopes: ["b", "a"], carrying: blank(choice))
     #expect(!recorded.changesAnswer(reverted))
     let reply = try answered(request(1), .respond("Original"))
     #expect(!reply.changesAnswer(.respond("Original")))
     #expect(reply.changesAnswer(.respond("Edited")))
     #expect(reply.changesAnswer(.respond("Original", wrapUp: true)))
-    #expect(reply.updateTitle(.respond("Edited")) == "Update answer")
     #expect(InboxActionController.issues(for: .respond("Edited"), request: reply,
                                          correcting: true).isEmpty)
 }

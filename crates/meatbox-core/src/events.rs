@@ -185,6 +185,8 @@ pub struct DraftDocument {
     pub items: Vec<ItemDraft>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub general_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_text: Option<String>,
     pub scope_extensions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_back_draft: Option<String>,

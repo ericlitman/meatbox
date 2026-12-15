@@ -11,13 +11,29 @@
     "state": "open",
     "receivedAt": "2026-04-01T12:00:00Z",
     "updatedAt": "2026-04-01T12:00:00Z",
-    "contentDigest": "sha256:c91e63334419769d281cefa39ff1cc5f05cbde49f272994ece765cd5a513209b"
+    "contentDigest": "sha256:546a41e1725e5dc7da36af9d2c79035c23f24d2f46ebac583fa53790102ddcff"
   },
   "presentation": {
     "question": "Which interval should the mobile chart use?",
     "projectDisplay": "Chart kit",
     "context": "Daily points show the one-day outage. Weekly averages hide it.",
-    "whatWaits": "The default interval for new charts."
+    "sources": [
+      {
+        "kind": "issue",
+        "label": "DEMO-12",
+        "title": "Show outages on the mobile chart",
+        "url": "https://example.com/issues/12"
+      },
+      {
+        "kind": "pullRequest",
+        "label": "demo/charts#42",
+        "title": "Set the default chart interval",
+        "url": "https://example.com/pull/42"
+      }
+    ],
+    "ifWrong": "A weekly average could hide a one-day outage.",
+    "toUndo": "Change the default interval in chart settings.",
+    "threadUrl": "https://example.com/threads/chart-review"
   },
   "evidence": {
     "attachments": []
@@ -37,20 +53,22 @@
     "kind": "choice",
     "choices": [
       {
-        "id": "daily",
-        "label": "Daily",
-        "effect": "Show all 30 points.",
-        "attachmentIds": []
-      },
-      {
         "id": "weekly",
         "label": "Weekly",
         "effect": "Show one average per week.",
         "attachmentIds": []
+      },
+      {
+        "id": "daily",
+        "label": "Daily",
+        "effect": "Show all 30 points.",
+        "attachmentIds": []
       }
     ],
     "allowCustomResponse": false,
-    "optionalScopes": [],
+    "optionalScopes": [
+      "Also include a weekly summary"
+    ],
     "recommendedChoiceId": "daily"
   }
 }

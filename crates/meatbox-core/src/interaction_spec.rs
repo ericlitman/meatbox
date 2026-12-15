@@ -27,6 +27,8 @@ pub struct ChoiceSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_up_choice_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comparison_manifest: Option<ComparisonManifest>,
 }
 

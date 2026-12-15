@@ -11,11 +11,12 @@
     "state": "open",
     "receivedAt": "2026-04-01T12:00:00Z",
     "updatedAt": "2026-04-01T12:00:00Z",
-    "contentDigest": "sha256:c26c46204f5f06de82b059934d667e6866116e2f4faf422e4d15a3c6c09d0ae0"
+    "contentDigest": "sha256:be734fd8177f78261be8117016a846a1e4a3abf030030492ff73ca5fbd214a8e"
   },
   "presentation": {
     "question": "Which chart makes the five readings easier to count?",
-    "projectDisplay": "Chart kit"
+    "projectDisplay": "Chart kit",
+    "threadUrl": "https://example.com/threads/chart-review"
   },
   "evidence": {
     "attachments": [
@@ -79,6 +80,9 @@
       }
     ],
     "allowCustomResponse": false,
-    "optionalScopes": []
+    "optionalScopes": [
+      "Include a grayscale version"
+    ],
+    "recommendedChoiceId": "dots"
   }
 }

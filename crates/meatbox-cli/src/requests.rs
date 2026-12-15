@@ -95,6 +95,12 @@ pub enum Command {
         request_id: RequestId,
         #[command(flatten)]
         submission: Submission,
+        #[arg(
+            long,
+            requires = "choice",
+            help = "Include a note with the selected choice"
+        )]
+        note: Option<String>,
     },
 }
 
@@ -202,13 +208,19 @@ impl Command {
             Self::Answer {
                 request_id,
                 submission,
+                note,
             } => {
                 let body = if let Some(file) = submission.file {
                     submit::read(&file)?
                 } else {
                     let current = get(client, &request_id)?;
                     let answer = if let Some(choice) = submission.choice {
-                        json!({"kind":"choice","selectedChoiceId":choice,"scopes":[]})
+                        let mut answer =
+                            json!({"kind":"choice","selectedChoiceId":choice,"scopes":[]});
+                        if let Some(note) = note {
+                            answer["note"] = json!(note);
+                        }
+                        answer
                     } else if current["request"]["interaction"]["kind"] == "choice" {
                         json!({"kind":"choice","customResponse":submission.text,"scopes":[]})
                     } else {

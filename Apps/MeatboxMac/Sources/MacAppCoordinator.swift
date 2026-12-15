@@ -306,7 +306,7 @@ extension MacAppCoordinator {
               let review = try? workspace.review(request, in: store) else { return false }
         let editor = MacEditor(review: review, surface: surface)
         guard editor.writable else { return false }
-        editor.choose(spec.choices[ordinal - 1].id)
+        editor.choose(spec.orderedChoices[ordinal - 1].id)
         return true
     }
 

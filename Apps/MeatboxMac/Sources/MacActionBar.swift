@@ -19,21 +19,19 @@ struct MacActionBar: View {
                     Task { await workspace.refreshManually() }
                 } repair: { workspace.coordinator?.panel.visit(.pairing) }
             }
-            HStack {
-                if showUpdateHint {
-                    Text(ReplyStrings.unchanged(request)).font(.footnote)
-                        .foregroundStyle(Appearance.detail)
-                } else if editor.visual, editor.writable, !editor.review.correcting, answer == nil {
-                    Text("Select an option").font(Appearance.metadata)
-                        .foregroundStyle(Appearance.detail)
-                }
-                Spacer()
-                if editor.review.correcting {
-                    Button("Cancel") { editor.review.cancelCorrection() }
-                        .buttonStyle(.bordered).controlSize(.large)
-                }
-                if editor.supported, editor.ownsLease, !editor.pending {
-                    decisionButtons
+            if editor.writable, !editor.embedsSubmission || editor.visual {
+                DecisionButtons(conversation: editor.surface.conversation(request),
+                                correcting: editor.review.correcting,
+                                enabled: editor.answer != nil && editor.review.replaced == nil,
+                                cancel: editor.review.cancelCorrection, send: editor.send)
+            } else if editor.writable {
+                HStack {
+                    Spacer()
+                    if editor.review.correcting {
+                        Button("Cancel") { editor.review.cancelCorrection() }
+                    } else {
+                        Button("Ask back") { asking = true }.buttonStyle(ReaderButton())
+                    }
                 }
             }
         }
@@ -41,61 +39,12 @@ struct MacActionBar: View {
         .padding(.vertical, 8)
         .sheet(isPresented: $asking) { AskBackView(editor: editor) }
     }
-
-    @ViewBuilder private var decisionButtons: some View {
-        if editor.writable {
-            if !editor.review.correcting {
-                Button("Ask back") { asking = true }.buttonStyle(ReaderButton())
-            }
-            if !editor.embedsSubmission || editor.visual {
-                sendButton
-            }
-        }
-    }
-
-    private var showUpdateHint: Bool {
-        editor.review.correcting && (!editor.embedsSubmission || editor.visual) &&
-            !request.changesAnswer(answer)
-    }
-
-    private var answer: AnswerPayload? {
-        let document = editor.review.document
-        return editor.visual ? editor.review.primary :
-            try? editor.review.selections.answer(for: request, draft: document)
-    }
-
-    private var sendButton: some View {
-        let answer = answer
-        let selected = answer?.choiceId ?? editor.review.document.selectedChoiceId
-        let presenter = DecisionActionPresenter(request, choice: selected)
-        let title = selected == nil ? "Send" : "Send · \(presenter.primary)"
-        let stale = !request.changesAnswer(answer) || editor.review.replaced != nil
-        return Button(editor.review.correcting ? request.updateTitle(answer) : title) {
-            editor.send()
-        }
-        .buttonStyle(ReaderButton(primary: true))
-        .disabled((editor.visual ? answer == nil : !ready) || (editor.review.correcting && stale))
-        .help("Send answer (⌘↩)")
-    }
-
-    private var ready: Bool {
-        let draft = editor.review.document
-        switch request.interaction {
-        case .choice:
-            return draft.selectedChoiceId != nil ||
-                !editor.review.selections.custom.trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty
-        case .response:
-            return draft.generalNote?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .isEmpty == false
-        default: return true
-        }
-    }
 }
 
 struct MacRequestMenu: View {
     let surface: MacSurface
     let request: DecisionRequest
+    @State private var asking = false
 
     var body: some View {
         let workspace = surface.workspace
@@ -104,6 +53,10 @@ struct MacRequestMenu: View {
             RequestLinks(request: request)
             let active = workspace.activeEditor(for: request, surface: surface)
             if let editor = active, editor.supported, editor.ownsLease {
+                let ordinary = !editor.embedsSubmission || editor.visual
+                if ordinary, editor.writable, !editor.review.correcting {
+                    Button("Ask back") { asking = true }
+                }
                 let project = request.identity.projectId
                 Divider()
                 if request.revision.state == .open {
@@ -129,6 +82,11 @@ struct MacRequestMenu: View {
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden)
         .foregroundStyle(.secondary).tint(.secondary).fixedSize().help("More")
+        .sheet(isPresented: $asking) {
+            if let editor = workspace.activeEditor(for: request, surface: surface) {
+                AskBackView(editor: editor)
+            }
+        }
     }
 }
 

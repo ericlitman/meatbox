@@ -16,8 +16,9 @@ extension IOSRequestReaderView {
         case .choice:
             if let files {
                 ComparisonReview(request: request, attachments: files, writable: editable,
-                                 draft: (correction?.document ?? draft.document).visualDraft,
-                                 save: save, viewport: draft.position,
+                                 draft: draft.document.visualDraft,
+                                 save: { visual in draft.edit { $0.setVisualDraft(visual) } },
+                                 viewport: draft.position, replyText: draft.document.replyText,
                                  offer: { draft.comparisonAnswer = $0 })
             }
         case .permission: permission
@@ -58,14 +59,6 @@ extension IOSRequestReaderView {
             }
         } else {
             Label("Couldn’t open the saved draft.", systemImage: "exclamationmark.triangle")
-        }
-    }
-
-    private func save(_ visual: VisualDraft) {
-        if let correction {
-            correction.update { $0.setVisualDraft(visual) }
-        } else {
-            draft.edit { $0.setVisualDraft(visual) }
         }
     }
 

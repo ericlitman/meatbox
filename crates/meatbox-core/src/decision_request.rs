@@ -78,6 +78,29 @@ pub struct Presentation {
     pub provenance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_url: Option<ThreadUrl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_wrong: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_undo: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceReferenceKind {
+    Issue,
+    PullRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceReference {
+    pub kind: SourceReferenceKind,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub url: SourceUrl,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -18,67 +18,33 @@ struct IOSDecisionControlsView: View {
 
     @ViewBuilder private func choices(_ spec: ChoiceSpec) -> some View {
         let selected = draft.document.selectedChoiceId
-        OptionsGroup(options: spec.options(selected: selected)) { index in
-            let choice = spec.choices[index]
-            draft.edit { $0.selectedChoiceId = choice.id.sameBytes(selected) ? nil : choice.id }
+        OptionsGroup(options: spec.options(selected: selected)) { id in
+            draft.edit { $0.selectedChoiceId = id.sameBytes(selected) ? nil : id }
             UISelectionFeedbackGenerator().selectionChanged()
         }
         .disabled(!editable)
-        ForEach(spec.choices, id: \.id) { choice in
+        let choices = spec.orderedChoices
+        ForEach(choices.indices, id: \.self) { index in
+            let choice = choices[index]
             ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
                 Text(choice.label).font(.headline)
                 evidence(attachment, label: attachment.label ?? attachment.accessibleDescription)
             }
         }
-        if spec.allowCustomResponse || !spec.optionalScopes.isEmpty {
-            VStack(spacing: 0) {
-                if spec.allowCustomResponse {
-                    customResponse
-                }
-                ForEach(spec.optionalScopes.indices, id: \.self) { index in
-                    let scope = spec.optionalScopes[index]
-                    if spec.allowCustomResponse || index > 0 {
-                        ReaderDivider()
-                    }
-                    Toggle(ReplyStrings.include(scope), isOn: draft.selected(scope))
-                        .frame(minHeight: Appearance.target).padding(.vertical, 4)
-                }
-            }
-            .padding(.horizontal, Appearance.inset)
-            .optionSurface()
-            .disabled(!editable)
+        OptionalAddonsSection(scopes: spec.optionalScopes) { scope in
+            Binding(get: { draft.document.includes(scope) },
+                    set: { included in draft.edit { $0.include(scope, included) } })
         }
-    }
-
-    @ViewBuilder private var customResponse: some View {
-        let response = draft.value("response")
-        let prompt = Text(ReplyStrings.custom).foregroundColor(Appearance.detail)
-        TextField(ReplyStrings.custom, text: Binding(get: { response.wrappedValue }, set: {
-            response.wrappedValue = $0
-            if draft.document.selectedChoiceId != nil {
-                draft.edit { $0.selectedChoiceId = nil }
-            }
-        }), prompt: prompt, axis: .vertical)
-            .textFieldStyle(.plain)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: Appearance.target).padding(.vertical, 4)
-        if editable, !draft.response.isBlank, draft.document.selectedChoiceId != nil {
-            Button("Use custom response") { draft.edit { $0.selectedChoiceId = nil } }
-        }
+        .disabled(!editable)
     }
 
     private func response(_ spec: ResponseSpec) -> some View {
         Group {
             ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
-                Button(step) { draft.value("response").wrappedValue = step }
+                Button(step) { draft.replyText.wrappedValue = step }
                     .frame(minHeight: 44)
             }
-            TextField(
-                spec.promptHint ?? "Your response",
-                text: draft.value("response"),
-                axis: .vertical
-            )
-            .lineLimit(4...).draftField()
+            UnifiedNoteField(text: draft.replyText, hint: spec.promptHint)
             if spec.allowWrapUp == true {
                 Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
             }

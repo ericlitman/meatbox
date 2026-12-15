@@ -7,25 +7,14 @@ struct MacChoiceView: View {
 
     var body: some View {
         let selected = editor.review.document.selectedChoiceId
-        OptionsGroup(options: spec.options(selected: selected)) { index in
-            let choice = spec.choices[index]
-            editor.choose(choice.id.sameBytes(selected) ? nil : choice.id)
+        OptionsGroup(options: spec.options(selected: selected)) { id in
+            editor.choose(id.sameBytes(selected) ? nil : id)
         }
-        if spec.allowCustomResponse {
-            TextField(ReplyStrings.custom, text: Binding(
-                get: { editor.review.selections.custom },
-                set: { value in editor.setCustom(value) }
-            ), axis: .vertical)
+        OptionalAddonsSection(scopes: spec.optionalScopes) { scope in
+            Binding(get: { editor.review.document.includes(scope) },
+                    set: { included in editor.edit { $0.include(scope, included) } })
         }
-        ForEach(spec.optionalScopes, id: \.self) { scope in
-            Toggle(ReplyStrings.include(scope), isOn: Binding(
-                get: { editor.review.document.includes(scope) },
-                set: { included in editor.edit { $0.include(scope, included) } }
-            ))
-        }
-        if !editor.review.correcting {
-            TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
-        }
+        UnifiedNoteField(text: editor.replyText, spec: spec)
     }
 }
 
@@ -34,12 +23,11 @@ struct MacResponseView: View {
     let spec: ResponseSpec
 
     var body: some View {
-        let text = editor.field(\.generalNote).text
+        let text = editor.replyText
         ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
             Button(step) { text.wrappedValue = step }
         }
-        TextField(spec.promptHint ?? "Response", text: text, axis: .vertical)
-            .lineLimit(4...).textFieldStyle(.roundedBorder)
+        UnifiedNoteField(text: text, hint: spec.promptHint)
         if spec.allowWrapUp == true {
             Toggle("Wrap up", isOn: editor.selections.wrapUp)
         }

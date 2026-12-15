@@ -1,0 +1,213 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "interval",
+        "workspaceId": "demo",
+        "projectId": "charts",
+        "conversationId": "chart-review"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-04-01T12:00:00Z",
+        "updatedAt": "2026-04-01T12:00:00Z",
+        "contentDigest": "sha256:1a5daac248a0b9be98991ff3f2fb356e92542dd919cd178e18c48e0d6fff3ed4"
+      },
+      "presentation": {
+        "question": "Which interval should the mobile chart use?",
+        "projectDisplay": "Chart kit",
+        "context": "Daily points show the one-day outage. Weekly averages hide it.",
+        "sources": [
+          {
+            "kind": "issue",
+            "label": "DEMO-12",
+            "title": "Show outages on the mobile chart",
+            "url": "https://example.com/issues/12"
+          },
+          {
+            "kind": "pullRequest",
+            "label": "demo/charts#42",
+            "title": "Set the default chart interval",
+            "url": "https://example.com/pull/42"
+          }
+        ],
+        "ifWrong": "A weekly average could hide a one-day outage.",
+        "toUndo": "Change the default interval in chart settings.",
+        "threadUrl": "t3-thread://v2/demo/chart%253Areview"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "recipient",
+        "publisherId": "publisher",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "chart-worker",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "weekly",
+            "label": "Weekly",
+            "effect": "Show one average per week.",
+            "attachmentIds": []
+          },
+          {
+            "id": "daily",
+            "label": "Daily",
+            "effect": "Show all 30 points.",
+            "attachmentIds": []
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "Also include a weekly summary"
+        ],
+        "recommendedChoiceId": "daily",
+        "noteRequired": true
+      }
+    },
+    "submissions": [
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "selected",
+        "answer": {
+          "kind": "choice",
+          "scopes": [
+            "Also include a weekly summary"
+          ],
+          "selectedChoiceId": "daily",
+          "note": "Keep the outage visible."
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "missing",
+        "answer": {
+          "kind": "choice",
+          "scopes": [],
+          "selectedChoiceId": "daily"
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "blank",
+        "answer": {
+          "kind": "choice",
+          "scopes": [],
+          "selectedChoiceId": "daily",
+          "note": "  "
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "other",
+        "answer": {
+          "kind": "choice",
+          "scopes": [],
+          "customResponse": "Offer both."
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "duplicate",
+        "answer": {
+          "kind": "choice",
+          "scopes": [],
+          "customResponse": "Offer both.",
+          "note": "Keep daily."
+        }
+      }
+    ]
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "interval-optional",
+        "workspaceId": "demo",
+        "projectId": "charts",
+        "conversationId": "chart-review"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-04-01T12:00:00Z",
+        "updatedAt": "2026-04-01T12:00:00Z",
+        "contentDigest": "sha256:7c9a07acad10e4ba6dc3fa4f57a822e7f2d43fa87a0d4b94c17354f5a2f37eef"
+      },
+      "presentation": {
+        "question": "Which interval should the mobile chart use?",
+        "projectDisplay": "Chart kit",
+        "context": "Daily points show the one-day outage. Weekly averages hide it.",
+        "sources": [
+          {
+            "kind": "pullRequest",
+            "label": "demo/charts#42",
+            "title": "Set the default chart interval",
+            "url": "https://example.com/pull/42"
+          },
+          {
+            "kind": "issue",
+            "label": "DEMO-12",
+            "title": "Show outages on the mobile chart",
+            "url": "https://example.com/issues/12"
+          }
+        ],
+        "ifWrong": "A weekly average could hide a one-day outage.",
+        "toUndo": "Change the default interval in chart settings.",
+        "threadUrl": "t3-thread://v2/demo/chart%253Areview"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "recipient",
+        "publisherId": "publisher",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "chart-worker",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "choices": [
+          {
+            "id": "weekly",
+            "label": "Weekly",
+            "effect": "Show one average per week.",
+            "attachmentIds": []
+          },
+          {
+            "id": "daily",
+            "label": "Daily",
+            "effect": "Show all 30 points.",
+            "attachmentIds": []
+          }
+        ],
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "Also include a weekly summary"
+        ],
+        "recommendedChoiceId": "daily"
+      }
+    },
+    "submissions": []
+  }
+]

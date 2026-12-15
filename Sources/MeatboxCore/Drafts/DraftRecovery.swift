@@ -47,11 +47,11 @@ public extension DecisionRequest {
             let choice = spec.choices.first { $0.id.utf8.elementsEqual(id.utf8) }
             lines.append("Choice · \((current(notes) ? choice?.label : nil) ?? id)")
         }
-        let reply = visual?.customResponse ?? notes["response"]
+        let reply = notes.draft.replyText ?? visual?.customResponse ?? notes["response"]
         if !reply.isEmpty {
             lines.append("Reply · \(reply)")
         }
-        lines += (visual?.scopes ?? notes.draft.scopeExtensions).map { "Also include · \($0)" }
+        lines += visual?.scopes ?? notes.draft.scopeExtensions
         if let visual, !visual.pins.isEmpty {
             lines.append("Pins · \(visual.pins.count)")
         }
@@ -63,8 +63,9 @@ public extension DecisionRequest {
 
     private func responseLines(_ spec: ResponseSpec, _ notes: SavedNotes) -> [String] {
         var lines: [String] = []
-        if !notes["response"].isEmpty {
-            lines.append("Reply · \(notes["response"])")
+        let reply = notes.draft.replyText ?? notes["response"]
+        if !reply.isEmpty {
+            lines.append("Reply · \(reply)")
         }
         if spec.allowWrapUp == true, notes["wrapUp"] == "yes" {
             lines.append("Wrap up")

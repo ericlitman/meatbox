@@ -8,6 +8,7 @@ struct ComparisonReview: View {
     let draft: VisualDraft?
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
+    var replyText: String?
     var offer: (AnswerPayload?) -> Void = { _ in }
     var receipt = false
 
@@ -26,7 +27,7 @@ struct ComparisonReview: View {
         if let annotations {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        writable: writable, draft: draft, save: save, viewport: $viewport,
-                       offer: offer, receipt: receipt)
+                       replyText: replyText, offer: offer, receipt: receipt)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -40,6 +41,7 @@ private struct ReviewBody: View {
     let draft: VisualDraft?
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
+    let replyText: String?
     let receipt: Bool
     let offer: (AnswerPayload?) -> Void
     @State private var review: VisualReview
@@ -49,13 +51,14 @@ private struct ReviewBody: View {
         request: DecisionRequest, annotations: VisualAnnotationStore,
         attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
         save: @escaping (VisualDraft) -> Void, viewport: Binding<DraftViewport>,
-        offer: @escaping (AnswerPayload?) -> Void, receipt: Bool
+        replyText: String?, offer: @escaping (AnswerPayload?) -> Void, receipt: Bool
     ) {
         self.request = request
         self.writable = writable
         self.draft = draft
         self.save = save
         _viewport = viewport
+        self.replyText = replyText
         self.offer = offer
         self.receipt = receipt
         _review = State(initialValue: VisualReview(annotations: annotations,
@@ -141,7 +144,8 @@ private struct ReviewBody: View {
     }
 
     private var offered: AnswerPayload? {
-        editable ? review.answer.map(AnswerPayload.choice) : nil
+        guard editable, let answer = review.answer(replyText: replyText) else { return nil }
+        return request.validReply(.choice(answer))
     }
 
     private var editable: Bool {

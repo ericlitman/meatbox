@@ -1,17 +1,65 @@
 import Foundation
 
+extension ChoiceAnswer {
+    init(
+        selectedChoiceId: String?, replyText: String?, scopes: [String], pins: [AnchoredPin]?,
+        candidateNotes: [CandidateNote]?, flaggedPairIds: [String]?
+    ) {
+        let text = replyText?.hasText == true ? replyText : nil
+        self.init(selectedChoiceId: selectedChoiceId,
+                  customResponse: selectedChoiceId == nil ? text : nil,
+                  note: selectedChoiceId == nil ? nil : text, scopes: scopes,
+                  pins: pins?.isEmpty == false ? pins : nil,
+                  candidateNotes: candidateNotes?.isEmpty == false ? candidateNotes : nil,
+                  flaggedPairIds: flaggedPairIds?.isEmpty == false ? flaggedPairIds : nil)
+    }
+}
+
+public extension DraftDocument {
+    func reply(for request: DecisionRequest, wrapUp: Bool) -> AnswerPayload? {
+        let payload: AnswerPayload
+        switch request.interaction {
+        case .choice:
+            payload = .choose(selectedChoiceId, scopes: scopeExtensions, carrying: self)
+        case .response:
+            payload = .respond(replyText ?? "", wrapUp: wrapUp)
+        default: return nil
+        }
+        return request.validReply(payload)
+    }
+
+    func legacyReply(for request: DecisionRequest, custom: String? = nil) -> String? {
+        guard replyText == nil else { return nil }
+        let response = item("response", digest: request.revision.contentDigest)?.note
+        switch request.interaction {
+        case .choice:
+            let visual = visualDraft
+            let original = visual?.selectedChoiceId == nil ? visual?.customResponse : nil
+            return [original, response, custom].compactMap(\.self).first(where: \.hasText)
+        case .response:
+            return response ?? generalNote
+        default: return nil
+        }
+    }
+}
+
+public extension DecisionRequest {
+    func validReply(_ payload: AnswerPayload) -> AnswerPayload? {
+        InboxActionController.issues(for: payload, request: self,
+                                     correcting: revision.state == .answered)
+            .isEmpty ? payload : nil
+    }
+}
+
 public extension AnswerPayload {
     static func choose(
-        _ id: String?, custom: String? = nil, scopes: [String], carrying draft: DraftDocument
+        _ id: String?, scopes: [String], carrying draft: DraftDocument
     ) -> Self {
         let visual = draft.visualDraft
-        func kept<Value>(_ values: [Value]?) -> [Value]? {
-            values?.isEmpty == false ? values : nil
-        }
-        return .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes,
-                                    pins: kept(visual?.pins),
-                                    candidateNotes: kept(visual?.candidateNotes),
-                                    flaggedPairIds: kept(visual?.flaggedPairIds)))
+        return .choice(ChoiceAnswer(selectedChoiceId: id, replyText: draft.replyText,
+                                    scopes: scopes, pins: visual?.pins,
+                                    candidateNotes: visual?.candidateNotes,
+                                    flaggedPairIds: visual?.flaggedPairIds))
     }
 
     static func respond(_ text: String, wrapUp: Bool = false) -> Self {

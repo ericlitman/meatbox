@@ -2,6 +2,7 @@ import Foundation
 
 public struct RequestDetailPresentation: Sendable {
     public struct Option: Sendable {
+        public let id: String
         public let label: String
         public let effect: String
         public let estimate: String?
@@ -15,7 +16,6 @@ public struct RequestDetailPresentation: Sendable {
     public let delivery: InboxStatus?
     public let canChange: Bool
     public let heading: String
-    public let disclosure: String?
     public let overview: [String]
     public let context: String?
     public let whatWaits: String?
@@ -43,11 +43,10 @@ public struct RequestDetailPresentation: Sendable {
         let source = request.revision.revision == base ? request : revision
         let verified = source.flatMap { request.matches($0, revision: base) ? $0 : nil }
         original = verified
-        disclosure = verified.flatMap(PermissionReviewModel.directionDisclosure)
         let copy = verified?.presentation
-        overview = copy?.overview ?? []
-        context = copy?.context
-        whatWaits = copy?.whatWaits.flatMap { $0 == copy?.question ? nil : $0 }
+        overview = verified?.overview ?? []
+        context = verified?.backgroundText
+        whatWaits = copy?.legacyContext
         conflict = cache.conflicts[id]
         canChange = record != nil && base == request.revision.revision && pending == nil
             && request.canChangeAnswer(at: now)
@@ -122,11 +121,30 @@ public struct RequestDetailPresentation: Sendable {
     }
 }
 
-private extension Presentation {
+public extension Presentation {
+    var legacyContext: String? {
+        let displayed = [question, lead, summary, context, ifWrong, toUndo]
+        return whatWaits.flatMap { displayed.contains($0) ? nil : $0 }
+    }
+}
+
+public extension DecisionRequest {
     var overview: [String] {
-        let lead = lead.flatMap { $0 == question ? nil : $0 }
-        let summary = summary.flatMap { [question, self.lead].contains($0) ? nil : $0 }
-        return [lead, summary].compactMap(\.self)
+        let copy = presentation
+        let lead = copy.lead.flatMap { $0 == copy.question ? nil : $0 }
+        let summary = copy.summary.flatMap { [copy.question, copy.lead].contains($0) ? nil : $0 }
+        return [lead, summary].compactMap(visibleText)
+    }
+
+    var backgroundText: String? {
+        visibleText(presentation.context)
+    }
+
+    private func visibleText(_ text: String?) -> String? {
+        guard authority.kind == .advisoryDecision, let text else { return text }
+        let direction = "Choose a direction only."
+        let estimate = "Estimates do not authorize spending."
+        return [direction, estimate, "\(direction) \(estimate)"].contains(text) ? nil : text
     }
 }
 
@@ -142,12 +160,12 @@ private extension PendingSubmission.Operation {
 
 public extension ChoiceSpec {
     func options(selected: String?) -> [RequestDetailPresentation.Option] {
-        choices.map { choice in
+        orderedChoices.map { choice in
             let terms = choice.nonBindingEstimate.map { estimate in
                 [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff].compactMap(\.self)
             } ?? []
             return .init(
-                label: choice.label,
+                id: choice.id, label: choice.label,
                 effect: choice.effect,
                 estimate: terms.isEmpty ? nil : terms.joined(separator: " · "),
                 selected: choice.id.sameBytes(selected),
@@ -184,12 +202,18 @@ public extension DecisionRequest {
                 let effect = "Estimated gain · \(gain.value.stringValue) \(gain.unit)\n"
                     + "Survives · \($0.survives)\nRecovery · \($0.recovery)"
                 let id = $0.id
-                return .init(label: $0.paths.joined(separator: "\n"), effect: effect,
+                return .init(id: id, label: $0.paths.joined(separator: "\n"), effect: effect,
                              estimate: nil, selected: ids.contains { id.sameBytes($0) })
             }
         case let .rate(spec):
             return spec.scale.map {
-                .init(label: $0.label, effect: $0.meaning, estimate: nil, selected: false)
+                .init(
+                    id: $0.id,
+                    label: $0.label,
+                    effect: $0.meaning,
+                    estimate: nil,
+                    selected: false
+                )
             }
         default: return []
         }
@@ -215,14 +239,6 @@ public extension DecisionRequest {
     func replacedAnswer(since base: EventId) -> [String]? {
         guard let record = recordedAnswer, record.eventId != base else { return nil }
         return record.submission.answer.lines(for: self)
-    }
-
-    func updateTitle(_ answer: AnswerPayload?) -> String {
-        guard changesAnswer(answer), case let .choice(spec) = interaction,
-              case let .choice(value) = answer,
-              let choice = value.selectedChoiceId.flatMap(spec.candidate)
-        else { return "Update answer" }
-        return "Update answer · \(choice.label)"
     }
 }
 

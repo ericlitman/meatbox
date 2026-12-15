@@ -109,12 +109,24 @@ extension ChoiceSpec {
         return issues
     }
 
+    func answerIssues(_ answer: ChoiceAnswer, evidence: Evidence) -> [ValidationIssue] {
+        let missing = noteRequired == true && answer.note?.hasText != true
+        if missing, answer.selectedChoiceId != nil {
+            return [ValidationIssue("note_required", "/answer/note", "Note required.",
+                                    "Include a note with the selected choice.")]
+        }
+        return accepts(answer, evidence: evidence) ? [] : [ContractCompatibility.invalidAnswer]
+    }
+
     func accepts(_ answer: ChoiceAnswer, evidence: Evidence) -> Bool {
         guard answer.scopes.validSubset(of: optionalScopes),
               acceptsAnnotations(answer, evidence: evidence) else { return false }
+        guard answer.note?.hasText != false,
+              noteRequired != true || answer.selectedChoiceId == nil || answer.note != nil
+        else { return false }
         switch (answer.selectedChoiceId, answer.customResponse) {
         case let (id?, nil): return [id].validSubset(of: choices.map(\.id))
-        case let (nil, text?): return allowCustomResponse && text.hasText
+        case let (nil, text?): return allowCustomResponse && text.hasText && answer.note == nil
         default: return false
         }
     }

@@ -77,6 +77,7 @@ struct MacReaderDestination: View {
                 try editor.correct()
             }
             store.editHere(request.identity.requestId, surface: surface.id)
+            try editor.reload()
         } catch { failure = error.localizedDescription }
     }
 }
@@ -202,7 +203,9 @@ struct MacRequestReaderView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            IdentityHeader(request: request, conversation: editor.surface.conversation(request),
+            let showLink = editor.embedsSubmission && !editor.visual
+            IdentityHeader(request: request,
+                           conversation: showLink ? editor.surface.conversation(request) : nil,
                            draft: editor.store.unsynced.contains(editor.id))
             if let expiry = request.revision.expiresAt {
                 let verb = expiry.instant <= .now ? "Expired" : "Expires"
@@ -223,24 +226,18 @@ struct MacRequestReaderView: View {
         let correcting = editor.review.correcting
         let offer = { (answer: AnswerPayload?) in editor.review.primary = answer }
         switch request.interaction {
-        case .choice:
+        case let .choice(spec):
             if let media = workspace.media {
                 ComparisonReview(request: request, attachments: media, writable: editor.writable,
                                  draft: editor.review.document.visualDraft,
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },
-                                 viewport: editor.viewport, offer: offer)
+                                 viewport: editor.viewport,
+                                 replyText: editor.review.document.replyText,
+                                 offer: offer)
             }
             choiceEvidence(images: false)
-            if !correcting {
-                DisclosureGroup("Private note") {
-                    TextField(
-                        "Private note",
-                        text: editor.field(\.generalNote).text,
-                        axis: .vertical
-                    )
-                    .disabled(!editor.writable)
-                }
-            }
+            UnifiedNoteField(text: editor.replyText, spec: spec)
+                .disabled(!editor.writable)
         case .permission: permission
         case let .subset(spec):
             SubsetSelectionMacView(
@@ -299,8 +296,9 @@ struct MacRequestReaderView: View {
 
     @ViewBuilder private func choiceEvidence(images: Bool) -> some View {
         if case let .choice(spec) = request.interaction {
-            ForEach(spec.choices.indices, id: \.self) { index in
-                let choice = spec.choices[index]
+            let choices = spec.orderedChoices
+            ForEach(choices.indices, id: \.self) { index in
+                let choice = choices[index]
                 let ids = choice.attachmentIds.filter { id in
                     images || request.viewable(id)?.mediaType.hasPrefix("image/") != true
                 }

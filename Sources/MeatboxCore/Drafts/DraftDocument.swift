@@ -8,6 +8,7 @@ public struct DraftDocument: Codable, Equatable, Sendable {
     public var selectedChoiceId: String?
     public var items: [ItemDraft]
     public var generalNote: String?
+    public var replyText: String?
     public var scopeExtensions: [String]
     public var askBackDraft: String?
     public var updatedAt: Timestamp
@@ -250,5 +251,18 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
 extension ContentDigest {
     init(hashing text: String) {
         stringValue = "sha256:" + SHA256.hash(data: Data(text.utf8)).hex
+    }
+}
+
+public extension DraftDocument {
+    func includes(_ scope: String) -> Bool {
+        scopeExtensions.contains { $0.utf8.elementsEqual(scope.utf8) }
+    }
+
+    mutating func include(_ scope: String, _ included: Bool) {
+        scopeExtensions.removeAll { $0.utf8.elementsEqual(scope.utf8) }
+        if included {
+            scopeExtensions.append(scope)
+        }
     }
 }

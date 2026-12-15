@@ -5,8 +5,11 @@ public extension DraftDocument {
         switch (answer, request.interaction) {
         case let (.choice(value), .choice):
             selectedChoiceId = value.selectedChoiceId
+            replyText = value.note ?? value.customResponse
             scopeExtensions = value.scopes
             setVisualDraft(VisualDraft(value))
+        case let (.response(value), .response):
+            replyText = value.text
         case let (.subset(value), .subset):
             scopeExtensions = value.selectedItemIds
         case let (.rank(value), .rank(spec)):
@@ -25,7 +28,7 @@ public extension DraftDocument {
 public extension VisualDraft {
     init(_ answer: ChoiceAnswer) {
         self.init(selectedChoiceId: answer.selectedChoiceId,
-                  customResponse: answer.customResponse ?? "", scopes: answer.scopes,
+                  customResponse: nil, scopes: answer.scopes,
                   pins: answer.pins ?? [], candidateNotes: answer.candidateNotes ?? [],
                   flaggedPairIds: answer.flaggedPairIds ?? [])
     }
