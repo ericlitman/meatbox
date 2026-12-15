@@ -22,13 +22,6 @@ struct MacReaderDestination: View {
                 ContentUnavailableView("Request unavailable", systemImage: "tray")
             }
         }
-        .task(id: surface.selection) {
-            await surface.workspace.notifications?.setActiveReview(surface.selection,
-                                                                   surface: surface.id)
-        }
-        .onDisappear {
-            Task { await surface.workspace.notifications?.readerDismissed(surface: surface.id) }
-        }
         .onChange(of: request, initial: true) { _, next in
             failure = nil
             guard let next, let store = surface.workspace.store else {
@@ -55,6 +48,10 @@ struct MacRequestReaderView: View {
 
     private var workspace: MacWorkspace {
         editor.surface.workspace
+    }
+
+    private var inFlow: Bool {
+        editor.surface.constrained && !editor.surface.detached
     }
 
     var body: some View {
@@ -96,18 +93,20 @@ struct MacRequestReaderView: View {
                         }
                         clarifications
                     }
+                    if inFlow {
+                        actions
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
             }
-            if let problem = review.problem {
-                Label(problem, systemImage: "exclamationmark.triangle").padding(10)
+            if !inFlow {
+                actions
             }
-            Divider()
-            MacActionBar(editor: editor, asking: $asking)
         }
         .onChange(of: editor.writable, initial: true) {
             let presenter = DecisionActionPresenter(request)
+            guard editor.surface.selection == editor.id else { return }
             if editor.writable, presenter.allowsGenericKeyboardSubmit {
                 editor.surface.submit = { editor.send() }
             } else {
@@ -119,6 +118,14 @@ struct MacRequestReaderView: View {
                 editor.surface.submit = nil
             }
         }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let problem = review.problem {
+            Label(problem, systemImage: "exclamationmark.triangle").padding(10)
+        }
+        Divider()
+        MacActionBar(editor: editor, asking: $asking)
     }
 
     private var header: some View {

@@ -5,7 +5,7 @@
       <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES"
                         buildForArchiving="YES" buildForAnalyzing="YES">
         <BuildableReference BuildableIdentifier="primary"
-            BlueprintIdentifier="B00000000000000000000064" BuildableName="MeatboxMac.app"
+            BlueprintIdentifier="B00000000000000000000064" BuildableName="Meatbox.app"
             BlueprintName="MeatboxMac" ReferencedContainer="container:Meatbox.xcodeproj"/>
       </BuildActionEntry>
     </BuildActionEntries>
@@ -14,14 +14,14 @@
   <LaunchAction buildConfiguration="Debug">
     <BuildableProductRunnable runnableDebuggingMode="0">
         <BuildableReference BuildableIdentifier="primary"
-            BlueprintIdentifier="B00000000000000000000064" BuildableName="MeatboxMac.app"
+            BlueprintIdentifier="B00000000000000000000064" BuildableName="Meatbox.app"
             BlueprintName="MeatboxMac" ReferencedContainer="container:Meatbox.xcodeproj"/>
     </BuildableProductRunnable>
   </LaunchAction>
   <ProfileAction buildConfiguration="Release">
     <BuildableProductRunnable runnableDebuggingMode="0">
         <BuildableReference BuildableIdentifier="primary"
-            BlueprintIdentifier="B00000000000000000000064" BuildableName="MeatboxMac.app"
+            BlueprintIdentifier="B00000000000000000000064" BuildableName="Meatbox.app"
             BlueprintName="MeatboxMac" ReferencedContainer="container:Meatbox.xcodeproj"/>
     </BuildableProductRunnable>
   </ProfileAction>

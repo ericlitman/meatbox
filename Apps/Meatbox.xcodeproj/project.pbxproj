@@ -79,7 +79,7 @@
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
 			name = MeatboxMac;
 			packageProductDependencies = (B00000000000000000000069, B00000000000000000000140);
-			productName = MeatboxMac;
+			productName = Meatbox;
 			productReference = B00000000000000000000066;
 			productType = "com.apple.product-type.application";
 		};
@@ -93,7 +93,7 @@
 			isa = PBXFileReference;
 			explicitFileType = wrapper.application;
 			includeInIndex = 0;
-			path = MeatboxMac.app;
+			path = Meatbox.app;
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
 		B00000000000000000000067 = {
@@ -128,7 +128,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = Meatbox;
 				SDKROOT = macosx;
 			};
 			name = Debug;
@@ -138,7 +138,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = Meatbox;
 				SDKROOT = macosx;
 			};
 			name = Release;

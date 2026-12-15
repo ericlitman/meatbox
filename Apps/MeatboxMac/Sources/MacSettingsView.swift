@@ -5,17 +5,17 @@ struct ConnectionView: View {
     let workspace: MacWorkspace
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "tray").font(.largeTitle)
-            Text(workspace.health?.app ?? MeatboxRuntime.appName).font(.title2.bold())
-            if let health = workspace.health {
-                Text("Schema \(health.schemaVersion)")
+        VStack(spacing: 6) {
+            HStack {
+                if let health = workspace.health {
+                    Text("\(health.app) · Schema \(health.schemaVersion)")
+                    Spacer()
+                }
+                ConnectionStatus(workspace: workspace)
             }
             Text(verbatim: workspace.health?.endpoint ?? MeatboxRuntime.defaultEndpoint)
                 .foregroundStyle(.secondary).textSelection(.enabled)
-            ConnectionStatus(workspace: workspace)
-            Button("Settings / Pairing") { workspace.coordinator?.settings() }
-        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(.horizontal, 20)
     }
 }
 
@@ -40,7 +40,6 @@ struct ConnectionStatus: View {
 struct MacSettingsView: View {
     let workspace: MacWorkspace
     @AppStorage("hideSurround") private var hidden = false
-    @State private var pairing = false
     @State private var revoking = false
     @State private var problem: String?
 
@@ -69,7 +68,7 @@ struct MacSettingsView: View {
                 if workspace.current != nil {
                     Button("Revoke on This Mac…", role: .destructive) { revoking = true }
                 }
-                Button("Pair Account…") { pairing = true }
+                Button("Pair Account…") { workspace.coordinator?.panel.visit(.pairing) }
                 if let problem {
                     Text(problem).foregroundStyle(.red)
                 }
@@ -83,7 +82,7 @@ struct MacSettingsView: View {
                 Toggle("Hide camera surround", isOn: $hidden)
                     .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
                 let shortcut = workspace.shortcut
-                Picker("Compact panel", selection: Binding(
+                Picker("Open Meatbox", selection: Binding(
                     get: { shortcut.letter }, set: { shortcut.register($0) }
                 )) {
                     Text("⌥⌘I").tag("I")
@@ -98,15 +97,7 @@ struct MacSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 470, height: 540)
-        .sheet(isPresented: $pairing) {
-            PairingView(workspace: workspace)
-        }
-        .onChange(of: workspace.pairingLink, initial: true) {
-            if !workspace.pairingLink.isEmpty {
-                pairing = true
-            }
-        }
+        .scrollContentBackground(.hidden)
         .alert("Remove this account and its local drafts?", isPresented: $revoking) {
             Button("Remove", role: .destructive) {
                 Task {
@@ -170,7 +161,7 @@ struct PairingEntry: Equatable {
     }
 }
 
-private struct PairingView: View {
+struct PairingView: View {
     private enum Step {
         case entry, inspecting
         case offer(PairingOffer, endpoint: URL, code: PairingCode)
@@ -178,7 +169,7 @@ private struct PairingView: View {
     }
 
     let workspace: MacWorkspace
-    @Environment(\.dismiss) private var dismiss
+    let surface: MacSurface
     @State private var step = Step.entry
     @State private var entry = PairingEntry()
     @State private var problem: String?
@@ -227,7 +218,11 @@ private struct PairingView: View {
                     .disabled(busy || entry.input.isEmpty).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 440)
+        .padding(20)
+        .onChange(of: shown != nil || problem != nil) { _, details in
+            surface.pairingDetails = details
+            workspace.coordinator?.panel.position()
+        }
         .onChange(of: workspace.pairingLink, initial: true) { receive(workspace.pairingLink) }
         .onDisappear { stopAttempt() }
     }
@@ -239,7 +234,7 @@ private struct PairingView: View {
 
     private func cancel() {
         stopAttempt()
-        dismiss()
+        workspace.coordinator?.panel.dismiss()
     }
 
     private func receive(_ link: String) {
@@ -251,7 +246,9 @@ private struct PairingView: View {
         stopAttempt()
         step = .entry
         problem = nil
-        accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode))
+        if accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode)) {
+            inspect()
+        }
     }
 
     @discardableResult
@@ -311,7 +308,7 @@ private struct PairingView: View {
                 try workspace.join(pair, endpoint: url)
                 attempt = nil
                 guard !workspace.pairingLink.isEmpty else {
-                    dismiss()
+                    workspace.coordinator?.panel.dismiss()
                     return
                 }
                 step = .entry

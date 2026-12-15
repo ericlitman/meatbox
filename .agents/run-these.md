@@ -16,6 +16,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 swift test
+cargo build -p meatbox-cli
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -destination 'platform=macOS' -derivedDataPath DerivedData build
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
@@ -26,7 +27,9 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
 
 Run `cargo run -p meatbox-cli -- serve` and expect schema 1 at `http://127.0.0.1:7420`.
 `curl http://127.0.0.1:7420/health` returns the app name, schema and endpoint as JSON.
-`serve --check --bind invalid` exits 2. Launch each app as described in `README.md` and
+`serve --check --bind invalid` exits 2.
+Check `Meatbox.app/Contents/Helpers/meatbox --help` in the Mac products directory.
+Launch each app as described in `README.md` and
 confirm it shows the server's name, schema, endpoint and `Connected`. Stop the server,
 relaunch or refresh each app, and confirm it shows `Unavailable`.
 

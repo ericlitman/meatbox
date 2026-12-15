@@ -67,12 +67,16 @@ Use Xcode 16 or later with Swift 6.0 or later on macOS 15 or later.
 
 ```sh
 swift test
+cargo build -p meatbox-cli
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -destination 'platform=macOS' -derivedDataPath DerivedData build
-open DerivedData/Build/Products/Debug/MeatboxMac.app
+open DerivedData/Build/Products/Debug/Meatbox.app
 ```
 
-Before pairing, the window shows `Meatbox`, `Schema 1`, the endpoint and `Connected` while the
+Click the mark below the camera or menu bar to open Meatbox. Use **Detach** to keep a
+review in a resizable window. **Reattach** returns it to the panel.
+
+Before pairing, the panel shows `Meatbox`, `Schema 1`, the endpoint and `Connected` while the
 server runs. Stop the server and click Refresh to see `Unavailable`.
 
 ## Run on an iPhone simulator

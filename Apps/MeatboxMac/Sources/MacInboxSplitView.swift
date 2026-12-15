@@ -10,87 +10,7 @@ extension Color {
     })
 }
 
-struct MacInboxSplitView: View {
-    let surface: MacSurface
-    @Environment(\.colorScheme) private var scheme
-    private var workspace: MacWorkspace {
-        surface.workspace
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let message = workspace.message {
-                HStack {
-                    Label(message, systemImage: "exclamationmark.triangle")
-                    Spacer()
-                    Button("Dismiss") { workspace.message = nil }
-                }.padding()
-            }
-            if let store = workspace.store {
-                GeometryReader { geometry in
-                    if geometry.size.width < 700 {
-                        if surface.selection != nil {
-                            detail(back: true)
-                        } else {
-                            sidebar(store)
-                        }
-                    } else {
-                        NavigationSplitView {
-                            sidebar(store).navigationSplitViewColumnWidth(min: 270, ideal: 340)
-                        } detail: { detail(back: false) }
-                    }
-                }.id(ObjectIdentifier(store))
-            } else if workspace.unsupported.isEmpty {
-                ConnectionView(workspace: workspace)
-            } else {
-                List { unsupported }
-            }
-        }.background(Color(nsColor: .windowBackgroundColor)).tint(.meatbox)
-    }
-
-    private func sidebar(_ store: InboxStore) -> some View {
-        VStack(spacing: 0) {
-            MacQueueView(store: store, surface: surface, compact: false)
-            Divider()
-            HStack {
-                ConnectionStatus(workspace: workspace)
-                Spacer()
-                Button("Settings", systemImage: "gearshape") { workspace.coordinator?.settings() }
-                    .labelStyle(.iconOnly)
-            }.buttonStyle(.borderless).padding(12)
-        }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .foregroundStyle(scheme == .dark ? Color(white: 0.93) : Color(white: 0.10))
-    }
-
-    private func detail(back: Bool) -> some View {
-        VStack(spacing: 0) {
-            if let id = surface.selection {
-                HStack {
-                    if back {
-                        Button("Inbox", systemImage: "chevron.left") { surface.select(nil) }
-                    }
-                    Spacer()
-                    Button("Detach", systemImage: "macwindow.on.rectangle") {
-                        workspace.coordinator?.detach(id)
-                    }
-                }.padding(12)
-                Divider()
-                MacReaderDestination(surface: surface)
-            } else {
-                ContentUnavailableView("Select a request", systemImage: "tray")
-            }
-        }
-    }
-
-    private var unsupported: some View {
-        ForEach(workspace.unsupported.indices, id: \.self) { index in
-            UnsupportedRow(envelope: workspace.unsupported[index])
-        }
-    }
-}
-
-private struct UnsupportedRow: View {
+struct UnsupportedRow: View {
     let envelope: UnsupportedEnvelope
 
     var body: some View {
@@ -134,20 +54,18 @@ extension InboxSection {
 struct MacQueueView: View {
     @Bindable var store: InboxStore
     let surface: MacSurface
-    let compact: Bool
     @State private var filter = QueueFilter.all
-    @State private var compactFilter = InboxFilter()
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var hovering = false
     @State private var scrolling = false
     @FocusState private var navigating: Bool
 
     private var criteria: Binding<InboxFilter> {
-        compact ? $compactFilter : $store.filter
+        $store.filter
     }
 
     private var listSelection: Binding<RequestId?> {
-        Binding(get: { surface.highlight?.id ?? surface.selection }, set: { select($0) })
+        Binding(get: { surface.highlight?.id ?? surface.selection }, set: { highlight($0) })
     }
 
     private var held: Bool {
@@ -183,9 +101,10 @@ struct MacQueueView: View {
                                 MacInboxRow(row: row,
                                             expiry: store.cache.requests[row.id]?.revision
                                                 .expiresAt)
+                                    .contentShape(Rectangle())
                                     .tag(row.id)
                                     .simultaneousGesture(TapGesture().onEnded {
-                                        openInWindow(row.id)
+                                        open(row.id)
                                     })
                             }
                         }
@@ -197,12 +116,18 @@ struct MacQueueView: View {
             }
             .contextMenu(forSelectionType: RequestId.self) { _ in } primaryAction: { ids in
                 if let id = ids.first {
-                    openInWindow(id)
+                    open(id)
                 }
             }
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
             .focused($navigating)
+            .onAppear { navigating = !surface.detached }
+            .onKeyPress(.return) {
+                guard let row = surface.highlight else { return .ignored }
+                open(row.id)
+                return .handled
+            }
             .onHover { hovering = $0 }
             .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
             .onChange(of: rows, initial: true) { _, next in
@@ -259,17 +184,6 @@ struct MacQueueView: View {
         return request?.presentation.projectDisplay ?? id.stringValue
     }
 
-    private func resolve(
-        _ id: RequestId
-    ) -> (row: PendingDecisionSummary, request: DecisionRequest)? {
-        guard let row = buffer.rows.first(where: { $0.id == id }) else { return nil }
-        guard let request = try? store.request(for: row) else {
-            surface.stale = true
-            return nil
-        }
-        return (row, request)
-    }
-
     private func dropHighlight(unless rows: [PendingDecisionSummary]) {
         guard let highlight = surface.highlight else { return }
         let listed = rows.contains {
@@ -280,22 +194,16 @@ struct MacQueueView: View {
         }
     }
 
-    private func openInWindow(_ id: RequestId) {
-        guard compact, let resolved = resolve(id), !resolved.request.compact else { return }
-        surface.workspace.coordinator?.open(id)
+    private func highlight(_ id: RequestId?) {
+        surface.highlight = buffer.rows.first { $0.id == id }
     }
 
-    private func select(_ id: RequestId?) {
-        surface.highlight = nil
-        guard let id else {
-            surface.select(nil)
+    private func open(_ id: RequestId) {
+        guard let row = buffer.rows.first(where: { $0.id == id }) else { return }
+        guard (try? store.request(for: row)) != nil else {
+            surface.stale = true
             return
         }
-        guard let resolved = resolve(id) else { return }
-        if compact, !resolved.request.compact {
-            surface.highlight = resolved.row
-        } else {
-            surface.select(id)
-        }
+        surface.workspace.coordinator?.panel.visit(.review(id))
     }
 }

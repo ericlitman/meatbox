@@ -49,6 +49,14 @@ final class MacWorkspace {
         }
     }
 
+    var count: ActionableCountDisplay {
+        store?.projection.globalActionableCount ?? .unknownUnavailable
+    }
+
+    func savePending(_ id: RequestId) -> Bool {
+        reviews[id]?.studySession?.savePending() ?? true
+    }
+
     func start() async {
         do {
             if preview {

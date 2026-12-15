@@ -15,7 +15,7 @@ repository root on each target platform.
   target directory. Install the executable at the service path above, or adjust the examples.
 
 The Mac app can also [bundle the binary](signing-and-packaging.md) at
-`MeatboxMac.app/Contents/Helpers/meatbox`. **Start Service** passes `--exit-on-stdin-eof`
+`Meatbox.app/Contents/Helpers/meatbox`. **Start Service** passes `--exit-on-stdin-eof`
 so the helper stops when the app exits. For a durable service with its own URL and storage,
 use the supervisor below without this flag.
 Keep the app helper stopped when another process owns port 7420.

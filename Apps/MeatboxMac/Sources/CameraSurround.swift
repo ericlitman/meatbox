@@ -3,28 +3,6 @@ import Carbon.HIToolbox
 import MeatboxCore
 import SwiftUI
 
-@MainActor
-enum DisplayNotchDetector {
-    static var working: NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-    }
-
-    static func frame(on screen: NSScreen, size: CGSize) -> CGRect {
-        let area = screen.visibleFrame
-        let top = min(area.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
-        var center = screen.frame.midX
-        let left = screen.auxiliaryTopLeftArea
-        let right = screen.auxiliaryTopRightArea
-        if screen.safeAreaInsets.top > 0, let left, let right {
-            center = (left.maxX + right.minX) / 2
-        }
-        let width = min(size.width, area.width)
-        let height = min(size.height, top - area.minY)
-        let origin = min(max(center - width / 2, area.minX), area.maxX - width)
-        return CGRect(x: origin, y: top - height, width: width, height: height)
-    }
-}
-
 extension ActionableCountDisplay {
     var badge: String {
         switch self {
@@ -44,55 +22,6 @@ extension ActionableCountDisplay {
 }
 
 @MainActor
-final class NotchSurroundController {
-    private let panel = NSPanel(contentRect: .zero,
-                                styleMask: [.borderless, .nonactivatingPanel],
-                                backing: .buffered, defer: true)
-    private var displayed: ActionableCountDisplay?
-
-    init() {
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary,
-                                    .ignoresCycle]
-        panel.hidesOnDeactivate = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-    }
-
-    func update(_ count: ActionableCountDisplay, hidden: Bool, open: @escaping () -> Void) {
-        guard !hidden, count != .live(0), let screen = DisplayNotchDetector.working else {
-            panel.orderOut(nil)
-            return
-        }
-        if displayed != count {
-            displayed = count
-            let mark = Button(action: open) {
-                HStack(spacing: 7) {
-                    Circle().fill(Color.meatbox).frame(width: 7, height: 7)
-                    Text(count.badge).font(.headline.monospacedDigit())
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 25)
-                .background(.black, in: .rect(bottomLeadingRadius: 13, bottomTrailingRadius: 13))
-            }
-            .buttonStyle(.plain)
-            .environment(\.colorScheme, .dark)
-            .accessibilityLabel(count.description)
-            .help("Open compact panel")
-            panel.contentView = NSHostingView(rootView: mark)
-        }
-        if let size = panel.contentView?.fittingSize {
-            panel.setFrame(DisplayNotchDetector.frame(on: screen, size: size), display: true)
-        }
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
-        }
-    }
-}
-
-@MainActor
 final class StatusItemController {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -100,8 +29,7 @@ final class StatusItemController {
         let menu = NSMenu()
         for (title, action) in [
             ("Open Inbox", #selector(MacAppCoordinator.openInbox)),
-            ("Toggle Compact Panel", #selector(MacAppCoordinator.toggleCompact)),
-            ("Settings / Pairing", #selector(MacAppCoordinator.settings)),
+            ("Settings…", #selector(MacAppCoordinator.settings)),
         ] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = coordinator
         }
@@ -113,8 +41,8 @@ final class StatusItemController {
         item.button?.imagePosition = .imageLeading
     }
 
-    func update(_ count: ActionableCountDisplay) {
-        item.button?.title = count == .live(0) ? "" : " \(count.badge)"
+    func update(_ count: ActionableCountDisplay, showCount: Bool) {
+        item.button?.title = !showCount || count == .live(0) ? "" : " \(count.badge)"
         item.button?.toolTip = count.description
         item.button?.setAccessibilityLabel("Meatbox, \(count.description)")
     }

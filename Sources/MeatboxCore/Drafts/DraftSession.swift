@@ -61,11 +61,15 @@ public final class DraftSession {
         }
     }
 
-    public func flush() async {
+    public func savePending() -> Bool {
         if !pending.isEmpty {
             save()
-            guard pending.isEmpty else { return }
         }
+        return pending.isEmpty
+    }
+
+    public func flush() async {
+        guard savePending() else { return }
         do {
             try await sync?.sync(document.requestId, revision: document.baseRevision)
             if pending.isEmpty {
