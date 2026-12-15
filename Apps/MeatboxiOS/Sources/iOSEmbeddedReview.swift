@@ -35,12 +35,13 @@ extension IOSRequestReaderView {
     }
 
     private var delivery: (AnswerPayload) -> Void {
-        let (correcting, target) = (correcting, request)
-        return { submit($0, for: target, correcting: correcting) }
+        let (replacing, target) = (correcting ? base : nil, request)
+        return { submit($0, for: target, correcting: replacing) }
     }
 
     @ViewBuilder private var study: some View {
         let (correcting, target, deliver) = (correcting, request, delivery)
+        let replacing = correcting ? base : nil
         if let session = correction ?? session {
             switch request.interaction {
             case .buildCheck:
@@ -48,7 +49,7 @@ extension IOSRequestReaderView {
                                    store: store.engine.drafts, transport: transport,
                                    writable: editable, correcting: correcting,
                                    submit: { try await settle($0, for: target,
-                                                              correcting: correcting) })
+                                                              correcting: replacing) })
             case .rank:
                 BlindStudyView(request: request, store: files, session: session,
                                writable: editable, correcting: correcting, submit: deliver)
@@ -91,23 +92,25 @@ extension IOSRequestReaderView {
     }
 
     private func send(
-        _ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
     ) async throws {
-        try await store.perform { try await $0.submit(answer, for: target, correcting: correcting) }
+        try await store.perform { try await $0.submit(answer, for: target, correcting: base) }
     }
 
     private func settle(
-        _ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
     ) async throws -> Bool {
-        try await send(answer, for: target, correcting: correcting)
+        try await send(answer, for: target, correcting: base)
         let id = target.identity.requestId
         return store.cache.conflicts[id] == nil && store.cache.requests[id]?.revision.state != .open
     }
 
-    private func submit(_ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool) {
+    private func submit(
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
+    ) {
         Task {
             do {
-                try await send(answer, for: target, correcting: correcting)
+                try await send(answer, for: target, correcting: base)
             } catch {
                 draft.report(error)
             }

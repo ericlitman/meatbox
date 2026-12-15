@@ -83,8 +83,10 @@ private struct NotificationModel {
         try context.assert(refreshes == (switched ? 0 : 1))
         let expectedRoute: NotificationRoute = switch (switched, request.revision.state) {
         case (true, _): .unavailable(.wrongAccount)
-        case (_, .answered): .receipt(event.requestId, revision: request.revision.revision)
-        case (_, .cancelled): .receipt(event.requestId, revision: request.revision.revision)
+        case (_, .answered): .receipt(event.requestId, revision: request.revision.revision,
+                                      state: request.revision.state)
+        case (_, .cancelled): .receipt(event.requestId, revision: request.revision.revision,
+                                       state: request.revision.state)
         default: .review(event.requestId, revision: request.revision.revision)
         }
         try context.assert(route == expectedRoute)
@@ -118,9 +120,11 @@ private struct NotificationModel {
                                   value: .string("replacement"))
     await server.update(snapshot([base.updating(.superseded), replacement], cursor: 4),
                         replacement: replacement.identity.requestId)
-    #expect(await resolve() == .receipt(event.requestId, revision: event.revision))
+    #expect(await resolve() == .receipt(event.requestId, revision: event.revision,
+                                        state: .superseded))
     await server.update(snapshot([base.updating(.expired)], cursor: 5))
-    #expect(await resolve() == .receipt(event.requestId, revision: event.revision))
+    #expect(await resolve() == .receipt(event.requestId, revision: event.revision,
+                                        state: .expired))
     let artifact = try #require(requests.first { InteractionKind($0.interaction) == .artifact })
     var cache = InboxCache()
     try cache.reset(snapshot([artifact, base], cursor: 5), account: account)
@@ -177,7 +181,8 @@ private struct NotificationModel {
     await controller.reconnect()
     #expect(center.badge == 0 && center.events.isEmpty)
     await controller.tapped(event)
-    #expect(controller.route == .receipt(event.requestId, revision: event.revision))
+    #expect(controller.route == .receipt(event.requestId, revision: event.revision,
+                                         state: .answered))
     center.allowed = false
     await controller.reconnect()
     #expect(controller.state.permission == .denied)

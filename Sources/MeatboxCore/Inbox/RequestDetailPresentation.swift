@@ -15,6 +15,9 @@ public struct RequestDetailPresentation: Sendable {
     public let canChange: Bool
     public let heading: String
     public let disclosure: String?
+    public let overview: [String]
+    public let context: String?
+    public let whatWaits: String?
     public let conflict: String?
     public let facts: [String]
     public let localFacts: [String]
@@ -40,6 +43,10 @@ public struct RequestDetailPresentation: Sendable {
         let verified = source.flatMap { request.matches($0, revision: base) ? $0 : nil }
         original = verified
         disclosure = verified.flatMap(PermissionReviewModel.directionDisclosure)
+        let copy = verified?.presentation
+        overview = copy?.overview ?? []
+        context = copy?.context
+        whatWaits = copy?.whatWaits.flatMap { $0 == copy?.question ? nil : $0 }
         conflict = cache.conflicts[id]
         canChange = record != nil && base == request.revision.revision && pending == nil
             && request.canChangeAnswer(at: now)
@@ -64,7 +71,7 @@ public struct RequestDetailPresentation: Sendable {
             facts = []
         }
         if case let .permission(attempt)? = local?.answer {
-            localFacts = attempt.unconfirmedLines
+            localFacts = attempt.unconfirmedLines(verified)
         } else if let local {
             localFacts = local.answer.lines(for: local.baseRevision == base ? verified : nil)
         } else if case let .askBack(question, _, _) = pending {
@@ -94,6 +101,32 @@ public struct RequestDetailPresentation: Sendable {
         }
         return loaded
     }
+
+    public func savedDrafts(
+        for request: DecisionRequest, drafts: DraftFileStore
+    ) -> [RecoveredDraft] {
+        let id = request.identity.requestId
+        let current = request.revision.revision
+        let unsent = conflict != nil || record?.submission.baseRevision != current
+        let saved = unsent ? try? drafts.load(id, revision: current) : nil
+        let latest = saved.map { [RecoveredDraft(id: "\(current)", draft: $0.draft, request: nil)] }
+        let found = (latest ?? []) +
+            ((try? drafts.recovered(id, below: current, saved: saved)) ?? [])
+        return found.map { item in
+            let base = item.draft.baseRevision
+            let labels = item.request ?? [request, original].lazy.compactMap(\.self)
+                .first { $0.revision.revision == base }
+            return RecoveredDraft(id: item.id, draft: item.draft, request: labels)
+        }.filter { !($0.request ?? request).recoveryLines($0.draft).isEmpty }
+    }
+}
+
+private extension Presentation {
+    var overview: [String] {
+        let lead = lead.flatMap { $0 == question ? nil : $0 }
+        let summary = summary.flatMap { [question, self.lead].contains($0) ? nil : $0 }
+        return [lead, summary].compactMap(\.self)
+    }
 }
 
 private extension PendingSubmission.Operation {
@@ -106,7 +139,7 @@ private extension PendingSubmission.Operation {
     }
 }
 
-extension DecisionRequest {
+public extension DecisionRequest {
     fileprivate func matches(_ source: DecisionRequest, revision: UInt32) -> Bool {
         identity == source.identity && authority.recipientId == source.authority.recipientId
             && source.revision.revision == revision && source.revision.state != .staged
@@ -151,7 +184,7 @@ extension DecisionRequest {
         }
     }
 
-    func canChangeAnswer(at now: Date) -> Bool {
+    internal func canChangeAnswer(at now: Date) -> Bool {
         guard let submission = recordedAnswer?.submission,
               submission.baseRevision == revision.revision,
               (revision.expiresAt?.date ?? .distantFuture) > now,
@@ -163,12 +196,17 @@ extension DecisionRequest {
         }
     }
 
-    public func changesAnswer(_ candidate: AnswerPayload?) -> Bool {
+    func changesAnswer(_ candidate: AnswerPayload?) -> Bool {
         guard let candidate, let previous = recordedAnswer?.submission.answer else { return false }
         return (try? previous.canonicalBytes()) != (try? candidate.canonicalBytes())
     }
 
-    public func updateTitle(_ answer: AnswerPayload?) -> String {
+    func replacedAnswer(since base: EventId) -> [String]? {
+        guard let record = recordedAnswer, record.eventId != base else { return nil }
+        return record.submission.answer.lines(for: self)
+    }
+
+    func updateTitle(_ answer: AnswerPayload?) -> String {
         guard case let .choice(spec) = interaction, case let .choice(value) = answer,
               let choice = value.selectedChoiceId.flatMap(spec.candidate)
         else { return "Update answer" }

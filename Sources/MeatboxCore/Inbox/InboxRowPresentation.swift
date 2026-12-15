@@ -112,7 +112,7 @@ public enum InboxStatus: String, Sendable {
 }
 
 extension DecisionRequest {
-    var recordedAnswer: AnswerRecord? {
+    public var recordedAnswer: AnswerRecord? {
         guard revision.state == .answered, case let .answered(record) = outcome,
               record.submission.requestId == identity.requestId else { return nil }
         return record

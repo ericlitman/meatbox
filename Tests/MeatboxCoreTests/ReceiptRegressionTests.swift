@@ -59,6 +59,9 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
         #expect(!detail.localFacts.contains { $0.hasPrefix("Authorized") || $0 == "Declined" })
         #expect(detail.localFacts.last == "Confirmation uncertain. Refresh before trying again.")
         #expect(detail.localFacts.first?.hasPrefix(attempt) == true)
+        #expect(detail.localFacts.contains(spec.action))
+        #expect(detail.localFacts.contains("Payer · \(spec.payer)"))
+        #expect(detail.localFacts.contains("Vendor · \(spec.vendor)"))
     }
 }
 
@@ -153,13 +156,22 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
     let id = source.identity.requestId
     let newer = try altered(source, field: "revision", key: "revision", value: .number(2))
         .updating(.cancelled)
-    let route = NotificationRoute.receipt(id, revision: 2)
+    let route = NotificationRoute.receipt(id, revision: 2, state: .cancelled)
     var stale = InboxCache()
     try stale.reset(snapshot([source.updating(.reference)]), account: source.authority.recipientId)
     #expect(route.confirmed(by: stale) == .unavailable(.refreshFailed))
     var current = InboxCache()
     try current.reset(snapshot([newer]), account: source.authority.recipientId)
     #expect(route.confirmed(by: current) == route)
+    var sameRevision = InboxCache()
+    try sameRevision.reset(snapshot([newer.updating(.reference)]),
+                           account: source.authority.recipientId)
+    #expect(route.confirmed(by: sameRevision) == .unavailable(.refreshFailed))
+    let later = try altered(newer, field: "revision", key: "revision", value: .number(3))
+        .updating(.expired)
+    var advanced = InboxCache()
+    try advanced.reset(snapshot([later]), account: source.authority.recipientId)
+    #expect(route.confirmed(by: advanced) == route)
 }
 
 @Test func correctionStaysOpenUntilTheServerCommitsIt() throws {
@@ -230,4 +242,93 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
     #expect(try await engine.current().0.muted.contains(project))
     try await actions.mute(project, muted: false)
     #expect(try await !engine.current().0.muted.contains(project))
+}
+
+@Test func receiptKeepsTheOriginalRequestContext() throws {
+    var original = try mixedRequests()[1]
+    let copy = [("lead", "Lead"), ("summary", "Summary"), ("context", "Context"),
+                ("whatWaits", "Release")]
+    for (key, text) in copy {
+        original = try altered(original, field: "presentation", key: key, value: .string(text))
+    }
+    let now = original.revision.receivedAt.date
+    let answered = try record(original, .respond("Done"), event: "done")
+    let detail = RequestDetailPresentation(answered, cache: InboxCache(), now: now)
+    #expect(detail.overview == ["Lead", "Summary"])
+    #expect(detail.context == "Context" && detail.whatWaits == "Release")
+    let rewritten = try altered(answered, field: "presentation", key: "lead",
+                                value: .string("Newer"))
+    let newer = try altered(rewritten, field: "revision", key: "revision", value: .number(2))
+    let later = RequestDetailPresentation(newer, cache: InboxCache(), revision: original, now: now)
+    #expect(later.overview == ["Lead", "Summary"] && later.whatWaits == "Release")
+}
+
+@Test func blankBuildCheckNotesAreNotEdits() throws {
+    let request = try mixedRequests()[7]
+    let build = try buildAnswer(request)
+    func answer(_ note: String?) -> AnswerPayload {
+        .buildCheck(BuildAnswer(observedBuild: build.observedBuild, checks: build.checks.map {
+            CheckResult(id: $0.id, result: $0.result, note: note, attachmentIds: $0.attachmentIds)
+        }, disposition: build.disposition))
+    }
+    let checked = try record(request, answer(nil), event: "checked")
+    #expect(!checked.changesAnswer(answer("")))
+    #expect(!checked.changesAnswer(answer(" \n")))
+    #expect(checked.changesAnswer(answer("Flickers")))
+}
+
+@Test func readOnlyReceiptsKeepSavedDraftsFromEveryRevision() throws {
+    let source = try mixedRequests()[1]
+    let id = source.identity.requestId
+    let newer = try altered(source, field: "revision", key: "revision", value: .number(2))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let drafts = DraftFileStore(account: AccountDirectory(root: root,
+                                                          accountId: source.authority.recipientId))
+    for request in [source, newer] {
+        var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        draft.generalNote = "revision \(request.revision.revision)"
+        try drafts.edit(draft)
+    }
+    try drafts.remember(source)
+    func saved(_ request: DecisionRequest, _ cache: InboxCache = InboxCache()) -> [String] {
+        RequestDetailPresentation(request, cache: cache, now: source.revision.receivedAt.date)
+            .savedDrafts(for: request, drafts: drafts)
+            .flatMap { ($0.request ?? request).recoveryLines($0.draft) }
+    }
+    #expect(saved(newer.updating(.cancelled)) == ["Note · revision 2", "Note · revision 1"])
+    let answered = try record(newer, .respond("Sent"), event: "sent")
+    #expect(saved(answered) == ["Note · revision 1"])
+    var conflicted = InboxCache()
+    try conflicted.reset(snapshot([answered]), account: source.authority.recipientId)
+    conflicted.conflicts[id] = "answer_changed"
+    #expect(saved(answered, conflicted) == ["Note · revision 2", "Note · revision 1"])
+}
+
+@Test func correctionNeverRetargetsAnUnseenWinningAnswer() async throws {
+    let source = try mixedRequests()[1]
+    let start = try #require(record(source, .respond("first"), event: "first").recordedAnswer)
+    let winner = try record(source, .respond("other device"), event: "winner")
+    let latest = try #require(winner.recordedAnswer)
+    #expect(winner.replacedAnswer(since: start.eventId) == ["other device"])
+    #expect(winner.replacedAnswer(since: latest.eventId) == nil)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let engine = try SyncEngine(
+        account: AccountDirectory(root: root, accountId: source.authority.recipientId),
+        transport: ReplayTransport(snapshot([winner]))
+    )
+    try await engine.synchronize()
+    let actions = InboxActionController(engine: engine)
+    await #expect(throws: InboxError.self) {
+        try await actions.submit(.respond("edited"), for: winner, correcting: start.eventId)
+    }
+    #expect(try await engine.current().0.journal.isEmpty)
+    try await actions.submit(.respond("edited"), for: winner, correcting: latest.eventId)
+    let queued = try await engine.current().0.journal.map(\.operation)
+    guard case let .correct(change)? = queued.first else {
+        Issue.record("expected a correction")
+        return
+    }
+    #expect(change.supersedesEventId == latest.eventId)
 }

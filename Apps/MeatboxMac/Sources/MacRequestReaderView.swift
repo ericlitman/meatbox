@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MacReaderDestination: View {
     let surface: MacSurface
-    @State private var review: MacReview?
     @State private var failure: String?
 
     private var request: DecisionRequest? {
@@ -33,7 +32,8 @@ struct MacReaderDestination: View {
 
     @ViewBuilder private func content(_ request: DecisionRequest, store: InboxStore) -> some View {
         let detail = RequestDetailPresentation(request, cache: store.cache, now: now)
-        let active = review.flatMap { $0.matches(request, in: store) ? $0 : nil }
+        let active = surface.workspace.reviews[request.identity.requestId]
+            .flatMap { $0.matches(request, in: store) ? $0 : nil }
         let id = request.identity.requestId
         if surface.changed == id, detail.status.editable {
             RevisionNotice(request: request) { surface.changed = nil }
@@ -43,6 +43,7 @@ struct MacReaderDestination: View {
             }
             .id(detail.record?.eventId)
             .id(request.revision.state)
+            .id(request.revision.revision)
             .onAppear {
                 active?.cancelCorrection()
                 store.release(id, surface: surface.id)
@@ -70,7 +71,6 @@ struct MacReaderDestination: View {
                 try editor.correct()
             }
             store.editHere(request.identity.requestId, surface: surface.id)
-            review = editor
         } catch { failure = error.localizedDescription }
     }
 }
@@ -118,7 +118,7 @@ struct MacRequestReaderView: View {
                         if !review.correcting {
                             MacDraftRecovery(editor: editor)
                         }
-                        ForEach(request.supplementary, id: \.id) { item in
+                        ForEach(request.supplementary, id: \.contentKey) { item in
                             if item.webBrief != nil, let media = workspace.media {
                                 MacBriefEvidence(request: request, item: item, media: media)
                                     .containerRelativeFrame(.vertical)
@@ -171,6 +171,11 @@ struct MacRequestReaderView: View {
         }
         if review.correcting, let conflict = editor.store.cache.conflicts[editor.id] {
             NotSentNotice(code: conflict).padding(10)
+        }
+        if review.correcting, let lines = review.replaced {
+            ReplacedAnswerNotice(lines: lines, reload: {
+                do { try review.correct() } catch { review.problem = error.localizedDescription }
+            }, replace: review.replaceLatest).padding(10)
         }
         Divider()
         MacActionBar(editor: editor, asking: $asking)

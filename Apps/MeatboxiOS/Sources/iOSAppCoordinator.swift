@@ -303,7 +303,7 @@ extension IOSAppCoordinator {
 
     private func show(_ route: NotificationRoute) {
         switch route {
-        case let .review(id, _), let .receipt(id, _):
+        case let .review(id, _), let .receipt(id, _, _):
             settings = false
             pairing = false
             path = [id]

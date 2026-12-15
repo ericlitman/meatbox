@@ -10,21 +10,25 @@ struct IOSRequestReaderView: View {
     @State var draft: ReaderDraft
     @State var session: DraftSession?
     @Binding var correcting: Bool
+    let base: EventId?
+    let retarget: (Bool) -> Void
     @State var correction: DraftSession?
     @State var asking = false
     @State private var keyboard = false
     @State private var sending = false
     @State private var snoozing = false
-    @State private var until = Date()
     @State private var expired = false
     @State private var refreshes = 0
     @Environment(\.dynamicTypeSize) private var size
 
     init(
         store: InboxStore, request: DecisionRequest, files: AttachmentStore?,
-        transport: HTTPInboxTransport?, correcting: Binding<Bool>
+        transport: HTTPInboxTransport?, correcting: Binding<Bool>, base: EventId?,
+        retarget: @escaping (Bool) -> Void
     ) {
         _correcting = correcting
+        self.base = base
+        self.retarget = retarget
         let editing = correcting.wrappedValue
         _correction = State(initialValue: editing ? try? DraftSession(correcting: request) : nil)
         self.store = store
@@ -61,8 +65,12 @@ struct IOSRequestReaderView: View {
         ContractCompatibility.checkWriteSupport(request).isEmpty
     }
 
+    var replaced: [String]? {
+        correcting ? base.flatMap { request.replacedAnswer(since: $0) } : nil
+    }
+
     var editable: Bool {
-        supported && !expired && !pending && kind != .artifact &&
+        supported && !expired && !pending && kind != .artifact && replaced == nil &&
             (request.revision.state == .open || (correcting && kind != .permission))
     }
 
@@ -127,7 +135,11 @@ struct IOSRequestReaderView: View {
             }
         }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
-        .sheet(isPresented: $snoozing) { snoozeSheet }
+        .sheet(isPresented: $snoozing) {
+            IOSSnoozeSheet(presented: $snoozing) { until in
+                perform { try await $0.snooze(id, until: until) }
+            }
+        }
     }
 
     private func reload() {
@@ -136,7 +148,7 @@ struct IOSRequestReaderView: View {
     }
 
     private var footer: some View {
-        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds,
+        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, base: base,
                               correcting: $correcting, asking: $asking, sending: $sending)
     }
 }
@@ -198,6 +210,13 @@ extension IOSRequestReaderView {
         if let conflict = store.cache.conflicts[id] {
             Label("Not sent · \(conflict.replacingOccurrences(of: "_", with: " ")). Draft kept.",
                   systemImage: "exclamationmark.triangle")
+        }
+        if let replaced {
+            ReplacedAnswerNotice(lines: replaced, reload: { retarget(true) },
+                                 replace: { retarget(false) })
+        }
+        if correcting, !editable {
+            Button("Back to receipt") { correcting = false }.frame(minHeight: 44)
         }
         if let issue = draft.issue {
             Text(issue).foregroundStyle(.red)
@@ -287,21 +306,6 @@ extension IOSRequestReaderView {
             }
         } label: {
             Label("Request actions", systemImage: "ellipsis.circle")
-        }
-    }
-
-    private var snoozeSheet: some View {
-        NavigationStack {
-            Form {
-                DatePicker("Until", selection: $until, in: Date()...)
-                Button("Snooze") {
-                    perform { try await $0.snooze(id, until: until) }
-                    snoozing = false
-                }
-                .disabled(until <= Date())
-            }
-            .navigationTitle("Snooze")
-            .toolbar { Button("Cancel") { snoozing = false } }
         }
     }
 

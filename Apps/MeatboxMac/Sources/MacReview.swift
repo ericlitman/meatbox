@@ -77,6 +77,14 @@ final class MacReview {
         active?.session ?? session
     }
 
+    var base: EventId? {
+        active?.eventId
+    }
+
+    var replaced: [String]? {
+        active.flatMap { request.replacedAnswer(since: $0.eventId) }
+    }
+
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
         snapshot = request
         self.store = store
@@ -152,8 +160,8 @@ final class MacReview {
                                     session: DraftSession(correcting: request))
     }
 
-    func rebaseCorrection() {
-        guard correcting, case let .answered(record) = request.outcome else { return }
+    func replaceLatest() {
+        guard correcting, let record = request.recordedAnswer else { return }
         correction?.eventId = record.eventId
     }
 
@@ -362,12 +370,12 @@ struct MacEditor {
     func submit(_ answer: AnswerPayload, correcting: Bool) {
         let target = request
         guard !pending, !expired, !correcting || request.changesAnswer(answer) else { return }
-        guard correcting == review.correcting else {
+        guard correcting == review.correcting, review.replaced == nil else {
             review.problem = "This answer changed while sending. Review it and send again."
             return
         }
-        review.rebaseCorrection()
-        perform { try await $0.submit(answer, for: target, correcting: correcting) }
+        let base = correcting ? review.base : nil
+        perform { try await $0.submit(answer, for: target, correcting: base) }
     }
 }
 

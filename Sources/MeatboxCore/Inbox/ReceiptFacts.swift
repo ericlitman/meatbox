@@ -65,24 +65,29 @@ private extension MoneyAmount {
 }
 
 extension PermissionAnswer {
-    var unconfirmedLines: [String] {
+    func unconfirmedLines(_ original: DecisionRequest?) -> [String] {
         let attempt = switch decision {
         case .decline: "Decline not confirmed"
         case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.amountText)"
         }
-        return [attempt, "Confirmation uncertain. Refresh before trying again."]
+        return [attempt] + Self.terms(original, batch: true)
+            + ["Confirmation uncertain. Refresh before trying again."]
     }
 
     fileprivate func lines(_ original: DecisionRequest?) -> [String] {
-        var lines: [String] = switch decision {
-        case .decline: ["Declined"]
+        switch decision {
+        case .decline: ["Declined"] + Self.terms(original, batch: true)
         case let .approve(grant):
             ["Authorized once · \(grant.totalCap.amountText)",
              "Batch \(grant.batchId) · Revision \(grant.batchRevision)",
-             "Expires \(grant.expiresAt.date.formatted())"]
+             "Expires \(grant.expiresAt.date.formatted())"] + Self.terms(original, batch: false)
         }
-        guard case let .permission(spec) = original?.interaction else { return lines }
-        if case .decline = decision {
+    }
+
+    private static func terms(_ original: DecisionRequest?, batch: Bool) -> [String] {
+        guard case let .permission(spec) = original?.interaction else { return [] }
+        var lines: [String] = []
+        if batch {
             lines.append("Batch \(spec.batchId) · Revision \(spec.batchRevision)")
             if let expiry = original?.revision.expiresAt {
                 lines.append("Expires \(expiry.date.formatted())")
@@ -239,5 +244,14 @@ private extension RateAnswer {
             }
         }
         return lines + (itemNotes ?? []).map { $0.line(original) }
+    }
+}
+
+public extension Attachment {
+    var contentKey: String {
+        switch availability {
+        case let .present(content): "\(id.stringValue):\(content.digest.stringValue)"
+        case .missing: "\(id.stringValue):missing"
+        }
     }
 }

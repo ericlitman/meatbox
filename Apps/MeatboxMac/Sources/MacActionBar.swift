@@ -26,6 +26,9 @@ struct MacActionBar: View {
                     actions
                 }.menuStyle(.borderlessButton).fixedSize().labelStyle(.iconOnly)
                 Spacer()
+                if editor.review.correcting {
+                    Button("Cancel") { editor.review.cancelCorrection() }
+                }
                 if editor.supported, editor.ownsLease, !editor.pending {
                     decisionButtons
                 }
@@ -70,9 +73,7 @@ struct MacActionBar: View {
 
     @ViewBuilder private var decisionButtons: some View {
         if editor.writable {
-            if editor.review.correcting {
-                Button("Cancel") { editor.review.cancelCorrection() }
-            } else {
+            if !editor.review.correcting {
                 Button("Ask Back") { asking = true }
             }
             if !editor.embedsSubmission {
@@ -89,7 +90,8 @@ struct MacActionBar: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .fixedSize(horizontal: false, vertical: true)
-                .disabled(!ready || (editor.review.correcting && !request.changesAnswer(answer)))
+                .disabled(!ready || editor.review.correcting
+                    && (!request.changesAnswer(answer) || editor.review.replaced != nil))
                 .help("Send answer (⌘↩)")
             }
         }

@@ -5,6 +5,7 @@ struct IOSDecisionFooterView: View {
     let draft: ReaderDraft
     let request: DecisionRequest
     let embeds: Bool
+    let base: EventId?
     @Binding var correcting: Bool
     @Binding var asking: Bool
     @Binding var sending: Bool
@@ -50,12 +51,12 @@ struct IOSDecisionFooterView: View {
     private func send(_ answer: AnswerPayload) {
         guard !sending else { return }
         sending = true
-        let (target, correction) = (request, correcting)
+        let (target, base) = (request, correcting ? base : nil)
         Task {
             defer { sending = false }
             do {
                 try await draft.store.perform {
-                    try await $0.submit(answer, for: target, correcting: correction)
+                    try await $0.submit(answer, for: target, correcting: base)
                 }
             } catch {
                 draft.report(error)

@@ -37,7 +37,7 @@ extension AnswerPayload {
                                  itemNotes: (value.itemNotes ?? []).unordered()))
         case let .buildCheck(value):
             try .buildCheck(BuildAnswer(observedBuild: value.observedBuild,
-                                        checks: value.checks.unordered(),
+                                        checks: value.checks.map(\.normalized).unordered(),
                                         disposition: value.disposition))
         case .response, .permission, .unknown: self
         }
@@ -45,6 +45,13 @@ extension AnswerPayload {
 
     fileprivate static func bytes(_ value: some Encodable) throws -> Data {
         try encoder.encode(value)
+    }
+}
+
+private extension CheckResult {
+    var normalized: Self {
+        CheckResult(id: id, result: result, note: note?.hasText == true ? note : nil,
+                    attachmentIds: attachmentIds)
     }
 }
 

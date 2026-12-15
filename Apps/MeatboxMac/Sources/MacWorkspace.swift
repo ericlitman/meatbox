@@ -33,7 +33,7 @@ final class MacWorkspace {
     private(set) var manualRefreshes = 0
     var message: String?
     var pairingLink = ""
-    private var reviews: [RequestId: MacReview] = [:]
+    private(set) var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
     private(set) var joining = false
     var confirmation: String?

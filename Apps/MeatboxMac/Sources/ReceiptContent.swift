@@ -50,7 +50,7 @@ struct ReceiptContent<EvidenceView: View>: View {
     @State private var revision: DecisionRequest?
     @State private var replacement: RequestId?
     @State private var lookupFailed = false
-    @State private var saved: DraftDocument?
+    @State private var saved: [RecoveredDraft] = []
     @State private var attempt = 0
     @State private var failure = false
 
@@ -119,6 +119,13 @@ struct ReceiptContent<EvidenceView: View>: View {
             if let disclosure = detail.disclosure {
                 Label(disclosure, systemImage: "info.circle")
             }
+            lines(detail.overview)
+            if let context = detail.context {
+                Text(context).foregroundStyle(.secondary)
+            }
+            if let waits = detail.whatWaits {
+                LabeledContent("Waiting on", value: waits)
+            }
         } else {
             Text("Original options unavailable")
             Button("Retry") { attempt += 1 }
@@ -135,9 +142,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             }
             if let conflict = detail.conflict {
                 NotSentNotice(code: conflict)
-                let draft = saved.map(request.recoveryLines) ?? []
-                if let saved, !draft.isEmpty {
-                    DisclosureGroup("Saved draft · Revision \(saved.baseRevision)") { lines(draft) }
+            }
+            ForEach(saved) { item in
+                DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {
+                    lines((item.request ?? request).recoveryLines(item.draft))
                 }
             }
             if !detail.localFacts.isEmpty {
@@ -228,13 +236,13 @@ struct ReceiptContent<EvidenceView: View>: View {
         if !original.blinded {
             let ids = Set(samples.map(\.item.attachmentId))
             let items = original.evidence.attachments.filter { !ids.contains($0.id) }
-            ForEach(items, id: \.id) { item in
+            ForEach(items, id: \.contentKey) { item in
                 if case let .choice(spec) = original.interaction {
                     ForEach(spec.choices.filter { $0.attachmentIds.contains(item.id) }, id: \.id) {
                         Text($0.label).font(.headline)
                     }
                 }
-                evidence(original, item)
+                evidence(original, item).id(item.contentKey)
             }
         }
     }
@@ -245,10 +253,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             Button("Change answer", action: change).buttonStyle(.borderless)
         }
         if detail.status == .replaced, store.cache.requests[request.identity.requestId] == request {
-            if let replacement, store.cache.requests[replacement] != nil {
-                Button("View replacement") { replace(replacement) }
-            } else if lookupFailed {
+            if lookupFailed {
                 Button("Retry replacement") { attempt += 1 }
+            } else if let replacement, store.cache.requests[replacement] != nil {
+                Button("View replacement") { replace(replacement) }
             }
         }
         if let url = try? InboxActionController.copyLink(for: request) {
@@ -265,11 +273,10 @@ struct ReceiptContent<EvidenceView: View>: View {
                 revision = result
             }
         }
-        let id = request.identity.requestId
-        saved = detail.conflict == nil ? nil
-            : try? store.engine.drafts.load(id, revision: request.revision.revision)?.draft
+        saved = self.detail.savedDrafts(for: request, drafts: store.engine.drafts)
         guard detail.status == .replaced else { return }
         guard let transport else {
+            replacement = nil
             lookupFailed = true
             return
         }
@@ -283,6 +290,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             }
         } catch {
             if !Task.isCancelled {
+                replacement = nil
                 lookupFailed = true
             }
         }

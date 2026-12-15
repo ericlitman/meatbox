@@ -193,10 +193,11 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     try await engine.synchronize()
     let actions = InboxActionController(engine: engine)
     await #expect(throws: InboxError.self) {
-        try await actions.submit(.respond("second"), for: recorded, correcting: false)
+        try await actions.submit(.respond("second"), for: recorded, correcting: nil)
     }
     #expect(try await engine.current().0.journal.isEmpty)
-    try await actions.submit(.respond("second"), for: recorded, correcting: true)
+    try await actions.submit(.respond("second"), for: recorded,
+                             correcting: recorded.recordedAnswer?.eventId)
     let queued = try await engine.current().0.journal.map(\.operation)
     guard case .correct? = queued.first else {
         Issue.record("expected a correction")
