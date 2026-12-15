@@ -85,30 +85,30 @@ struct IOSReceiptView: View {
                                                  label: item.accessibleDescription)
                            }
                        })
-                       .navigationBarTitleDisplayMode(.inline)
+                       .toolbar { actionsMenu }
                        .refreshable { await app.refresh() }
-                       .toolbar {
-                           if snoozable {
-                               snoozeMenu
-                           }
-                       }
                        .sheet(isPresented: $snoozing) {
                            IOSSnoozeSheet(presented: $snoozing) { snooze(until: $0) }
                        }
                        .alert("Couldn’t snooze", isPresented: $failed) {}
     }
 
-    private var snoozeMenu: some View {
+    private var actionsMenu: some View {
         let id = request.identity.requestId
         return Menu {
-            if (store.cache.snoozed[id] ?? .distantPast) > Date() {
-                Button("End snooze") { snooze(until: nil) }
-            } else {
-                Button("Snooze", systemImage: "clock") { snoozing = true }
+            RequestLinks(request: request)
+            if snoozable {
+                Divider()
+                if (store.cache.snoozed[id] ?? .distantPast) > Date() {
+                    Button("End snooze") { snooze(until: nil) }
+                } else {
+                    Button("Snooze", systemImage: "clock") { snoozing = true }
+                }
             }
         } label: {
             Label("Request actions", systemImage: "ellipsis.circle")
         }
+        .tint(.primary)
     }
 
     private func snooze(until: Date?) {

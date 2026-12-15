@@ -4,7 +4,12 @@ import os
 
 public actor AttachmentStore {
     let account: AccountDirectory
-    private let transport: HTTPInboxTransport
+    private enum Source {
+        case server(HTTPInboxTransport)
+        case fixtures(URL)
+    }
+
+    private let source: Source
     let byteLimit: UInt64
     let link: @Sendable (URL, URL) throws -> Void
     static let leases = OSAllocatedUnfairLock(initialState: [String: Int]())
@@ -22,9 +27,16 @@ public actor AttachmentStore {
     ) throws {
         guard let account = transport.account else { throw InboxError.wrongAccount }
         self.account = account
-        self.transport = transport
+        source = .server(transport)
         self.byteLimit = byteLimit
         self.link = link
+    }
+
+    public init(fixturesAt source: URL, account: AccountDirectory) {
+        self.account = account
+        self.source = .fixtures(source.deletingLastPathComponent().appending(path: "blobs"))
+        byteLimit = .max
+        link = { try FileManager.default.linkItem(at: $0, to: $1) }
     }
 
     public func file(
@@ -68,6 +80,16 @@ public actor AttachmentStore {
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws -> PlaybackLease {
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
+        let transport: HTTPInboxTransport
+        switch source {
+        case let .server(client):
+            transport = client
+        case let .fixtures(fixtureDirectory):
+            let url = fixtureDirectory
+                .appending(component: String(media.digest.stringValue.suffix(64)))
+            guard try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
+            return PlaybackLease(url)
+        }
         let blob = account.blob(media.digest)
         let hit = try account.access {
             try Self.cached(blob, media: media) ? PlaybackLease(blob) : nil

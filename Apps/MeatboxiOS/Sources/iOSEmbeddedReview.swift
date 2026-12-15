@@ -17,10 +17,10 @@ extension IOSRequestReaderView {
             if let files {
                 ComparisonReview(request: request, attachments: files, writable: editable,
                                  draft: (correction?.document ?? draft.document).visualDraft,
-                                 save: save, onSend: { deliver(.choice($0)) },
-                                 onAskBack: { asking = true })
+                                 save: save, viewport: draft.position,
+                                 offer: { draft.comparisonAnswer = $0 })
             }
-        case .permission: permission.containerRelativeFrame(.vertical)
+        case .permission: permission
         case let .subset(spec):
             SubsetSelectioniOSView(
                 request: request,
@@ -29,8 +29,7 @@ extension IOSRequestReaderView {
                 writable: editable,
                 recheck: { deliver(.subset($0)) }
             )
-            .containerRelativeFrame(.vertical)
-        default: study.containerRelativeFrame(.vertical)
+        default: study
         }
     }
 

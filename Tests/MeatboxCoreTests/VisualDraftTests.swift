@@ -36,3 +36,64 @@ import Testing
     reopened.restore(store.draft)
     #expect(reopened.manifest?.flaggedPairIds == [manifest.pairs[0].id])
 }
+
+@Test func inspectionIsLocalAndPreservesPendingEdits() throws {
+    let request = try mixedRequests()[0]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    var viewport = DraftViewport()
+    viewport.panOffset = try NormalizedPoint(x: 0.25, y: 0.75)
+    viewport.viewedItemId = "after-9"
+    viewport.pairId = "9"
+    viewport.showingAllPairs = true
+    viewport.actualPixels = true
+    viewport.flipInPlace = true
+    viewport.inspecting = true
+    viewport.zoomScale = 2
+    viewport.scrollAnchor = "114"
+    try store.saveViewport(viewport, for: draft)
+    let first = try #require(try store.load(draft.requestId, revision: draft.baseRevision))
+    #expect(first.viewport == viewport)
+    #expect(!first.unsynced)
+    #expect(first.draft == draft)
+    try store.edit(draft) { $0.generalNote = "Keep the sky" }
+    viewport.zoomScale = 4
+    try store.saveViewport(viewport, for: draft)
+    let saved = try #require(try store.load(draft.requestId, revision: draft.baseRevision))
+    #expect(saved.unsynced)
+    #expect(saved.viewport == viewport)
+    #expect(saved.draft.generalNote == "Keep the sky")
+}
+
+@Test func oldViewportStillDecodes() throws {
+    let data = Data(#"{"zoomScale":2,"viewedItemId":"a"}"#.utf8)
+    let saved = try JSONDecoder().decode(DraftViewport.self, from: data)
+    #expect(saved.zoomScale == 2)
+    #expect(saved.viewedItemId == "a")
+    #expect(saved.pairId == nil)
+}
+
+@Test func receiptInspectionKeepsSubmittedPinsSeparateFromTheViewedChoice() throws {
+    let left = try image("left")
+    let right = try image("right", hash: "b")
+    let options = spec([choice("a", [left.id]), choice("b", [right.id])])
+    let evidence = Evidence(declaredItemCount: 2, attachments: [left, right])
+    var edit = try annotations(options, evidence)
+    let source = try #require(edit.source(candidateId: "b", attachmentId: right.id))
+    edit.select("a")
+    edit.inspect("b")
+    try edit.placePin(on: source, at: NormalizedPoint(x: 0.75, y: 0.5))
+    #expect(edit.editor == nil)
+    edit.beginNoteEdit(for: .pin(1))
+    edit.setNote("Right edge")
+    let answer = try #require(edit.answer())
+    var receipt = try annotations(options, evidence)
+    receipt.restore(VisualDraft(answer))
+    receipt.inspect("b")
+    #expect(receipt.selectedChoiceId == "a")
+    #expect(receipt.pins(for: source).first?.note == "Right edge")
+    #expect(receipt.answer() == answer)
+}

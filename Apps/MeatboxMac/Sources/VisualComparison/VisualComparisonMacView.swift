@@ -2,105 +2,129 @@ import MeatboxCore
 import SwiftUI
 
 struct PlatformComparison: View {
-    private static let columnSpacing: CGFloat = 12
-    private static let minimumColumnWidth: CGFloat = 280
-
-    let review: VisualReview
-    @State private var flipping = false
-    @State private var width = 0.0
+    @Bindable var review: VisualReview
+    @State private var width: CGFloat = 0
     @FocusState private var focused: Bool
 
-    private var narrow: Bool {
-        let count = CGFloat(review.frames.count)
-        return count > 1 && width > 0
-            && (width - Self.columnSpacing * (count - 1)) / count < Self.minimumColumnWidth
+    private var automatic: Bool {
+        ComparisonLayout.columns(count: review.frames.count, width: width) == 1
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            content
-        }
-        .task(id: visibleFrames) { await review.prepare(visibleFrames) }
+    private var flipping: Bool {
+        automatic || review.flipInPlace
     }
 
     private var visibleFrames: [VisualFrame] {
         flipping ? review.flipFrames : review.frames
     }
 
-    @ViewBuilder private var content: some View {
-        if review.frames.count > 1 {
-            HStack {
-                Toggle("Flip in place", isOn: $flipping)
-                    .toggleStyle(.button)
-                    .onChange(of: flipping) {
-                        review.annotations.endNoteEdit()
-                        if flipping, review.viewedIndex == 0 {
-                            review.inspect(1)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    navigation
+                    tools
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 16) {
+                    navigation
+                    tools
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
+            if flipping {
+                let frame = review.frames[review.displayedIndex]
+                ComparisonCanvas(review: review, frame: frame)
+                    .frame(maxWidth: previewWidth(frame))
+                    .frame(maxWidth: .infinity)
+                    .focusable()
+                    .focused($focused)
+                    .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
+                        review.peek(press.phase != .up)
+                        return .handled
+                    }
+                    .onChange(of: focused) {
+                        if !focused {
+                            review.peek(false)
                         }
-                        review.peek(false)
                     }
-                Toggle("1:1", isOn: Binding(
-                    get: { review.actualPixels && review.zoom == 1 },
-                    set: { actual in
-                        review.actualPixels = actual
-                        review.zoom = 1
-                        review.focus = .center
+                VStack(alignment: .leading, spacing: 6) {
+                    if review.frames.count > 1 {
+                        Alternatives(review: review)
                     }
-                ))
-                .toggleStyle(.button)
-                if flipping {
-                    BaselineButton(review: review)
-                    Text("Hold Space for baseline").foregroundStyle(.secondary)
+                    FrameChoices(review: review, frame: frame)
+                }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
+                NoteEditor(review: review, displayed: [frame])
+            } else {
+                HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
+                    ForEach(review.frames.indices, id: \.self) { index in
+                        ComparisonCard(review: review, frame: review.frames[index])
+                    }
                 }
+                NoteEditor(review: review, displayed: review.frames)
             }
         }
-        if flipping {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120))]) {
-                ForEach(review.frames.indices, id: \.self) { index in
-                    Button(review.frames[index].label) { review.inspect(index) }
-                        .buttonStyle(.bordered)
-                }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .inspection(review)
+        .task(id: review.inspecting ? [] : visibleFrames) {
+            if !review.inspecting {
+                await review.prepare(visibleFrames)
             }
-            column(review.frames[review.displayedIndex])
-                .focusable()
-                .focused($focused)
-                .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
-                    review.peek(press.phase != .up)
-                    return .handled
-                }
-                .onChange(of: focused) {
-                    if !focused {
-                        review.peek(false)
-                    }
-                }
-        } else {
-            if narrow {
-                Label("Collapse the sidebar for wider images", systemImage: "sidebar.left")
-            }
-            HStack(alignment: .top, spacing: Self.columnSpacing) {
-                ForEach(review.frames.indices, id: \.self) { index in
-                    column(review.frames[index])
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
-        NoteEditor(review: review, displayed: displayedFrames)
+        .onChange(of: flipping) {
+            review.annotations.endNoteEdit()
+            review.peek(false)
+            review.baseline = false
+        }
     }
 
-    private var displayedFrames: [VisualFrame] {
-        flipping ? [review.frames[review.displayedIndex]] : review.frames
+    @Environment(\.readerHeight) private var available
+
+    private func previewWidth(_ frame: VisualFrame) -> CGFloat {
+        guard let image = review.image(for: frame) else { return .infinity }
+        let ratio = image.sourceSize.width / image.sourceSize.height
+        return (Appearance.comparisonHeight(available) - 16) * ratio + 16
     }
 
-    private func column(_ frame: VisualFrame) -> some View {
-        VStack(alignment: .leading) {
-            ComparisonCanvas(review: review, frame: frame)
-                .simultaneousGesture(TapGesture().onEnded {
-                    if flipping, review.annotations.editor == nil {
-                        focused = true
-                    }
-                })
+    @ViewBuilder private var navigation: some View {
+        if review.frames.count > 1 {
+            CompareButton(review: review, sideBySide: !flipping)
+        }
+    }
+
+    private var tools: some View {
+        HStack(spacing: 16) {
+            ZoomControls(review: review, canSwitchLayout: !automatic && review.frames.count > 1)
+            HStack(spacing: 8) { CanvasTools(review: review) }
+        }
+    }
+}
+
+private struct ComparisonCard: View {
+    let review: VisualReview
+    let frame: VisualFrame
+    @Environment(\.palette) private var palette
+    @Environment(\.displayScale) private var scale
+    @State private var hover = false
+
+    var body: some View {
+        let chosen = review.chosen(frame)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            let comparing = review.peeking || review.baseline
+            let displayed = comparing ? review.frames.first ?? frame : frame
+            ComparisonCanvas(review: review, frame: displayed, framed: false)
+                .allowsHitTesting(!comparing)
             FrameChoices(review: review, frame: frame)
+                .padding(.horizontal, 8).disabled(comparing)
         }
+        .padding(.bottom, 8)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(hover ? palette.hover : palette.well, in: shape)
+        .overlay {
+            shape.strokeBorder(chosen ? Color.meatbox : palette.separator,
+                               lineWidth: chosen ? 2 : 1 / scale).allowsHitTesting(false)
+        }
+        .onHover { hover = $0 }
     }
 }

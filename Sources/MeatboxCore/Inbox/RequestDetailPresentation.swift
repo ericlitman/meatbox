@@ -6,6 +6,7 @@ public struct RequestDetailPresentation: Sendable {
         public let effect: String
         public let estimate: String?
         public let selected: Bool
+        public var recommended = false
     }
 
     public let status: InboxStatus
@@ -139,6 +140,23 @@ private extension PendingSubmission.Operation {
     }
 }
 
+public extension ChoiceSpec {
+    func options(selected: String?) -> [RequestDetailPresentation.Option] {
+        choices.map { choice in
+            let terms = choice.nonBindingEstimate.map { estimate in
+                [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff].compactMap(\.self)
+            } ?? []
+            return .init(
+                label: choice.label,
+                effect: choice.effect,
+                estimate: terms.isEmpty ? nil : terms.joined(separator: " · "),
+                selected: choice.id.sameBytes(selected),
+                recommended: choice.id.sameBytes(recommendedChoiceId)
+            )
+        }
+    }
+}
+
 public extension DecisionRequest {
     fileprivate func matches(_ source: DecisionRequest, revision: UInt32) -> Bool {
         identity == source.identity && authority.recipientId == source.authority.recipientId
@@ -154,14 +172,7 @@ public extension DecisionRequest {
             } else {
                 String?.none
             }
-            return spec.choices.map {
-                let terms = $0.nonBindingEstimate.map {
-                    [$0.priceRange, $0.timeEstimate, $0.tradeoff].compactMap(\.self)
-                } ?? []
-                return .init(label: $0.label, effect: $0.effect,
-                             estimate: terms.isEmpty ? nil : terms.joined(separator: " · "),
-                             selected: $0.id.sameBytes(selected))
-            }
+            return spec.options(selected: selected)
         case let .subset(spec):
             let ids = if case let .subset(value) = answer {
                 value.selectedItemIds
@@ -207,7 +218,8 @@ public extension DecisionRequest {
     }
 
     func updateTitle(_ answer: AnswerPayload?) -> String {
-        guard case let .choice(spec) = interaction, case let .choice(value) = answer,
+        guard changesAnswer(answer), case let .choice(spec) = interaction,
+              case let .choice(value) = answer,
               let choice = value.selectedChoiceId.flatMap(spec.candidate)
         else { return "Update answer" }
         return "Update answer · \(choice.label)"

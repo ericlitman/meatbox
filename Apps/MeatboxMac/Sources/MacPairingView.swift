@@ -8,17 +8,10 @@ struct MacPairingView: View {
     var body: some View {
         PairingForm(link: $workspace.pairingLink, server: workspace.current?.endpoint,
                     localAvailable: workspace.health != nil, device: "Meatbox for Mac",
-                    cancel: {
-                        if workspace.current != nil {
-                            workspace.coordinator?.openInbox()
-                        } else {
-                            workspace.coordinator?.panel.dismiss()
-                        }
-                    },
-                    verify: workspace.verify, join: workspace.join, finish: workspace.finishPairing,
-                    details: { expanded in
-                        surface.pairingDetails = expanded
-                        workspace.coordinator?.panel.position()
-                    })
+                    cancel: nil,
+                    verify: workspace.verify, join: workspace.join, finish: workspace.finishPairing)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                surface.measure(height, for: .pairing)
+            }
     }
 }

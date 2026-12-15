@@ -158,6 +158,8 @@ private struct NotificationModel {
     await controller.setEnabled(true)
     controller.registrationFailed(NSError(domain: NSCocoaErrorDomain, code: 3000))
     #expect(controller.state.registration == .missingEntitlement)
+    #expect(controller.state.statusText ==
+        "Preference saved. Alerts need the App Store or TestFlight build.")
     await controller.didRegister(Data([0, 255]))
     await controller.didRegister(Data([1]))
     #expect(await server.tokens == ["00ff", "01"])
@@ -203,7 +205,7 @@ private struct NotificationModel {
 @Test func effectiveDeliveryRequiresPermissionRegistrationAndProvider() throws {
     var state = NotificationState()
     state.enabled = true
-    #expect(state.statusText == "Connecting…")
+    #expect(state.statusText == "Connecting to notifications…")
     state.registration = .registered
     state.permission = .authorized
     #expect(state.statusText != "On")

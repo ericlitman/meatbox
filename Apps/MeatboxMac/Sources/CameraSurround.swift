@@ -15,7 +15,7 @@ extension ActionableCountDisplay {
     var description: String {
         switch self {
         case .unknownUnavailable: "Inbox unavailable"
-        case let .stale(count): "Offline, last known count \(count)"
+        case let .stale(count): "Last known count \(count)"
         case let .live(count): "\(count) requests need you"
         }
     }

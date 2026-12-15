@@ -4,57 +4,21 @@ import SwiftUI
 struct MacChoiceView: View {
     let editor: MacEditor
     let spec: ChoiceSpec
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        ForEach(spec.choices, id: \.id) { option in
-            let selected = editor.review.document.selectedChoiceId == option.id
-            Button {
-                editor.choose(selected ? nil : option.id)
-            } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? Color.meatbox : .secondary)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(option.label).font(.headline)
-                        if spec.recommendedChoiceId == option.id {
-                            Text("Recommended").font(.caption.weight(.medium))
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(.quaternary, in: Capsule())
-                        }
-                        Text(option.effect)
-                        if let estimate = option.nonBindingEstimate {
-                            let parts = [
-                                estimate.priceRange,
-                                estimate.timeEstimate,
-                                estimate.tradeoff,
-                            ]
-                            Text(parts.compactMap(\.self).joined(separator: " · "))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(14)
-                .background(Color.meatbox.opacity(selected ? 0.12 : 0), in: .rect(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(selected ? Color.meatbox : Color(nsColor: .separatorColor),
-                                      lineWidth: selected || contrast == .increased ? 2 : 1)
-                }
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        let selected = editor.review.document.selectedChoiceId
+        OptionsGroup(options: spec.options(selected: selected)) { index in
+            let choice = spec.choices[index]
+            editor.choose(selected == choice.id ? nil : choice.id)
         }
         if spec.allowCustomResponse {
-            TextField("Custom response", text: Binding(
+            TextField(ReplyStrings.custom, text: Binding(
                 get: { editor.review.selections.custom },
                 set: { value in editor.setCustom(value) }
             ), axis: .vertical)
         }
         ForEach(spec.optionalScopes, id: \.self) { scope in
-            Toggle(scope, isOn: Binding(
+            Toggle(ReplyStrings.include(scope), isOn: Binding(
                 get: { editor.review.document.includes(scope) },
                 set: { included in editor.edit { $0.include(scope, included) } }
             ))

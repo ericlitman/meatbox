@@ -31,8 +31,9 @@ struct DeviceCheckiOSView: View {
         let observed = Binding(get: { engine.observedBuild }, set: { build in
             record(spec) { $0.observe(build) }
         })
-        return Form {
-            Section("Required build \(spec.requiredBuild)") {
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
                 if let url = spec.testFlightLink {
                     Link("Open in TestFlight", destination: url)
                 }
@@ -54,7 +55,8 @@ struct DeviceCheckiOSView: View {
                     .disabled(!writable
                         || engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Section {
+            ReaderDivider()
+            VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let message = message ?? session.status {
                     Text(message).foregroundStyle(.red)
@@ -62,7 +64,7 @@ struct DeviceCheckiOSView: View {
             }
             .disabled(!writable)
         }
-        .disabled(sending)
+        .textFieldStyle(.roundedBorder).disabled(sending)
         .task(id: snapshot) { await reconcile() }
         .onDisappear { Task { await session.flush() } }
         .onChange(of: phase) { _, phase in
@@ -76,7 +78,9 @@ struct DeviceCheckiOSView: View {
 
     private func section(_ check: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
         let (spec, id, build) = (engine.spec, check.id, engine.observedBuild)
-        return Section(check.label) {
+        return VStack(alignment: .leading, spacing: 8) {
+            ReaderDivider()
+            Text(check.label).font(Appearance.section)
             let status = Binding(get: { engine.result(for: id).status }, set: { status in
                 record(spec) { $0.mark(id, status, on: build) }
             })
@@ -139,7 +143,7 @@ struct DeviceCheckiOSView: View {
                     pinned = DeviceCheckActivityController.pinned(request)
                 } catch { message = "Couldn’t submit the check." }
             }
-        }.disabled(!accepted)
+        }.buttonStyle(ReaderButton()).disabled(!accepted)
     }
 
     private func record(

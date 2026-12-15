@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Testing
@@ -213,4 +214,45 @@ private let pixelBudget = 4096 * 4096
     #expect(cache.images[ids[0]]?.raster == columns)
     #expect(cache.failed.isEmpty)
     #expect(cache.settled(ids[0]))
+}
+
+@MainActor @Test func flippingKeepsBaselineAndCoverageWithoutHiddenRasters() async throws {
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _, _ in
+        TestImage(orientedSize: imageSize)
+    })
+    let ids = try ["baseline", "a", "b", "c"].map { try AttachmentId($0) }
+    let source = try media()
+    for key in ids {
+        await cache.verify(key, media: source)
+    }
+    for key in ids.dropFirst() {
+        let visible: Set<AttachmentId> = [ids[0], key]
+        cache.retain(only: visible)
+        for item in visible {
+            await cache.load(item, media: source)
+        }
+        #expect(Set(cache.images.keys) == visible)
+        #expect(Set(cache.dimensions.keys) == Set(ids))
+        #expect(cache.unverified.isEmpty)
+    }
+}
+
+@Test func fixtureImagesRequireMatchingBytesOnEveryRead() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let blobs = root.appending(path: "blobs")
+    try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+    let store = AttachmentStore(fixturesAt: root.appending(path: "inbox.json"), account: account)
+    let bytes = Data(repeating: 1, count: 42)
+    let hash = SHA256.hash(data: bytes).hex
+    let url = blobs.appending(component: hash)
+    let expected = try PresentMedia(digest: ContentDigest("sha256:" + hash),
+                                    byteSize: media().byteSize)
+    try bytes.write(to: url)
+    #expect(try await store.data(for: expected) == bytes)
+    try Data(repeating: 2, count: 42).write(to: url)
+    await #expect(throws: InboxError.invalidMedia) {
+        try await store.data(for: expected)
+    }
 }

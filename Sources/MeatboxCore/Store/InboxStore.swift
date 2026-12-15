@@ -6,6 +6,8 @@
     public final class InboxStore {
         public private(set) var cache = InboxCache()
         public private(set) var lastRefresh: Date?
+        public private(set) var didAttemptRefresh = false
+        public private(set) var failure: SyncFailure?
         public private(set) var freshness = SyncFreshness.unavailable
         public private(set) var unsynced: Set<RequestId> = []
         public var filter = InboxFilter()
@@ -86,11 +88,12 @@
         }
 
         public func reload() async throws {
-            let (latest, status) = try await engine.current()
+            let state = try await engine.inboxState()
             guard active else { throw CancellationError() }
-            cache = latest
+            cache = state.cache
             scheduleDeadline()
-            freshness = status
+            freshness = state.freshness
+            failure = state.failure
             unsynced = try Set(cache.requests.values.compactMap { request in
                 let id = request.identity.requestId
                 let record = try engine.drafts.load(id, revision: request.revision.revision)
@@ -113,6 +116,7 @@
         }
 
         public func refresh() async throws {
+            defer { didAttemptRefresh = true }
             do {
                 try await engine.synchronize()
             } catch {
@@ -129,6 +133,7 @@
             deadlineTask?.cancel()
             cache = InboxCache()
             freshness = .unavailable
+            failure = nil
             unsynced.removeAll()
             editOwners.removeAll()
             filter = InboxFilter()

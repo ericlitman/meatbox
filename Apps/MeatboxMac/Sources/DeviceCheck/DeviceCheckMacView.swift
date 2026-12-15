@@ -21,8 +21,9 @@ struct DeviceCheckMacView: View {
         let observed = Binding(get: { engine.observedBuild }, set: { build in
             record(spec) { $0.observe(build) }
         })
-        return Form {
-            Section("Required build \(spec.requiredBuild)") {
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
                 if let link = spec.appLink {
                     Button("Open Build") { NSWorkspace.shared.open(link) }
                 }
@@ -35,7 +36,8 @@ struct DeviceCheckMacView: View {
             ForEach(spec.checks, id: \.id) { item in
                 section(item, engine)
             }
-            Section {
+            ReaderDivider()
+            VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let status = session.status {
                     Text(status).foregroundStyle(.red)
@@ -43,7 +45,7 @@ struct DeviceCheckMacView: View {
             }
             .disabled(!writable)
         }
-        .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .onDisappear { Task { await session.flush() } }
     }
 
@@ -56,7 +58,9 @@ struct DeviceCheckMacView: View {
         let note = Binding(get: { result.note }, set: { text in
             record(spec) { $0.note(text, for: id, on: build) }
         })
-        return Section(item.label) {
+        return VStack(alignment: .leading, spacing: 8) {
+            ReaderDivider()
+            Text(item.label).font(Appearance.section)
             Group {
                 Picker("Result", selection: status) {
                     Text("Untouched").tag(CheckStatus.untouched)
@@ -128,7 +132,7 @@ struct DeviceCheckMacView: View {
                 await session.flush()
                 submit(payload)
             }
-        }.disabled(!accepted)
+        }.buttonStyle(ReaderButton()).disabled(!accepted)
     }
 }
 

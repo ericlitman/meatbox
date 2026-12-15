@@ -5,7 +5,6 @@ struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
     let files: AttachmentStore?
     let editable: Bool
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         switch draft.request.interaction {
@@ -18,78 +17,51 @@ struct IOSDecisionControlsView: View {
     }
 
     @ViewBuilder private func choices(_ spec: ChoiceSpec) -> some View {
+        let selected = draft.document.selectedChoiceId
+        OptionsGroup(options: spec.options(selected: selected)) { index in
+            let choice = spec.choices[index]
+            draft.edit { $0.selectedChoiceId = selected == choice.id ? nil : choice.id }
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        .disabled(!editable)
         ForEach(spec.choices, id: \.id) { choice in
-            let chosen = draft.document.selectedChoiceId == choice.id
-            Button {
-                draft.edit { $0.selectedChoiceId = chosen ? nil : choice.id }
-            } label: {
-                card(choice, chosen: chosen, recommended: choice.id == spec.recommendedChoiceId)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(chosen ? .isSelected : [])
-            .disabled(!editable)
             ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
+                Text(choice.label).font(.headline)
                 evidence(attachment, label: attachment.label ?? attachment.accessibleDescription)
             }
         }
-        if spec.allowCustomResponse {
-            customResponse
-        }
-        ForEach(spec.optionalScopes, id: \.self) { scope in
-            Toggle("Also include \(scope)", isOn: draft.selected(scope)).frame(minHeight: 44)
-                .disabled(!editable)
-        }
-    }
-
-    private func card(_ choice: Choice, chosen: Bool, recommended: Bool) -> some View {
-        let layout = size.isAccessibilitySize ?
-            AnyLayout(VStackLayout(alignment: .leading)) :
-            AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        return layout {
-            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(chosen ? Color.accentColor : .secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(choice.label).font(.headline)
-                if recommended {
-                    Text("Recommended")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(
-                            .tint.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 12)
-                        )
+        if spec.allowCustomResponse || !spec.optionalScopes.isEmpty {
+            VStack(spacing: 0) {
+                if spec.allowCustomResponse {
+                    customResponse
                 }
-                Text(choice.effect)
-                if let estimate = choice.nonBindingEstimate {
-                    let terms = [estimate.priceRange, estimate.timeEstimate,
-                                 estimate.tradeoff].compactMap(\.self)
-                    Text("Estimate · \(terms.joined(separator: " · "))")
-                        .font(.subheadline).monospacedDigit()
+                ForEach(spec.optionalScopes.indices, id: \.self) { index in
+                    let scope = spec.optionalScopes[index]
+                    if spec.allowCustomResponse || index > 0 {
+                        ReaderDivider()
+                    }
+                    Toggle(ReplyStrings.include(scope), isOn: draft.selected(scope))
+                        .frame(minHeight: Appearance.target).padding(.vertical, 4)
                 }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(uiColor: .secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            if chosen {
-                RoundedRectangle(cornerRadius: 16).stroke(.tint, lineWidth: 2)
-            }
+            .padding(.horizontal, Appearance.inset)
+            .optionSurface()
+            .disabled(!editable)
         }
     }
 
     @ViewBuilder private var customResponse: some View {
         let response = draft.value("response")
-        TextField("Custom reply", text: Binding(get: { response.wrappedValue }, set: {
+        let prompt = Text(ReplyStrings.custom).foregroundColor(Appearance.detail)
+        TextField(ReplyStrings.custom, text: Binding(get: { response.wrappedValue }, set: {
             response.wrappedValue = $0
             if draft.document.selectedChoiceId != nil {
                 draft.edit { $0.selectedChoiceId = nil }
             }
-        }), axis: .vertical)
-            .draftField()
-            .frame(minHeight: 44)
-            .disabled(!editable)
+        }), prompt: prompt, axis: .vertical)
+            .textFieldStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: Appearance.target).padding(.vertical, 4)
         if editable, !draft.response.isBlank, draft.document.selectedChoiceId != nil {
             Button("Use custom response") { draft.edit { $0.selectedChoiceId = nil } }
         }

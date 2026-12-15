@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ManifestInspector: View {
     let review: VisualReview
-    let onAskBack: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         if let manifest = review.annotations.manifest {
@@ -12,16 +12,24 @@ struct ManifestInspector: View {
                                   review.annotations.manifest?.showingAll = value
                                   review.show(pair: review.annotations.manifest?.visiblePairs.first)
                               })
-            Picker("Review", selection: all) {
+            let modes = Picker("Review", selection: all) {
                 Text("Exceptions").tag(false)
                 Text("All pairs (\(manifest.pairs.count))").tag(true)
             }
-            .pickerStyle(.segmented)
-            if manifest.coverageStatus != .complete {
+            if size.isAccessibilitySize {
+                modes.pickerStyle(.menu)
+            } else {
+                modes.pickerStyle(.segmented)
+            }
+            if case let .incomplete(missing) = manifest.coverageStatus {
                 let count = manifest.declaredItemCount.map { " of \($0)" } ?? ""
                 Label("Incomplete coverage · \(manifest.pairs.count)\(count) pairs listed",
                       systemImage: "exclamationmark.triangle")
-                Button("Ask back", action: onAskBack).disabled(!review.editable)
+                if !missing.isEmpty {
+                    let unit = missing.count == 1 ? "pair" : "pairs"
+                    Text("\(missing.count) \(unit) with missing or unverified images")
+                        .font(Appearance.effect).monospacedDigit()
+                }
             } else if review.needsCoverage {
                 ProgressView("Checking images")
             }
@@ -44,26 +52,27 @@ struct ManifestInspector: View {
             })) {
                 ForEach(pairs.indices, id: \.self) { index in
                     let item = pairs[index]
-                    let flag = manifest.isFlagged(item.id) ? "⚑ " : ""
+                    let flag = manifest.isFlagged(item.id) ? "Flagged · " : ""
                     Text("\(flag)\(item.name)").tag(Data(item.id.utf8))
                 }
             }
             Spacer()
-            Button {
-                review.annotations.manifest?.toggleFlag(pair.id)
-            } label: {
-                Label(
-                    flagged ? "Unflag" : "Flag frame",
-                    systemImage: flagged ? "flag.fill" : "flag"
-                )
+            if review.editable {
+                Button {
+                    review.annotations.manifest?.toggleFlag(pair.id)
+                } label: {
+                    Label(
+                        flagged ? "Unflag" : "Flag frame",
+                        systemImage: flagged ? "flag.fill" : "flag"
+                    )
+                }
             }
-            .disabled(!review.editable)
         }
         if let summary = pair.exceptionSummary {
             Text(summary)
         }
         if !manifest.hasBothImages(pair) {
-            Text("Missing comparison image").foregroundStyle(.orange)
+            Label("Missing or unverified image", systemImage: "exclamationmark.triangle")
         }
     }
 }
@@ -74,65 +83,186 @@ struct ChoiceButton: View {
 
     var body: some View {
         let chosen = review.annotations.isSelected(choice.id)
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                review.annotations.select(choice.id)
-            } label: {
-                Label("\(chosen ? "Chosen" : "Select") \(choice.label)",
-                      systemImage: chosen ? "checkmark.circle.fill" : "circle")
-            }
-            .buttonStyle(.bordered)
-            .tint(chosen ? Color(red: 0.52, green: 0.3, blue: 0.87) : .primary)
-            .disabled(!review.editable || !review.canSelect(choice))
-            if review.annotations.spec.recommendedChoiceId == choice.id {
-                Text("Recommended").font(.caption.weight(.medium))
-            }
-            Text(choice.effect).fixedSize(horizontal: false, vertical: true)
-            if let estimate = choice.nonBindingEstimate {
-                let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]
-                Text(terms.compactMap(\.self).joined(separator: " · "))
-                    .foregroundStyle(.secondary)
-            }
+        Button {
+            review.annotations.select(choice.id)
+            #if os(iOS)
+                if !chosen {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            #endif
+        } label: {
+            ChoiceLabel(choice: choice, selected: chosen,
+                        recommended: review.annotations.spec.recommendedChoiceId == choice.id)
+                .contentShape(Rectangle())
         }
+        #if os(macOS)
+        .buttonStyle(ReaderButton())
+        #else
+        .buttonStyle(.plain)
+        .frame(minHeight: Appearance.target)
+        .background(chosen ? Appearance.selection : .clear, in: .rect(cornerRadius: 10))
+        #endif
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .disabled(!review.editable || !review.canSelect(choice))
     }
 }
 
-struct BaselineButton: View {
+struct CompareButton: View {
     let review: VisualReview
+    var sideBySide = false
+    @GestureState private var held = false
 
     var body: some View {
-        let showing = review.baseline || review.viewedIndex == 0
-        let title = showing ? "Show candidate" : "Show baseline"
-        Button(title) { toggle() }
-            .accessibilityAction(named: Text(title)) { toggle() }
-    }
-
-    private func toggle() {
-        if review.viewedIndex == 0 {
-            review.inspect(1)
-        } else {
-            review.toggleBaseline()
-        }
+        Text("Hold to compare")
+            .font(Appearance.metadata)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.quaternary, in: Capsule())
+            .frame(minHeight: Appearance.target)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).updating($held) { _, state, _ in
+                state = true
+            })
+            .onChange(of: held) { review.peek(held) }
+            .onDisappear { review.peek(false) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                if !sideBySide, review.viewedIndex == 0 {
+                    review.inspect(1)
+                } else {
+                    review.toggleBaseline()
+                }
+            }
     }
 }
 
 struct ZoomControls: View {
-    @Bindable var review: VisualReview
+    let review: VisualReview
+    var canSwitchLayout = false
+
+    private var scale: String {
+        let base = review.actualPixels ? "1:1" : "Fit"
+        return review.zoom == 1 ? base : "\(base) × \(review.zoom.formatted())"
+    }
 
     var body: some View {
-        HStack {
-            if review.frames.contains(where: { !$0.sources.isEmpty }) {
-                Toggle("Pin", systemImage: "mappin", isOn: $review.annotating)
-                    .toggleStyle(.button)
-                    .disabled(!review.editable)
+        Menu {
+            Button("Fit") { review.reset() }
+            Button("1:1") {
+                review.reset()
+                review.actualPixels = true
             }
-            Stepper(
-                "Zoom \(review.zoom.formatted())×",
-                onIncrement: { review.zoom *= 2 },
-                onDecrement: { review.zoomOut() }
-            )
-            Button("Reset") { review.reset() }
+            Divider()
+            Button("Zoom in", systemImage: "plus.magnifyingglass") { review.zoom *= 2 }
+            Button("Zoom out", systemImage: "minus.magnifyingglass") { review.zoomOut() }
+                .disabled(review.zoom == 1)
+            if canSwitchLayout {
+                Divider()
+                Button(review.flipInPlace ? "Side by side" : "Single image") {
+                    review.flipInPlace.toggle()
+                }
+            }
+        } label: {
+            Label(scale, systemImage: "magnifyingglass")
         }
+        .menuStyle(.button)
+        .buttonStyle(CanvasTool(active: false))
+        .accessibilityLabel("Zoom")
+        .accessibilityValue(scale)
+        .help(canSwitchLayout ? "Zoom and layout" : "Zoom and image size")
+    }
+}
+
+struct CanvasTool: ButtonStyle {
+    let active: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Appearance.metadata)
+            .foregroundStyle(active ? Color.meatbox : Color.primary)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.quaternary, in: Capsule())
+            .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+struct CanvasTools: View {
+    let review: VisualReview
+
+    var body: some View {
+        if review.editable, review.frames.contains(where: { !$0.sources.isEmpty }) {
+            Button("Pin", systemImage: review.annotating ? "mappin.circle.fill" : "mappin") {
+                review.annotations.endNoteEdit()
+                review.annotating.toggle()
+            }
+            .buttonStyle(CanvasTool(active: review.annotating))
+            .help("Place a pin")
+            .accessibilityAddTraits(review.annotating ? .isSelected : [])
+        }
+        if !review.inspecting {
+            Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
+                review.inspecting = true
+            }.labelStyle(.iconOnly).buttonStyle(CanvasTool(active: false))
+                .help("Inspect image")
+        }
+    }
+}
+
+struct Alternatives: View {
+    let review: VisualReview
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.colorScheme) private var scheme
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        let dark = scheme == .dark
+        #if os(macOS)
+            let minimum: CGFloat = 84
+        #else
+            let minimum: CGFloat = size.isAccessibilitySize ? 280 : 100
+        #endif
+        let items = Array(repeating: GridItem(.flexible(minimum: minimum), spacing: 3),
+                          count: review.frames.count)
+        let columns = width >= CGFloat(items.count) * (minimum + 3) ? items :
+            [GridItem(.adaptive(minimum: minimum), spacing: 3)]
+        LazyVGrid(columns: columns, spacing: 3) {
+            ForEach(review.frames.indices, id: \.self) { index in
+                let viewed = review.displayedIndex == index
+                let frame = review.frames[index]
+                let chosen = review.chosen(frame)
+                Button { review.inspect(index) } label: {
+                    HStack(spacing: 4) {
+                        if viewed {
+                            Image(systemName: "eye").foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(frame.label)
+                        if chosen {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.meatbox).accessibilityHidden(true)
+                        }
+                    }
+                    .font(Appearance.metadata)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: Appearance.target)
+                    .background {
+                        if viewed {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(dark ? Color(sRGB: 0x2A2A32) : .white)
+                                .shadow(color: .black.opacity(dark ? 0 : 0.12), radius: 2, y: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(chosen ? "Your choice" : "")
+                .accessibilityAddTraits(viewed ? .isSelected : [])
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .padding(3)
+        .background(Color(sRGB: dark ? 0x16161B : 0xEFEFF4), in: .rect(cornerRadius: 12))
     }
 }
 
@@ -161,9 +291,6 @@ struct NoteEditor: View {
 
 struct ReviewFooter: View {
     let review: VisualReview
-    let request: DecisionRequest
-    let onSend: (ChoiceAnswer) -> Void
-
     var body: some View {
         let stalePins = review.annotations.pins.filter { review.annotations.isStale($0) }
         ForEach(stalePins, id: \.number) { pin in
@@ -178,27 +305,18 @@ struct ReviewFooter: View {
         Group {
             ForEach(scopes.indices, id: \.self) { index in
                 let scope = scopes[index]
-                Toggle(scope, isOn: Binding(
+                Toggle(ReplyStrings.include(scope), isOn: Binding(
                     get: { review.annotations.includesScope(scope) },
                     set: { review.annotations.setScope(scope, enabled: $0) }
                 ))
             }
             if review.annotations.spec.allowCustomResponse {
-                TextField("Other response", text: Binding(
+                TextField(ReplyStrings.custom, text: Binding(
                     get: { review.annotations.customResponse },
                     set: { review.annotations.setCustomResponse($0) }
                 ), axis: .vertical)
                     .textFieldStyle(.roundedBorder)
             }
-            let updating = request.revision.state == .answered
-            let answer = review.answer.map(AnswerPayload.choice)
-            Button(updating ? request.updateTitle(answer) : "Send") {
-                if review.editable, let answer = review.answer {
-                    onSend(answer)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(answer == nil || (updating && !request.changesAnswer(answer)))
         }
         .disabled(!review.editable)
     }

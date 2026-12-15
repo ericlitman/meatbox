@@ -28,19 +28,19 @@ struct IOSInboxView: View {
         NavigationStack(path: $app.path) {
             ScrollViewReader { proxy in
                 List {
-                    if app.firstSyncFailed {
-                        Text("Paired · Couldn’t load inbox")
-                        Button("Try again") { Task { await app.refresh() } }
-                    } else if let confirmation = app.confirmation {
-                        Label(confirmation, systemImage: "checkmark.circle")
+                    if let confirmation = app.confirmation, store.freshness == .live {
+                        Label {
+                            Text(confirmation)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        }.listRowSeparator(.hidden)
                     }
                     if app.notifications?.needsFirstVisit == true {
                         Text(
                             "Decision notifications are on for this inbox."
                         )
                     }
-                    filters
-                        .listRowSeparator(.hidden)
+                    notices.listRowSeparator(.hidden)
                     content
                 }
                 .listStyle(.plain)
@@ -65,15 +65,31 @@ struct IOSInboxView: View {
                 }
             }
             .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
-            .navigationTitle("Inbox")
-            .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
-            .toolbar {
-                let count = buffer.updateCount + envelopeUpdates
-                if count > 0 {
-                    Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
-                        .disabled(scrolling)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if store.failure != nil, !buffer.rows.isEmpty || !unsupported.isEmpty {
+                    SyncBanner(store: store) { Task { await app.refresh() } }
+                        .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                        .background(.bar)
                 }
-                Button("Settings", systemImage: "gearshape") { app.settings = true }
+            }
+            .navigationTitle("Inbox")
+            .navigationBarTitleDisplayMode(.large)
+            .modifier(InboxSearch(store: store, hasUnsupportedRows: !app.unsupported.isEmpty))
+            .toolbar {
+                if !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter() {
+                    ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let count = buffer.updateCount + envelopeUpdates
+                    if count > 0 {
+                        Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
+                            .disabled(scrolling)
+                    }
+                    Button("Settings", systemImage: "gearshape") {
+                        app.confirmation = nil
+                        app.settings = true
+                    }
+                }
             }
             .onScrollPhaseChange { _, phase in
                 scrolling = switch phase {
@@ -155,7 +171,9 @@ struct IOSInboxView: View {
             await controller.visitInbox()
         }
     }
+}
 
+extension IOSInboxView {
     private var appliesLive: Bool {
         buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
     }
@@ -197,46 +215,46 @@ struct IOSInboxView: View {
         return (fixtures + cached).filter { store.filter.includes($0.envelope) }
     }
 
-    private var filters: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if app.demo != nil {
-                Text("Local preview").font(.caption.weight(.medium))
-            }
-            IOSInboxStatus(display: store.projection.globalActionableCount)
-            ForEach(pinnedChecks, id: \.identity.requestId) { request in
-                Button {
-                    app.path = [request.identity.requestId]
-                } label: {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text("Resume build check").font(.headline)
-                            Text(request.presentation.question).font(.subheadline)
-                        }
-                    } icon: {
-                        Image(systemName: "checklist")
+    @ViewBuilder private var notices: some View {
+        InboxSummary(store: store)
+        ForEach(pinnedChecks, id: \.identity.requestId) { request in
+            Button {
+                app.path = [request.identity.requestId]
+            } label: {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text("Resume build check").font(.headline)
+                        Text(request.presentation.question).font(.subheadline)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                } icon: {
+                    Image(systemName: "checklist")
                 }
-                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            InboxMenus(store: store)
+            .buttonStyle(.bordered)
         }
     }
 
     @ViewBuilder private var content: some View {
         let envelopes = unsupported
         if buffer.rows.isEmpty, envelopes.isEmpty {
-            InboxEmpty(store: store) { Task { await app.refresh() } }
-                .listRowSeparator(.hidden)
+            InboxEmpty(store: store) {
+                Task { await app.refresh() }
+            }
+            .listRowSeparator(.hidden)
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
             let rows = buffer.rows.filter { $0.section == section }
             if !rows.isEmpty || (section == .reference && !envelopes.isEmpty) {
-                Section(section.rawValue) {
+                Section {
                     entries(rows)
                     if section == .reference {
                         ForEach(envelopes) { UnsupportedRow(envelope: $0.envelope) }
                     }
+                } header: {
+                    Text(section.heading(rows))
+                        .font(Appearance.metadata)
+                        .foregroundStyle(Appearance.detail)
                 }
             }
         }
@@ -262,7 +280,7 @@ struct IOSInboxView: View {
                 open(row)
             }
             .id(row.id)
-            .listRowBackground(returned == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
+            .listRowBackground(returned == row.id ? Appearance.selection : Color.clear)
         }
     }
 }
@@ -277,20 +295,16 @@ extension IOSInboxView {
     }
 }
 
-struct IOSInboxStatus: View {
-    let display: ActionableCountDisplay
+private struct InboxSearch: ViewModifier {
+    @Bindable var store: InboxStore
+    let hasUnsupportedRows: Bool
 
-    var body: some View {
-        Group {
-            switch display {
-            case let .live(value): Text(value == 0 ? "Nothing to answer" : "\(value) to answer")
-            case let .stale(value):
-                Label("Offline · \(value) at last sync", systemImage: "wifi.slash")
-            case .unknownUnavailable: Label("Unavailable", systemImage: "wifi.exclamationmark")
-            }
+    func body(content: Content) -> some View {
+        if hasUnsupportedRows || !store.cache.requests.isEmpty || !store.cache.unsupported.isEmpty {
+            content.searchable(text: $store.filter.search,
+                               placement: .navigationBarDrawer(displayMode: .always))
+        } else {
+            content
         }
-        .font(.subheadline.weight(.medium))
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
     }
 }

@@ -6,6 +6,7 @@ struct IOSSettingsView: View {
     @State private var removing: InboxAccount?
     @State private var busy = false
     @State private var problem: String?
+    @State private var checking = true
     @State private var health: MeatboxRuntime.LocalHealth?
 
     var body: some View {
@@ -13,25 +14,48 @@ struct IOSSettingsView: View {
             if let notifications = app.notifications {
                 IOSNotificationSettingsView(controller: notifications)
             }
-            Section("Account") {
-                if let account = app.accounts.first(where: { $0.id == app.accountId }) {
-                    Text(account.name).font(.headline)
-                    Text(account.endpoint.absoluteString).textSelection(.enabled)
-                    if let date = app.inbox?.lastRefresh {
-                        LabeledContent("Last refresh", value: date.formatted())
+            let current = app.accounts.first(where: { $0.id == app.accountId })
+            if let account = current {
+                Section("Account") {
+                    LabeledContent("Name", value: account.name)
+                    HStack {
+                        Text("Server")
+                        Spacer(minLength: 12)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(account.endpoint.serverHost).foregroundStyle(.secondary)
+                            if !checking, health != nil {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.green).accessibilityHidden(true)
+                                    Text("Connected")
+                                }.font(.footnote)
+                            }
+                        }.multilineTextAlignment(.trailing)
                     }
-                    Button("Refresh") { run { await app.refresh() } }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    if let date = app.inbox?.lastRefresh {
+                        LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
+                    }
+                    Button("Refresh") { run { await app.refresh(); await checkHealth() } }
                     DisclosureGroup("Connection details") {
-                        if let health {
-                            Label("Connected", systemImage: "checkmark.circle")
-                            Text("\(health.app) · Schema \(health.schemaVersion)")
-                            Text(health.endpoint)
+                        if checking {
+                            ProgressView("Checking connection…")
+                        } else if let health {
+                            LabeledContent("Protocol version", value: String(health.schemaVersion))
                         } else {
-                            Label("Unavailable", systemImage: "wifi.slash")
+                            Label(
+                                "Can’t reach \(account.endpoint.serverHost)",
+                                systemImage: "server.rack"
+                            )
+                            .foregroundStyle(.red)
+                            Button("Try Again") { run { await checkHealth() } }
                         }
-                        Button("Refresh") { run { await checkHealth() } }
-                    }.task(id: account.id) { await checkHealth() }
-                }
+                    }
+                    .task(id: account.id) { await checkHealth() }
+                }.disabled(busy)
+            }
+            Section {
                 ForEach(app.accounts) { account in
                     if account.id != app.accountId {
                         Button("Switch to \(account.name)") { run { try await app.select(account) }
@@ -47,13 +71,15 @@ struct IOSSettingsView: View {
                     app.settings = false
                     app.pairing = true
                 }
-                if let current = app.accounts.first(where: { $0.id == app.accountId }) {
-                    Button("Remove from this device…", role: .destructive) { removing = current }
-                }
                 if let problem {
                     Text(problem)
                 }
             }.disabled(app.demo != nil || busy)
+            if let current {
+                Section {
+                    Button("Remove from this device…", role: .destructive) { removing = current }
+                }.disabled(busy)
+            }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -74,10 +100,12 @@ struct IOSSettingsView: View {
     }
 
     private func checkHealth() async {
+        checking = true
         let transport = app.sessions.transport
         let status = try? await transport?.health()
         if transport === app.sessions.transport {
             health = status
+            checking = false
         }
     }
 

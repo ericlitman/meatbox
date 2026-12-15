@@ -10,9 +10,23 @@ struct DraftOwner: Hashable {
 struct ComparisonCanvas: View {
     let review: VisualReview
     let frame: VisualFrame
+    var framed = true
+    var fixedHeight: CGFloat?
     @State private var dragStart: NormalizedPoint?
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
+    @Environment(\.readerHeight) private var available
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.palette) private var palette
+
+    private var height: CGFloat {
+        #if os(iOS)
+            ComparisonLayout.wellHeight(available: available - Appearance.target, phone: true)
+        #else
+            Appearance.comparisonHeight(available)
+        #endif
+    }
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -42,9 +56,20 @@ struct ComparisonCanvas: View {
                     )
                 }
             }
-            .frame(height: 320)
-            .background(.quaternary)
-            Text(frame.label).font(.headline)
+            .padding(8)
+            .frame(height: fixedHeight ?? height)
+            .background(palette.well, in: .rect(cornerRadius: review.inspecting ? 0 : 12))
+            .overlay {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                if framed {
+                    shape.strokeBorder(review.chosen(frame) ? Color.meatbox :
+                        contrast == .increased ? palette.metadata : palette.separator,
+                        lineWidth: review.chosen(frame) ? 2 : 1 / displayScale)
+                }
+            }
+            if frame.sources.isEmpty, review.editable {
+                Text(frame.label).font(Appearance.section)
+            }
         }
     }
 
@@ -75,7 +100,7 @@ struct ComparisonCanvas: View {
         ZStack(alignment: .topLeading) {
             Image(image.pixels, scale: 1, orientation: .up,
                   label: Text(frame.attachment?.accessibleDescription ?? frame.label))
-                .resizable()
+                .resizable().interpolation(.high)
                 .frame(width: mapper.imageSize.width, height: mapper.imageSize.height)
                 .offset(x: mapper.imageOrigin.horizontal, y: mapper.imageOrigin.vertical)
                 .allowsHitTesting(false)
@@ -99,13 +124,17 @@ struct ComparisonCanvas: View {
         DragGesture(coordinateSpace: .named(canvas))
             .onChanged { drag in
                 let start = dragStart ?? mapper.viewportCenter
+                review.dragging = true
                 dragStart = start
                 review.focus = mapper.panning(
                     review.focus, from: start,
                     by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
                 )
             }
-            .onEnded { _ in dragStart = nil }
+            .onEnded { _ in
+                dragStart = nil
+                review.dragging = false
+            }
     }
 
     @ViewBuilder private func pinMarker(
@@ -115,10 +144,11 @@ struct ComparisonCanvas: View {
         if mapper.viewportToSource(position) != nil {
             Text("\(pin.number)")
                 .font(.headline.monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(.indigo, in: Circle())
+                .foregroundStyle(scheme == .dark ? Color.black : .white)
+                .frame(width: 28, height: 28)
+                .background(Color.meatbox, in: Circle())
                 .overlay(Circle().stroke(.white, lineWidth: 2))
+                .frame(width: Appearance.target, height: Appearance.target)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(coordinateSpace: .named(canvas)).onChanged { drag in
                     let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
@@ -170,15 +200,20 @@ struct FrameChoices: View {
                         .tag(source.candidateId)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
         }
-        ForEach(frame.sources, id: \.self) { source in
-            if let choice = review.choice(for: source) {
-                ChoiceButton(review: review, choice: choice)
+        if review.editable {
+            ForEach(frame.sources, id: \.self) { source in
+                if let choice = review.choice(for: source) {
+                    ChoiceButton(review: review, choice: choice)
+                }
             }
         }
         if let source = review.activeSource(frame) {
             FrameNotes(review: review, source: source)
+            #if os(macOS)
+                .padding(.leading, 12)
+            #endif
         }
     }
 }
@@ -188,27 +223,35 @@ struct FrameNotes: View {
     let source: VisualSource
 
     var body: some View {
-        Group {
-            noteButton("Candidate note", target: .candidate(source))
-            ForEach(review.annotations.pins(for: source), id: \.number) { pin in
+        let candidate = review.annotations.text(for: .candidate(source))
+        if review.editable {
+            noteButton(candidate.isEmpty ? "Add note" : candidate, target: .candidate(source))
+        } else if !candidate.isEmpty {
+            Text(candidate)
+        }
+        ForEach(review.annotations.pins(for: source), id: \.number) { pin in
+            if review.editable {
                 HStack {
-                    noteButton("Pin \(pin.number) note", target: .pin(pin.number))
+                    noteButton("Pin \(pin.number) · \(pin.note ?? "Add note")",
+                               target: .pin(pin.number))
                     Button("Remove", role: .destructive) {
                         review.annotations.removePin(pin.number)
                     }
                     .accessibilityLabel("Remove pin \(pin.number)")
                 }
+            } else if let note = pin.note {
+                Text("Pin \(pin.number) · \(note)")
             }
         }
-        .disabled(!review.editable)
     }
 
     private func noteButton(_ title: String, target: VisualAnnotationStore.Editor) -> some View {
-        let text = review.annotations.text(for: target)
-        return Button {
+        Button {
             review.annotations.beginNoteEdit(for: target)
         } label: {
-            Label(text.isEmpty ? title : "\(title) · \(text)", systemImage: "pencil")
-        }
+            Label(title, systemImage: "pencil")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: Appearance.target)
+        }.buttonStyle(ReaderButton(link: true))
     }
 }

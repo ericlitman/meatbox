@@ -187,7 +187,7 @@ struct IOSAttachmentView: View {
     }
 
     @ViewBuilder private func text(_ preview: TextPreview, file: URL) -> some View {
-        Text(preview.text).textSelection(.enabled)
+        Text(verbatim: preview.text).readingText()
         if preview.truncated {
             Text("Preview shows the first \(Self.bytes(TextPreview.byteLimit))")
                 .foregroundStyle(.secondary)
@@ -213,10 +213,10 @@ struct IOSAttachmentView: View {
     }
 
     private func document(_ file: URL) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Label(label, systemImage: "doc")
             Text("\(attachment.mediaType) · \(Self.bytes(size))")
-                .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                .font(Appearance.metadata).monospacedDigit().foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 Button("Open", systemImage: "eye") { previewURL = file }
                     .frame(minHeight: 44)

@@ -13,9 +13,9 @@ struct IOSIsolatedWebBriefView: View {
             if policy.needsDesktop(availableWidth: geometry.size.width) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("Full brief available on Mac").font(.headline)
+                        Text("Full brief available on Mac").font(Appearance.section)
                         if let summary = policy.metadata.mobileSummary {
-                            Text(verbatim: summary).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: summary).readingText()
                         }
                         Button("Continue on Mac", action: continueOnMac)
                         if let askBack {
@@ -236,7 +236,7 @@ struct IOSBriefEvidence: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(item.label ?? item.accessibleDescription).font(.headline)
+            Text(item.label ?? item.accessibleDescription).font(Appearance.section)
             if let context {
                 Label(context.summary, systemImage: "scope")
             }
@@ -247,9 +247,9 @@ struct IOSBriefEvidence: View {
                 IOSIsolatedWebBriefView(policy: policy, accept: { context = $0 }, askBack: askBack,
                                         continueOnMac: continueOnMac)
             } else if tooLarge {
-                Text("Full brief available on Mac").font(.headline)
+                Text("Full brief available on Mac").font(Appearance.section)
                 if let summary = item.webBrief?.mobileSummary {
-                    Text(summary)
+                    Text(summary).readingText()
                 }
                 Button("Continue on Mac", action: continueOnMac)
                 if let askBack {

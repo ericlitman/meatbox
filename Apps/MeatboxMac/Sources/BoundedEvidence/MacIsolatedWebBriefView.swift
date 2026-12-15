@@ -244,7 +244,7 @@ struct MacBriefEvidence: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(item.label ?? item.accessibleDescription).font(.headline)
+            Text(item.label ?? item.accessibleDescription).font(Appearance.section)
             if let context {
                 Label(context.summary, systemImage: "scope")
             }

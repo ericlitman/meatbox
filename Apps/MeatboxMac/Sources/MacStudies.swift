@@ -14,9 +14,9 @@ struct MacEvidenceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !blind {
-                Text(item.label ?? item.accessibleDescription).font(.headline)
+                Text(item.label ?? item.accessibleDescription).font(Appearance.section)
                 if let date = item.asOf {
-                    Text("As of \(date.local)").font(.caption)
+                    Text("As of \(date.local)").font(Appearance.metadata).monospacedDigit()
                 }
             }
             switch item.availability {
@@ -70,7 +70,7 @@ struct MacEvidenceView: View {
             contentsOf: file,
             encoding: .utf8
         ) {
-            Text(verbatim: text).textSelection(.enabled)
+            Text(verbatim: text).readingText()
         } else if let player {
             if blind {
                 if item.mediaType.hasPrefix("video/") {

@@ -149,9 +149,10 @@ public extension NotificationState {
         }
         guard enabled else { return nil }
         switch registration {
-        case .missingEntitlement: return "This build can’t receive alerts"
+        case .missingEntitlement:
+            return "Preference saved. Alerts need the App Store or TestFlight build."
         case .unavailable: return "Couldn’t register"
-        case .disabled, .registering, .removalPending: return "Connecting…"
+        case .disabled, .registering, .removalPending: return "Connecting to notifications…"
         case .registered: break
         }
         if canRetry {
@@ -162,7 +163,7 @@ public extension NotificationState {
         if permission == .provisional {
             return "Delivered quietly"
         }
-        return permission == .authorized ? "On" : "Connecting…"
+        return permission == .authorized ? "On" : "Connecting to notifications…"
     }
 }
 

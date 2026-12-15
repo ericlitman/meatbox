@@ -8,6 +8,19 @@ final class ReaderDraft {
     private let correcting: Bool
     private let surface = UUID()
     private var viewport = DraftViewport()
+    var comparisonAnswer: AnswerPayload?
+
+    var position: Binding<DraftViewport> {
+        Binding(get: { self.viewport }, set: { next in
+            self.viewport = next
+            guard !self.correcting,
+                  self.store.editOwners[self.document.requestId] == self.surface else { return }
+            do {
+                try self.store.engine.drafts.saveViewport(next, for: self.document)
+            } catch { self.issue = "Couldn’t save the reading position." }
+        })
+    }
+
     private(set) var document: DraftDocument
     private(set) var recovered: [RecoveredDraft] = []
     var issue: String?

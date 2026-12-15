@@ -16,7 +16,7 @@ struct PairingQRCode: View {
             Text("Each device needs a fresh, unused link.")
             if let image, let offer {
                 Text(offer.publicUrl.absoluteString)
-                Text("Expires \(offer.expiresAt.date.formatted())")
+                Text("Expires \(offer.expiresAt.date.inboxTimestamp)")
                 Image(decorative: image, scale: 1)
                     .interpolation(.none).resizable().scaledToFit()
                     .frame(width: 260, height: 260)

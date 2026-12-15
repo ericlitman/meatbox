@@ -11,35 +11,33 @@ struct PermissionReviewiOSView: View {
     @State private var phase = PermissionReviewPhase.open
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(context.review.totalCap).font(.largeTitle.bold())
-                ForEach(context.review.terms.indices, id: \.self) { index in
-                    Text(verbatim: context.review.terms[index])
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let message = phase.message {
-                    Text(verbatim: message)
-                }
-                if phase.canCheckAgain || phase == .checking {
-                    Button("Check again") { checkAgain() }
-                        .disabled(phase == .checking)
-                } else {
-                    Group {
-                        Button("Decline", role: .destructive) { submit(nil) }
-                        Button {
-                            session = PermissionReviewSession(reviewing: context)
-                        } label: {
-                            Text("Review spending authorization…")
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .disabled(!phase.acceptsDecision || !context.canSubmit(at: Date()))
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            Text(context.review.totalCap).font(Appearance.question).monospacedDigit()
+            ForEach(context.review.terms.indices, id: \.self) { index in
+                Text(verbatim: context.review.terms[index])
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            if let message = phase.message {
+                Text(verbatim: message)
+            }
+            if phase.canCheckAgain || phase == .checking {
+                Button("Check again") { checkAgain() }
+                    .disabled(phase == .checking)
+            } else {
+                Group {
+                    Button("Decline", role: .destructive) { submit(nil) }
+                    Button {
+                        session = PermissionReviewSession(reviewing: context)
+                    } label: {
+                        Text("Review spending authorization…")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.buttonStyle(ReaderButton(primary: true))
+                }
+                .disabled(!phase.acceptsDecision || !context.canSubmit(at: Date()))
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(Appearance.body)
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in
             PermissionConfirmSheetiOSView(review: context.review) {

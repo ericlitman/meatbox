@@ -41,36 +41,26 @@ struct BlindStudyView: View {
     }
 
     private func study(_ engine: BlindStudyEngine) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("Set", selection: Binding(get: { engine.index }, set: {
-                    position = $0
-                    viewed = nil
-                })) {
-                    ForEach(engine.spec.sets.indices, id: \.self) { index in
-                        Text("Set \(index + 1) of \(engine.spec.sets.count)").tag(index)
-                    }
-                }.pickerStyle(.menu)
-                variants(engine)
-                sample(engine)
-                ranking(engine).disabled(!writable)
-                Button("Next unrated set") {
-                    position = engine.nextUnrated()
-                    viewed = nil
+        VStack(alignment: .leading, spacing: 16) {
+            Picker("Set", selection: Binding(get: { engine.index }, set: {
+                position = $0
+                viewed = nil
+            })) {
+                ForEach(engine.spec.sets.indices, id: \.self) { index in
+                    let set = engine.spec.sets[index]
+                    let count = "\(index + 1) of \(engine.spec.sets.count)"
+                    Text(engine.spec.blind ? "Set \(count)" : "\(set.id) · \(count)").tag(index)
                 }
-                Divider()
-                submission(engine).disabled(!writable)
+            }.pickerStyle(.menu)
+            variants(engine)
+            sample(engine)
+            ranking(engine).disabled(!writable)
+            Button("Next unrated set") {
+                position = engine.nextUnrated()
+                viewed = nil
             }
-            #if os(macOS)
-            .frame(maxWidth: ("0" as NSString).size(withAttributes: [
-                .font: NSFont.preferredFont(forTextStyle: .body),
-            ]).width * 66)
-            #else
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            #endif
-                    .padding()
-        }
-        .safeAreaInset(edge: .bottom) {
+            Divider()
+            submission(engine).disabled(!writable)
             if let status = session.status {
                 Text(status).foregroundStyle(.red)
             }
@@ -135,8 +125,8 @@ struct BlindStudyView: View {
         ForEach(engine.current.variants.indices, id: \.self) { index in
             let item = engine.current.variants[index]
             Button(label(engine, index)) { viewed = item.id }
-                .buttonStyle(.bordered)
-                .tint(viewed == item.id ? .accentColor : .secondary)
+                .buttonStyle(ReaderButton(selected: viewed == item.id))
+                .accessibilityAddTraits(viewed == item.id ? .isSelected : [])
         }
     }
 
@@ -157,7 +147,7 @@ struct BlindStudyView: View {
         } else {
             if let place = engine.nextPlace {
                 Text(place == 1 ? "Favorite" : place == engine.current.variants.count
-                    ? "Last" : "Place \(place)").font(.headline)
+                    ? "Last" : "Place \(place)").font(Appearance.section)
                 ForEach(engine.current.variants.indices, id: \.self) { index in
                     let item = engine.current.variants[index]
                     if !engine.picks.contains(item.id) {
@@ -232,6 +222,7 @@ struct StudySubmission: View {
             }
         }
         action(correcting ? "Update answer" : title, answer)
+            .buttonStyle(ReaderButton(primary: true))
             .onChange(of: answer, initial: true) { offer($1) }
         if !correcting, completion == .allowEarlyStop {
             action("Stop early with feedback", accepted(partial))

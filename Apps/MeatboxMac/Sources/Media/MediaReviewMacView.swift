@@ -44,10 +44,7 @@ struct ReviewSample: View {
                 } else if let still {
                     still.resizable().scaledToFit()
                 } else if let content {
-                    Text(verbatim: content.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: content.text).readingText()
                     if content.truncated {
                         Text("Showing the first \(TextPreview.byteLimit / 1024) KB")
                             .foregroundStyle(.secondary)
@@ -60,7 +57,7 @@ struct ReviewSample: View {
                 }
                 if let transcript, transcript.source == sample.transcript {
                     DisclosureGroup("Transcript") {
-                        Text(verbatim: transcript.text).textSelection(.enabled)
+                        Text(verbatim: transcript.text).readingText()
                     }
                 }
                 if ready || content != nil || still != nil {
@@ -202,7 +199,7 @@ struct ReviewSample: View {
             }.pickerStyle(.menu)
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(.bordered)
+        .buttonStyle(ReaderButton())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
@@ -215,10 +212,10 @@ struct ReviewSample: View {
                     let height = CGFloat(value) / 255 * size.height
                     let rect = CGRect(x: CGFloat(index) * width, y: (size.height - height) / 2,
                                       width: width, height: height)
-                    context.fill(Path(rect), with: .color(.accentColor))
+                    context.fill(Path(rect), with: .color(.meatbox))
                 }
             }
-            .frame(height: 42)
+            .frame(height: 44)
             .accessibilityHidden(true)
         }
         Slider(value: Binding(get: { Double(controller.state.playheadMs) }, set: {
@@ -228,11 +225,11 @@ struct ReviewSample: View {
             Text(timestamp(controller.state.playheadMs))
             Spacer()
             Text(timestamp(duration))
-        }.monospacedDigit()
+        }.font(Appearance.metadata).monospacedDigit()
     }
 
     private func timestamp(_ time: Int64) -> String {
-        String(format: "%lld:%02lld", time / 60000, time / 1000 % 60)
+        playbackTime(UInt64(clamping: time))
     }
 
     private func capture(_ point: NormalizedPoint? = nil) {
@@ -268,6 +265,7 @@ struct ReviewSample: View {
             }
         } else if writable {
             Button(ready ? "Note at playhead" : "Add note") { capture() }
+                .buttonStyle(ReaderButton())
         }
     }
 }
@@ -292,33 +290,30 @@ struct MediaReviewView: View {
 
     private func review(_ engine: MediaReviewEngine) -> some View {
         let spec = engine.spec
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("Sample", selection: $position) {
-                    ForEach(spec.items.indices, id: \.self) { index in
-                        Text(label(spec, index)).tag(index)
-                    }
-                }.pickerStyle(.menu)
-                if spec.items.indices.contains(position) {
-                    let item = spec.items[position]
-                    ReviewSample(item: item, sample: request.sample(for: item),
-                                 title: label(spec, position), store: store, session: session,
-                                 writable: writable)
-                        .id(SampleIdentity(item))
-                    ratings(item, engine).disabled(!writable)
+        return VStack(alignment: .leading, spacing: 16) {
+            Picker("Sample", selection: $position) {
+                ForEach(spec.items.indices, id: \.self) { index in
+                    Text(label(spec, index)).tag(index)
                 }
-                StudySubmission(
-                    request: request, session: session, correcting: correcting,
-                    completion: spec.completion,
-                    feedback: Binding(get: { engine.feedback }, set: { text in
-                        change(spec) { $0.setFeedback(text) }
-                    }), complete: engine.answer().map(AnswerPayload.rate),
-                    partial: engine.answer(earlyStop: engine.feedback).map(AnswerPayload.rate),
-                    offer: offer, submit: submit
-                ).disabled(!writable)
-            }.padding()
-        }
-        .safeAreaInset(edge: .bottom) {
+            }.pickerStyle(.menu)
+            if spec.items.indices.contains(position) {
+                let item = spec.items[position]
+                ReviewSample(item: item, sample: request.sample(for: item),
+                             title: label(spec, position), store: store, session: session,
+                             writable: writable)
+                    .id(SampleIdentity(item))
+                ratings(item, engine).disabled(!writable)
+            }
+            StudySubmission(
+                request: request, session: session, correcting: correcting,
+                completion: spec.completion,
+                feedback: Binding(get: { engine.feedback }, set: { text in
+                    change(spec) { $0.setFeedback(text) }
+                }), complete: engine.answer().map(AnswerPayload.rate),
+                partial: engine.answer(earlyStop: engine.feedback).map(AnswerPayload.rate),
+                offer: offer, submit: submit
+            ).disabled(!writable)
+
             if let status = session.status {
                 Text(status).foregroundStyle(.red)
             }
