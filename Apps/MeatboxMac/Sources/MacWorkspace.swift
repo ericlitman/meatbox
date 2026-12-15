@@ -14,9 +14,7 @@ final class MacWorkspace {
     private let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
     @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
     @ObservationIgnored private lazy var sessions = AccountSessionManager(
-        root: root, credentials: credentials,
-        replaced: KeychainCredentialStore(root: root.appending(path: "Replaced"),
-                                          service: "Meatbox replaced")
+        root: root, credentials: credentials
     )
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
@@ -174,8 +172,7 @@ extension MacWorkspace {
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
         do {
-            try await sessions.authorize(pair.token, for: saved.id, at: saved.endpoint,
-                                         key: saved.key)
+            try sessions.authorize(pair.token, for: saved.id, at: saved.endpoint, key: saved.key)
             await pushTransports.removeValue(forKey: saved.id)?.stop()
             try save([saved] + accounts.filter { $0.id != saved.id })
             try await activate(saved)
@@ -288,7 +285,6 @@ extension MacWorkspace {
         if let transport = pushTransports.removeValue(forKey: current.id) {
             await transport.stop()
         }
-        await sessions.retireReplaced(current.id, endpoint: current.endpoint, key: current.key)
         try sessions.revoke(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {

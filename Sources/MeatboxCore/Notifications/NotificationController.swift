@@ -65,6 +65,7 @@ open class NotificationController: NSObject {
         preferences.set(enabled, forKey: preferenceKey)
         preferences.set(enabled && !foreground, forKey: preferenceKey + ".pending")
         if !enabled {
+            removals.insert(transport.accountId)
             Task {
                 if !state.enabled, activeAccountId != nil {
                     await removeRegistration()
@@ -90,6 +91,9 @@ open class NotificationController: NSObject {
     private func choose(_ enabled: Bool) {
         if enabled != state.enabled {
             registrationGeneration += 1
+        }
+        if !enabled {
+            state.registration = .disabled
         }
         state.enabled = enabled
     }
@@ -196,8 +200,8 @@ open class NotificationController: NSObject {
     }
 
     public func registrationFailed(_ error: any Error) {
-        guard activeAccountId != nil, state.enabled, state.registration == .registering,
-              token == nil else { return }
+        guard activeAccountId != nil, state.enabled, state.registration == .registering
+        else { return }
         let failure = error as NSError
         state.registration = failure.domain == NSCocoaErrorDomain && failure.code == 3000
             ? .missingEntitlement : .unavailable
@@ -227,6 +231,7 @@ public extension NotificationController {
         if reviewing {
             await serialize { try? await self.transport.setActiveReview(nil, ttlSeconds: 120) }
         }
+        await writes?.value
         let events = await center.delivered()
         center.remove(events.compactMap { $1.accountId == account ? $0 : nil })
         await center.setBadge(0)
@@ -271,7 +276,7 @@ public extension NotificationController {
         await serialize {
             try? await self.transport.setActiveReview(nil, ttlSeconds: 120)
             do {
-                try await self.transport.deletePush()
+                try await self.transport.deletePush(deviceId: self.deviceId)
                 self.removals.remove(self.transport.accountId)
                 guard generation == self.registrationGeneration else { return }
                 self.cleanedUp = true

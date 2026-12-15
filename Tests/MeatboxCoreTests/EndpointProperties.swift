@@ -94,8 +94,7 @@ private func writeMovedEndpoint(_ account: AccountDirectory, token: String, key:
     try writeMovedEndpoint(account, token: "old-token", key: key)
     let credentials = InMemoryCredentialStore()
     credentials.setToken("old-token", for: id)
-    let sessions = AccountSessionManager(root: root, credentials: credentials,
-                                         replaced: InMemoryCredentialStore())
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     try await sessions.activate(id, endpoint: paired, key: key)
     #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
@@ -130,8 +129,7 @@ private final class RefusingCredentialStore: CredentialStore {
     let id = try AccountId("synthetic")
     let key = Data(repeating: 2, count: 32).base64URL
     let credentials = RefusingCredentialStore()
-    let sessions = AccountSessionManager(root: root, credentials: credentials,
-                                         replaced: InMemoryCredentialStore())
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     try await sessions.activate(id, endpoint: paired, key: key)
     try sessions.close()
@@ -380,4 +378,18 @@ func pairedTransport(
         try FileManager.default.attributesOfItem(atPath: $0.path)[.systemFileNumber] as? Int
     }
     #expect(ids[0] != nil && ids[0] == ids[1])
+}
+
+@Test func deletingPushNamesTheDeviceAndKeepsGatewayFailuresRetryable() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try StubServer(responding: "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: InMemoryCredentialStore())
+    await #expect(throws: InboxError.rejected(502, "http_error")) {
+        try await transport.deletePush(deviceId: DeviceId("a+b&c"))
+    }
+    let sent = try #require(server.received.withLock { $0 }.first
+        .flatMap { String(bytes: $0, encoding: .utf8) })
+    #expect(sent.hasPrefix("DELETE /v1/devices/push?deviceId=a%2Bb%26c HTTP/1.1\r\n"))
 }

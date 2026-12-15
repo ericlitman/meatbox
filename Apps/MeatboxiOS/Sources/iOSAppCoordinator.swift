@@ -48,14 +48,8 @@ final class IOSAppCoordinator {
     }
 
     init() {
-        sessions = AccountSessionManager(
-            root: .applicationSupportDirectory,
-            credentials: credentials,
-            replaced: KeychainCredentialStore(
-                root: .applicationSupportDirectory.appending(path: "Replaced"),
-                service: "Meatbox replaced"
-            )
-        )
+        sessions = AccountSessionManager(root: .applicationSupportDirectory,
+                                         credentials: credentials)
         let data = UserDefaults.standard.data(forKey: "accounts") ?? Data()
         accounts = (try? JSONDecoder().decode([InboxAccount].self, from: data)) ?? []
     }
@@ -87,8 +81,8 @@ final class IOSAppCoordinator {
                 try Task.checkCancellation()
                 if let url {
                     try await route(url)
-                } else if let inbox {
-                    try? await inbox.refresh()
+                } else if let inbox, await (try? inbox.refresh()) != nil, inbox === self.inbox {
+                    firstSyncFailed = false
                 }
             } catch where !Task.isCancelled {
                 self.error = url == nil ? "Couldn’t load this inbox." :
@@ -121,9 +115,11 @@ final class IOSAppCoordinator {
 
 extension IOSAppCoordinator {
     func verify(_ offer: PairingOffer) async throws {
-        if let known = accounts.first(where: { $0.id == offer.accountId }) {
-            try await sessions.verify(offer, saved: known.endpoint, key: known.key)
-        }
+        guard let known = accounts.first(where: { $0.id == offer.accountId }) else { return }
+        guard offer.publicKeyEd25519 == known.key,
+              try await sessions.recognizes(offer.publicUrl, for: offer.accountId,
+                                            saved: known.endpoint, key: known.key)
+        else { throw PairingProblem.changed }
     }
 
     func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
@@ -151,11 +147,11 @@ extension IOSAppCoordinator {
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: invitation.endpoint, key: paired.publicKeyEd25519)
         do {
-            try await sessions.authorize(paired.token, for: account.id, at: account.endpoint,
-                                         key: account.key)
+            try sessions.authorize(paired.token, for: account.id, at: account.endpoint,
+                                   key: account.key)
             await pushTransports.removeValue(forKey: account.id)?.stop()
             accountEpoch += 1
-            foreground?.cancel()
+            cancelForeground()
             accounts = [account] + accounts.filter { $0.id != account.id }
             try persist()
             try await activate(account)
@@ -178,6 +174,11 @@ extension IOSAppCoordinator {
                                     foreground: UIApplication.shared.applicationState == .active)
         guard self.inbox === inbox else { return }
         pairing = false
+    }
+
+    private func cancelForeground() {
+        foreground?.cancel()
+        starting = false
     }
 
     private func openQueuedLink() {
@@ -204,7 +205,7 @@ extension IOSAppCoordinator {
         guard !joining else { return }
         accountEpoch += 1
         let epoch = accountEpoch
-        foreground?.cancel()
+        cancelForeground()
         try await activate(account)
         try adopt(account, epoch: epoch)
         try? await inbox?.refresh()
@@ -310,7 +311,7 @@ extension IOSAppCoordinator {
         guard !joining else { return }
         accountEpoch += 1
         if account.id == accountId {
-            foreground?.cancel()
+            cancelForeground()
             path = []
             await notifications?.disconnect()
             notifications = nil
@@ -319,7 +320,6 @@ extension IOSAppCoordinator {
         if let transport = pushTransports.removeValue(forKey: account.id) {
             await transport.stop()
         }
-        await sessions.retireReplaced(account.id, endpoint: account.endpoint, key: account.key)
         try sessions.revoke(account.id)
         accounts.removeAll { $0.id == account.id }
         try persist()

@@ -482,7 +482,7 @@ async fn artifact_alerts_follow_quiet_artifacts_preference() {
         .register_with("aa", json!({"quietArtifactsMuted":false}))
         .await;
     other
-        .register_with("bb", json!({"quietArtifactsMuted":true}))
+        .register_with("bb", json!({"deviceId":"other","quietArtifactsMuted":true}))
         .await;
     let mut artifact = command();
     artifact["interaction"] = json!({"kind":"artifact","whatChanged":"Private evidence"});
@@ -635,7 +635,7 @@ async fn stalled_send_does_not_block_other_devices() {
     let owner = &inbox.owner;
     let (other, _) = owner.issue("owner_device").await;
     owner.register("aa").await;
-    other.register("bb").await;
+    other.register_with("bb", json!({"deviceId":"other"})).await;
     owner.create().await;
     let accepted = || async {
         let mut count = 0;
@@ -805,4 +805,91 @@ async fn expiring_decisions_carry_their_apns_expiration() {
         *provider.expiries.lock().unwrap(),
         [Some(4_070_908_800), None]
     );
+}
+
+async fn push_rows(inbox: &Inbox, table: &'static str, credential: &str) -> i64 {
+    let path = inbox.dir.path().join("meatbox.sqlite3");
+    let credential = credential.to_owned();
+    tokio::task::spawn_blocking(move || {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE credential_id=?"),
+                [credential],
+                |row| row.get(0),
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn re_paired_device_supersedes_its_earlier_credentials_registration() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (first, first_id) = owner.issue("owner_device").await;
+    let (other, other_id) = owner.issue("owner_device").await;
+    let (second, second_id) = owner.issue("owner_device").await;
+    let register = |device: &'static str, token: &'static str| json!({"deviceId":device,"platform":"ios","environment":"sandbox","tokenHex":token});
+    first
+        .call("PUT", "/devices/push", register("dev-1", "aa"), 204)
+        .await;
+    other
+        .call("PUT", "/devices/push", register("dev-2", "cc"), 204)
+        .await;
+    let rid = owner.create().await;
+    first.review(Some(&rid), 120, 204).await;
+    owner.create_with("queued").await;
+    for id in [&first_id, &other_id] {
+        assert!(push_rows(&inbox, "push_deliveries", id).await > 0);
+    }
+    assert_eq!(push_rows(&inbox, "push_active_reviews", &first_id).await, 1);
+
+    for blank in ["", "%20"] {
+        second
+            .call(
+                "DELETE",
+                &format!("/devices/push?deviceId={blank}"),
+                Value::Null,
+                400,
+            )
+            .await;
+    }
+    second
+        .call("DELETE", "/devices/push?deviceId=dev-1", Value::Null, 204)
+        .await;
+
+    for table in [
+        "push_registrations",
+        "push_active_reviews",
+        "push_deliveries",
+    ] {
+        assert_eq!(push_rows(&inbox, table, &first_id).await, 0, "{table}");
+    }
+    assert_eq!(push_rows(&inbox, "push_registrations", &other_id).await, 1);
+    assert!(push_rows(&inbox, "push_deliveries", &other_id).await > 0);
+    assert_eq!(first.status().await["registered"], false);
+    assert_eq!(other.status().await["registered"], true);
+
+    first
+        .call("PUT", "/devices/push", register("dev-1", "aa"), 204)
+        .await;
+    second
+        .call("PUT", "/devices/push", register("dev-1", "bb"), 204)
+        .await;
+    assert_eq!(push_rows(&inbox, "push_registrations", &first_id).await, 0);
+    assert_eq!(push_rows(&inbox, "push_registrations", &second_id).await, 1);
+    assert_eq!(push_rows(&inbox, "push_registrations", &other_id).await, 1);
+
+    first
+        .call("PUT", "/devices/push", register("dev-4", "dd"), 204)
+        .await;
+    second
+        .call("DELETE", "/devices/push", Value::Null, 204)
+        .await;
+    assert_eq!(push_rows(&inbox, "push_registrations", &second_id).await, 0);
+    assert_eq!(push_rows(&inbox, "push_registrations", &first_id).await, 1);
+    assert_eq!(push_rows(&inbox, "push_registrations", &other_id).await, 1);
 }

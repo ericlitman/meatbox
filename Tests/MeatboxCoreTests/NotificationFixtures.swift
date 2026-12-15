@@ -8,7 +8,7 @@ actor PushFixture: PushInboxTransport {
     private(set) var refreshes = 0
     private(set) var leases: [RequestId?] = []
     private(set) var registrations: [PushRegistration] = []
-    private(set) var deletes = 0
+    private(set) var deletedDevices: [DeviceId] = []
     private var holdingRegistrations = false
     private var holdingSnapshot = false
     private var holdingDeletes = false
@@ -16,6 +16,7 @@ actor PushFixture: PushInboxTransport {
     private var failingRegistrations = false
     private var provider = "configured"
     private var held: [CheckedContinuation<Void, Never>] = []
+    private var deleteWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(_ initial: SyncSnapshot, account: AccountId) {
         accountId = account
@@ -24,6 +25,16 @@ actor PushFixture: PushInboxTransport {
 
     var tokens: [String] {
         registrations.map(\.tokenHex)
+    }
+
+    var deletes: Int {
+        deletedDevices.count
+    }
+
+    func deleted(_ count: Int) async {
+        while deletes < count {
+            await withCheckedContinuation { deleteWaiters.append($0) }
+        }
     }
 
     func update(_ snapshot: SyncSnapshot, replacement: RequestId? = nil) {
@@ -96,8 +107,12 @@ actor PushFixture: PushInboxTransport {
         }
     }
 
-    func deletePush() async throws {
-        deletes += 1
+    func deletePush(deviceId: DeviceId) async throws {
+        deletedDevices.append(deviceId)
+        for waiter in deleteWaiters {
+            waiter.resume()
+        }
+        deleteWaiters = []
         if holdingDeletes {
             await hold()
         }

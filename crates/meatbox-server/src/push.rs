@@ -1,5 +1,5 @@
 use super::*;
-use axum::routing::put;
+use axum::{extract::Query, routing::put};
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use std::{
     collections::HashSet,
@@ -96,14 +96,16 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
         }
         let enabled = input.push_enabled.unwrap_or(true);
         conn.execute(
-            "DELETE FROM push_registrations WHERE platform=? AND environment=? AND token_hex=?
-             AND (account_id,credential_id) != (?,?)",
+            "DELETE FROM push_registrations WHERE (account_id,credential_id) != (?4,?5)
+             AND ((platform=?1 AND environment=?2 AND token_hex=?3)
+                OR (account_id=?4 AND device_id=?6))",
             params![
                 input.platform,
                 input.environment,
                 token,
                 account.account_id,
-                owner.credential_id
+                owner.credential_id,
+                input.device_id
             ],
         )?;
         let same_destination = conn
@@ -152,15 +154,38 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
     .await
 }
 
-async fn remove(auth: Auth) -> Result<Response> {
-    auth.run(|conn, account, owner| {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Removal {
+    device_id: Option<String>,
+}
+
+async fn remove(auth: Auth, Query(removal): Query<Removal>) -> Result<Response> {
+    if removal
+        .device_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return Err(INVALID);
+    }
+    auth.run(move |conn, account, owner| {
         owner.require_owner()?;
-        for table in ["push_registrations", "push_active_reviews"] {
+        let args = params![account.account_id, owner.credential_id, removal.device_id];
+        for table in ["push_active_reviews", "push_deliveries"] {
             conn.execute(
-                &format!("DELETE FROM {table} WHERE account_id=? AND credential_id=?"),
-                params![account.account_id, owner.credential_id],
+                &format!(
+                    "DELETE FROM {table} WHERE account_id=?1 AND (credential_id=?2
+                     OR credential_id IN (SELECT credential_id FROM push_registrations
+                        WHERE account_id=?1 AND device_id=?3))"
+                ),
+                args,
             )?;
         }
+        conn.execute(
+            "DELETE FROM push_registrations WHERE account_id=?1
+             AND (credential_id=?2 OR device_id=?3)",
+            args,
+        )?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await

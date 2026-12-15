@@ -131,10 +131,15 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard request.value(forHTTPHeaderField: "Authorization") != nil else { return http }
-        guard let account, let key, let token,
-              http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
-              .stringValue
-        else { throw InboxError.wrongAccount }
+        guard let account, let key, let token else { throw InboxError.wrongAccount }
+        guard http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
+            .stringValue
+        else {
+            guard http.statusCode < 500 else {
+                throw InboxError.rejected(http.statusCode, "http_error")
+            }
+            throw InboxError.wrongAccount
+        }
         try account.access {
             if let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved") {
                 let move = try EndpointMigration.verify(header, publicKey: key,

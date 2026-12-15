@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 @testable import MeatboxCore
-import os
 import Testing
 
 private func writeDestination(
@@ -16,8 +15,7 @@ private func writeDestination(
     _ hosts: [(String, String)], credentials: InMemoryCredentialStore, root: URL
 ) async throws -> [Bool] {
     let id = try AccountId("synthetic")
-    let sessions = AccountSessionManager(root: root, credentials: credentials,
-                                         replaced: InMemoryCredentialStore())
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
     let saved = try #require(URL(string: "https://paired.example.invalid"))
     var results: [Bool] = []
     for (host, key) in hosts {
@@ -74,8 +72,7 @@ private func writeDestination(
     try HTTPInboxTransport.authorize("token", at: paired, key: key, account: account,
                                      credentials: credentials)
     #expect(credentials.token(for: id) == "token")
-    let sessions = AccountSessionManager(root: root, credentials: credentials,
-                                         replaced: InMemoryCredentialStore())
+    let sessions = AccountSessionManager(root: root, credentials: credentials)
     let saved = try #require(URL(string: "https://saved.example.invalid"))
     try await sessions.activate(id, endpoint: saved, key: key)
     #expect(await sessions.transport?.endpoint.absoluteString == paired.absoluteString)
@@ -140,59 +137,4 @@ private final class OldTokenStore: CredentialStore {
             try PairingInvitation(malformed, server: MeatboxRuntime.defaultEndpoint)
         }
     }
-}
-
-private func pushServer(
-    status: OSAllocatedUnfairLock<Int>, deletes: OSAllocatedUnfairLock<Int>
-) throws -> RoutingServer {
-    try RoutingServer { line in
-        guard line.hasPrefix("DELETE /v1/devices/push ") else { return nil }
-        deletes.withLock { $0 += 1 }
-        return "HTTP/1.1 \(status.withLock { $0 }) Status\r\nContent-Length: 0\r\n"
-            + "X-Meatbox-Account-Id: synthetic\r\n\r\n"
-    }
-}
-
-@MainActor @Test func repairingKeepsTheReplacedTokenUntilItsPushIsRetired() async throws {
-    let root = testDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let status = OSAllocatedUnfairLock(initialState: 503)
-    let deletes = OSAllocatedUnfairLock(initialState: 0)
-    let server = try pushServer(status: status, deletes: deletes)
-    let endpoint = try await server.start()
-    let id = try AccountId("synthetic")
-    let key = Data(repeating: 9, count: 32).base64URL
-    let credentials = InMemoryCredentialStore()
-    let replaced = InMemoryCredentialStore()
-    let sessions = AccountSessionManager(root: root, credentials: credentials,
-                                         replaced: replaced)
-    try await sessions.authorize("old-token", for: id, at: endpoint, key: key)
-    #expect(deletes.withLock { $0 } == 0)
-    try await sessions.authorize("new-token", for: id, at: endpoint, key: key)
-    #expect(deletes.withLock { $0 } == 1)
-    #expect(credentials.token(for: id) == "new-token")
-    #expect(replaced.token(for: id) == "old-token")
-    status.withLock { $0 = 204 }
-    await sessions.retireReplaced(id, endpoint: endpoint, key: key)
-    #expect(deletes.withLock { $0 } == 2)
-    #expect(replaced.token(for: id) == nil)
-}
-
-@MainActor @Test func failedRepairLeavesTheConnectedPushRegistration() async throws {
-    let root = testDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let deletes = OSAllocatedUnfairLock(initialState: 0)
-    let server = try pushServer(status: OSAllocatedUnfairLock(initialState: 204),
-                                deletes: deletes)
-    let endpoint = try await server.start()
-    let id = try AccountId("synthetic")
-    let replaced = InMemoryCredentialStore()
-    let sessions = AccountSessionManager(root: root, credentials: OldTokenStore(),
-                                         replaced: replaced)
-    await #expect(throws: Refused.self) {
-        try await sessions.authorize("new-token", for: id, at: endpoint,
-                                     key: Data(repeating: 9, count: 32).base64URL)
-    }
-    #expect(deletes.withLock { $0 } == 0)
-    #expect(replaced.token(for: id) == nil)
 }
