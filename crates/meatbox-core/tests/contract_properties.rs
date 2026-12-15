@@ -1,13 +1,15 @@
 use meatbox_core::*;
 use serde_json::{json, Value};
 
-fn row(file: &str, index: usize) -> Value {
+fn fixture(file: &str) -> Value {
     let path = format!(
         "{}/../../fixtures/synthetic/contract/v1/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let rows: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    rows[index].clone()
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn row(file: &str, index: usize) -> Value {
+    fixture(file)[index].clone()
 }
 fn inbox(index: usize) -> Value {
     row("mixed-inbox.json", index)["request"].clone()
@@ -28,7 +30,13 @@ fn resealed(raw: Value) -> Value {
 fn round_trip_and_digest(seed: u8, copy: String) {
     let mut raw = inbox(usize::from(seed % 8));
     raw["presentation"]["title"] = json!(copy);
+    let without_link = serde_json::from_value(raw.clone()).unwrap();
+    raw["presentation"]["threadUrl"] = json!(format!("t3-thread://v2/env/thread-{seed}"));
     let request: DecisionRequest = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(
+        canonical_content_digest(&request),
+        canonical_content_digest(&without_link)
+    );
     assert_eq!(json!(request), raw);
     let reversed = raw.as_object().unwrap().clone().into_iter().rev().collect();
     let mut other = Value::Object(reversed);
@@ -40,6 +48,33 @@ fn round_trip_and_digest(seed: u8, copy: String) {
         canonical_content_digest(&request),
         canonical_content_digest(&second)
     );
+}
+
+#[test]
+fn thread_links_are_validated_on_decode() {
+    let vectors = fixture("thread-urls.json");
+    let mut raw = inbox(0);
+    let long = json!(format!("https://example.invalid/{}", "x".repeat(2048)));
+    for link in vectors["invalid"].as_array().unwrap().iter().chain([&long]) {
+        raw["presentation"]["threadUrl"] = link.clone();
+        assert!(
+            serde_json::from_value::<DecisionRequest>(raw.clone()).is_err(),
+            "{link}"
+        );
+    }
+    for link in vectors["valid"].as_array().unwrap() {
+        raw["presentation"]["threadUrl"] = link.clone();
+        assert!(validate_publish(&raw, now()).is_empty(), "{link}");
+    }
+}
+
+#[test]
+fn canonical_t3_routes_are_not_capped_like_presentation_links() {
+    let thread = "t".repeat(2048);
+    let route = ThreadUrl::t3_route("env", &thread).unwrap();
+    assert!(route.len() > 2048);
+    assert!(ThreadUrl::is_t3(&route));
+    assert!(route.parse::<ThreadUrl>().is_err());
 }
 
 #[tear_pbt::test]

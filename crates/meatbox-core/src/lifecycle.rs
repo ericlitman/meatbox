@@ -89,7 +89,7 @@ impl DecisionRequest {
 
     pub fn revise(&mut self, update: RevisionUpdate, now: Timestamp) -> Result<(), Issues> {
         let mut issues = self.update_issues(&update.request_id, update.base_revision);
-        let next = update.replacement;
+        let mut next = update.replacement;
         check(
             &mut issues,
             self.identity == next.identity
@@ -102,6 +102,9 @@ impl DecisionRequest {
         issues.extend(next.validate(now));
         if !issues.is_empty() {
             return Err(issues);
+        }
+        if next.presentation.thread_url.is_none() {
+            next.presentation.thread_url = self.presentation.thread_url.take();
         }
         *self = next;
         Ok(())

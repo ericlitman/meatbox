@@ -76,6 +76,8 @@ pub struct Presentation {
     pub project_display: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_url: Option<ThreadUrl>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

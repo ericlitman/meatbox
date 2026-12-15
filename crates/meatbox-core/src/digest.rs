@@ -40,6 +40,7 @@ pub fn canonical_content_digest(r: &DecisionRequest) -> Option<ContentDigest> {
     let copy = presentation.as_object_mut().unwrap();
     copy.remove("projectDisplay");
     copy.remove("provenance");
+    copy.remove("threadUrl");
     let evidence = r
         .evidence
         .attachments

@@ -138,6 +138,13 @@ struct MacRequestReaderView: View {
                     .foregroundStyle(.secondary)
             }.font(.callout)
             Text(copy.question).font(.title2.bold()).textSelection(.enabled)
+            if let url = InboxActionController.openSource(for: request) {
+                Button("Talk it through", systemImage: "bubble.left.and.text.bubble.right") {
+                    if !NSWorkspace.shared.open(url) {
+                        review.problem = "Couldn’t open the source conversation."
+                    }
+                }
+            }
             if let change = request.revision.changeSummary {
                 Label(change, systemImage: "arrow.triangle.2.circlepath")
             }

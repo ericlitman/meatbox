@@ -20,6 +20,7 @@ private func fields(_ raw: JSONValue?) throws -> [String: JSONValue] {
         var request = try fields(inbox[sample.0]["request"])
         var presentation = try fields(request["presentation"])
         presentation["title"] = .string(sample.1)
+        presentation["threadUrl"] = .string("t3-thread://v2/env/thread-\(sample.0)")
         request["presentation"] = .object(presentation)
         let original = JSONValue.object(request)
         let model = try decode(DecisionRequest.self, original)

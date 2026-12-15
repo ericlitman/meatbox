@@ -162,6 +162,16 @@ extension IOSRequestReaderView {
                 }
             }
             Text(copy.question).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let url = InboxActionController.openSource(for: request) {
+                Button("Talk it through", systemImage: "bubble.left.and.text.bubble.right") {
+                    openURL(url) { success in
+                        if !success {
+                            draft.issue = "Couldn’t open the source conversation."
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
             if let disclosure = PermissionReviewModel.directionDisclosure(for: request) {
                 Label(disclosure, systemImage: "info.circle")
             }
@@ -334,15 +344,6 @@ extension IOSRequestReaderView {
         return Menu {
             Button("Copy Link", systemImage: "link") {
                 UIPasteboard.general.url = try? InboxActionController.copyLink(for: request)
-            }
-            if let url = InboxActionController.openSource(for: request) {
-                Button("Open Source", systemImage: "arrow.up.right.square") {
-                    openURL(url) { success in
-                        if !success {
-                            draft.issue = "Couldn’t open the source conversation."
-                        }
-                    }
-                }
             }
             if supported {
                 if (store.cache.snoozed[id] ?? .distantPast) > Date() {

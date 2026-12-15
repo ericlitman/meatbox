@@ -144,6 +144,8 @@ pub struct Input {
     title: Option<String>,
     #[arg(long, help = "Summarize the request or artifact")]
     summary: Option<String>,
+    #[arg(long, help = "Open the originating T3 thread or HTTPS conversation")]
+    thread_url: Option<core::ThreadUrl>,
     #[arg(long, help = "Upload a local file (repeatable)")]
     attach: Vec<PathBuf>,
     #[arg(long, help = "Reuse this key when retrying the same submission")]
@@ -831,6 +833,9 @@ impl Command {
         if let Some(summary) = input.summary {
             data["presentation"]["summary"] = json!(summary);
         }
+        if let Some(url) = input.thread_url {
+            data["presentation"]["threadUrl"] = json!(url);
+        }
         let files = Files::prepare(&mut data, input.file.as_deref(), &input.attach)?;
         if input.routing.conversation.is_none() {
             if let Some(cid) = data["conversationId"].as_str() {
@@ -855,13 +860,23 @@ impl Command {
             "explicitProject":input.target.explicit_project});
         let wait = input.routing.wait;
         let explicit_transport = input.routing.explicit_transport();
+        let webhook_flag = input.routing.webhook_flag().is_some();
         let ctx = input.routing.discover(client)?;
+        let derived = ctx
+            .thread_link
+            .as_deref()
+            .map(str::parse::<core::ThreadUrl>);
+        if let Some(Ok(link)) = derived {
+            if data["presentation"].get("threadUrl").is_none() {
+                data["presentation"]["threadUrl"] = json!(link);
+            }
+        }
         intent["ownerConsumerId"] = json!(ctx.owner_consumer_id);
         intent["conversationId"] = json!(ctx.conversation_id);
         intent["workspace"] = json!({
             "path":hex::encode(Sha256::digest(ctx.workspace_path.as_os_str().as_encoded_bytes())),
             "repoRemote":ctx.repo_remote,"branch":ctx.branch,"projectHints":ctx.project_hints});
-        let t3_webhook = (ctx.harness_kind == "t3")
+        let t3_webhook = (ctx.harness_kind == "t3" && !webhook_flag)
             .then(|| T3HarnessAdapter::from_env().webhook_url)
             .flatten();
         let explicit_transport = explicit_transport || t3_webhook.is_some();
