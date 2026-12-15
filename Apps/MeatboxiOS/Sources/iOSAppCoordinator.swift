@@ -194,6 +194,16 @@ extension IOSAppCoordinator {
         open(link)
     }
 
+    func cancelPairing() {
+        pairing = false
+        Task { await refresh() }
+    }
+
+    func repair() {
+        settings = false
+        pairing = true
+    }
+
     func refresh() async {
         guard let inbox else { return }
         do {

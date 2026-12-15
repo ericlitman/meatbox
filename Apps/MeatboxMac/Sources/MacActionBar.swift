@@ -15,7 +15,9 @@ struct MacActionBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if editor.store.failure != nil {
-                SyncBanner(store: editor.store) { Task { await workspace.refreshManually() } }
+                SyncBanner(store: editor.store) {
+                    Task { await workspace.refreshManually() }
+                } repair: { workspace.coordinator?.panel.visit(.pairing) }
             }
             HStack {
                 if showUpdateHint {

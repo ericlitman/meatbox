@@ -96,6 +96,12 @@ struct MacInboxSplitView: View {
                 if split {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
+                } else if surface.page != .inbox, workspace.store != nil {
+                    Button("Inbox", systemImage: "chevron.left") {
+                        if surface.save() {
+                            surface.navigate(.inbox)
+                        }
+                    }
                 }
                 Spacer()
                 if let id = surface.selection, let request = workspace.store?.cache.requests[id] {

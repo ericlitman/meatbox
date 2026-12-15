@@ -12,7 +12,8 @@ struct ComparisonCanvas: View {
     let frame: VisualFrame
     var framed = true
     var fixedHeight: CGFloat?
-    @State private var dragStart: NormalizedPoint?
+    @GestureState private var dragStart: NormalizedPoint?
+    @GestureState private var movingPin = false
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
     @Environment(\.readerHeight) private var available
@@ -56,6 +57,9 @@ struct ComparisonCanvas: View {
                     )
                 }
             }
+            .onChange(of: dragStart != nil || movingPin) { _, active in
+                review.dragging = active
+            }
             .padding(8)
             .frame(height: fixedHeight ?? height)
             .background(palette.well, in: .rect(cornerRadius: review.inspecting ? 0 : 12))
@@ -65,6 +69,16 @@ struct ComparisonCanvas: View {
                     shape.strokeBorder(review.chosen(frame) ? Color.meatbox :
                         contrast == .increased ? palette.metadata : palette.separator,
                         lineWidth: review.chosen(frame) ? 2 : 1 / displayScale)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if review.lacksSourcePixels(frame) {
+                    Label("Full resolution unavailable", systemImage: "exclamationmark.triangle")
+                        .font(Appearance.metadata)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(12)
+                        .allowsHitTesting(false)
                 }
             }
             if frame.sources.isEmpty, review.editable {
@@ -83,7 +97,8 @@ struct ComparisonCanvas: View {
             SourceCoordinateMapper(
                 sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
                 viewportSize: viewport,
-                fitMode: review.actualPixels ? .actualPixels(displayScale: displayScale) : .fit,
+                fitMode: review.showsSourcePixels(frame)
+                    ? .actualPixels(displayScale: displayScale) : .fit,
                 zoomScale: review.zoom, panOffset: panOffset
             )
         }
@@ -122,19 +137,24 @@ struct ComparisonCanvas: View {
 
     private func panGesture(_ mapper: SourceCoordinateMapper) -> some Gesture {
         DragGesture(coordinateSpace: .named(canvas))
-            .onChanged { drag in
-                let start = dragStart ?? mapper.viewportCenter
-                review.dragging = true
-                dragStart = start
+            .updating($dragStart) { drag, start, _ in
+                let origin = start ?? mapper.viewportCenter
+                start = origin
                 review.focus = mapper.panning(
-                    review.focus, from: start,
+                    review.focus, from: origin,
                     by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
                 )
             }
-            .onEnded { _ in
-                dragStart = nil
-                review.dragging = false
+    }
+
+    private func pinGesture(_ pin: AnchoredPin, _ mapper: SourceCoordinateMapper) -> some Gesture {
+        DragGesture(coordinateSpace: .named(canvas)).updating($movingPin) { drag, moving, _ in
+            moving = true
+            let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
+            if let point = mapper.viewportToSource(tap) {
+                review.annotations.movePin(pin.number, to: point)
             }
+        }
     }
 
     @ViewBuilder private func pinMarker(
@@ -150,13 +170,7 @@ struct ComparisonCanvas: View {
                 .overlay(Circle().stroke(.white, lineWidth: 2))
                 .frame(width: Appearance.target, height: Appearance.target)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(coordinateSpace: .named(canvas)).onChanged { drag in
-                    review.dragging = true
-                    let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
-                    if let point = mapper.viewportToSource(tap) {
-                        review.annotations.movePin(pin.number, to: point)
-                    }
-                }.onEnded { _ in review.dragging = false })
+                .gesture(pinGesture(pin, mapper))
                 .accessibilityLabel("Pin \(pin.number)")
                 .accessibilityActions { pinActions(pin, mapper) }
                 .contextMenu { pinActions(pin, mapper) }
@@ -192,7 +206,7 @@ struct FrameChoices: View {
 
     var body: some View {
         CandidatePicker(review: review, frame: frame)
-        ForEach(frame.sources, id: \.self) { source in
+        ForEach(frame.sources, id: \.key) { source in
             if let choice = review.choice(for: source) {
                 ChoiceButton(review: review, choice: choice)
             }
@@ -213,16 +227,26 @@ struct CandidatePicker: View {
     var body: some View {
         if frame.sources.count > 1 {
             Picker("Candidate", selection: Binding(
-                get: { review.activeSource(frame)?.candidateId ?? "" },
-                set: { review.annotations.inspect($0) }
+                get: { review.activeSource(frame)?.key },
+                set: { key in
+                    if let source = frame.sources.first(where: { $0.key == key }) {
+                        review.annotations.inspect(source.candidateId)
+                    }
+                }
             )) {
-                ForEach(frame.sources, id: \.self) { source in
+                ForEach(frame.sources, id: \.key) { source in
                     Text(review.choice(for: source)?.label ?? source.candidateId)
-                        .tag(source.candidateId)
+                        .tag(Optional(source.key))
                 }
             }
             .pickerStyle(.menu)
         }
+    }
+}
+
+private extension VisualSource {
+    var key: Data {
+        Data(candidateId.utf8)
     }
 }
 

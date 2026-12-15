@@ -42,4 +42,8 @@ public extension URL {
         let trail = path(percentEncoded: false).trimmingCharacters(in: ["/"])
         return (host() ?? "") + (port.map { ":\($0)" } ?? "") + (trail.isEmpty ? "" : "/\(trail)")
     }
+
+    var serverAddress: String {
+        (scheme.map { "\($0)://" } ?? "") + serverHost
+    }
 }

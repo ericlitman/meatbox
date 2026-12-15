@@ -132,7 +132,7 @@ struct MacQueueView: View {
                     if buffer.rows.isEmpty, unsupported.isEmpty {
                         InboxEmpty(store: store) {
                             Task { await surface.workspace.refreshManually() }
-                        }
+                        } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
                     }
                 }
             }
@@ -142,7 +142,9 @@ struct MacQueueView: View {
     private var filters: some View {
         VStack(spacing: 4) {
             if store.failure != nil, store.hasCache || !unsupported.isEmpty {
-                SyncBanner(store: store) { Task { await surface.workspace.refreshManually() } }
+                SyncBanner(store: store) {
+                    Task { await surface.workspace.refreshManually() }
+                } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
             } else {
                 InboxSummary(store: store)
             }

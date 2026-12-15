@@ -19,10 +19,16 @@ public final class VerifiedImageCache<Image: OrientedImage> {
         4096 * 4096
     }
 
+    private static var minimumShare: Double {
+        512
+    }
+
     public private(set) var images: [AttachmentId: Image] = [:]
     public private(set) var dimensions: [AttachmentId: PixelSize] = [:]
     public private(set) var failed: Set<AttachmentId> = []
-    public var fullResolution = false
+    public private(set) var sourceRasters: Set<AttachmentId> = []
+    public private(set) var fullResolutionUnavailable: Set<AttachmentId> = []
+    public private(set) var fullResolutionId: AttachmentId?
     private var rasterizing: [AttachmentId: Int] = [:]
     @ObservationIgnored private let verifier: Verifier
     @ObservationIgnored private let loader: Loader
@@ -43,24 +49,63 @@ public final class VerifiedImageCache<Image: OrientedImage> {
         dimensions[id] != nil || failed.contains(id)
     }
 
+    private static func longestSide(_ size: PixelSize) -> Int {
+        Int(max(size.width, size.height).rounded(.up))
+    }
+
+    private var admittedSource: (id: AttachmentId, size: PixelSize)? {
+        guard let id = fullResolutionId, retained.contains(id),
+              !fullResolutionUnavailable.contains(id), let size = dimensions[id] else { return nil }
+        let others = Double(retained.count - 1) * Self.minimumShare * Self.minimumShare
+        guard size.width * size.height + others <= Self.pixelBudget else { return nil }
+        return (id, size)
+    }
+
+    private func refusesSource(_ id: AttachmentId) -> Bool {
+        id == fullResolutionId && retained.contains(id) && dimensions[id] != nil
+            && admittedSource?.id != id
+    }
+
     private func rasterLimit(for id: AttachmentId) -> Int {
-        guard !fullResolution else {
-            return dimensions[id].map { Int(max($0.width, $0.height).rounded(.up)) } ?? .max
+        let source = admittedSource
+        if let source, source.id == id {
+            return Self.longestSide(source.size)
         }
-        let share = (Self.pixelBudget / Double(max(retained.count, 1))).squareRoot()
+        let reserved = source.map { $0.size.width * $0.size.height } ?? 0
+        let sharing = Double(max(retained.count - (source == nil ? 0 : 1), 1))
+        let share = ((Self.pixelBudget - reserved) / sharing).squareRoot()
         return Int(min(Self.maxPixelSize, share))
     }
 
-    public func retain(only ids: Set<AttachmentId>) {
-        retained = ids
-        var kept = images.filter { ids.contains($0.key) }
-        limits = limits.filter { ids.contains($0.key) }
-        for (id, image) in kept where limits[id, default: 0] > rasterLimit(for: id) {
-            let limit = rasterLimit(for: id)
-            kept[id] = image.scaled(maxPixelSize: limit)
-            limits[id] = limit
+    public func retain(only ids: Set<AttachmentId>, fullResolution: AttachmentId? = nil) {
+        if fullResolution != fullResolutionId {
+            fullResolutionId = fullResolution
+            fullResolutionUnavailable = []
         }
-        images = kept
+        retained = ids
+        images = images.filter { ids.contains($0.key) }
+        limits = limits.filter { ids.contains($0.key) }
+        sourceRasters.formIntersection(ids)
+        fitBudget()
+    }
+
+    private func fitBudget() {
+        for (id, image) in images {
+            let limit = rasterLimit(for: id)
+            if limits[id, default: 0] > limit {
+                store(image.scaled(maxPixelSize: limit), for: id, limit: limit)
+            }
+        }
+    }
+
+    private func store(_ image: Image, for id: AttachmentId, limit: Int) {
+        images[id] = image
+        limits[id] = limit
+        if limit >= Self.longestSide(image.orientedSize) {
+            sourceRasters.insert(id)
+        } else {
+            sourceRasters.remove(id)
+        }
     }
 
     public func verify(_ id: AttachmentId, media: PresentMedia) async {
@@ -83,9 +128,17 @@ public final class VerifiedImageCache<Image: OrientedImage> {
     }
 
     public func load(_ id: AttachmentId, media: PresentMedia) async {
+        if id == fullResolutionId, dimensions[id] == nil {
+            await verify(id, media: media)
+        }
+        if refusesSource(id) {
+            fullResolutionUnavailable.insert(id)
+        }
+        fitBudget()
         let limit = rasterLimit(for: id)
         let fresh = images[id] != nil && limits[id] == limit
         guard !fresh, retained.contains(id) || dimensions[id] == nil else { return }
+        let sourcePixels = admittedSource?.id == id
         rasterizing[id, default: 0] += 1
         defer { rasterizing[id] = rasterizing[id].flatMap { $0 > 1 ? $0 - 1 : nil } }
         let ticket = claim(id)
@@ -95,13 +148,19 @@ public final class VerifiedImageCache<Image: OrientedImage> {
             dimensions[id] = image.orientedSize
             if retained.contains(id) {
                 let fitted = min(limit, rasterLimit(for: id))
-                images[id] = limit > fitted ? image.scaled(maxPixelSize: fitted) : image
-                limits[id] = fitted
+                store(limit > fitted ? image.scaled(maxPixelSize: fitted) : image, for: id,
+                      limit: fitted)
+                fitBudget()
             }
             failed.remove(id)
         } catch {
-            guard current(ticket, for: id), images[id] == nil else { return }
-            failed.insert(id)
+            guard current(ticket, for: id) else { return }
+            if sourcePixels {
+                fullResolutionUnavailable.insert(id)
+                await load(id, media: media)
+            } else if images[id] == nil {
+                failed.insert(id)
+            }
         }
     }
 

@@ -29,7 +29,9 @@ final class VisualReview {
     var peeking = false
     var frameIndex = 0
     var pairKey: Data?
+    var actualPixels = false
     @ObservationIgnored private var savedPairId: String?
+    @ObservationIgnored private var savedItemId: String?
 
     init(
         annotations: VisualAnnotationStore, attachments: AttachmentStore,
@@ -43,20 +45,6 @@ final class VisualReview {
             try await VerifiedImage.load(media, maxPixelSize: limit, from: attachments)
         })
         restore(viewport)
-    }
-
-    var actualPixels: Bool {
-        get { cache.fullResolution }
-        set { cache.fullResolution = newValue }
-    }
-
-    struct Rasters: Equatable {
-        let frames: [VisualFrame]
-        let actualPixels: Bool
-    }
-
-    func rasters(_ frames: [VisualFrame]) -> Rasters {
-        Rasters(frames: frames, actualPixels: actualPixels)
     }
 
     var choices: [Choice] {
@@ -82,6 +70,7 @@ final class VisualReview {
 
     func show(pair: ComparisonPair?) {
         savedPairId = nil
+        savedItemId = nil
         present(pair)
     }
 
@@ -193,6 +182,7 @@ final class VisualReview {
 
     func inspect(_ index: Int) {
         guard frames.indices.contains(index) else { return }
+        savedItemId = nil
         annotations.endNoteEdit()
         if let id = activeSource(frames[index])?.candidateId {
             annotations.inspect(id)
@@ -254,17 +244,23 @@ final class VisualReview {
         let saved = savedPairId
             .flatMap { id in visible.first { $0.id.utf8.elementsEqual(id.utf8) } }
         if let saved, Data(saved.id.utf8) != pairKey {
+            let item = savedItemId
             present(saved)
+            if let index = frames.firstIndex(where: { $0.attachment?.id.stringValue == item }) {
+                inspect(index)
+            }
         } else if pairKey == nil, let first = visible.first {
             present(first)
         }
         if verified {
             savedPairId = nil
+            savedItemId = nil
         }
     }
 
     func prepare(_ visible: [VisualFrame]) async {
-        cache.retain(only: Set(visible.compactMap { $0.attachment?.id }))
+        cache.retain(only: Set(visible.compactMap { $0.attachment?.id }),
+                     fullResolution: fullResolutionId)
         for frame in visible {
             guard !Task.isCancelled else { return }
             guard let id = frame.attachment?.id, let media = frame.media else { continue }
@@ -298,11 +294,33 @@ final class VisualReview {
 }
 
 extension VisualReview {
+    struct Rasters: Equatable {
+        let frames: [VisualFrame]
+        let fullResolution: AttachmentId?
+    }
+
+    func rasters(_ frames: [VisualFrame]) -> Rasters {
+        Rasters(frames: frames, fullResolution: fullResolutionId)
+    }
+
+    private var fullResolutionId: AttachmentId? {
+        guard actualPixels, frames.indices.contains(displayedIndex) else { return nil }
+        return frames[displayedIndex].attachment?.id
+    }
+
+    func showsSourcePixels(_ frame: VisualFrame) -> Bool {
+        actualPixels && frame.attachment.map { cache.sourceRasters.contains($0.id) } == true
+    }
+
+    func lacksSourcePixels(_ frame: VisualFrame) -> Bool {
+        actualPixels &&
+            frame.attachment.map { cache.fullResolutionUnavailable.contains($0.id) } == true
+    }
+
     var viewport: DraftViewport {
         var value = DraftViewport()
-        if frames.indices.contains(viewedIndex) {
-            value.viewedItemId = frames[viewedIndex].attachment?.id.stringValue
-        }
+        let viewed = frames.indices.contains(viewedIndex) ? frames[viewedIndex] : nil
+        value.viewedItemId = savedItemId ?? viewed?.attachment?.id.stringValue
         value.viewedCandidateId = annotations.viewedCandidateId
         value.zoomScale = zoom
         value.panOffset = focus
@@ -326,6 +344,7 @@ extension VisualReview {
         }) {
             inspect(index)
         }
+        savedItemId = saved.viewedItemId
         if let candidate = saved.viewedCandidateId {
             annotations.inspect(candidate)
         }

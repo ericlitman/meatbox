@@ -91,6 +91,7 @@ struct UnsupportedRow: View {
 struct InboxEmpty: View {
     let store: InboxStore
     let refresh: () -> Void
+    var repair: (() -> Void)?
 
     var body: some View {
         let canFilter = store.filter != InboxFilter() && store.cache.cursor != nil
@@ -110,8 +111,23 @@ struct InboxEmpty: View {
             } description: {
                 Text(store.syncFailure.recovery)
             } actions: {
-                Button("Try Again", action: refresh).buttonStyle(.bordered)
+                SyncAction(failure: store.failure, refresh: refresh, repair: repair)
+                    .buttonStyle(.bordered)
             }
+        }
+    }
+}
+
+private struct SyncAction: View {
+    let failure: SyncFailure?
+    let refresh: () -> Void
+    let repair: (() -> Void)?
+
+    var body: some View {
+        if failure != .unauthorized {
+            Button("Try Again", action: refresh)
+        } else if let repair {
+            Button("Pair Again", action: repair)
         }
     }
 }
@@ -170,7 +186,7 @@ extension SyncFailure {
 
     var recovery: String {
         switch self {
-        case .noNetwork: "Meatbox will load your inbox when the connection returns."
+        case .noNetwork: "Check your connection and try again."
         case let .serverUnreachable(host): "Check that Meatbox is running on \(host)."
         case .unauthorized: "Pair this device again to keep receiving decisions."
         case .other: "Try again in a moment."
@@ -188,11 +204,11 @@ extension InboxStore {
     }
 
     var syncLabel: String {
-        guard let failure else { return "Checking connection…" }
         let summary = switch failure {
-        case .noNetwork: "Offline"
-        case .serverUnreachable: "Can’t reach server"
-        default: failure.title
+        case nil: refreshing ? "Checking connection…" : "Saved inbox"
+        case .noNetwork?: "Offline"
+        case .serverUnreachable?: "Can’t reach server"
+        case let failure?: failure.title
         }
         guard let lastRefresh else { return summary }
         return "\(summary) · Last synced \(lastRefresh.inboxTimestamp)"
@@ -202,14 +218,24 @@ extension InboxStore {
 struct SyncBanner: View {
     let store: InboxStore
     let refresh: () -> Void
+    var repair: (() -> Void)?
 
     var body: some View {
+        let unauthorized = store.failure == .unauthorized
         HStack(spacing: 8) {
-            Label(store.syncLabel, systemImage: store.syncFailure.symbol)
-                .font(.footnote).monospacedDigit().foregroundStyle(Appearance.detail)
-                .accessibilityHint(store.syncFailure.recovery)
+            VStack(alignment: .leading, spacing: 2) {
+                Label(store.syncLabel,
+                      systemImage: store.failure?.symbol ?? "clock.arrow.circlepath")
+                    .monospacedDigit().foregroundStyle(Appearance.detail)
+                    .accessibilityHint(unauthorized ? "" : store.syncFailure.recovery)
+                if unauthorized {
+                    Text(SyncFailure.unauthorized.recovery)
+                }
+            }
+            .font(.footnote)
             Spacer(minLength: 0)
-            Button("Try Again", action: refresh).buttonStyle(.bordered).fixedSize()
+            SyncAction(failure: store.failure, refresh: refresh, repair: repair)
+                .buttonStyle(.bordered).fixedSize()
         }
     }
 }

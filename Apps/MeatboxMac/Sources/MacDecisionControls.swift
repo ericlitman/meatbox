@@ -9,7 +9,7 @@ struct MacChoiceView: View {
         let selected = editor.review.document.selectedChoiceId
         OptionsGroup(options: spec.options(selected: selected)) { index in
             let choice = spec.choices[index]
-            editor.choose(selected == choice.id ? nil : choice.id)
+            editor.choose(choice.id.sameBytes(selected) ? nil : choice.id)
         }
         if spec.allowCustomResponse {
             TextField(ReplyStrings.custom, text: Binding(

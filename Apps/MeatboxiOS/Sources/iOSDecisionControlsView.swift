@@ -20,7 +20,7 @@ struct IOSDecisionControlsView: View {
         let selected = draft.document.selectedChoiceId
         OptionsGroup(options: spec.options(selected: selected)) { index in
             let choice = spec.choices[index]
-            draft.edit { $0.selectedChoiceId = selected == choice.id ? nil : choice.id }
+            draft.edit { $0.selectedChoiceId = choice.id.sameBytes(selected) ? nil : choice.id }
             UISelectionFeedbackGenerator().selectionChanged()
         }
         .disabled(!editable)

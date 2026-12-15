@@ -1,12 +1,12 @@
 import Foundation
 
-extension String {
+public extension String {
     func sameBytes(_ other: String?) -> Bool {
         other.map { utf8.elementsEqual($0.utf8) } ?? false
     }
 }
 
-extension AnswerPayload {
+public extension AnswerPayload {
     func canonicalBytes() throws -> Data {
         try Self.encoder.encode(normalized())
     }

@@ -82,7 +82,7 @@ private struct ReviewBody: View {
                     ChoiceButton(review: review, choice: extras[index])
                 }
             }
-            if editable {
+            if editable || !receipt {
                 ReviewFooter(review: review)
             }
         }
@@ -97,8 +97,8 @@ private struct ReviewBody: View {
             }
         }
         .onChange(of: editable, initial: true) { review.editable = editable }
-        .onChange(of: editable ? review.answer.map(AnswerPayload.choice) : nil, initial: true) {
-            offer($1)
+        .onChange(of: offered.flatMap { try? $0.canonicalBytes() }, initial: true) {
+            offer(offered)
         }
         .onChange(of: review.annotations.draft) { _, draft in
             if editable {
@@ -138,6 +138,10 @@ private struct ReviewBody: View {
         var next = next
         next.scrollAnchor = viewport.scrollAnchor
         viewport = next
+    }
+
+    private var offered: AnswerPayload? {
+        editable ? review.answer.map(AnswerPayload.choice) : nil
     }
 
     private var editable: Bool {

@@ -38,3 +38,11 @@ import Testing
         #expect(try #require(URL(string: raw)).serverHost == shown)
     }
 }
+
+@Test func serverAddressDistinguishesHTTPFromHTTPS() throws {
+    let secure = try #require(URL(string: "https://example.invalid:7420/inbox/"))
+    let plain = try #require(URL(string: "http://example.invalid:7420/inbox"))
+    #expect(secure.serverAddress == "https://example.invalid:7420/inbox")
+    #expect(plain.serverAddress == "http://example.invalid:7420/inbox")
+    #expect(secure.serverHost == plain.serverHost)
+}

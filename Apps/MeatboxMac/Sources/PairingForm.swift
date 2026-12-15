@@ -206,7 +206,7 @@ extension PairingForm {
                 Button(actionTitle) { proceed() }
             }
             if isLink, let endpoint = invitation?.endpoint {
-                Text(endpoint.serverHost).foregroundStyle(palette.detail)
+                Text(endpoint.serverAddress).foregroundStyle(palette.detail)
             } else if !isLink, !input.isEmpty {
                 serverField
             }

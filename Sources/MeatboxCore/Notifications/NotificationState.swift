@@ -128,6 +128,11 @@ public extension NotificationState {
     var delivering: Bool {
         enabled && registration == .registered
             && (permission == .authorized || permission == .provisional)
+            && serverSending && !canRetry
+    }
+
+    private var serverSending: Bool {
+        capability?.pushAvailable == true && capability?.providerStatus != .disabled
     }
 
     var canRetry: Bool {
@@ -163,8 +168,7 @@ public extension NotificationState {
         if canRetry {
             return "Couldn’t register"
         }
-        guard capability?.pushAvailable == true, capability?.providerStatus != .disabled
-        else { return "This server isn’t sending alerts" }
+        guard serverSending else { return "This server isn’t sending alerts" }
         if permission == .provisional {
             return "Delivered quietly"
         }

@@ -26,98 +26,105 @@ struct IOSInboxView: View {
 
     var body: some View {
         NavigationStack(path: $app.path) {
-            withSearch(list)
-                .toolbar {
-                    if showsMenus {
-                        ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
+            Group {
+                if store.hasCache || !app.unsupported.isEmpty {
+                    list.searchable(text: $store.filter.search,
+                                    placement: .navigationBarDrawer(displayMode: .always))
+                } else {
+                    list
+                }
+            }
+            .toolbar {
+                if showsMenus {
+                    ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let count = buffer.updateCount + envelopeUpdates
+                    if count > 0 {
+                        Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
+                            .disabled(scrolling)
                     }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        let count = buffer.updateCount + envelopeUpdates
-                        if count > 0 {
-                            Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
-                                .disabled(scrolling)
-                        }
-                        Button("Settings", systemImage: "gearshape") {
-                            app.confirmation = nil
-                            app.settings = true
-                        }
+                    Button("Settings", systemImage: "gearshape") {
+                        app.confirmation = nil
+                        app.settings = true
                     }
                 }
-                .onScrollPhaseChange { _, phase in
-                    scrolling = switch phase {
-                    case .tracking, .interacting, .decelerating: true
-                    default: false
-                    }
+            }
+            .onScrollPhaseChange { _, phase in
+                scrolling = switch phase {
+                case .tracking, .interacting, .decelerating: true
+                default: false
                 }
-                .onChange(of: scrolling) { _, active in
-                    if !active {
-                        if buffer.rows.isEmpty {
-                            applyLive()
-                        } else {
-                            advance()
-                        }
-                    }
-                }
-                .refreshable {
-                    await app.refresh()
-                    refreshes += 1
-                    if !scrolling {
+            }
+            .onChange(of: scrolling) { _, active in
+                if !active {
+                    if buffer.rows.isEmpty {
                         applyLive()
-                    }
-                }
-                .onChange(of: store.projection.rows, initial: true) { _, rows in
-                    if appliesLive {
-                        applyLive()
-                    } else {
-                        buffer.update(rows, holding: true)
-                    }
-                }
-                .onChange(of: store.cache.unsupported) {
-                    if appliesLive {
-                        applyLive()
-                    }
-                }
-                .onChange(of: store.filter) { applyLive() }
-                .task(id: store.cache.cursor) { await app.synced(store) }
-                .task(id: store.projection.globalActionableCount) {
-                    await app.notifications?.reconcile(store.cache, freshness: store.freshness)
-                }
-                .onChange(of: app.path, initial: true) { old, next in
-                    guard old != next || !next.isEmpty else { return }
-                    Task {
-                        await app.notifications?.setActiveReview(
-                            next.last,
-                            surface: app.readerSurface
-                        )
-                    }
-                    if next.isEmpty {
-                        let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
-                        changed = nil
-                        applyLive()
-                        returned = buffer.rows.first { $0.id == old.first }?.id ??
-                            buffer.rows.prefix(oldIndex + 1).last?.id
-                        anchor = returned
-                    }
-                }
-                .task(id: deadline) {
-                    guard let deadline else { return }
-                    try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
-                    guard !Task.isCancelled else { return }
-                    if scrolling {
-                        buffer.update(store.projection.rows, holding: true)
                     } else {
                         advance()
                     }
                 }
-                .navigationDestination(for: RequestId.self) { id in
-                    if let request = store.cache.requests[id], request.revision.state != .staged {
-                        IOSReaderDestination(app: app, store: store, request: request,
-                                             changed: $changed)
-                            .id("\(id.stringValue):\(request.revision.revision)")
-                    } else {
-                        ContentUnavailableView("Request unavailable", systemImage: "tray")
-                    }
+            }
+            .refreshable {
+                await app.refresh()
+                refreshes += 1
+                if !scrolling {
+                    applyLive()
                 }
+            }
+            .onChange(of: store.projection.rows, initial: true) { _, rows in
+                if appliesLive {
+                    applyLive()
+                } else {
+                    buffer.update(rows, holding: true)
+                }
+            }
+            .onChange(of: store.cache.unsupported) {
+                if appliesLive {
+                    applyLive()
+                }
+            }
+            .onChange(of: store.filter) { applyLive() }
+            .task(id: store.cache.cursor) { await app.synced(store) }
+            .task(id: store.projection.globalActionableCount) {
+                await app.notifications?.reconcile(store.cache, freshness: store.freshness)
+            }
+            .onChange(of: app.path, initial: true) { old, next in
+                guard old != next || !next.isEmpty else { return }
+                Task {
+                    await app.notifications?.setActiveReview(
+                        next.last,
+                        surface: app.readerSurface
+                    )
+                }
+                if next.isEmpty {
+                    let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
+                    changed = nil
+                    applyLive()
+                    returned = buffer.rows.first { $0.id == old.first }?.id ??
+                        buffer.rows.prefix(oldIndex + 1).last?.id
+                    anchor = returned
+                }
+            }
+            .task(id: deadline) {
+                guard let deadline else { return }
+                try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
+                guard !Task.isCancelled else { return }
+                if scrolling {
+                    buffer.update(store.projection.rows, holding: true)
+                } else {
+                    advance()
+                }
+            }
+            .navigationDestination(for: RequestId.self) { id in
+                if let request = store.cache.requests[id], request.revision.state != .staged {
+                    IOSReaderDestination(app: app, store: store, request: request,
+                                         changed: $changed)
+                        .id("\(id.stringValue):\(request.revision.revision)")
+                } else {
+                    ContentUnavailableView("Request unavailable", systemImage: "tray")
+                }
+            }
         }
         .task(id: phase == .active && !app.starting && app.notifications != nil) {
             guard phase == .active, !app.starting, !app.pairing, !app.joining,
@@ -195,8 +202,8 @@ extension IOSInboxView {
         if buffer.rows.isEmpty, envelopes.isEmpty {
             InboxEmpty(store: store) {
                 Task { await app.refresh() }
-            }
-            .listRowSeparator(.hidden)
+            } repair: { app.repair() }
+                .listRowSeparator(.hidden)
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
             let rows = buffer.rows.filter { $0.section == section }
@@ -282,8 +289,8 @@ extension IOSInboxView {
         }
         .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
         .safeAreaInset(edge: .top, spacing: 0) {
-            if store.failure != nil, store.hasCache || !app.unsupported.isEmpty {
-                SyncBanner(store: store) { Task { await app.refresh() } }
+            if showsSyncBanner {
+                SyncBanner(store: store) { Task { await app.refresh() } } repair: { app.repair() }
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
                     .background(.bar)
             }
@@ -292,17 +299,13 @@ extension IOSInboxView {
         .navigationBarTitleDisplayMode(.large)
     }
 
-    private var showsMenus: Bool {
-        !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter()
+    private var showsSyncBanner: Bool {
+        (store.failure != nil || store.freshness == .stale)
+            && (store.hasCache || !app.unsupported.isEmpty)
     }
 
-    @ViewBuilder private func withSearch(_ content: some View) -> some View {
-        if store.hasCache || !app.unsupported.isEmpty {
-            content.searchable(text: $store.filter.search,
-                               placement: .navigationBarDrawer(displayMode: .always))
-        } else {
-            content
-        }
+    private var showsMenus: Bool {
+        !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter()
     }
 
     private var pinnedChecks: [DecisionRequest] {

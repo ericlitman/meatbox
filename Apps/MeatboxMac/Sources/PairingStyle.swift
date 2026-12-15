@@ -3,35 +3,30 @@ import SwiftUI
 
 extension PairingForm {
     func details(_ offer: PairingOffer) -> some View {
-        VStack(spacing: 0) {
-            LabeledContent("Server", value: offer.publicUrl.serverHost)
-            ReaderDivider()
-            LabeledContent("Access", value: "Full inbox")
-            ReaderDivider()
-            LabeledContent("This device", value: device)
-            ReaderDivider()
-            LabeledContent("Link expires", value: offer.expiresAt.date.inboxTimestamp)
-                .monospacedDigit()
-            ReaderDivider()
+        let rows = [
+            ("Server", offer.publicUrl.serverAddress),
+            ("Access", "Full inbox"),
+            ("This device", device),
+            ("Link expires", offer.expiresAt.date.inboxTimestamp),
+        ]
+        return VStack(spacing: 0) {
+            ForEach(rows, id: \.0) { label, value in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(label).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        .monospacedDigit()
+                }
+                .padding(.vertical, 10)
+                ReaderDivider()
+            }
             DisclosureGroup("Server key") {
                 Text(offer.publicKeyEd25519).font(.footnote.monospaced())
                     .textSelection(.enabled).padding(.top, 8)
             }
             .foregroundStyle(.primary).padding(.vertical, 8)
         }
-        .labeledContentStyle(PairingRow())
         .pairingGroup()
-    }
-}
-
-private struct PairingRow: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            configuration.label.layoutPriority(1)
-            Spacer(minLength: 0)
-            configuration.content.foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-        }
-        .padding(.vertical, 10)
     }
 }
 
