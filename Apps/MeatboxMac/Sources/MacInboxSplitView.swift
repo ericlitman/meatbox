@@ -58,6 +58,7 @@ struct MacQueueView: View {
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var hovering = false
     @State private var scrolling = false
+    @State private var moving = false
     @FocusState private var navigating: Bool
 
     private var criteria: Binding<InboxFilter> {
@@ -69,7 +70,7 @@ struct MacQueueView: View {
     }
 
     private var held: Bool {
-        hovering || scrolling || navigating
+        hovering || scrolling || moving
     }
 
     private var rows: [PendingDecisionSummary] {
@@ -128,6 +129,10 @@ struct MacQueueView: View {
                 open(row.id)
                 return .handled
             }
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: .all) { press in
+                moving = press.phase != .up
+                return .ignored
+            }
             .onHover { hovering = $0 }
             .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
             .onChange(of: rows, initial: true) { _, next in
@@ -140,6 +145,7 @@ struct MacQueueView: View {
             }
             .onChange(of: buffer.rows) { _, next in dropHighlight(unless: next) }
             .onChange(of: filter) { buffer.update(rows, holding: false) }
+            .onChange(of: surface.workspace.manualRefreshes) { buffer.update(rows, holding: false) }
             .onChange(of: criteria.wrappedValue) { buffer.update(rows, holding: false) }
             .overlay {
                 if buffer.rows.isEmpty, unsupported.isEmpty {

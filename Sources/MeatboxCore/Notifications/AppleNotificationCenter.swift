@@ -3,7 +3,6 @@ import Foundation
 
 @MainActor
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
-    public var foregroundPresentation: ((NotificationEvent) -> Bool)?
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
     private weak var controller: NotificationController?
@@ -85,10 +84,6 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 }
 
 extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
-    private func presentInApp(_ event: NotificationEvent) -> Bool {
-        foregroundPresentation?(event) == true
-    }
-
     public nonisolated func userNotificationCenter(
         _: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
@@ -99,14 +94,6 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
             guard await controller?.foregroundPush(event, title: title, body: body) == true
             else { return [] }
         }
-        #if os(macOS)
-            let settings = await center.notificationSettings()
-            let allowed = settings.authorizationStatus == .authorized && settings
-                .alertSetting == .enabled
-            if allowed, settings.alertStyle != .none, await presentInApp(event) {
-                return [.list]
-            }
-        #endif
         return [.banner, .list]
     }
 

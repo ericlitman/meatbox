@@ -11,7 +11,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private var previous: NSRunningApplication?
     private var detached: DetachedReviewWindow?
     private var hoverTask: Task<Void, Never>?
-    private var alertTask: Task<Void, Never>?
+    private var pendingVisit: MacSurface.Page?
     private var mode = NotchGeometry.Body.collapsed
     private var layout: NotchGeometry?
     private var outline: NSWindow?
@@ -30,6 +30,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.body.addSubview(host)
         panel.mark.target = self
         panel.mark.action = #selector(resume)
+        panel.delegate = self
         panel.body.hover = { [weak self] inside in self?.hover(inside) }
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         global = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
@@ -53,18 +54,23 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func displayChanged() {
-        if !NSApp.isActive, previous != NSWorkspace.shared.frontmostApplication {
-            previous = nil
-        }
         if let detached, let display = detached.screen ?? NSScreen.working {
             detached.fit(on: display)
         }
+        activeAppChanged()
+    }
+
+    func activeAppChanged() {
+        if !NSApp.isActive, previous != NSWorkspace.shared.frontmostApplication {
+            previous = nil
+        }
         position()
+        visibilityChanged()
     }
 
     func outsideClick() {
         guard panel.visiting, panel.attachedSheet == nil, NSApp.modalWindow == nil,
-              !dragging else { return }
+              !dragging, !surface.workspace.joining else { return }
         dismiss()
     }
 
@@ -78,14 +84,17 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func visit(_ page: MacSurface.Page) {
-        guard panel.attachedSheet == nil, detached?.attachedSheet == nil,
-              detached != nil || display() != nil,
-              surface.save() else { return }
-        cancelPeek()
+        guard panel.attachedSheet == nil, detached?.attachedSheet == nil else {
+            pendingVisit = page
+            return
+        }
+        guard detached != nil || display() != nil, surface.save() else { return }
+        hoverTask?.cancel()
         if let detached {
             if case .review = page {
                 surface.navigate(page)
                 detached.makeKeyAndOrderFront(nil)
+                visibilityChanged()
                 return
             }
             returnHost()
@@ -114,7 +123,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     func dismiss(keyboard: Bool = false) {
         guard panel.attachedSheet == nil, detached?.attachedSheet == nil,
               surface.save() else { return }
-        cancelPeek()
+        hoverTask?.cancel()
+        endDrag()
         if surface.detached {
             returnHost()
         }
@@ -131,10 +141,9 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func reset() {
-        cancelPeek()
-        cancelDrag()
-        dragging = false
-        cancelled = false
+        hoverTask?.cancel()
+        pendingVisit = nil
+        endDrag()
         if surface.detached {
             returnHost()
         }
@@ -146,23 +155,16 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
     }
 
-    private func cancelPeek() {
-        hoverTask?.cancel()
-        alertTask?.cancel()
-        alertTask = nil
-    }
-
     private func hover(_ inside: Bool) {
         hoverTask?.cancel()
-        guard !surface.visiting, alertTask == nil else { return }
+        guard !surface.visiting else { return }
         hoverTask = Task {
             if inside, surface.page == .collapsed, NSEvent.pressedMouseButtons == 0 {
                 try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
                       panel.frame.contains(NSEvent.mouseLocation) else { return }
                 screen = panel.screen
-                let row = surface.workspace.store?.freshness == .live ? surface.eligible.first : nil
-                surface.navigate(.peek(row, nil))
+                surface.navigate(.peek)
                 position()
             } else if !inside, surface.page != .collapsed {
                 try? await Task.sleep(for: .milliseconds(180))
@@ -171,25 +173,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                 dismiss()
             }
         }
-    }
-
-    func alert(_ text: String) -> Bool {
-        guard surface.page == .collapsed, panel.isVisible, NSEvent.pressedMouseButtons == 0,
-              let screen = panel.screen else { return false }
-        let pointer = NSEvent.mouseLocation
-        guard panel.frame.contains(pointer) || !screen.notch.frame(for: .peek).contains(pointer)
-        else { return false }
-        cancelPeek()
-        self.screen = screen
-        surface.navigate(.peek(nil, text))
-        position()
-        alertTask = Task {
-            try? await Task.sleep(for: .milliseconds(2500))
-            if !Task.isCancelled {
-                dismiss()
-            }
-        }
-        return true
     }
 
     func position() {
@@ -271,11 +254,17 @@ extension NotchPanelController {
     }
 
     func finishDrag(_ distance: CGFloat) {
-        outline?.orderOut(nil)
-        defer { dragging = false; cancelled = false }
-        if dragging, !cancelled, distance >= 48 {
+        let detaching = dragging && !cancelled && distance >= 48
+        endDrag()
+        if detaching {
             detach()
         }
+    }
+
+    private func endDrag() {
+        outline?.orderOut(nil)
+        dragging = false
+        cancelled = false
     }
 
     @discardableResult
@@ -335,8 +324,36 @@ extension NotchPanelController {
     }
 
     func visibilityChanged() {
-        let visible = detached.map { !$0.isMiniaturized && NSApp.isActive } ?? panel.visiting
+        let visible = detached.map { !$0.isMiniaturized && NSApp.isActive } ?? attachedInFocus
         surface.trackReview(visible: visible)
+    }
+
+    private var attachedInFocus: Bool {
+        panel.visiting && (panel.isKeyWindow || panel.attachedSheet?.isKeyWindow == true
+            || NSApp.modalWindow?.isKeyWindow == true)
+    }
+
+    func windowDidBecomeKey(_: Notification) {
+        visibilityChanged()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        let window = notification.object as? NSWindow
+        Task {
+            if window === panel, NSApp.keyWindow == nil {
+                outsideClick()
+            }
+            visibilityChanged()
+        }
+    }
+
+    func windowDidEndSheet(_: Notification) {
+        Task {
+            visibilityChanged()
+            guard let page = pendingVisit else { return }
+            pendingVisit = nil
+            visit(page)
+        }
     }
 
     func windowDidMiniaturize(_: Notification) {

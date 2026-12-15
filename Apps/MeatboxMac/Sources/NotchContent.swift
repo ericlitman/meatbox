@@ -4,12 +4,17 @@ import SwiftUI
 struct MacInboxSplitView: View {
     @Bindable var surface: MacSurface
     @Environment(\.colorScheme) private var scheme
+    @State private var width: CGFloat = 0
     private var workspace: MacWorkspace {
         surface.workspace
     }
 
     private var controller: NotchPanelController? {
         workspace.coordinator?.panel
+    }
+
+    private var split: Bool {
+        surface.detached && width >= 1000
     }
 
     var body: some View {
@@ -33,6 +38,7 @@ struct MacInboxSplitView: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(surface.detached ? Color(nsColor: .windowBackgroundColor) : .black)
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
@@ -41,7 +47,7 @@ struct MacInboxSplitView: View {
     @ViewBuilder private var content: some View {
         switch surface.page {
         case .collapsed: EmptyView()
-        case let .peek(row, alert): peek(row, alert: alert)
+        case .peek: peek
         case .settings: MacSettingsView(workspace: workspace)
         case .pairing:
             ScrollView {
@@ -60,24 +66,24 @@ struct MacInboxSplitView: View {
                 }
             }
         case .review:
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    let show = surface.detached && surface.sidebar && geometry.size.width >= 1000
-                    if show, let store = workspace.store {
-                        MacQueueView(store: store, surface: surface).frame(width: 300)
-                        Divider()
-                    }
-                    MacReaderDestination(surface: surface)
+            HStack(spacing: 0) {
+                if split, surface.sidebar, let store = workspace.store {
+                    MacQueueView(store: store, surface: surface).frame(width: 300)
+                    Divider()
                 }
+                MacReaderDestination(surface: surface)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
     private var chrome: some View {
         HStack(spacing: 8) {
             if surface.detached {
-                Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
-                    .labelStyle(.iconOnly)
+                if split {
+                    Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
+                        .labelStyle(.iconOnly)
+                }
                 Spacer()
                 Toggle("Stay on Top", isOn: $surface.pinned)
                     .onChange(of: surface.pinned) { _, pinned in controller?.pin(pinned) }
@@ -123,16 +129,15 @@ struct MacInboxSplitView: View {
         }
     }
 
-    private func peek(_ row: PendingDecisionSummary?, alert: String?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var peek: some View {
+        let row = workspace.store?.freshness == .live ? surface.eligible.first : nil
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(workspace.count.description).foregroundStyle(.secondary)
                 Spacer()
                 Button("Open Inbox") { workspace.coordinator?.openInbox() }
             }
-            if let alert {
-                Text(alert).font(.headline)
-            } else if let row {
+            if let row {
                 Button {
                     guard (try? workspace.store?.request(for: row)) != nil else {
                         workspace.coordinator?.openInbox()

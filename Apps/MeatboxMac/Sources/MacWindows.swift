@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor @Observable
 final class MacSurface {
     enum Page: Equatable {
-        case collapsed, peek(PendingDecisionSummary?, String?), pairing, settings, inbox
+        case collapsed, peek, pairing, settings, inbox
         case review(RequestId)
     }
 

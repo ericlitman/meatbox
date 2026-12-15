@@ -30,6 +30,7 @@ final class MacWorkspace {
     let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
+    private(set) var joining = false
     private(set) var manualRefreshes = 0
     var message: String?
     var pairingLink = ""
@@ -137,7 +138,20 @@ final class MacWorkspace {
         return review
     }
 
-    func join(_ pair: PairedAccount, endpoint: URL) throws {
+    func join(_ offer: PairingOffer, code: PairingCode, endpoint: URL) async throws {
+        joining = true
+        defer { joining = false }
+        let pair = try await Task {
+            try await HTTPInboxTransport(endpoint: endpoint)
+                .exchange(code, deviceName: "Meatbox for Mac")
+        }.value
+        guard pair.accountId == offer.accountId,
+              pair.publicKeyEd25519 == offer.publicKeyEd25519
+        else { throw InboxError.wrongAccount }
+        try join(pair, endpoint: endpoint)
+    }
+
+    private func join(_ pair: PairedAccount, endpoint: URL) throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: endpoint, key: pair.publicKeyEd25519)
@@ -204,7 +218,22 @@ final class MacWorkspace {
         return transport
     }
 
-    func revoke() async throws {
+    func switchAccount(_ id: AccountId) async {
+        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        do { try await activate(account) } catch { return accountFailed(error) }
+        await refresh()
+    }
+
+    func revoke() async {
+        do { try await revokeCurrent() } catch { accountFailed(error) }
+    }
+
+    private func accountFailed(_ error: any Error) {
+        message = error.localizedDescription
+        coordinator?.settings()
+    }
+
+    private func revokeCurrent() async throws {
         guard let current, !switching else { return }
         await notifications?.disconnect()
         try reset()

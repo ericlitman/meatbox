@@ -41,7 +41,6 @@ struct MacSettingsView: View {
     let workspace: MacWorkspace
     @AppStorage("hideSurround") private var hidden = false
     @State private var revoking = false
-    @State private var problem: String?
 
     var body: some View {
         Form {
@@ -55,7 +54,7 @@ struct MacSettingsView: View {
                         get: { workspace.current?.id },
                         set: { id in
                             if let id {
-                                switchAccount(id)
+                                Task { await workspace.switchAccount(id) }
                             }
                         }
                     )) {
@@ -69,9 +68,6 @@ struct MacSettingsView: View {
                     Button("Revoke on This Mac…", role: .destructive) { revoking = true }
                 }
                 Button("Pair Account…") { workspace.coordinator?.panel.visit(.pairing) }
-                if let problem {
-                    Text(problem).foregroundStyle(.red)
-                }
             }.disabled(workspace.switching || workspace.preview)
             if let notifications = workspace.notifications {
                 MacNotificationSettingsView(controller: notifications)
@@ -99,13 +95,7 @@ struct MacSettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .alert("Remove this account and its local drafts?", isPresented: $revoking) {
-            Button("Remove", role: .destructive) {
-                Task {
-                    do { try await workspace.revoke() } catch {
-                        problem = error.localizedDescription
-                    }
-                }
-            }
+            Button("Remove", role: .destructive) { Task { await workspace.revoke() } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -125,16 +115,6 @@ struct MacSettingsView: View {
         }
         if let problem = helper.problem {
             Text(problem).foregroundStyle(.red)
-        }
-    }
-
-    private func switchAccount(_ id: AccountId) {
-        guard let account = workspace.accounts.first(where: { $0.id == id }) else { return }
-        Task {
-            do {
-                try await workspace.activate(account)
-                await workspace.refresh()
-            } catch { problem = error.localizedDescription }
         }
     }
 }
@@ -246,9 +226,7 @@ struct PairingView: View {
         stopAttempt()
         step = .entry
         problem = nil
-        if accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode)) {
-            inspect()
-        }
+        accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode))
     }
 
     @discardableResult
@@ -295,18 +273,9 @@ struct PairingView: View {
     private func join(_ offer: PairingOffer, endpoint url: URL, code: PairingCode) {
         step = .joining(offer)
         problem = nil
-        attempt = Task {
+        Task {
             do {
-                let transport = try HTTPInboxTransport(endpoint: url)
-                let pair = try await transport.exchange(code, deviceName: "Meatbox for Mac")
-                try Task.checkCancellation()
-                guard pair.accountId == offer.accountId,
-                      pair.publicKeyEd25519 == offer.publicKeyEd25519
-                else {
-                    throw InboxError.wrongAccount
-                }
-                try workspace.join(pair, endpoint: url)
-                attempt = nil
+                try await workspace.join(offer, code: code, endpoint: url)
                 guard !workspace.pairingLink.isEmpty else {
                     workspace.coordinator?.panel.dismiss()
                     return
@@ -314,8 +283,6 @@ struct PairingView: View {
                 step = .entry
                 receive(workspace.pairingLink)
             } catch {
-                guard !Task.isCancelled else { return }
-                attempt = nil
                 step = .offer(offer, endpoint: url, code: code)
                 problem = "Pairing failed. Check the service address and code."
                 receive(workspace.pairingLink)

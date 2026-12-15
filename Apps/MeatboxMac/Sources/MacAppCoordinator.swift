@@ -1,5 +1,4 @@
 import AppKit
-import Intents
 import MeatboxCore
 import SwiftUI
 @preconcurrency import UserNotifications
@@ -21,9 +20,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
                 NSApplication.shared.registerForRemoteNotifications()
             }
-        }
-        workspace.alerts?.foregroundPresentation = { [weak self] event in
-            self?.presentAlert(event) == true
         }
         workspace.coordinator = self
         workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
@@ -57,12 +53,14 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil
         )
-        let spaces = NSWorkspace.activeSpaceDidChangeNotification
-        for name in [spaces, NSWorkspace.didActivateApplicationNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(
-                self, selector: #selector(displaysChanged), name: name, object: nil
-            )
-        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(displaysChanged),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeAppChanged),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
         NotificationCenter.default.addObserver(
             self, selector: #selector(displaysChanged),
             name: NSWindow.didChangeBackingPropertiesNotification, object: panel.panel
@@ -150,10 +148,15 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
                 panel.visit(.pairing)
             } else if let account = workspace.current {
                 if let id = try? InboxActionController.resolve(url, account: account.id) {
-                    Task {
-                        await workspace.refresh()
-                        guard workspace.current?.id == account.id else { return }
+                    if workspace.store?.cache.requests[id] != nil {
                         open(id)
+                        Task { await workspace.refresh() }
+                    } else {
+                        Task {
+                            await workspace.refresh()
+                            guard workspace.current?.id == account.id else { return }
+                            open(id)
+                        }
                     }
                 } else if workspace.accounts.contains(where: {
                     (try? InboxActionController.resolve(url, account: $0.id)) != nil
@@ -207,6 +210,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         panel.displayChanged()
     }
 
+    @objc private func activeAppChanged() {
+        panel.activeAppChanged()
+    }
+
     @objc private func lockChanged(_ notification: Notification) {
         locked = notification.name.rawValue == "com.apple.screenIsLocked"
         panel.visibilityChanged()
@@ -221,18 +228,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_: Notification) {
         panel.visibilityChanged()
-    }
-
-    private func presentAlert(_ event: NotificationEvent) -> Bool {
-        guard !locked, NSApp.isActive, workspace.current?.id == event.accountId,
-              workspace.store?.cache.requests[event.requestId]?.revision.state == .open,
-              let notifications = workspace.notifications, notifications.state.enabled,
-              notifications.state.review == nil, !panel.surface.visiting,
-              INFocusStatusCenter.default.authorizationStatus == .authorized,
-              INFocusStatusCenter.default.focusStatus.isFocused == false
-        else { return false }
-        let generic = notifications.state.previewMode == .generic
-        return panel.alert(generic ? "New decision waiting" : "Meatbox")
     }
 
     func updateAttention() {
