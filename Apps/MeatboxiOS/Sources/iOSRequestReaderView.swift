@@ -160,8 +160,7 @@ struct IOSRequestReaderView: View {
 extension IOSRequestReaderView {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            IdentityHeader(request: request, conversation: ConversationLink(request: request),
-                           showDirection: !correcting)
+            IdentityHeader(request: request, conversation: ConversationLink(request: request))
             ForEach(request.clarifications.indices, id: \.self) { index in
                 let clarification = request.clarifications[index]
                 Text(clarification.question.text).font(.headline)

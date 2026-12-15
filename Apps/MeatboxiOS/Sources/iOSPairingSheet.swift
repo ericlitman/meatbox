@@ -9,7 +9,8 @@ struct IOSPairingSheet: View {
                     localAvailable: false, device: UIDevice.current.name,
                     cancel: app.accountId == nil ? nil : { app.pairing = false },
                     verify: app.verify, join: app.join, finish: app.finishPairing,
-                    openInbox: { app.pairing = false })
+                    openInbox: { app.pairing = false },
+                    delivering: { app.notifications?.state.delivering == true })
             .toolbar {
                 if app.accountId == nil, !app.accounts.isEmpty, !app.joining {
                     Button("Settings", systemImage: "gearshape") { app.settings = true }

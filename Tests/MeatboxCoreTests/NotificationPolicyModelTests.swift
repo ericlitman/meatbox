@@ -224,3 +224,21 @@ private struct NotificationModel {
     state.registration = .removalPending
     #expect(state.statusText == "Turning off…")
 }
+
+@Test func deliveryNeedsAuthorizedRegistration() {
+    var state = NotificationState()
+    state.enabled = true
+    state.permission = .authorized
+    #expect(!state.delivering)
+    for registration in [PushRegistrationState.registering, .unavailable, .missingEntitlement] {
+        state.registration = registration
+        #expect(!state.delivering)
+    }
+    state.registration = .registered
+    #expect(state.delivering)
+    state.permission = .denied
+    #expect(!state.delivering)
+    state.permission = .provisional
+    state.enabled = false
+    #expect(!state.delivering)
+}

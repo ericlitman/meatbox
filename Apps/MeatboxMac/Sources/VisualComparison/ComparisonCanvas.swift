@@ -151,11 +151,12 @@ struct ComparisonCanvas: View {
                 .frame(width: Appearance.target, height: Appearance.target)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(coordinateSpace: .named(canvas)).onChanged { drag in
+                    review.dragging = true
                     let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
                     if let point = mapper.viewportToSource(tap) {
                         review.annotations.movePin(pin.number, to: point)
                     }
-                })
+                }.onEnded { _ in review.dragging = false })
                 .accessibilityLabel("Pin \(pin.number)")
                 .accessibilityActions { pinActions(pin, mapper) }
                 .contextMenu { pinActions(pin, mapper) }
@@ -190,6 +191,26 @@ struct FrameChoices: View {
     let frame: VisualFrame
 
     var body: some View {
+        CandidatePicker(review: review, frame: frame)
+        ForEach(frame.sources, id: \.self) { source in
+            if let choice = review.choice(for: source) {
+                ChoiceButton(review: review, choice: choice)
+            }
+        }
+        if let source = review.activeSource(frame) {
+            FrameNotes(review: review, source: source)
+            #if os(macOS)
+                .padding(.leading, 12)
+            #endif
+        }
+    }
+}
+
+struct CandidatePicker: View {
+    let review: VisualReview
+    let frame: VisualFrame
+
+    var body: some View {
         if frame.sources.count > 1 {
             Picker("Candidate", selection: Binding(
                 get: { review.activeSource(frame)?.candidateId ?? "" },
@@ -201,19 +222,6 @@ struct FrameChoices: View {
                 }
             }
             .pickerStyle(.menu)
-        }
-        if review.editable {
-            ForEach(frame.sources, id: \.self) { source in
-                if let choice = review.choice(for: source) {
-                    ChoiceButton(review: review, choice: choice)
-                }
-            }
-        }
-        if let source = review.activeSource(frame) {
-            FrameNotes(review: review, source: source)
-            #if os(macOS)
-                .padding(.leading, 12)
-            #endif
         }
     }
 }

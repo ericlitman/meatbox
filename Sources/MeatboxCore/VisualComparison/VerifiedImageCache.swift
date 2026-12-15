@@ -22,6 +22,7 @@ public final class VerifiedImageCache<Image: OrientedImage> {
     public private(set) var images: [AttachmentId: Image] = [:]
     public private(set) var dimensions: [AttachmentId: PixelSize] = [:]
     public private(set) var failed: Set<AttachmentId> = []
+    public var fullResolution = false
     private var rasterizing: [AttachmentId: Int] = [:]
     @ObservationIgnored private let verifier: Verifier
     @ObservationIgnored private let loader: Loader
@@ -42,17 +43,20 @@ public final class VerifiedImageCache<Image: OrientedImage> {
         dimensions[id] != nil || failed.contains(id)
     }
 
-    private var rasterLimit: Int {
+    private func rasterLimit(for id: AttachmentId) -> Int {
+        guard !fullResolution else {
+            return dimensions[id].map { Int(max($0.width, $0.height).rounded(.up)) } ?? .max
+        }
         let share = (Self.pixelBudget / Double(max(retained.count, 1))).squareRoot()
         return Int(min(Self.maxPixelSize, share))
     }
 
     public func retain(only ids: Set<AttachmentId>) {
         retained = ids
-        let limit = rasterLimit
         var kept = images.filter { ids.contains($0.key) }
         limits = limits.filter { ids.contains($0.key) }
-        for (id, image) in kept where limits[id, default: 0] > limit {
+        for (id, image) in kept where limits[id, default: 0] > rasterLimit(for: id) {
+            let limit = rasterLimit(for: id)
             kept[id] = image.scaled(maxPixelSize: limit)
             limits[id] = limit
         }
@@ -79,7 +83,7 @@ public final class VerifiedImageCache<Image: OrientedImage> {
     }
 
     public func load(_ id: AttachmentId, media: PresentMedia) async {
-        let limit = rasterLimit
+        let limit = rasterLimit(for: id)
         let fresh = images[id] != nil && limits[id] == limit
         guard !fresh, retained.contains(id) || dimensions[id] == nil else { return }
         rasterizing[id, default: 0] += 1
@@ -90,7 +94,7 @@ public final class VerifiedImageCache<Image: OrientedImage> {
             guard current(ticket, for: id) else { return }
             dimensions[id] = image.orientedSize
             if retained.contains(id) {
-                let fitted = min(limit, rasterLimit)
+                let fitted = min(limit, rasterLimit(for: id))
                 images[id] = limit > fitted ? image.scaled(maxPixelSize: fitted) : image
                 limits[id] = fitted
             }

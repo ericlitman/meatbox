@@ -20,7 +20,6 @@ final class VisualReview {
     let cache: VerifiedImageCache<VerifiedImage>
     var zoom = 1.0
     var focus = NormalizedPoint.center
-    var actualPixels = false
     var flipInPlace = false
     var inspecting = false
     var dragging = false
@@ -30,6 +29,7 @@ final class VisualReview {
     var peeking = false
     var frameIndex = 0
     var pairKey: Data?
+    @ObservationIgnored private var savedPairId: String?
 
     init(
         annotations: VisualAnnotationStore, attachments: AttachmentStore,
@@ -43,6 +43,20 @@ final class VisualReview {
             try await VerifiedImage.load(media, maxPixelSize: limit, from: attachments)
         })
         restore(viewport)
+    }
+
+    var actualPixels: Bool {
+        get { cache.fullResolution }
+        set { cache.fullResolution = newValue }
+    }
+
+    struct Rasters: Equatable {
+        let frames: [VisualFrame]
+        let actualPixels: Bool
+    }
+
+    func rasters(_ frames: [VisualFrame]) -> Rasters {
+        Rasters(frames: frames, actualPixels: actualPixels)
     }
 
     var choices: [Choice] {
@@ -67,6 +81,11 @@ final class VisualReview {
     }
 
     func show(pair: ComparisonPair?) {
+        savedPairId = nil
+        present(pair)
+    }
+
+    private func present(_ pair: ComparisonPair?) {
         annotations.endNoteEdit()
         pairKey = pair.map { Data($0.id.utf8) }
         frameIndex = 0
@@ -231,8 +250,16 @@ final class VisualReview {
 
     private func updateAvailability() {
         annotations.manifest?.setUnavailable(cache.unverified)
-        if pairKey == nil, let first = annotations.manifest?.visiblePairs.first {
-            show(pair: first)
+        let visible = annotations.manifest?.visiblePairs ?? []
+        let saved = savedPairId
+            .flatMap { id in visible.first { $0.id.utf8.elementsEqual(id.utf8) } }
+        if let saved, Data(saved.id.utf8) != pairKey {
+            present(saved)
+        } else if pairKey == nil, let first = visible.first {
+            present(first)
+        }
+        if verified {
+            savedPairId = nil
         }
     }
 
@@ -282,7 +309,7 @@ extension VisualReview {
         value.actualPixels = actualPixels
         value.flipInPlace = flipInPlace
         value.inspecting = inspecting
-        value.pairId = pair?.id
+        value.pairId = savedPairId ?? pair?.id
         value.showingAllPairs = annotations.manifest?.showingAll
         return value
     }
@@ -293,6 +320,7 @@ extension VisualReview {
         let requested = saved.pairId.map { Data($0.utf8) }
         let restored = pairs.first { Data($0.id.utf8) == requested }
         pairKey = (restored ?? pairs.first).map { Data($0.id.utf8) }
+        savedPairId = saved.pairId
         if let item = saved.viewedItemId, let index = frames.firstIndex(where: {
             $0.attachment?.id.stringValue == item
         }) {

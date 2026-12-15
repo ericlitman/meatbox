@@ -125,6 +125,11 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
 }
 
 public extension NotificationState {
+    var delivering: Bool {
+        enabled && registration == .registered
+            && (permission == .authorized || permission == .provisional)
+    }
+
     var canRetry: Bool {
         if registration == .removalPending {
             return true

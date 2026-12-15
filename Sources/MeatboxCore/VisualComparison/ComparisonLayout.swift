@@ -2,7 +2,7 @@ public enum ComparisonLayout {
     public static let spacing = 12.0
 
     public static func columns(count: Int, width: Double) -> Int {
-        guard (2 ... 3).contains(count),
+        guard count > 1,
               width >= Double(count) * 280 + Double(count - 1) * spacing else { return 1 }
         return count
     }

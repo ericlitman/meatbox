@@ -15,6 +15,9 @@ struct ComparisonReview: View {
         guard var annotations = VisualAnnotationStore(request: request) else { return nil }
         if let draft {
             annotations.restore(draft)
+            if let chosen = annotations.selectedChoiceId {
+                annotations.inspect(chosen)
+            }
         }
         return annotations
     }
@@ -68,16 +71,18 @@ private struct ReviewBody: View {
             alignment.font(Appearance.metadata)
             if !review.frames.isEmpty {
                 if receipt {
-                    ReceiptEvidence(review: review)
+                    receiptEvidence
                 } else {
                     PlatformComparison(review: review)
                 }
             }
-            if editable {
+            if !receipt {
                 let extras = extraChoices
                 ForEach(extras.indices, id: \.self) { index in
                     ChoiceButton(review: review, choice: extras[index])
                 }
+            }
+            if editable {
                 ReviewFooter(review: review)
             }
         }
@@ -157,5 +162,79 @@ private struct ReviewBody: View {
                   systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
         }
+    }
+}
+
+extension ReviewBody {
+    @ViewBuilder private var receiptEvidence: some View {
+        let frames = review.frames
+        let selected = frames.firstIndex(where: review.chosen)
+        let index = selected ?? 0
+        let lead = frames[index]
+        VStack(alignment: .leading, spacing: 8) {
+            ComparisonCanvas(review: review, frame: lead, fixedHeight: Appearance.evidenceHeight)
+                .overlay(alignment: .bottomTrailing) {
+                    Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        inspect(index)
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(ReaderButton()).help("Inspect image")
+                    .background(.regularMaterial, in: Circle()).padding(8)
+                }
+            CandidatePicker(review: review, frame: lead)
+            if selected != nil {
+                Label("Your choice · \(lead.label)", systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.medium)).foregroundStyle(Color.meatbox)
+            } else {
+                Text(lead.label).font(.footnote)
+            }
+            if let source = review.activeSource(lead) {
+                let count = review.annotations.pins(for: source).count
+                if count > 0 {
+                    Label(count == 1 ? "1 pin" : "\(count) pins", systemImage: "mappin")
+                        .font(.footnote).foregroundStyle(Appearance.detail)
+                }
+            }
+            if frames.count > 1 {
+                Text("Other options").sectionLabelStyle().padding(.top, 12)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        ForEach(frames.indices, id: \.self) { other in
+                            if other != index {
+                                otherOption(frames[other], at: other, answered: selected != nil)
+                            }
+                        }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+        }
+        .frame(maxWidth: Appearance.measure)
+        .task(id: review.inspecting ? nil : review.rasters([lead])) {
+            if !review.inspecting {
+                await review.prepare([lead])
+            }
+        }
+        .inspection(review)
+    }
+
+    private func otherOption(_ frame: VisualFrame, at index: Int, answered: Bool) -> some View {
+        Button { inspect(index) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let media = frame.media {
+                    RowThumbnail(media: media, files: review.attachments, side: 72, height: 96)
+                        .id(media.digest)
+                } else {
+                    Image(systemName: "photo").frame(width: 72, height: 96)
+                }
+                Text(frame.label).font(.footnote).foregroundStyle(Appearance.detail)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(review.chosen(frame) || !answered ?
+            frame.label : "\(frame.label), not chosen")
+    }
+
+    private func inspect(_ index: Int) {
+        review.inspect(index)
+        review.inspecting = true
     }
 }

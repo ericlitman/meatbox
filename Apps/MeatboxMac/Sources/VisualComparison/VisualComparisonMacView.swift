@@ -4,7 +4,10 @@ import SwiftUI
 struct PlatformComparison: View {
     @Bindable var review: VisualReview
     @State private var width: CGFloat = 0
+    @State private var hovered: Int?
     @FocusState private var focused: Bool
+    @Environment(\.palette) private var palette
+    @Environment(\.displayScale) private var scale
 
     private var automatic: Bool {
         ComparisonLayout.columns(count: review.frames.count, width: width) == 1
@@ -57,7 +60,7 @@ struct PlatformComparison: View {
             } else {
                 HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
                     ForEach(review.frames.indices, id: \.self) { index in
-                        ComparisonCard(review: review, frame: review.frames[index])
+                        card(index)
                     }
                 }
                 NoteEditor(review: review, displayed: review.frames)
@@ -66,7 +69,7 @@ struct PlatformComparison: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .inspection(review)
-        .task(id: review.inspecting ? [] : visibleFrames) {
+        .task(id: review.rasters(review.inspecting ? [] : visibleFrames)) {
             if !review.inspecting {
                 await review.prepare(visibleFrames)
             }
@@ -86,6 +89,34 @@ struct PlatformComparison: View {
         return (Appearance.comparisonHeight(available) - 16) * ratio + 16
     }
 
+    private func card(_ index: Int) -> some View {
+        let frame = review.frames[index]
+        let chosen = review.chosen(frame)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let comparing = review.peeking || review.baseline
+        return VStack(alignment: .leading, spacing: 0) {
+            ComparisonCanvas(review: review, frame: comparing ? review.frames[0] : frame,
+                             framed: false)
+                .allowsHitTesting(!comparing)
+            FrameChoices(review: review, frame: frame)
+                .padding(.horizontal, 8).disabled(comparing)
+        }
+        .padding(.bottom, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(hovered == index ? palette.hover : palette.well, in: shape)
+        .overlay {
+            shape.strokeBorder(chosen ? Color.meatbox : palette.separator,
+                               lineWidth: chosen ? 2 : 1 / scale).allowsHitTesting(false)
+        }
+        .onHover { inside in
+            if inside {
+                hovered = index
+            } else if hovered == index {
+                hovered = nil
+            }
+        }
+    }
+
     @ViewBuilder private var navigation: some View {
         if review.frames.count > 1 {
             CompareButton(review: review, sideBySide: !flipping)
@@ -97,34 +128,5 @@ struct PlatformComparison: View {
             ZoomControls(review: review, canSwitchLayout: !automatic && review.frames.count > 1)
             HStack(spacing: 8) { CanvasTools(review: review) }
         }
-    }
-}
-
-private struct ComparisonCard: View {
-    let review: VisualReview
-    let frame: VisualFrame
-    @Environment(\.palette) private var palette
-    @Environment(\.displayScale) private var scale
-    @State private var hover = false
-
-    var body: some View {
-        let chosen = review.chosen(frame)
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        VStack(alignment: .leading, spacing: 0) {
-            let comparing = review.peeking || review.baseline
-            let displayed = comparing ? review.frames.first ?? frame : frame
-            ComparisonCanvas(review: review, frame: displayed, framed: false)
-                .allowsHitTesting(!comparing)
-            FrameChoices(review: review, frame: frame)
-                .padding(.horizontal, 8).disabled(comparing)
-        }
-        .padding(.bottom, 8)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .background(hover ? palette.hover : palette.well, in: shape)
-        .overlay {
-            shape.strokeBorder(chosen ? Color.meatbox : palette.separator,
-                               lineWidth: chosen ? 2 : 1 / scale).allowsHitTesting(false)
-        }
-        .onHover { hover = $0 }
     }
 }

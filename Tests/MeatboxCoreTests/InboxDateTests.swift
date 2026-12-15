@@ -26,7 +26,15 @@ import Testing
     }
 }
 
-@Test func serverDisplayPreservesPortWithoutRepeatingTheAddress() throws {
-    let endpoint = try #require(URL(string: "https://example.invalid:7420/inbox"))
-    #expect(endpoint.serverHost == "example.invalid:7420")
+@Test func serverDisplayKeepsPortAndPathWithoutScheme() throws {
+    let cases = [
+        ("https://example.invalid:7420/inbox", "example.invalid:7420/inbox"),
+        ("https://example.invalid/team-a", "example.invalid/team-a"),
+        ("https://example.invalid/team-b/", "example.invalid/team-b"),
+        ("https://example.invalid/", "example.invalid"),
+        ("http://127.0.0.1:7420", "127.0.0.1:7420"),
+    ]
+    for (raw, shown) in cases {
+        #expect(try #require(URL(string: raw)).serverHost == shown)
+    }
 }

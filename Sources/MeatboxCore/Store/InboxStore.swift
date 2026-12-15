@@ -6,7 +6,7 @@
     public final class InboxStore {
         public private(set) var cache = InboxCache()
         public private(set) var lastRefresh: Date?
-        public private(set) var didAttemptRefresh = false
+        private var activeRefreshes = 0
         public private(set) var failure: SyncFailure?
         public private(set) var freshness = SyncFreshness.unavailable
         public private(set) var unsynced: Set<RequestId> = []
@@ -115,8 +115,13 @@
             }
         }
 
+        public var refreshing: Bool {
+            activeRefreshes > 0
+        }
+
         public func refresh() async throws {
-            defer { didAttemptRefresh = true }
+            activeRefreshes += 1
+            defer { activeRefreshes -= 1 }
             do {
                 try await engine.synchronize()
             } catch {

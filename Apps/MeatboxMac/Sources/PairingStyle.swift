@@ -1,12 +1,8 @@
 import MeatboxCore
 import SwiftUI
 
-struct PairingDetails: View {
-    let offer: PairingOffer
-    let device: String
-    @Environment(\.palette) private var palette
-
-    var body: some View {
+extension PairingForm {
+    func details(_ offer: PairingOffer) -> some View {
         VStack(spacing: 0) {
             LabeledContent("Server", value: offer.publicUrl.serverHost)
             ReaderDivider()
@@ -21,7 +17,7 @@ struct PairingDetails: View {
                 Text(offer.publicKeyEd25519).font(.footnote.monospaced())
                     .textSelection(.enabled).padding(.top, 8)
             }
-            .tint(palette.detail).foregroundStyle(.primary).padding(.vertical, 8)
+            .foregroundStyle(.primary).padding(.vertical, 8)
         }
         .labeledContentStyle(PairingRow())
         .pairingGroup()

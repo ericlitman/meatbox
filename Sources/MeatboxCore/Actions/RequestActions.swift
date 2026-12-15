@@ -46,7 +46,7 @@ public struct DecisionActionPresenter: Sendable {
         allowsGenericKeyboardSubmit = InteractionKind(request.interaction) != .permission
         switch request.interaction {
         case let .choice(spec):
-            primary = spec.choices.first { $0.id == choice }?.label ?? "Send response"
+            primary = spec.choices.first { $0.id.sameBytes(choice) }?.label ?? "Send response"
         case .permission: primary = "Approve once"
         case .subset: primary = "Recheck selection"
         case .rank: primary = "Send ranking"

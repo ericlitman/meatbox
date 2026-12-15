@@ -203,8 +203,7 @@ struct MacRequestReaderView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             IdentityHeader(request: request, conversation: editor.surface.conversation(request),
-                           draft: editor.store.unsynced.contains(editor.id),
-                           showDirection: !review.correcting)
+                           draft: editor.store.unsynced.contains(editor.id))
             if let expiry = request.revision.expiresAt {
                 let verb = expiry.instant <= .now ? "Expired" : "Expires"
                 Label("\(verb) \(expiry.local)", systemImage: "clock").monospacedDigit()

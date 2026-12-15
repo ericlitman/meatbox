@@ -190,7 +190,10 @@ struct MacSettingsView: View {
         DisclosureGroup("Connection details") {
             if let health = workspace.health {
                 Label("Connected", systemImage: "checkmark.circle")
-                Text(health.endpoint).textSelection(.enabled)
+                LabeledContent("Server", value: health.app)
+                LabeledContent("Schema", value: String(health.schemaVersion))
+                LabeledContent("Endpoint", value: health.endpoint).textSelection(.enabled)
+                LabeledContent("Protocol version", value: String(MeatboxRuntime.schemaVersion))
             } else {
                 Label("Unavailable", systemImage: "wifi.slash")
                 Text(MeatboxRuntime.defaultEndpoint)

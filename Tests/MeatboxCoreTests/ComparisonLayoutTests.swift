@@ -9,7 +9,10 @@ import Testing
     #expect(ComparisonLayout.columns(count: 3, width: 863.99) == 1)
     #expect(ComparisonLayout.columns(count: 3, width: 864) == 3)
     #expect(ComparisonLayout.columns(count: 3, width: 1056) == 3)
-    #expect(ComparisonLayout.columns(count: 4, width: 4096) == 1)
+    #expect(ComparisonLayout.columns(count: 4, width: 1155.99) == 1)
+    #expect(ComparisonLayout.columns(count: 4, width: 1156) == 4)
+    #expect(ComparisonLayout.columns(count: 4, width: 1200) == 4)
+    #expect(ComparisonLayout.columns(count: 5, width: 4096) == 5)
 }
 
 @Test func comparisonHeightUsesAvailableSpaceWithinReadingLimits() {

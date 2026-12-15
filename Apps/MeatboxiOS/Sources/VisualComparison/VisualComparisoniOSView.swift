@@ -22,7 +22,7 @@ struct PlatformComparison: View {
             FrameChoices(review: review, frame: frame)
             NoteEditor(review: review, displayed: [frame])
         }
-        .task(id: review.flipFrames) {
+        .task(id: review.rasters(review.flipFrames)) {
             if !review.inspecting {
                 await review.prepare(review.flipFrames)
             }

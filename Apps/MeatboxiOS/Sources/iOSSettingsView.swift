@@ -42,7 +42,13 @@ struct IOSSettingsView: View {
                         if checking {
                             ProgressView("Checking connection…")
                         } else if let health {
-                            LabeledContent("Protocol version", value: String(health.schemaVersion))
+                            Label("Connected", systemImage: "checkmark.circle")
+                            LabeledContent("Server", value: health.app)
+                            LabeledContent("Schema", value: String(health.schemaVersion))
+                            LabeledContent("Endpoint", value: health.endpoint)
+                                .textSelection(.enabled)
+                            LabeledContent("Protocol version",
+                                           value: String(MeatboxRuntime.schemaVersion))
                         } else {
                             Label(
                                 "Can’t reach \(account.endpoint.serverHost)",
@@ -75,7 +81,7 @@ struct IOSSettingsView: View {
                     Text(problem)
                 }
             }.disabled(app.demo != nil || busy)
-            if let current {
+            if let current, app.demo == nil {
                 Section {
                     Button("Remove from this device…", role: .destructive) { removing = current }
                 }.disabled(busy)
@@ -95,7 +101,11 @@ struct IOSSettingsView: View {
                 }
             }
         ), titleVisibility: .visible, presenting: removing) { account in
-            Button("Remove", role: .destructive) { run { try await app.revoke(account) } }
+            Button("Remove", role: .destructive) {
+                if app.demo == nil {
+                    run { try await app.revoke(account) }
+                }
+            }
         } message: { _ in Text("Other devices stay connected.") }
     }
 

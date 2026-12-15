@@ -10,6 +10,7 @@ struct MacQueueView: View {
     @State private var moving = false
     @FocusState private var searching: Bool
     @FocusState private var navigating: Bool
+    @Environment(\.palette) private var palette
 
     private var held: Bool {
         hovering || scrolling || moving
@@ -35,7 +36,7 @@ struct MacQueueView: View {
                         if !items.isEmpty || (section == .reference && !unsupported.isEmpty) {
                             Group {
                                 Text(section.heading(items)).font(Appearance.metadata)
-                                    .foregroundStyle(ReaderPalette.attached.metadata)
+                                    .foregroundStyle(palette.metadata)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, Appearance.inset)
                                     .padding(.top, 20).padding(.bottom, 8)
@@ -140,7 +141,7 @@ struct MacQueueView: View {
 
     private var filters: some View {
         VStack(spacing: 4) {
-            if store.failure != nil, !buffer.rows.isEmpty || !unsupported.isEmpty {
+            if store.failure != nil, store.hasCache || !unsupported.isEmpty {
                 SyncBanner(store: store) { Task { await surface.workspace.refreshManually() } }
             } else {
                 InboxSummary(store: store)

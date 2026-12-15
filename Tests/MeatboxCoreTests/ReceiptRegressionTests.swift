@@ -332,3 +332,9 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
     }
     #expect(change.supersedesEventId == latest.eventId)
 }
+
+@Test func sendLabelNamesTheByteExactChoice() throws {
+    let request = try equivalentChoices()
+    #expect(DecisionActionPresenter(request, choice: composed).primary == "Composed")
+    #expect(DecisionActionPresenter(request, choice: decomposed).primary == "Decomposed")
+}

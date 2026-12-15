@@ -12,6 +12,7 @@ struct PairingForm: View {
     let join: (PairingInvitation, PairingOffer, String, Bool) async throws -> Void
     let finish: (Bool) async -> Void
     var openInbox: () -> Void = {}
+    var delivering: () -> Bool = { false }
     @State private var input = ""
     @State private var address = ""
     @State private var changing = false
@@ -257,7 +258,8 @@ extension PairingForm {
                     .accessibilityHidden(true)
                 Text("Connected to \(offer.accountDisplayName)").font(Appearance.question)
                 Text(offer.publicUrl.serverHost).foregroundStyle(palette.detail)
-                Text(notifications ? "Decision notifications on" : "Decision notifications off")
+                Text(!notifications ? "Decision notifications off" :
+                    delivering() ? "Decision notifications on" : "Notification preference saved")
                     .font(.footnote).foregroundStyle(palette.detail)
             }
             .multilineTextAlignment(.center)
@@ -265,7 +267,7 @@ extension PairingForm {
         } else {
             Text("Connect to \(offer.accountDisplayName)?").font(Appearance.question)
                 .fixedSize(horizontal: false, vertical: true)
-            PairingDetails(offer: offer, device: device)
+            details(offer).tint(palette.detail)
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(isOn: $notifications) {
                     HStack { Text("Decision notifications"); Spacer(minLength: 8) }

@@ -308,7 +308,7 @@ extension IOSAppCoordinator {
     }
 
     func revoke(_ account: InboxAccount) async throws {
-        guard !joining else { return }
+        guard !joining, demo == nil else { return }
         accountEpoch += 1
         if account.id == accountId {
             cancelForeground()
@@ -328,6 +328,7 @@ extension IOSAppCoordinator {
                 try await activate(next)
             }
             settings = false
+            await refresh()
         }
     }
 

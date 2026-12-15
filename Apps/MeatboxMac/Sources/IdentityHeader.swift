@@ -82,23 +82,8 @@ struct IdentityHeader: View {
 
     var body: some View {
         let copy = request.presentation
-        let mark = ProjectMark(id: request.identity.projectId, name: copy.projectDisplay)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ProjectBadge(mark: mark).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mark.name).font(Appearance.section)
-                    HStack(spacing: 8) {
-                        Text(request.revision.receivedAt.date.inboxTimestamp)
-                            .font(Appearance.metadata).monospacedDigit()
-                            .foregroundStyle(palette.metadata)
-                        if draft {
-                            Label("Draft on this device", systemImage: "icloud.slash")
-                                .font(Appearance.metadata).foregroundStyle(palette.metadata)
-                        }
-                    }
-                }
-            }
+            ProjectLine(request: request, draft: draft)
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy.question).font(Appearance.question).lineSpacing(2)
                     .accessibilityAddTraits(.isHeader).textSelection(.enabled)
@@ -127,5 +112,31 @@ struct IdentityHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct ProjectLine: View {
+    let request: DecisionRequest
+    var draft = false
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let mark = ProjectMark(id: request.identity.projectId,
+                               name: request.presentation.projectDisplay)
+        HStack(spacing: 12) {
+            ProjectBadge(mark: mark).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(mark.name).font(Appearance.section)
+                HStack(spacing: 8) {
+                    Text(request.revision.receivedAt.date.inboxTimestamp)
+                        .font(Appearance.metadata).monospacedDigit()
+                        .foregroundStyle(palette.metadata)
+                    if draft {
+                        Label("Draft on this device", systemImage: "icloud.slash")
+                            .font(Appearance.metadata).foregroundStyle(palette.metadata)
+                    }
+                }
+            }
+        }
     }
 }

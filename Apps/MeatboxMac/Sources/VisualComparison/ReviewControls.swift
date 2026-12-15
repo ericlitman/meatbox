@@ -80,6 +80,8 @@ struct ManifestInspector: View {
 struct ChoiceButton: View {
     let review: VisualReview
     let choice: Choice
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let chosen = review.annotations.isSelected(choice.id)
@@ -91,9 +93,7 @@ struct ChoiceButton: View {
                 }
             #endif
         } label: {
-            ChoiceLabel(choice: choice, selected: chosen,
-                        recommended: review.annotations.spec.recommendedChoiceId == choice.id)
-                .contentShape(Rectangle())
+            label(selected: chosen).contentShape(Rectangle())
         }
         #if os(macOS)
         .buttonStyle(ReaderButton())
@@ -104,6 +104,32 @@ struct ChoiceButton: View {
         #endif
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .disabled(!review.editable || !review.canSelect(choice))
+    }
+
+    private func label(selected: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(selected ? Color.meatbox : palette.metadata)
+                .contentTransition(.opacity)
+                .animation(reduced ? nil : .easeOut(duration: 0.14), value: selected)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(choice.label).font(Appearance.section)
+                Text(choice.effect).font(Appearance.effect).foregroundStyle(palette.detail)
+                if let estimate = choice.nonBindingEstimate {
+                    let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]
+                    Text(terms.compactMap(\.self).joined(separator: " · "))
+                        .font(Appearance.effect).foregroundStyle(palette.detail)
+                }
+            }
+            if review.annotations.spec.recommendedChoiceId == choice.id {
+                Spacer(minLength: 0)
+                RecommendedTag()
+            }
+        }
+        .lineSpacing(Appearance.leading)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

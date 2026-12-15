@@ -93,11 +93,10 @@ struct InboxEmpty: View {
     let refresh: () -> Void
 
     var body: some View {
-        let hasCache = !store.cache.requests.isEmpty || !store.cache.unsupported.isEmpty
         let canFilter = store.filter != InboxFilter() && store.cache.cursor != nil
-        if !store.didAttemptRefresh, store.failure == nil, store.freshness != .live {
+        if store.refreshing, store.failure == nil, store.freshness != .live {
             ProgressView("Loading inbox…")
-        } else if canFilter, store.freshness == .live || hasCache {
+        } else if canFilter, store.freshness == .live || store.hasCache {
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
             } actions: {
@@ -182,6 +181,10 @@ extension SyncFailure {
 extension InboxStore {
     var syncFailure: SyncFailure {
         failure ?? .other
+    }
+
+    var hasCache: Bool {
+        !cache.requests.isEmpty || !cache.unsupported.isEmpty
     }
 
     var syncLabel: String {

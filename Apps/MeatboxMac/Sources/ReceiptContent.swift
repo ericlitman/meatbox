@@ -43,8 +43,12 @@ struct ReceiptContent<EvidenceView: View>: View {
                         IdentityHeader(request: original, conversation: conversation,
                                        showDirection: false)
                     } else {
-                        Text("Original options unavailable")
-                        Button("Retry") { attempt += 1 }
+                        VStack(alignment: .leading, spacing: 12) {
+                            ProjectLine(request: request)
+                            conversation
+                            Text("Original options unavailable")
+                            Button("Retry") { attempt += 1 }
+                        }
                     }
                     if detail.status != detail.delivery, detail.status != .unavailable {
                         StatusPill(status: detail.status)
@@ -55,7 +59,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                                 .monospacedDigit()
                         }
                     }
-                    AnswerCard(detail: detail, files: columns ? nil : files, refresh: refresh)
+                    answerCard(detail, files: columns ? nil : files)
                     if let conflict = detail.conflict {
                         NotSentNotice(code: conflict)
                     }
@@ -254,51 +258,93 @@ struct ReceiptContent<EvidenceView: View>: View {
     }
 }
 
-private struct ReceiptScreenshot: View {
-    let digest: ContentDigest
-    let drafts: DraftFileStore
-    let transport: HTTPInboxTransport?
-    @State private var image: Image?
-    @State private var attempt = 0
-    @State private var failed = false
-    @State private var expanded = false
+extension ReceiptContent {
+    private func thumbnail(_ detail: RequestDetailPresentation) -> PresentMedia? {
+        guard let original = detail.original, !original.blinded, original.reviewsVisually,
+              let selected = detail.record?.submission.answer.choiceId,
+              case let .choice(spec) = original.interaction,
+              let choice = spec.candidate(selected) else { return nil }
+        for id in choice.attachmentIds {
+            let item = original.evidence.attachments.first { $0.id == id }
+            guard let item, item.mediaType.hasPrefix("image/") else { continue }
+            if case let .present(media) = item.availability {
+                return media
+            }
+        }
+        return nil
+    }
 
-    var body: some View {
-        Group {
-            if let image {
-                Button {
-                    expanded.toggle()
-                } label: {
-                    image.resizable().scaledToFit()
+    private func answerCard(
+        _ detail: RequestDetailPresentation, files: AttachmentStore?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail.heading).font(Appearance.metadata).foregroundStyle(palette.metadata)
+                        .accessibilityAddTraits(.isHeader)
+                    if let first = detail.facts.first {
+                        Text(verbatim: first).font(Appearance.question).lineSpacing(2)
+                    }
                 }
-                .accessibilityLabel("Inspect screenshot")
-                .sheet(isPresented: $expanded) {
-                    ScrollView([.horizontal, .vertical]) { image }
-                    Button("Done") { expanded = false }.padding()
+                Spacer(minLength: 0)
+                if let thumbnail = thumbnail(detail), let files {
+                    RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
+                        .id(thumbnail.digest)
                 }
-            } else if failed {
-                Button("Retry screenshot") { attempt += 1 }
-            } else {
-                ProgressView("Loading screenshot")
+            }
+            ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
+                Text(verbatim: detail.facts[index])
+            }
+            if !detail.localFacts.isEmpty {
+                Label("On this device", systemImage: "clock").font(Appearance.section)
+                ForEach(detail.localFacts.indices, id: \.self) { index in
+                    Text(verbatim: detail.localFacts[index])
+                }
+            }
+            if let disclosure = detail.disclosure {
+                Label(disclosure, systemImage: "info.circle").font(.footnote)
+                    .foregroundStyle(Appearance.detail)
+            }
+            if let record = detail.record, let status = detail.delivery {
+                let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { saved; Text("·"); delivery(status) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { saved; delivery(status) }
+                }
+                .font(Appearance.metadata).foregroundStyle(palette.metadata)
+            } else if detail.status.needsRefresh {
+                checkAgain
             }
         }
-        .task(id: attempt) {
-            failed = false
-            let local = try? drafts.screenshot(digest)
-            let data: Data? = if let local {
-                local
-            } else if let transport, transport.accountId == drafts.account.accountId {
-                try? await transport.submittedScreenshot(digest)
-            } else {
-                nil
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.selection, in: .rect(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder private func delivery(_ status: InboxStatus) -> some View {
+        switch status {
+        case .received:
+            Label {
+                Text("Agent received")
+                    .foregroundStyle(scheme == .dark ? palette.received : palette.text)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.received)
             }
-            guard !Task.isCancelled else { return }
-            #if os(macOS)
-                image = data.flatMap { NSImage(data: $0) }.map { Image(nsImage: $0) }
-            #else
-                image = data.flatMap { UIImage(data: $0) }.map { Image(uiImage: $0) }
-            #endif
-            failed = image == nil
+        case .unknown:
+            if let info = status.unconfirmedDelivery {
+                let unconfirmed = Label(info.label, systemImage: info.symbol)
+                ViewThatFits(in: .horizontal) {
+                    HStack { unconfirmed; checkAgain }.fixedSize()
+                    VStack(alignment: .leading) { unconfirmed; checkAgain }
+                }
+            }
+        case .agent: Label("Waiting for agent", systemImage: "clock")
+        default: Text(status.rawValue)
         }
+    }
+
+    private var checkAgain: some View {
+        Button("Check again", action: refresh).buttonStyle(.plain).foregroundStyle(Color.meatbox)
+            .contentShape(Rectangle())
     }
 }

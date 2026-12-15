@@ -76,40 +76,6 @@ struct ReaderButton: ButtonStyle {
     }
 }
 
-struct ChoiceLabel: View {
-    let choice: Choice
-    let selected: Bool
-    let recommended: Bool
-    @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(selected ? Color.meatbox : palette.metadata)
-                .contentTransition(.opacity)
-                .animation(reduced ? nil : .easeOut(duration: 0.14), value: selected)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(choice.label).font(Appearance.section)
-                Text(choice.effect).font(Appearance.effect).foregroundStyle(palette.detail)
-                if let estimate = choice.nonBindingEstimate {
-                    let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]
-                    Text(terms.compactMap(\.self).joined(separator: " · "))
-                        .font(Appearance.effect).foregroundStyle(palette.detail)
-                }
-            }
-            if recommended {
-                Spacer(minLength: 0)
-                RecommendedTag()
-            }
-        }
-        .lineSpacing(Appearance.leading)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 struct StatusPill: View {
     let status: InboxStatus
 

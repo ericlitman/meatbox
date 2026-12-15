@@ -237,6 +237,29 @@ private let pixelBudget = 4096 * 4096
     }
 }
 
+@MainActor @Test func fullResolutionLoadsSourcePixels() async throws {
+    let log = LimitLog()
+    let large = PixelSize(width: 5120, height: 2880)
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in large }, loader: { _, limit in
+        await log.record(limit)
+        return TestImage(orientedSize: large, raster: min(limit, 5120))
+    })
+    let id = try AttachmentId("image-a")
+    let media = try media()
+    cache.retain(only: [id])
+    await cache.load(id, media: media)
+    #expect(cache.images[id]?.raster == 2048)
+    cache.fullResolution = true
+    cache.retain(only: [id])
+    await cache.load(id, media: media)
+    #expect(cache.images[id]?.raster == 5120)
+    await cache.load(id, media: media)
+    cache.fullResolution = false
+    cache.retain(only: [id])
+    #expect(cache.images[id]?.raster == 2048)
+    #expect(await log.limits == [2048, 5120])
+}
+
 @Test func fixtureImagesRequireMatchingBytesOnEveryRead() async throws {
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }

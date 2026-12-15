@@ -39,6 +39,7 @@ public extension Date {
 
 public extension URL {
     var serverHost: String {
-        (host() ?? "") + (port.map { ":\($0)" } ?? "")
+        let trail = path(percentEncoded: false).trimmingCharacters(in: ["/"])
+        return (host() ?? "") + (port.map { ":\($0)" } ?? "") + (trail.isEmpty ? "" : "/\(trail)")
     }
 }
