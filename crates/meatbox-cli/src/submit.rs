@@ -1,7 +1,9 @@
 use super::*;
 use meatbox_core::routing::Directory;
 use meatbox_core::{self as core, DecisionRequest, Timestamp, Transport};
-use meatbox_harness::{HarnessAdapter, StandaloneHarnessAdapter, T3HarnessAdapter};
+use meatbox_harness::{
+    HarnessAdapter, StandaloneHarnessAdapter, T3HarnessAdapter, T3WorkflowHarnessAdapter,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -533,6 +535,7 @@ fn validate(data: &Value, at: Timestamp) -> Result<()> {
             "mode",
             "idempotencyKey",
             "standaloneOwnerId",
+            "t3Workflow",
             "conversationId",
             "changeSummary",
             "invalidatedIds",
@@ -674,6 +677,10 @@ impl Command {
                 let full = data.get("identity").is_some();
                 let config = client.cached()?;
                 let (explicit, name) = target.names(&data);
+                let workflow = routes::Routing::default().workflow(&data).map_err(|_| {
+                    issues(json!([{"code":"invalid_t3_workflow","path":"/t3Workflow",
+                        "message":"Supply a valid T3 workflow route."}]))
+                })?;
                 let owner = &data["standaloneOwnerId"];
                 if !owner.is_null()
                     && owner
@@ -685,7 +692,11 @@ impl Command {
                         "path":"/standaloneOwnerId",
                         "message":"standaloneOwnerId must be a consumer ID"}])));
                 }
-                let t3 = T3HarnessAdapter::from_env();
+                let t3 = if workflow.is_some() {
+                    T3HarnessAdapter::default()
+                } else {
+                    T3HarnessAdapter::from_env()
+                };
                 let use_t3 = t3.detect() && owner.is_null();
                 if let Some(url) = t3.webhook_url.as_deref().filter(|_| use_t3) {
                     meatbox_harness::webhook_target(url).map_err(|e| {
@@ -699,7 +710,9 @@ impl Command {
                     None
                 } else {
                     let account = field(&config, "accountId")?.parse()?;
-                    let ctx = if use_t3 {
+                    let ctx = if let Some(route) = workflow {
+                        T3WorkflowHarnessAdapter::new(route).discover(account, None)?
+                    } else if use_t3 {
                         let cid = data["conversationId"]
                             .as_str()
                             .map(str::parse)
@@ -837,6 +850,8 @@ impl Command {
             data["presentation"]["threadUrl"] = json!(url);
         }
         let files = Files::prepare(&mut data, input.file.as_deref(), &input.attach)?;
+        let workflow = input.routing.workflow(&data)?;
+        data.as_object_mut().unwrap().remove("t3Workflow");
         if input.routing.conversation.is_none() {
             if let Some(cid) = data["conversationId"].as_str() {
                 input.routing.conversation = Some(cid.parse().map_err(invalid)?);
@@ -855,13 +870,13 @@ impl Command {
             },
         };
         let mut intent = json!({"content":data,"staged":input.staged,
-            "routing":input.routing.intent(),"expiresIn":input.expires_in,
+            "routing":input.routing.intent(workflow.as_ref()),"expiresIn":input.expires_in,
             "expiresAt":input.expires_at,"project":input.target.project,
             "explicitProject":input.target.explicit_project});
         let wait = input.routing.wait;
         let explicit_transport = input.routing.explicit_transport();
         let webhook_flag = input.routing.webhook_flag().is_some();
-        let ctx = input.routing.discover(client)?;
+        let ctx = input.routing.discover(client, workflow)?;
         let derived = ctx
             .thread_link
             .as_deref()
@@ -968,6 +983,11 @@ impl Command {
                 Attempt { intent, body }.save(&path, true)?;
             }
             result["idempotencyKey"] = json!(key);
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("account", record.account_scope.as_str())
+                .append_pair("id", id.as_str())
+                .finish();
+            result["cardUrl"] = json!(format!("meatbox://request?{query}"));
             if setup {
                 let revision: u32 = serde_json::from_value(result["revision"].clone())?;
                 result["setup"] = T3HarnessAdapter::default()

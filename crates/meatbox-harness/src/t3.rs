@@ -1,5 +1,8 @@
 use crate::{digest, invalid, HarnessAdapter};
-use meatbox_core::{ConsumerId, RequestId, ReturnRoute, ThreadUrl, Transport};
+use meatbox_core::{
+    ConsumerId, ConversationId, IdempotencyKey, RequestId, ReturnRoute, ThreadUrl, Transport,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{env, fs, io, path::PathBuf};
 
@@ -9,6 +12,84 @@ pub struct T3HarnessAdapter {
     pub t3_project_id: Option<String>,
     pub t3_environment_id: Option<String>,
     pub webhook_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3WorkflowRoute {
+    pub run_id: String,
+    pub wait_name: String,
+    pub environment_id: String,
+}
+
+impl T3WorkflowRoute {
+    pub fn validate(&self) -> io::Result<()> {
+        self.environment_id
+            .parse::<ConsumerId>()
+            .map_err(|_| invalid("invalid T3 workflow environmentId"))?;
+        self.run_id
+            .parse::<IdempotencyKey>()
+            .map_err(|_| invalid("invalid T3 workflow runId"))?;
+        self.wait_name
+            .parse::<IdempotencyKey>()
+            .map_err(|_| invalid("invalid T3 workflow waitName"))?;
+        Ok(())
+    }
+
+    pub fn owner(&self) -> ConsumerId {
+        format!("t3-workflow-{}", self.environment_id)
+            .parse()
+            .expect("validated workflow environment ID")
+    }
+
+    pub fn conversation(&self) -> ConversationId {
+        let tuple = json!([self.environment_id, self.run_id, self.wait_name]);
+        format!("t3-workflow-{}", digest(&tuple.to_string()))
+            .parse()
+            .unwrap()
+    }
+}
+
+pub struct T3WorkflowHarnessAdapter {
+    pub route: T3WorkflowRoute,
+}
+
+impl T3WorkflowHarnessAdapter {
+    pub fn new(route: T3WorkflowRoute) -> Self {
+        Self { route }
+    }
+}
+
+impl HarnessAdapter for T3WorkflowHarnessAdapter {
+    fn kind(&self) -> &str {
+        "t3-workflow"
+    }
+
+    fn detect(&self) -> bool {
+        false
+    }
+
+    fn resolve_identity(&self) -> io::Result<ConsumerId> {
+        self.route.validate()?;
+        Ok(self.route.owner())
+    }
+
+    fn resolve_return_route(&self, owner: ConsumerId) -> io::Result<ReturnRoute> {
+        Ok(ReturnRoute {
+            route_revision: 1,
+            owner_consumer_id: owner,
+            verified_conversation_link: None,
+            transport: Transport::OutboundConsumer,
+        })
+    }
+
+    fn workflow_route(&self) -> Option<&T3WorkflowRoute> {
+        Some(&self.route)
+    }
+
+    fn webhook_url(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl T3HarnessAdapter {

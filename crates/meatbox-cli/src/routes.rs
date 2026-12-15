@@ -2,6 +2,7 @@ use super::*;
 use meatbox_core::Transport;
 use meatbox_harness::{
     HarnessAdapter, HarnessContext, RouteRecord, StandaloneHarnessAdapter, T3HarnessAdapter,
+    T3WorkflowHarnessAdapter, T3WorkflowRoute,
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
@@ -78,8 +79,15 @@ pub enum Connect {
 
 #[derive(Args, Default)]
 pub struct Routing {
-    #[arg(long,value_parser=["t3","standalone"], help = "Select T3 or standalone delivery")]
+    #[arg(long,value_parser=["t3","t3-workflow","standalone"])]
+    #[arg(help = "Select a thread, workflow or standalone delivery")]
     pub harness: Option<String>,
+    #[arg(long, requires = "harness", help = "T3 workflow run ID")]
+    run_id: Option<String>,
+    #[arg(long, requires = "harness", help = "T3 workflow wait name")]
+    wait_name: Option<String>,
+    #[arg(long, requires = "harness", help = "T3 workflow environment ID")]
+    environment_id: Option<String>,
     #[arg(long, help = "Use this standalone consumer ID")]
     pub owner: Option<ConsumerId>,
     #[arg(long, help = "Use this conversation ID")]
@@ -123,9 +131,56 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 }
 
 impl Routing {
-    pub fn intent(&self) -> Value {
-        json!({"harness":self.harness,"owner":self.owner,"conversation":self.conversation,
-            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_flag()})
+    pub fn workflow(&self, data: &Value) -> Result<Option<T3WorkflowRoute>> {
+        let workflow = match self.harness.as_deref() {
+            Some(kind) => kind == "t3-workflow",
+            None => data.get("t3Workflow").is_some(),
+        };
+        if !workflow {
+            if self.run_id.is_some() || self.wait_name.is_some() || self.environment_id.is_some() {
+                return Err(invalid(
+                    "--run-id, --wait-name and --environment-id require --harness t3-workflow",
+                ));
+            }
+            return Ok(None);
+        }
+        if self.owner.is_some()
+            || self.conversation.is_some()
+            || self.explicit_transport()
+            || data.get("conversationId").is_some()
+            || data.get("standaloneOwnerId").is_some()
+        {
+            return Err(invalid(
+                "T3 workflows cannot use an owner, conversation, --poll, --wait or webhook",
+            ));
+        }
+        let value = |flag: &Option<String>, name: &str, option: &str| {
+            flag.clone()
+                .or_else(|| data["t3Workflow"][name].as_str().map(String::from))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "T3 workflow requires {option} or t3Workflow.{name}"
+                    ))
+                })
+        };
+        let route = T3WorkflowRoute {
+            run_id: value(&self.run_id, "runId", "--run-id")?,
+            wait_name: value(&self.wait_name, "waitName", "--wait-name")?,
+            environment_id: value(&self.environment_id, "environmentId", "--environment-id")?,
+        };
+        route.validate().map_err(invalid)?;
+        Ok(Some(route))
+    }
+
+    pub fn intent(&self, workflow: Option<&T3WorkflowRoute>) -> Value {
+        let mut intent = json!({"harness":self.harness,"owner":self.owner,
+            "conversation":self.conversation,
+            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_flag()});
+        if let Some(route) = workflow {
+            intent["harness"] = json!("t3-workflow");
+            intent["t3Workflow"] = json!(route);
+        }
+        intent
     }
 
     pub fn webhook_flag(&self) -> Option<&String> {
@@ -133,18 +188,28 @@ impl Routing {
     }
 
     pub fn explicit_transport(&self) -> bool {
-        self.poll || self.wait || self.webhook_url.is_some() || self.t3_webhook_url.is_some()
+        self.poll || self.wait || self.webhook_flag().is_some()
     }
 
-    pub fn discover(self, client: &Client) -> Result<HarnessContext> {
+    pub fn discover(
+        self,
+        client: &Client,
+        workflow: Option<T3WorkflowRoute>,
+    ) -> Result<HarnessContext> {
         let account = client.account()?;
         let explicit_transport = self.explicit_transport();
-        let mut t3 = T3HarnessAdapter::from_env();
+        let mut t3 = if workflow.is_some() {
+            T3HarnessAdapter::default()
+        } else {
+            T3HarnessAdapter::from_env()
+        };
         let use_t3 = self.harness.as_deref().map_or_else(
             || t3.detect() && self.owner.is_none() && !self.poll && !self.wait,
             |v| v == "t3",
         );
-        let mut ctx = if use_t3 {
+        let mut ctx = if let Some(route) = workflow {
+            T3WorkflowHarnessAdapter::new(route).discover(account, None)?
+        } else if use_t3 {
             if self.owner.is_some() || self.poll || self.wait {
                 return Err(invalid(
                     "Use --harness standalone for --owner, --poll or --wait",
@@ -173,6 +238,7 @@ impl Routing {
         if let Some(record) = client.store()?.route(&ctx.conversation_id)? {
             if record.route.owner_consumer_id != ctx.owner_consumer_id
                 || record.harness_kind != ctx.harness_kind
+                || record.t3_workflow != ctx.t3_workflow
             {
                 return Err(Failure(3, json!({"code":"handoff_required"})).into());
             }
@@ -181,6 +247,7 @@ impl Routing {
             } else {
                 ctx.webhook_url = ctx.webhook_url.or(record.webhook_url);
                 ctx.route = record.route;
+                ctx.t3_workflow = record.t3_workflow;
             }
         }
         Ok(ctx)
@@ -277,7 +344,8 @@ impl Command {
                 project: explicit,
                 routing,
             } => {
-                let ctx = routing.discover(client)?;
+                let workflow = routing.workflow(&Value::Null)?;
+                let ctx = routing.discover(client, workflow)?;
                 let mut config = client.snapshot()?;
                 let mut output = serde_json::to_value(&ctx)?;
                 let select = |config: &Value| -> Result<_> {

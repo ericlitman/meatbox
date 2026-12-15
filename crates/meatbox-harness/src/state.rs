@@ -292,12 +292,13 @@ impl AccountStore {
         let event = &fetched.event;
         pending(event)?;
         adapter.validate_consumer_ownership(record, event)?;
-        let wake = adapter.format_wake(
+        let mut wake = adapter.format_wake(
             &self.account,
             request,
             event,
             question.map(|question| &question.event),
         )?;
+        wake.t3_workflow = record.t3_workflow.clone();
         let conversation = &record.conversation_id;
         let receipt = |disposition| DeliveryReceipt {
             disposition,
