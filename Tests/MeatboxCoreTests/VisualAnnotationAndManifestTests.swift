@@ -245,7 +245,7 @@ func manifestReview(
                               pins: [], candidateNotes: [], flaggedPairIds: []))
     store.select("a")
     let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(store.draft))
-    #expect((encoded as? [String: Any])?["customResponse"] as? String == "keep legacy")
+    #expect((encoded as? [String: Any])?["customResponse"] as? String == "")
     let closed = try annotations(spec(options), evidence)
     #expect(closed.answer(replyText: "Neither") == nil)
 }

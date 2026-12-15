@@ -31,7 +31,6 @@ public struct VisualAnnotationStore: Sendable {
     public private(set) var scopes: [String] = []
     public private(set) var editor: Editor?
     private var nextNumber: UInt32 = 1
-    private var preservedCustomResponse = ""
     private let accountId: AccountId
     private let requestId: RequestId
     private let revision: UInt32
@@ -244,7 +243,7 @@ public struct VisualDraft: Codable, Equatable, Sendable {
 
 public extension VisualAnnotationStore {
     var draft: VisualDraft {
-        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: preservedCustomResponse,
+        VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: "",
                     scopes: scopes, pins: pins, candidateNotes: candidateNotes,
                     flaggedPairIds: manifest?.flaggedPairIds ?? [])
     }
@@ -252,7 +251,6 @@ public extension VisualAnnotationStore {
     mutating func restore(_ draft: VisualDraft) {
         endNoteEdit()
         selectedChoiceId = nil
-        preservedCustomResponse = draft.customResponse
         scopes = []
         if let id = draft.selectedChoiceId {
             select(id)
