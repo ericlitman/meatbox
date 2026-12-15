@@ -28,7 +28,7 @@ public extension DraftDocument {
 public extension VisualDraft {
     init(_ answer: ChoiceAnswer) {
         self.init(selectedChoiceId: answer.selectedChoiceId,
-                  customResponse: nil, scopes: answer.scopes,
+                  customResponse: "", scopes: answer.scopes,
                   pins: answer.pins ?? [], candidateNotes: answer.candidateNotes ?? [],
                   flaggedPairIds: answer.flaggedPairIds ?? [])
     }

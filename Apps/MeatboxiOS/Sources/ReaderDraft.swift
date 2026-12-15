@@ -50,9 +50,6 @@ final class ReaderDraft {
             if let saved {
                 document = saved.draft
                 viewport = saved.viewport
-                if request.revision.state == .open, document.legacyReply(for: request) != nil {
-                    edit { $0.migrateLegacyReply(for: request) }
-                }
             }
             recovered = try drafts.recovered(document.requestId, below: revision, saved: saved)
         } catch { issue = "Couldn’t read the saved draft." }
@@ -125,10 +122,6 @@ final class ReaderDraft {
             self.edit { $0.replyText = text }
         })
     }
-
-    func answer() -> AnswerPayload? {
-        document.reply(for: request, wrapUp: flag("wrapUp").wrappedValue)
-    }
 }
 
 extension ReaderDraft {
@@ -153,11 +146,7 @@ extension ReaderDraft {
     }
 
     func restore(_ saved: DraftDocument) {
-        edit { document in
-            let earlier = document.replyText
-            document.restore(saved)
-            document.migrateLegacyReply(for: request, replacing: earlier)
-        }
+        edit { $0.restore(saved) }
     }
 }
 

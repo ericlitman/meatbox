@@ -52,30 +52,6 @@ public extension DraftDocument {
         default: return nil
         }
     }
-
-    mutating func migrateLegacyReply(
-        for request: DecisionRequest, custom: String? = nil, replacing earlier: String? = nil
-    ) {
-        if let reply = legacyReply(for: request, custom: custom) {
-            replyText = reply
-        } else if replyText == nil, earlier?.hasText == true {
-            replyText = ""
-        }
-    }
-
-    func legacyReply(for request: DecisionRequest, custom: String? = nil) -> String? {
-        guard replyText == nil else { return nil }
-        let response = item("response", digest: request.revision.contentDigest)?.note
-        switch request.interaction {
-        case .choice:
-            guard selectedChoiceId == nil, visualDraft?.selectedChoiceId == nil else { return nil }
-            return [visualDraft?.customResponse, response, custom].compactMap(\.self)
-                .first(where: \.hasText)
-        case .response:
-            return response?.hasText == true ? response : nil
-        default: return nil
-        }
-    }
 }
 
 public extension DecisionRequest {

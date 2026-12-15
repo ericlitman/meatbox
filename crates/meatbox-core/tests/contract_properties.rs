@@ -55,6 +55,7 @@ fn thread_links_are_validated_on_decode() {
     let vectors = fixture("thread-urls.json");
     let mut raw = inbox(0);
     let long = json!(format!("https://example.invalid/{}", "x".repeat(2048)));
+    assert!(long.as_str().unwrap().parse::<SourceUrl>().is_ok());
     for link in vectors["invalid"].as_array().unwrap().iter().chain([&long]) {
         raw["presentation"]["threadUrl"] = link.clone();
         assert!(

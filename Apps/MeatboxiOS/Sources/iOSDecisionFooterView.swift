@@ -10,7 +10,9 @@ struct IOSDecisionFooterView: View {
     @Binding var sending: Bool
     var body: some View {
         let visual = embeds && request.reviewsVisually
-        let answer = visual ? draft.comparisonAnswer : draft.answer()
+        let answer = visual ? draft.comparisonAnswer : draft.document.reply(
+            for: request, wrapUp: draft.flag("wrapUp").wrappedValue
+        )
         Group {
             if !embeds || visual {
                 let enabled = answer != nil

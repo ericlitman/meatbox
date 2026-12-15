@@ -241,6 +241,11 @@ func manifestReview(
     #expect(selected.customResponse == nil)
     #expect(selected.note == "Something warmer")
     #expect(selected.selectedChoiceId == "a")
+    store.restore(VisualDraft(selectedChoiceId: nil, customResponse: "keep legacy", scopes: [],
+                              pins: [], candidateNotes: [], flaggedPairIds: []))
+    store.select("a")
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(store.draft))
+    #expect((encoded as? [String: Any])?["customResponse"] as? String == "keep legacy")
     let closed = try annotations(spec(options), evidence)
     #expect(closed.answer(replyText: "Neither") == nil)
 }

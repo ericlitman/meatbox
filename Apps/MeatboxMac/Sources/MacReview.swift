@@ -35,6 +35,7 @@ final class MacReview {
     var busy = false
     var problem: String?
     var primary: AnswerPayload?
+    var choiceOrder: [String] = []
 
     var request: DecisionRequest {
         guard let current = store.cache.requests[id], current.revision.revision == revision else {
@@ -133,11 +134,6 @@ final class MacReview {
             local.document = record.draft
             viewport = record.viewport
             conflicts = record.conflictBranches
-        }
-        let custom = local.selections.custom
-        let legacy = local.document.legacyReply(for: request, custom: custom) != nil
-        if request.revision.state == .open, let surface = store.editOwners[id], legacy {
-            try mutate(from: surface) { $0.migrateLegacyReply(for: request, custom: custom) }
         }
         session?.reload()
     }

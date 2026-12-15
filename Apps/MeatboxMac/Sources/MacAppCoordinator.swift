@@ -302,11 +302,11 @@ extension MacAppCoordinator {
         guard let id = surface.selection, let store = workspace.store,
               store.editOwners[id] == surface.id,
               let request = store.cache.requests[id], case let .choice(spec) = request.interaction,
-              spec.choices.indices.contains(ordinal - 1),
               let review = try? workspace.review(request, in: store) else { return false }
         let editor = MacEditor(review: review, surface: surface)
-        guard editor.writable else { return false }
-        editor.choose(spec.orderedChoices[ordinal - 1].id)
+        let ids = editor.visual ? review.choiceOrder : spec.orderedChoices.map(\.id)
+        guard editor.writable, ids.indices.contains(ordinal - 1) else { return false }
+        editor.choose(ids[ordinal - 1])
         return true
     }
 

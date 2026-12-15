@@ -53,8 +53,7 @@ wire_string!(ContentDigest, |s: &str| s.len() == 71
 wire_string!(CurrencyCode, |s: &str| s.len() == 3
     && s.bytes().all(|b| b.is_ascii_uppercase()));
 
-wire_string!(SourceUrl, |link: &str| link.len() <= ThreadUrl::MAX_BYTES
-    && ThreadUrl::is_https(link, false));
+wire_string!(SourceUrl, |link: &str| ThreadUrl::is_https(link, false));
 
 wire_string!(ThreadUrl, |link: &str| link.len() <= ThreadUrl::MAX_BYTES
     && (ThreadUrl::is_t3(link) || ThreadUrl::is_https(link, true)));

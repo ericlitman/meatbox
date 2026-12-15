@@ -355,3 +355,18 @@ extension VisualReview {
         inspecting = saved.inspecting == true
     }
 }
+
+extension VisualReview {
+    var extraChoices: [Choice] {
+        let framed = frames.flatMap(\.sources).map(\.candidateId)
+        return choices.filter { choice in
+            !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
+        }
+    }
+
+    var displayedChoiceIds: [String] {
+        var seen: Set<Data> = []
+        return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))
+            .filter { seen.insert(Data($0.utf8)).inserted }
+    }
+}

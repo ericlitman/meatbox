@@ -80,8 +80,7 @@ public struct SourceURL: ContractString {
     public let url: URL
 
     public init(_ value: String) throws {
-        guard value.utf8.count <= 2048,
-              let parts = URLComponents(string: value, encodingInvalidCharacters: false),
+        guard let parts = URLComponents(string: value, encodingInvalidCharacters: false),
               Self.isHTTPS(value, parts), let url = parts.url
         else { throw ContractError.invalid("source URL") }
         stringValue = value

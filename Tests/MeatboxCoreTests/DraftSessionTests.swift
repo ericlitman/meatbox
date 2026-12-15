@@ -219,20 +219,3 @@ private struct Fixture {
     session.reload()
     #expect(session.document.generalNote == "peer" && session.document.askBackDraft == "mine")
 }
-
-@Test func legacyMigrationKeepsAPeerReplySyncedFirst() throws {
-    let fixture = try Fixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let request = fixture.request
-    var local = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    local.edit("response", digest: request.revision.contentDigest) { $0.note = "old custom" }
-    try fixture.store.edit(local)
-    var peer = local
-    peer.replyText = "newer peer"
-    try fixture.store.receive(RemoteDraft(draftVersion: 1, draft: peer, conflictBranches: []),
-                              sent: local)
-    #expect(local.legacyReply(for: request) == "old custom")
-    try fixture.store.edit(local) { $0.migrateLegacyReply(for: request) }
-    let stored = try fixture.stored()
-    #expect(stored.draft.replyText == "newer peer" && !stored.unsynced)
-}

@@ -8,7 +8,6 @@ public struct DraftDocument: Codable, Equatable, Sendable {
     public var selectedChoiceId: String?
     public var items: [ItemDraft]
     public var generalNote: String?
-    public var replyText: String?
     public var scopeExtensions: [String]
     public var askBackDraft: String?
     public var updatedAt: Timestamp
@@ -75,6 +74,23 @@ public struct DraftDocument: Codable, Equatable, Sendable {
 
     public mutating func setVisualDraft(_ draft: VisualDraft) {
         edit(Self.visualReview, digest: Self.visualReviewDigest) { $0.encode(draft) }
+    }
+
+    static let replyNote = "reply:text"
+    static let replyNoteDigest = ContentDigest(hashing: "meatbox.reply.text.v1")
+
+    public var replyText: String? {
+        get { item(Self.replyNote, digest: Self.replyNoteDigest)?.note }
+        set {
+            if let newValue, !newValue.isEmpty {
+                edit(Self.replyNote, digest: Self.replyNoteDigest) { $0.note = newValue }
+            } else {
+                items.removeAll {
+                    $0.itemId.utf8.elementsEqual(Self.replyNote.utf8)
+                        && $0.attachmentDigest == Self.replyNoteDigest
+                }
+            }
+        }
     }
 
     static let studyFeedback = "study:feedback"

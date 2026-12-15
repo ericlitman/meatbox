@@ -462,34 +462,6 @@ async fn draft_conflict_privacy_and_search() {
 }
 
 #[tokio::test]
-async fn draft_saved_without_reply_text_keeps_the_stored_reply() {
-    let inbox = Inbox::open().await;
-    let owner = &inbox.owner;
-    let account = account_id(owner).await;
-    let rid = owner.create().await;
-    let path = format!("/requests/{rid}/drafts");
-    let mut newer = draft_doc(&account, &rid, "note");
-    newer["replyText"] = json!("keep me");
-    owner.call("PUT", &path, draft_put(0, newer), 200).await;
-    let mut older = draft_doc(&account, &rid, "note");
-    older["selectedChoiceId"] = json!("a");
-    let conflict = owner
-        .call("PUT", &path, draft_put(0, older.clone()), 409)
-        .await;
-    assert_eq!(
-        conflict["conflictBranches"][0]["draft"].get("replyText"),
-        None
-    );
-    let kept = owner.call("PUT", &path, draft_put(1, older), 200).await;
-    assert_eq!(kept["draft"]["replyText"], "keep me");
-    assert_eq!(kept["draft"]["selectedChoiceId"], "a");
-    let mut cleared = draft_doc(&account, &rid, "note");
-    cleared["replyText"] = json!("");
-    let cleared = owner.call("PUT", &path, draft_put(2, cleared), 200).await;
-    assert_eq!(cleared["draft"]["replyText"], "");
-}
-
-#[tokio::test]
 async fn draft_versions_survive_delete_and_reject_malformed_drafts() {
     let inbox = Inbox::open().await;
     let owner = &inbox.owner;

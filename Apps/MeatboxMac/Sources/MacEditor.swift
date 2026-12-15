@@ -100,11 +100,7 @@ struct MacEditor {
     }
 
     func adopt(_ branch: DraftBranch) {
-        guard edit({ document in
-            let earlier = document.replyText
-            document = branch.draft
-            document.migrateLegacyReply(for: request, replacing: earlier)
-        }) else { return }
+        guard edit({ $0 = branch.draft }) else { return }
         review.session?.reload()
     }
 

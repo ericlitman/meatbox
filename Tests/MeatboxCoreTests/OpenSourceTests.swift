@@ -81,6 +81,7 @@ private struct ThreadLinkVectors: Decodable {
     let request = try mixedRequests()[0]
     let vectors = try fixture("thread-urls.json", as: ThreadLinkVectors.self)
     let long = "https://example.invalid/" + String(repeating: "x", count: 2048)
+    #expect(try SourceURL(long).stringValue == long)
     for link in vectors.invalid + [long] {
         #expect(throws: ContractError.self, "\(link)") {
             try altered(request, field: "presentation", key: "threadUrl", value: .string(link))
