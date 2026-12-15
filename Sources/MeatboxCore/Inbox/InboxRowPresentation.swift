@@ -130,7 +130,8 @@ extension DecisionRequest {
             }
             guard submission.baseRevision == revision.revision,
                   case let .choice(spec) = interaction else { return text }
-            return text + spec.choices.filter { $0.id == answer.selectedChoiceId }.map(\.label)
+            let choice = answer.selectedChoiceId.flatMap(spec.candidate)
+            return text + [choice?.label].compactMap(\.self)
         case let .buildCheck(answer):
             return [answer.observedBuild] + answer.checks.compactMap(\.note)
         case .rank, .rate:

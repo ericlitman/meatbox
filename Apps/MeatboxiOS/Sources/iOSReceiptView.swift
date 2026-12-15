@@ -11,8 +11,9 @@ struct IOSReaderDestination: View {
 
     var body: some View {
         let detail = RequestDetailPresentation(request, cache: store.cache, now: now)
+        let id = request.identity.requestId
         let correcting = Binding(get: {
-            editing != nil && editing == detail.record?.eventId && detail.canChange
+            store.cache.keepsCorrection(of: id, from: editing)
         }, set: { editing = $0 ? detail.record?.eventId : nil })
         Group {
             if changed == request.identity.requestId, detail.status.editable {
@@ -20,7 +21,7 @@ struct IOSReaderDestination: View {
             } else if detail.status.editable || correcting.wrappedValue {
                 IOSRequestReaderView(store: store, request: request, files: app.attachments,
                                      transport: app.sessions.transport, correcting: correcting)
-                    .id(editing)
+                    .id(editing == nil)
             } else {
                 IOSReceiptView(app: app, store: store, request: request) {
                     correcting.wrappedValue = true
@@ -28,6 +29,11 @@ struct IOSReaderDestination: View {
                 .id(detail.record?.eventId)
                 .id(request.revision.state)
                 .onAppear { editing = nil }
+            }
+        }
+        .onChange(of: detail.record?.eventId) { _, current in
+            if editing != nil, detail.conflict != nil {
+                editing = current
             }
         }
         .task(id: request.revision.expiresAt) {

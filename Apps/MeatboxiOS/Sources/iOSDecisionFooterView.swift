@@ -57,7 +57,6 @@ struct IOSDecisionFooterView: View {
                 try await draft.store.perform {
                     try await $0.submit(answer, for: target, correcting: correction)
                 }
-                correcting = false
             } catch {
                 draft.report(error)
             }

@@ -15,7 +15,7 @@ final class MacReview {
 
     private struct Correction {
         var inputs: Inputs
-        let eventId: EventId
+        var eventId: EventId
         let session: DraftSession
     }
 
@@ -48,8 +48,8 @@ final class MacReview {
     }
 
     private var active: Correction? {
-        guard let correction, case let .answered(record) = request.outcome,
-              record.eventId == correction.eventId else { return nil }
+        guard let correction, store.cache.keepsCorrection(of: id, from: correction.eventId)
+        else { return nil }
         return correction
     }
 
@@ -150,6 +150,11 @@ final class MacReview {
         primary = nil
         correction = try Correction(inputs: recorded(record), eventId: record.eventId,
                                     session: DraftSession(correcting: request))
+    }
+
+    func rebaseCorrection() {
+        guard correcting, case let .answered(record) = request.outcome else { return }
+        correction?.eventId = record.eventId
     }
 
     func cancelCorrection() {
@@ -361,6 +366,7 @@ struct MacEditor {
             review.problem = "This answer changed while sending. Review it and send again."
             return
         }
+        review.rebaseCorrection()
         perform { try await $0.submit(answer, for: target, correcting: correcting) }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 public enum NotificationRoute: Equatable, Sendable {
     case review(RequestId, revision: UInt32)
-    case receipt(RequestId)
+    case receipt(RequestId, revision: UInt32)
     case unavailable(Reason)
 
     public enum Reason: Equatable, Sendable {
@@ -30,9 +30,10 @@ public enum NotificationRouteResolver {
                 return .unavailable(.refreshFailed)
             }
             let detail = RequestDetailPresentation(request, cache: cache, now: now())
+            let revision = request.revision.revision
             return detail.status.editable
-                ? .review(event.requestId, revision: request.revision.revision)
-                : .receipt(event.requestId)
+                ? .review(event.requestId, revision: revision)
+                : .receipt(event.requestId, revision: revision)
         } catch {
             return .unavailable(.refreshFailed)
         }
@@ -66,7 +67,10 @@ public extension NotificationRoute {
         case let .review(id, revision)
             where (cache.requests[id]?.revision.revision ?? 0) < revision:
             .unavailable(.refreshFailed)
-        case let .receipt(id):
+        case let .receipt(id, revision)
+            where (cache.requests[id]?.revision.revision ?? 0) < revision:
+            .unavailable(.refreshFailed)
+        case let .receipt(id, _):
             if let request = cache.requests[id], request.revision.state != .staged {
                 RequestDetailPresentation(request, cache: cache).status.editable
                     ? .unavailable(.refreshFailed) : self

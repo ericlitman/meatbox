@@ -23,7 +23,7 @@ private extension ChoiceAnswer {
             ChoiceSpec?.none
         }
         func label(_ id: String, _ digest: ContentDigest? = nil) -> String {
-            guard let choice = spec?.choices.first(where: { $0.id == id }) else {
+            guard let choice = spec?.candidate(id) else {
                 return "Option unavailable"
             }
             if let digest, original?.evidence.attachments.contains(where: {
@@ -37,7 +37,7 @@ private extension ChoiceAnswer {
             return choice.label
         }
         var lines = [customResponse ?? selectedChoiceId.map { label($0) } ?? "Option unavailable"]
-        if let selectedChoiceId, selectedChoiceId == spec?.wrapUpChoiceId {
+        if let selectedChoiceId, selectedChoiceId.sameBytes(spec?.wrapUpChoiceId) {
             lines.append("Wrap up")
         }
         lines += scopes.map { "Also included · \($0)" }
@@ -51,7 +51,7 @@ private extension ChoiceAnswer {
             lines.append("Pin \(pin.number) · \(name) · \(position)\(time) · \(pin.note ?? "")")
         }
         for id in flaggedPairIds ?? [] {
-            let pair = spec?.comparisonManifest?.pairs.first { $0.id == id }
+            let pair = spec?.comparisonManifest?.pairs.first { $0.id.sameBytes(id) }
             lines.append("Flagged · \(pair?.name ?? id)")
         }
         return lines
@@ -64,8 +64,16 @@ private extension MoneyAmount {
     }
 }
 
-private extension PermissionAnswer {
-    func lines(_ original: DecisionRequest?) -> [String] {
+extension PermissionAnswer {
+    var unconfirmedLines: [String] {
+        let attempt = switch decision {
+        case .decline: "Decline not confirmed"
+        case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.amountText)"
+        }
+        return [attempt, "Confirmation uncertain. Refresh before trying again."]
+    }
+
+    fileprivate func lines(_ original: DecisionRequest?) -> [String] {
         var lines: [String] = switch decision {
         case .decline: ["Declined"]
         case let .approve(grant):
@@ -98,7 +106,8 @@ private extension SubsetAnswer {
             "\(quantity.value.stringValue) \(quantity.unit)"
         }
         let names = selectedItemIds.map { id in
-            spec.items.first { $0.id == id }?.paths.joined(separator: ", ") ?? "Item unavailable"
+            let item = spec.items.first { $0.id.sameBytes(id) }
+            return item?.paths.joined(separator: ", ") ?? "Item unavailable"
         }
         return ["Recheck only"] + names + ["Measured \(spec.measurementTime.date.formatted())",
                                            "Baseline · \(measurement(spec.baseline))",
@@ -123,7 +132,7 @@ private extension BuildAnswer {
             lines.insert("Required build \(spec.requiredBuild)", at: 0)
         }
         for check in checks {
-            let label = spec?.checks.first { $0.id == check.id }?.label ?? "Check"
+            let label = spec?.checks.first { $0.id.sameBytes(check.id) }?.label ?? "Check"
             lines.append("\(label) · \(check.result.rawValue.capitalized)")
             if let note = check.note {
                 lines.append(note)
@@ -155,7 +164,7 @@ public extension DecisionRequest {
 private extension MediaItemNote {
     func line(_ original: DecisionRequest?) -> String {
         let name = original?.receiptSamples.first {
-            $0.item.id == itemId && $0.item.attachmentDigest == attachmentDigest
+            $0.item.id.sameBytes(itemId) && $0.item.attachmentDigest == attachmentDigest
         }?.label ?? "Sample"
         let time = playheadMs.map { " · \($0.value) ms" } ?? ""
         let location = point.map { " · \($0.horizontal), \($0.vertical)" } ?? ""
@@ -179,14 +188,15 @@ private extension RankAnswer {
             } else {
                 [RankSet]()
             }
-            let index = sets.firstIndex { $0.id == ranking.setId }
+            let index = sets.firstIndex { $0.id.sameBytes(ranking.setId) }
             let name = index.map { "Set \($0 + 1)" } ?? "Set unavailable"
             switch ranking.preference {
             case let .ordered(order):
                 let labels = order.variantIds.map { id -> String in
-                    guard let index,
-                          let position = sets[index].variants.firstIndex(where: { $0.id == id })
-                    else { return "Sample unavailable" }
+                    let position = index.flatMap { index in
+                        sets[index].variants.firstIndex { $0.id.sameBytes(id) }
+                    }
+                    guard let index, let position else { return "Sample unavailable" }
                     return BlindMetadataSanitizer.label(for: sets[index].variants[position],
                                                         blind: original?.blinded ?? true,
                                                         index: position, set: index + 1)
@@ -212,7 +222,8 @@ private extension RateAnswer {
         }
         let samples = original?.receiptSamples ?? []
         for rating in ratings {
-            let label = samples.first { $0.item.id == rating.itemId }?.label ?? "Sample unavailable"
+            let label = samples.first { $0.item.id.sameBytes(rating.itemId) }?.label
+                ?? "Sample unavailable"
             switch rating.evaluation {
             case let .rated(score):
                 let scale = if case let .rate(spec) = original?.interaction {
@@ -220,7 +231,8 @@ private extension RateAnswer {
                 } else {
                     [ScaleValue]()
                 }
-                let value = scale.first { $0.id == score.valueId }?.label ?? "Score unavailable"
+                let value = scale.first { $0.id.sameBytes(score.valueId) }?.label
+                    ?? "Score unavailable"
                 lines.append("\(label) · \(value)")
             case .skippedNegative: lines.append("\(label) · Skipped · Negative")
             case let .broken(value): lines.append("\(label) · Broken · \(value.reason)")

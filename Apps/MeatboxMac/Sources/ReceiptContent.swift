@@ -48,9 +48,18 @@ struct ReceiptContent<EvidenceView: View>: View {
     let replace: (RequestId) -> Void
     @ViewBuilder let evidence: (DecisionRequest, Attachment) -> EvidenceView
     @State private var revision: DecisionRequest?
-    @State private var replacement: DecisionRequest?
+    @State private var replacement: RequestId?
+    @State private var lookupFailed = false
+    @State private var saved: DraftDocument?
     @State private var attempt = 0
     @State private var failure = false
+
+    private struct LoadKey: Equatable {
+        let attempt: Int
+        let cursor: UInt64?
+        let conflict: String?
+        let request: DecisionRequest
+    }
 
     private var detail: RequestDetailPresentation {
         RequestDetailPresentation(request, cache: store.cache, revision: revision)
@@ -86,7 +95,8 @@ struct ReceiptContent<EvidenceView: View>: View {
                 .textSelection(.enabled)
             }
         }
-        .task(id: attempt) { await load(detail) }
+        .task(id: LoadKey(attempt: attempt, cursor: store.cache.cursor,
+                          conflict: detail.conflict, request: request)) { await load(detail) }
     }
 
     @ViewBuilder private func identity(_ detail: RequestDetailPresentation) -> some View {
@@ -106,6 +116,9 @@ struct ReceiptContent<EvidenceView: View>: View {
         if let original = detail.original {
             Text(original.presentation.question).font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
+            if let disclosure = detail.disclosure {
+                Label(disclosure, systemImage: "info.circle")
+            }
         } else {
             Text("Original options unavailable")
             Button("Retry") { attempt += 1 }
@@ -119,6 +132,13 @@ struct ReceiptContent<EvidenceView: View>: View {
             if let record = detail.record, let delivery = detail.delivery {
                 Text("Saved \(record.answeredAt.date.formatted())").foregroundStyle(.secondary)
                 Text(delivery.rawValue.replacingOccurrences(of: "Saved · ", with: ""))
+            }
+            if let conflict = detail.conflict {
+                NotSentNotice(code: conflict)
+                let draft = saved.map(request.recoveryLines) ?? []
+                if let saved, !draft.isEmpty {
+                    DisclosureGroup("Saved draft · Revision \(saved.baseRevision)") { lines(draft) }
+                }
             }
             if !detail.localFacts.isEmpty {
                 Label("On this device", systemImage: "clock").font(.headline)
@@ -186,6 +206,9 @@ struct ReceiptContent<EvidenceView: View>: View {
                               systemImage: "checkmark")
                     }
                     Text(option.effect)
+                    if let estimate = option.estimate {
+                        Text(estimate).foregroundStyle(.secondary)
+                    }
                 }.accessibilityElement(children: .combine)
             }
         }
@@ -221,14 +244,17 @@ struct ReceiptContent<EvidenceView: View>: View {
         if detail.canChange {
             Button("Change answer", action: change).buttonStyle(.borderless)
         }
-        let target = replacement.flatMap { store.cache.requests[$0.identity.requestId] }
-        let current = store.cache.requests[request.identity.requestId]
-        if detail.status == .replaced, let replacement, target == replacement, current == request {
-            Button("View replacement") { replace(replacement.identity.requestId) }
+        if detail.status == .replaced, store.cache.requests[request.identity.requestId] == request {
+            if let replacement, store.cache.requests[replacement] != nil {
+                Button("View replacement") { replace(replacement) }
+            } else if lookupFailed {
+                Button("Retry replacement") { attempt += 1 }
+            }
         }
         if let url = try? InboxActionController.copyLink(for: request) {
             Button("Copy request link") { copy(url) }.buttonStyle(.borderless)
         }
+        ProjectMuteButton(store: store, project: request.identity.projectId)
     }
 
     private func load(_ detail: RequestDetailPresentation) async {
@@ -239,12 +265,25 @@ struct ReceiptContent<EvidenceView: View>: View {
                 revision = result
             }
         }
-        if detail.status == .replaced, let transport {
-            let result = try? await NotificationRouteResolver.replacement(
+        let id = request.identity.requestId
+        saved = detail.conflict == nil ? nil
+            : try? store.engine.drafts.load(id, revision: request.revision.revision)?.draft
+        guard detail.status == .replaced else { return }
+        guard let transport else {
+            lookupFailed = true
+            return
+        }
+        do {
+            let result = try await NotificationRouteResolver.replacement(
                 for: request, cache: store.cache, transport: transport
             )
             if !Task.isCancelled {
-                replacement = result
+                replacement = result?.identity.requestId
+                lookupFailed = result == nil
+            }
+        } catch {
+            if !Task.isCancelled {
+                lookupFailed = true
             }
         }
     }

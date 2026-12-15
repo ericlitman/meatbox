@@ -117,7 +117,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     private func show(_ route: NotificationRoute) {
         switch route {
-        case let .review(id, _), let .receipt(id):
+        case let .review(id, _), let .receipt(id, _):
             open(id)
         case let .unavailable(reason):
             workspace.message = reason.explanation

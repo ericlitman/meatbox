@@ -227,7 +227,7 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     try live.select(#require(spec.choices.first).id)
     let adopted = blank(choice)
     let fresh = try #require(VisualAnnotationStore(request: choice)).draft
-    try live.restore(#require(adopted.visualDraft ?? fresh))
+    live.restore(adopted.visualDraft ?? fresh)
     #expect(live.draft.selectedChoiceId == nil)
     #expect(live.draft == fresh)
 }

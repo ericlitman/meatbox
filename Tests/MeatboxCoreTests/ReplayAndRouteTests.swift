@@ -126,7 +126,7 @@ private func buildCheckRequest() throws -> DecisionRequest {
     try stale.reset(snapshot([open]), account: open.authority.recipientId)
     var current = InboxCache()
     try current.reset(snapshot([answered]), account: open.authority.recipientId)
-    let route = NotificationRoute.receipt(id)
+    let route = NotificationRoute.receipt(id, revision: open.revision.revision)
     #expect(route.confirmed(by: stale) == .unavailable(.refreshFailed))
     #expect(route.confirmed(by: InboxCache()) == .unavailable(.refreshFailed))
     #expect(route.confirmed(by: current) == route)
@@ -201,7 +201,8 @@ private func buildCheckRequest() throws -> DecisionRequest {
     let server = PushFixture(snapshot([source, next]), account: account)
     var cache = InboxCache()
     try cache.reset(snapshot([source, next]), account: account)
-    let route = NotificationRoute.receipt(source.identity.requestId)
+    let route = NotificationRoute.receipt(source.identity.requestId,
+                                          revision: source.revision.revision)
     #expect(route.confirmed(by: cache) == route)
     await server.update(snapshot([source, next]), replacement: next.identity.requestId)
     let resolved = try await NotificationRouteResolver.replacement(
@@ -223,7 +224,8 @@ private func buildCheckRequest() throws -> DecisionRequest {
 
 @Test func everyReadOnlyStateCanBeConfirmedAfterRefresh() throws {
     let request = try mixedRequests()[1]
-    let route = NotificationRoute.receipt(request.identity.requestId)
+    let route = NotificationRoute.receipt(request.identity.requestId,
+                                          revision: request.revision.revision)
     let states: [RequestState] = [.cancelled, .expired, .superseded, .handledElsewhere,
                                   .waitingForReply, .reference, .answered]
     for state in states {

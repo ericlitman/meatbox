@@ -152,3 +152,34 @@ struct RevisionNotice: View {
         }
     }
 }
+
+struct NotSentNotice: View {
+    let code: String
+
+    var body: some View {
+        Label("Not sent · \(code.replacingOccurrences(of: "_", with: " "))",
+              systemImage: "exclamationmark.triangle")
+    }
+}
+
+struct ProjectMuteButton: View {
+    let store: InboxStore
+    let project: ProjectId
+    @State private var problem: String?
+
+    var body: some View {
+        let muted = store.cache.muted.contains(project)
+        Button(muted ? "Unmute project" : "Mute project") {
+            Task {
+                do {
+                    try await store.perform { try await $0.mute(project, muted: !muted) }
+                    problem = nil
+                } catch { problem = error.localizedDescription }
+            }
+        }
+        .buttonStyle(.borderless)
+        if let problem {
+            Text(problem)
+        }
+    }
+}

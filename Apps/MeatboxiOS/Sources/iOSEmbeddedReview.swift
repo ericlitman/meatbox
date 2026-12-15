@@ -94,7 +94,6 @@ extension IOSRequestReaderView {
         _ answer: AnswerPayload, for target: DecisionRequest, correcting: Bool
     ) async throws {
         try await store.perform { try await $0.submit(answer, for: target, correcting: correcting) }
-        self.correcting = false
     }
 
     private func settle(

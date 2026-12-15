@@ -37,7 +37,7 @@ struct MacReaderDestination: View {
         let id = request.identity.requestId
         if surface.changed == id, detail.status.editable {
             RevisionNotice(request: request) { surface.changed = nil }
-        } else if !detail.status.editable, !(detail.canChange && active?.correcting == true) {
+        } else if !detail.status.editable, active?.correcting != true {
             MacReceiptView(surface: surface, store: store, request: request) {
                 begin(request, store: store, correcting: true)
             }
@@ -165,6 +165,12 @@ struct MacRequestReaderView: View {
     @ViewBuilder private var actions: some View {
         if let problem = review.problem {
             Label(problem, systemImage: "exclamationmark.triangle").padding(10)
+        }
+        if review.correcting, editor.pending {
+            Label(InboxStatus.correction.rawValue, systemImage: "clock").padding(10)
+        }
+        if review.correcting, let conflict = editor.store.cache.conflicts[editor.id] {
+            NotSentNotice(code: conflict).padding(10)
         }
         Divider()
         MacActionBar(editor: editor, asking: $asking)

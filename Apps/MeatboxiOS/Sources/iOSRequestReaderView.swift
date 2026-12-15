@@ -204,6 +204,8 @@ extension IOSRequestReaderView {
         }
         if sending {
             ProgressView("Sending")
+        } else if pending, correcting {
+            Label(InboxStatus.correction.rawValue, systemImage: "clock")
         }
         if store.unsynced.contains(id) {
             Label("Draft on iPhone", systemImage: "circle.fill")
