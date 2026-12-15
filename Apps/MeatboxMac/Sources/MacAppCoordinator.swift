@@ -2,21 +2,19 @@ import AppKit
 import MeatboxCore
 import SwiftUI
 @preconcurrency import UserNotifications
+import WebKit
 
 @MainActor
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     let workspace = MacWorkspace()
-    private let surround = NotchSurroundController()
+    lazy var panel = NotchPanelController(workspace: workspace)
     private lazy var status = StatusItemController(coordinator: self)
-    private lazy var main = MacMainWindowController(workspace: workspace)
-    private lazy var compact = CompactPanelController(workspace: workspace)
-    private lazy var palette = DetachedPaletteController(workspace: workspace)
-    private lazy var preferences = NSWindow(
-        contentViewController: NSHostingController(rootView: MacSettingsView(workspace: workspace))
-    )
+    private var restored = false
+    private(set) var locked = false
     private var monitor: Any?
     private var updates: Task<Void, Never>?
     private var links: [URL] = []
+    private var routing = 0
 
     func applicationDidFinishLaunching(_: Notification) {
         if Bundle.main.bundleURL.pathExtension == "app" {
@@ -25,8 +23,31 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             }
         }
         workspace.coordinator = self
-        workspace.shortcut.invoke = { [weak self] in self?.toggleCompact() }
+        workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
         workspace.shortcut.register(workspace.shortcut.letter)
+        observeDisplays()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return keyDown(event)
+        }
+        updateAttention()
+        followRoutes()
+        updates = Task {
+            await workspace.start()
+            restored = true
+            openQueuedLinks()
+            await workspace.refresh()
+            if !workspace.preview, workspace.store == nil, !panel.surface.visiting {
+                openInbox()
+            }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                await workspace.refresh()
+            }
+        }
+    }
+
+    private func observeDisplays() {
         NotificationCenter.default.addObserver(
             self, selector: #selector(displaysChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil
@@ -34,19 +55,22 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil
         )
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            return keyDown(event)
-        }
-        openInbox()
-        updateAttention()
-        followRoutes()
-        updates = Task {
-            await workspace.start()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-                await workspace.refresh()
-            }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(reposition),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeAppChanged),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(reposition),
+            name: NSWindow.didChangeBackingPropertiesNotification, object: panel.panel
+        )
+        for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(lockChanged), name: Notification.Name(name), object: nil
+            )
         }
     }
 
@@ -77,11 +101,13 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func follow(_ route: NotificationRoute) async {
+        routing += 1
+        let generation = routing
         switch route {
         case .review, .receipt:
             let store = workspace.store
             await workspace.refresh()
-            guard let store, workspace.store === store else { return }
+            guard routing == generation, let store, workspace.store === store else { return }
             show(route.confirmed(by: store.cache))
         case .unavailable:
             show(route)
@@ -103,8 +129,12 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        openInbox()
-        return true
+        if panel.surface.detached {
+            panel.resume()
+        } else {
+            openInbox()
+        }
+        return false
     }
 
     func applicationWillTerminate(_: Notification) {
@@ -118,13 +148,27 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     func application(_: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "meatbox" {
-            if url.host == "pair" {
+            if !restored {
+                links.append(url)
+            } else if url.host == "pair" {
                 guard !workspace.preview else { continue }
                 workspace.pairingLink = url.absoluteString
-                settings()
+                panel.visit(.pairing)
             } else if let account = workspace.current {
                 if let id = try? InboxActionController.resolve(url, account: account.id) {
-                    open(id)
+                    routing += 1
+                    let generation = routing
+                    if workspace.store?.cache.requests[id] != nil {
+                        open(id)
+                        Task { await workspace.refresh() }
+                    } else {
+                        Task {
+                            await workspace.refresh()
+                            guard routing == generation, workspace.current?.id == account.id
+                            else { return }
+                            open(id)
+                        }
+                    }
                 } else if workspace.accounts.contains(where: {
                     (try? InboxActionController.resolve(url, account: $0.id)) != nil
                 }) {
@@ -137,55 +181,35 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func openQueuedLinks() {
+        guard restored else { return }
         let pending = links
         links = []
         application(NSApp, open: pending)
     }
 
     @objc func openInbox() {
-        open(nil)
+        panel.visit(panel.surface.inbox)
     }
 
-    func open(_ id: RequestId?) {
-        compact.hide(restore: false)
-        if let id {
-            main.surface.select(id)
+    private func open(_ id: RequestId) {
+        guard workspace.store?.cache.requests[id] != nil else {
+            workspace.message = "Request unavailable."
+            openInbox()
+            return
         }
-        main.showWindow(nil)
-        NSApp.activate()
-        main.window?.makeKeyAndOrderFront(nil)
-        updateAttention()
-    }
-
-    func detach(_ id: RequestId) {
-        palette.surface.select(id)
-        workspace.store?.editHere(id, surface: palette.surface.id)
-        palette.showWindow(nil)
-        palette.window?.makeKeyAndOrderFront(nil)
-    }
-
-    func reattach(_ id: RequestId) {
-        palette.close()
-        open(id)
-        workspace.store?.editHere(id, surface: main.surface.id)
+        panel.visit(.review(id))
     }
 
     @objc func settings() {
-        compact.hide(restore: false)
-        preferences.isReleasedWhenClosed = false
-        preferences.title = "Meatbox Settings"
-        preferences.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-        updateAttention()
+        panel.visit(.settings)
     }
 
-    @objc func toggleCompact() {
-        if compact.window?.isVisible == true {
-            compact.hide(restore: true)
+    func togglePanel() {
+        if panel.active || panel.panel.visiting {
+            panel.dismiss(keyboard: true)
         } else {
-            compact.present()
+            panel.resume()
         }
-        updateAttention()
     }
 
     @objc private func wake() {
@@ -194,40 +218,55 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     @objc private func displaysChanged() {
-        let windows = [main.window, palette.window, preferences].compactMap(\.self)
-        for window in windows where window.isVisible {
-            if let screen = window.screen ?? DisplayNotchDetector.working {
-                window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
-            }
+        panel.displayChanged()
+    }
+
+    @objc private func reposition() {
+        panel.position()
+    }
+
+    @objc private func activeAppChanged() {
+        panel.activeAppChanged()
+    }
+
+    @objc private func lockChanged(_ notification: Notification) {
+        locked = notification.name.rawValue == "com.apple.screenIsLocked"
+        panel.visibilityChanged()
+        if locked, !panel.surface.visiting {
+            panel.dismiss()
         }
-        if compact.window?.isVisible == true {
-            compact.position()
-        }
-        updateAttention()
+    }
+
+    func applicationDidResignActive(_: Notification) {
+        panel.visibilityChanged()
+    }
+
+    func applicationDidBecomeActive(_: Notification) {
+        panel.visibilityChanged()
     }
 
     func updateAttention() {
-        let count = workspace.store?.projection.globalActionableCount ?? .unknownUnavailable
-        status.update(count)
-        let hidden = compact.window?.isVisible == true || UserDefaults.standard.bool(
-            forKey: "hideSurround"
+        status.update(
+            workspace.count,
+            showCount: UserDefaults.standard.bool(forKey: "hideSurround")
         )
-        surround.update(count, hidden: hidden) { [weak self] in self?.toggleCompact() }
+        panel.panel.update(workspace.count)
+        panel.position()
     }
 
     func resetSurfaces() {
-        palette.close()
-        compact.hide(restore: false)
-        compact.surface.select(nil)
-        main.surface.select(nil)
+        panel.reset()
     }
+}
 
+extension MacAppCoordinator {
     private var activeSurface: MacSurface? {
-        [main, palette, compact].first { $0.window?.isKeyWindow == true }?.surface
+        panel.active ? panel.surface : nil
     }
 
     func sendAnswer() {
-        guard let window = NSApp.keyWindow, !window.composing,
+        guard let window = NSApp.keyWindow, !window.composing, !window.webEditing,
+              window.attachedSheet == nil,
               NSApp.currentEvent?.type != .keyDown || NSApp.currentEvent?.isARepeat != true
         else { return }
         activeSurface?.submit?()
@@ -245,8 +284,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func keyDown(_ event: NSEvent) -> NSEvent? {
-        guard let window = event.window, window.attachedSheet == nil,
-              let surface = activeSurface else { return event }
+        guard let window = event.window, window.attachedSheet == nil, !window.webEditing,
+              let surface = activeSurface,
+              event.window === NSApp.keyWindow else { return event }
         let editing = window.firstResponder is NSTextInputClient
         if event.isARepeat, !editing, [36, 49, 76].contains(event.keyCode) {
             return nil
@@ -267,20 +307,34 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func escape(_ event: NSEvent, on surface: MacSurface) -> NSEvent? {
-        if surface === compact.surface, surface.selection == nil {
-            toggleCompact()
-        } else if surface === palette.surface {
-            palette.close()
-        } else if surface.selection != nil {
-            surface.select(nil)
+        if panel.cancelDrag() {
+            return nil
+        }
+        if let field = event.window?.firstResponder as? NSTextView, field.isEditable {
+            event.window?.makeFirstResponder(nil)
+        } else if surface.detached {
+            panel.dismiss(keyboard: true)
+        } else if surface.selection != nil || surface.page == .settings {
+            panel.back()
         } else {
-            return event
+            panel.dismiss(keyboard: true)
         }
         return nil
     }
 }
 
 private extension NSWindow {
+    var webEditing: Bool {
+        var view = firstResponder as? NSView
+        while let current = view {
+            if current is WKWebView {
+                return true
+            }
+            view = current.superview
+        }
+        return false
+    }
+
     var composing: Bool {
         (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }

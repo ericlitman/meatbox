@@ -35,6 +35,7 @@ final class MacWorkspace {
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
+    private var pairing: Task<PairedAccount, any Error>?
 
     init() {
         helper = MacServiceHelperController(preview: preview)
@@ -47,6 +48,18 @@ final class MacWorkspace {
         case .stale: return "Offline"
         case .live: return "Connected"
         }
+    }
+
+    var joining: Bool {
+        pairing != nil
+    }
+
+    var count: ActionableCountDisplay {
+        store?.projection.globalActionableCount ?? .unknownUnavailable
+    }
+
+    func savePending(_ id: RequestId) -> Bool {
+        reviews[id]?.studySession?.savePending() ?? true
     }
 
     func start() async {
@@ -73,7 +86,6 @@ final class MacWorkspace {
                 }
             }
         } catch { message = error.localizedDescription }
-        await refresh()
     }
 
     func refreshManually() async {
@@ -129,7 +141,26 @@ final class MacWorkspace {
         return review
     }
 
-    func join(_ pair: PairedAccount, endpoint: URL) throws {
+    func join(_ offer: PairingOffer, code: PairingCode, endpoint: URL) async throws {
+        let exchange = Task {
+            try await HTTPInboxTransport(endpoint: endpoint)
+                .exchange(code, deviceName: "Meatbox for Mac")
+        }
+        pairing = exchange
+        defer { pairing = nil }
+        let pair = try await exchange.value
+        guard !exchange.isCancelled else { throw CancellationError() }
+        guard pair.accountId == offer.accountId,
+              pair.publicKeyEd25519 == offer.publicKeyEd25519
+        else { throw InboxError.wrongAccount }
+        try join(pair, endpoint: endpoint)
+    }
+
+    func cancelJoin() {
+        pairing?.cancel()
+    }
+
+    private func join(_ pair: PairedAccount, endpoint: URL) throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: endpoint, key: pair.publicKeyEd25519)
@@ -142,6 +173,9 @@ final class MacWorkspace {
         try save([saved] + accounts.filter { $0.id != saved.id })
         Task {
             do { try await activate(saved) } catch { report(error) }
+            if !pairingLink.isEmpty {
+                coordinator?.panel.visit(.pairing)
+            }
             await refresh()
         }
     }
@@ -196,7 +230,22 @@ final class MacWorkspace {
         return transport
     }
 
-    func revoke() async throws {
+    func switchAccount(_ id: AccountId) async {
+        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        do { try await activate(account) } catch { return accountFailed(error) }
+        await refresh()
+    }
+
+    func revoke() async {
+        do { try await revokeCurrent() } catch { accountFailed(error) }
+    }
+
+    private func accountFailed(_ error: any Error) {
+        message = error.localizedDescription
+        coordinator?.settings()
+    }
+
+    private func revokeCurrent() async throws {
         guard let current, !switching else { return }
         await notifications?.disconnect()
         try reset()

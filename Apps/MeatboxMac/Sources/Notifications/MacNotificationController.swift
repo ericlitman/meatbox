@@ -41,26 +41,10 @@ final class MacNotificationController: NotificationController {
             name: NSApplication.didBecomeActiveNotification,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(background(_:)),
-            name: NSApplication.didResignActiveNotification,
-            object: nil
-        )
-        DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(background(_:)),
-            name: Notification.Name("com.apple.screenIsLocked"), object: nil
-        )
         Task { await reconnect() }
     }
 
     @objc private func foreground(_: Notification) {
-        Task {
-            await resumeReview()
-            await reconnect()
-        }
-    }
-
-    @objc private func background(_: Notification) {
-        Task { await suspendReview() }
+        Task { await reconnect() }
     }
 }

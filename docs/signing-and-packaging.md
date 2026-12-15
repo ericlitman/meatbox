@@ -17,6 +17,9 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
+The `MeatboxMac` scheme builds `Meatbox.app`. Build the [service helper](self-hosting.md)
+before the Mac build to include it at `Contents/Helpers/meatbox`.
+
 Use the [local run instructions](../README.md#run-on-mac) to launch the apps. A simulator
 build cannot be installed on an iPhone.
 
