@@ -29,9 +29,12 @@ Run `cargo run -p meatbox-cli -- serve` and expect schema 1 at `http://127.0.0.1
 `curl http://127.0.0.1:7420/health` returns the app name, schema and endpoint as JSON.
 `serve --check --bind invalid` exits 2.
 Check `Meatbox.app/Contents/Helpers/meatbox --help` in the Mac products directory.
-Launch each app as described in `README.md` and
-confirm it shows the server's name, schema, endpoint and `Connected`. Stop the server,
-relaunch or refresh each app, and confirm it shows `Unavailable`.
+On Mac, open Settings → Advanced → Local Service → Connection details. On the simulator,
+pair with a fresh owner device link for the local server, then open Settings → Account →
+Connection details. Check the server name, schema, endpoint and Connected. Stop the server,
+refresh each view and check for Unavailable. Confirm external links wait for Continue,
+publisher offers cannot connect and a saved notification opt-out survives re-pairing.
+Use signed devices for the OS prompt and delivery checks.
 
 ## Review and merge
 

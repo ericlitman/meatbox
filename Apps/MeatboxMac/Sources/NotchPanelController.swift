@@ -112,14 +112,16 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
         panel.makeKeyAndOrderFront(nil)
         visibilityChanged()
+        if page != .pairing, let controller = surface.workspace.notifications {
+            Task {
+                guard self.active, !self.surface.workspace.joining else { return }
+                await controller.visitInbox()
+            }
+        }
     }
 
     func back() {
-        if surface.page == .settings, surface.inbox == .settings {
-            dismiss(keyboard: true)
-        } else {
-            visit(surface.inbox)
-        }
+        visit(surface.inbox)
     }
 
     func dismiss(keyboard: Bool = false) {
@@ -159,7 +161,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
     private func hover(_ inside: Bool) {
         hoverTask?.cancel()
-        guard !surface.visiting else { return }
+        guard !surface.visiting, !inside ||
+            UserDefaults.standard.object(forKey: "previewOnHover") as? Bool != false else { return }
         hoverTask = Task {
             if inside, surface.page == .collapsed, NSEvent.pressedMouseButtons == 0 {
                 try? await Task.sleep(for: .milliseconds(220))

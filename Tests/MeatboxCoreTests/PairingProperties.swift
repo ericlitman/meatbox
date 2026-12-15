@@ -121,3 +121,20 @@ private final class OldTokenStore: CredentialStore {
     #expect(try files.map { try Data(contentsOf: $0) } == before)
     seed.drafts.close()
 }
+
+@Test func shortCodesUseOnlyTheServersCrockfordAlphabet() throws {
+    for character in "0123456789ABCDEFGHJKMNPQRSTVWXYZ" {
+        let code = String(repeating: String(character), count: 8)
+        let grouped = code.prefix(2) + " -" + code.suffix(6)
+        let parsed = try PairingInvitation(
+            grouped.lowercased(),
+            server: MeatboxRuntime.defaultEndpoint
+        )
+        #expect(parsed.code == .shortCode(code))
+    }
+    for malformed in ["ABCD-12IL", "0000-OOUU", "000-000", "ABCDEFGH9"] {
+        #expect(throws: PairingProblem.invalid) {
+            try PairingInvitation(malformed, server: MeatboxRuntime.defaultEndpoint)
+        }
+    }
+}

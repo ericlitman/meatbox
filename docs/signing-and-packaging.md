@@ -76,7 +76,10 @@ Supply these five environment variables to the **server process** through its su
 Use the exact bundle identifiers for the topics. Restart the service. If the key path is
 unset, Meatbox disables APNs. If set, the provider requires all four other values, including
 both topics. Allow outbound HTTPS with HTTP/2 to Apple's sandbox and production APNs hosts.
-Pair the signed app, allow notifications and test delivery with a new request on each device.
+Pair the signed app with **Decision notifications** on. Allow alerts when prompted and
+test delivery with a new request on each device. Check **Settings → Notifications** for
+the delivery state. If the OS blocks alerts, allow them in system settings. An unsigned
+build or disabled provider still supports foreground refresh.
 
 ## Archive and export
 

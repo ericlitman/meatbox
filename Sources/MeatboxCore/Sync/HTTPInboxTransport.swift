@@ -208,8 +208,11 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     public func inspect(_ code: PairingCode) async throws -> PairingOffer {
-        try await read(request("v1/pair/inspect", method: "POST",
-                               body: JSONEncoder().encode(code.fields), authenticated: false))
+        let offer: PairingOffer = try await read(request("v1/pair/inspect", method: "POST",
+                                                         body: JSONEncoder().encode(code.fields),
+                                                         authenticated: false))
+        try offer.validate(at: endpoint)
+        return offer
     }
 
     public func exchange(

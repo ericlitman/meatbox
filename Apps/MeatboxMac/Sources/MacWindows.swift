@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor @Observable
 final class MacSurface {
     enum Page: Equatable {
-        case collapsed, peek, pairing, settings, inbox
+        case collapsed, peek, pairing, inbox
         case review(RequestId)
     }
 
@@ -45,7 +45,7 @@ final class MacSurface {
         case .collapsed: .collapsed
         case .peek: .peek
         case .pairing: .pairing(details: pairingDetails)
-        case .inbox, .settings: .inbox
+        case .inbox: .inbox
         case let .review(request):
             workspace.store?.cache.requests[request]?.wide == true ? .wide : .detail
         }
@@ -63,7 +63,7 @@ final class MacSurface {
         if workspace.store != nil || workspace.preview {
             return .inbox
         }
-        return workspace.accounts.isEmpty && workspace.message == nil ? .pairing : .settings
+        return .pairing
     }
 
     var destination: Page {

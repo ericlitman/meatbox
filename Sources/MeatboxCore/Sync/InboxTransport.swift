@@ -37,7 +37,7 @@ public struct InboxConfig: Decodable, Sendable {
     public let bindings: [JSONValue]
 }
 
-public enum PairingCode: Sendable {
+public enum PairingCode: Equatable, Sendable {
     case token(String)
     case shortCode(String)
 
@@ -50,6 +50,7 @@ public enum PairingCode: Sendable {
 }
 
 public struct PairingOffer: Decodable, Sendable {
+    public let manages: Bool
     public let offerId: String
     public let accountId: AccountId
     public let accountDisplayName: String
@@ -63,6 +64,7 @@ public struct PairingOffer: Decodable, Sendable {
 }
 
 public struct PairedAccount: Decodable, Sendable {
+    public let manages: Bool
     public let accountId: AccountId
     public let accountDisplayName: String
     public let credentialId: String

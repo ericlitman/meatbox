@@ -121,13 +121,20 @@ Set the matching URL. Check the endpoint in the health response and the account 
 export MEATBOX_URL=https://meatbox.example.com
 curl -fsS "$MEATBOX_URL/health"
 meatbox session
-meatbox pair create --kind owner_device --label reviewer
+meatbox pair create --kind owner_device --label reviewer --short-code
 ```
 
 Create a separate offer for each trusted device. The default owner offer grants full access
-and expires after five minutes. Share `pairingUri` privately. On Mac, open **Settings**,
-then under **Inbox** choose **Pair Account…**. On iPhone, open **Pair inbox** or **Settings**.
-Paste the link, choose **Inspect**, check the URL, account and access, then choose **Join**.
+and expires after five minutes. Share the pairing link or short code privately.
+On first launch, use **Connect your inbox**. For another account, choose **Settings →
+Account → Add account**. Paste the link or enter the code with the server address.
+If you opened a link from another app, review the address and choose **Continue**.
+Check the account, access and expiry, then choose **Connect**.
+
+To pair an iPhone by camera, open **Settings → Account → Show pairing QR code** on
+Mac and paste a fresh device link. The Mac checks the offer without using it. Choose
+**Scan QR code** on iPhone. A physical phone needs a reachable HTTPS server address.
+
 For a CLI device, use `meatbox join -- "$PAIRING_URI"` with the offer in `PAIRING_URI`.
 Unset `MEATBOX_URL` and `MEATBOX_TOKEN` to use the saved profile.
 

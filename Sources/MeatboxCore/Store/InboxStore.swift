@@ -5,6 +5,7 @@
     @MainActor @Observable
     public final class InboxStore {
         public private(set) var cache = InboxCache()
+        public private(set) var lastRefresh: Date?
         public private(set) var freshness = SyncFreshness.unavailable
         public private(set) var unsynced: Set<RequestId> = []
         public var filter = InboxFilter()
@@ -96,6 +97,7 @@
                 throw error
             }
             try await reload()
+            lastRefresh = Date()
         }
 
         func close() throws {
@@ -130,6 +132,17 @@
             transport = client
             inbox = store
             try await store.reload()
+        }
+
+        public func verify(_ offer: PairingOffer, saved: URL, key: String) async throws {
+            guard offer.publicKeyEd25519 == key,
+                  try await recognizes(
+                      offer.publicUrl,
+                      for: offer.accountId,
+                      saved: saved,
+                      key: key
+                  )
+            else { throw PairingProblem.changed }
         }
 
         public func recognizes(

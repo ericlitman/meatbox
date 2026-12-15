@@ -36,15 +36,5 @@ final class MacNotificationController: NotificationController {
     ) {
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .macos, environment: Self.environment, transportFor: transportFor)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(foreground(_:)),
-            name: NSApplication.didBecomeActiveNotification,
-            object: nil
-        )
-        Task { await reconnect() }
-    }
-
-    @objc private func foreground(_: Notification) {
-        Task { await reconnect() }
     }
 }

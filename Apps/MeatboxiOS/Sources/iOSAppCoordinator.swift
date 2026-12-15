@@ -1,5 +1,6 @@
 import MeatboxCore
 import SwiftUI
+@preconcurrency import UserNotifications
 
 struct InboxAccount: Codable, Identifiable {
     let id: AccountId
@@ -12,6 +13,9 @@ struct InboxAccount: Codable, Identifiable {
 final class IOSAppCoordinator {
     private let credentials = KeychainCredentialStore(root: .applicationSupportDirectory)
     let sessions: AccountSessionManager
+    @ObservationIgnored lazy var alerts = AppleNotificationCenter(
+        UNUserNotificationCenter.current()
+    ) { UIApplication.shared.registerForRemoteNotifications() }
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
     private(set) var demo: InboxStore?
@@ -27,8 +31,10 @@ final class IOSAppCoordinator {
     let readerSurface = UUID()
     var path: [RequestId] = []
     var settings = false
-    var pairingURL: URL?
-    var pairingIssue: String?
+    var pairing = false
+    var pairingLink = ""
+    var confirmation: String?
+    var firstSyncFailed = false
     var error: String?
 
     var inbox: InboxStore? {
@@ -50,9 +56,16 @@ final class IOSAppCoordinator {
     }
 
     func open(_ url: URL?) {
+        if joining {
+            return
+        }
         foreground?.cancel()
         foreground = Task {
-            defer { starting = false }
+            defer {
+                if !Task.isCancelled {
+                    starting = false
+                }
+            }
             do {
                 if starting, inbox == nil {
                     let arguments = ProcessInfo.processInfo.arguments
@@ -81,8 +94,10 @@ final class IOSAppCoordinator {
     func route(_ url: URL) async throws {
         guard url.scheme == "meatbox" else { throw URLError(.badURL) }
         if url.host == "pair" {
-            pairingURL = url
-            settings = inbox != nil
+            guard demo == nil else { return }
+            pairingLink = url.absoluteString
+            settings = false
+            pairing = true
             return
         }
         guard let accountId, let inbox else { throw InboxError.wrongAccount }
@@ -93,54 +108,78 @@ final class IOSAppCoordinator {
               request.authority.recipientId == accountId, request.revision.state != .staged
         else { throw InboxError.wrongAccount }
         settings = false
+        pairing = false
         path = [id]
     }
+}
 
-    func join(_ client: HTTPInboxTransport, code: PairingCode, offer: PairingOffer) {
-        guard !joining else { return }
-        joining = true
-        pairingIssue = nil
-        let epoch = accountEpoch
-        Task {
-            defer { joining = false }
-            do {
-                guard offer.expiresAt.instant > Date() else { throw URLError(.timedOut) }
-                let paired = try await client.exchange(code, deviceName: UIDevice.current.name)
-                try await commit(paired, offer: offer, epoch: epoch)
-                let inbox = sessions.inbox
-                foreground = Task { try? await inbox?.refresh() }
-                await client.stop()
-            } catch {
-                pairingIssue = Self.pairingMessage(error)
-            }
+extension IOSAppCoordinator {
+    func verify(_ offer: PairingOffer) async throws {
+        if let known = accounts.first(where: { $0.id == offer.accountId }) {
+            try await sessions.verify(offer, saved: known.endpoint, key: known.key)
         }
     }
 
-    private func commit(_ paired: PairedAccount, offer: PairingOffer, epoch: UInt64) async throws {
-        guard paired.accountId == offer.accountId, paired.publicUrl == offer.publicUrl,
-              paired.publicKeyEd25519 == offer.publicKeyEd25519,
-              paired.credentialKind == offer.credentialKind
-        else { throw InboxError.wrongAccount }
-        if let known = accounts.first(where: { $0.id == paired.accountId }) {
-            guard known.key == paired.publicKeyEd25519,
-                  try await sessions.recognizes(paired.publicUrl, for: known.id,
-                                                saved: known.endpoint, key: known.key)
-            else { throw InboxError.wrongAccount }
-        }
+    func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
+        guard !joining, demo == nil else { throw CancellationError() }
+        joining = true
+        defer { joining = false }
+        pairing = true
+        let epoch = accountEpoch
+        try await verify(offer)
+        let paired = try await invitation.exchange(offer, device: device, saved: sessions.transport)
+        try Task.checkCancellation()
         guard epoch == accountEpoch else { throw CancellationError() }
+        if let stale = pushTransports.removeValue(forKey: offer.accountId) {
+            await stale.stop()
+        }
+        try Task.checkCancellation()
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
-                                   endpoint: paired.publicUrl, key: paired.publicKeyEd25519)
-        try HTTPInboxTransport.authorize(
-            paired.token, at: account.endpoint, key: account.key,
-            account: AccountDirectory(root: .applicationSupportDirectory, accountId: account.id),
-            credentials: credentials
-        )
-        accountEpoch += 1
-        foreground?.cancel()
-        try await activate(account)
-        accounts = [account] + accounts.filter { $0.id != account.id }
-        try persist()
-        settings = pairingURL != nil
+                                   endpoint: invitation.endpoint, key: paired.publicKeyEd25519)
+        do {
+            try HTTPInboxTransport.authorize(
+                paired.token, at: account.endpoint, key: account.key,
+                account: AccountDirectory(
+                    root: .applicationSupportDirectory,
+                    accountId: account.id
+                ),
+                credentials: credentials
+            )
+            accountEpoch += 1
+            foreground?.cancel()
+            accounts = [account] + accounts.filter { $0.id != account.id }
+            try persist()
+            try await activate(account)
+            guard accountId == account.id, inbox != nil else { throw PairingProblem.save }
+        } catch {
+            throw PairingProblem.save
+        }
+    }
+
+    func finishPairing(_ enabled: Bool) async {
+        guard let account = accounts.first, let inbox else { return }
+        joining = true
+        defer { joining = false }
+        confirmation = "Connected to \(account.name)"
+        Task { await refresh() }
+        await notifications?.paired(enabled: enabled,
+                                    foreground: UIApplication.shared.applicationState == .active)
+        guard self.inbox === inbox else { return }
+        pairing = false
+    }
+
+    func refresh() async {
+        guard let inbox else { return }
+        do {
+            try await inbox.refresh()
+            guard self.inbox === inbox else { return }
+            firstSyncFailed = false
+            await synced(inbox)
+        } catch {
+            if self.inbox === inbox, inbox.lastRefresh == nil {
+                firstSyncFailed = true
+            }
+        }
     }
 
     func select(_ account: InboxAccount) async throws {
@@ -159,11 +198,14 @@ final class IOSAppCoordinator {
         }
         accounts = [account] + accounts.filter { $0.id != account.id }
         try persist()
-        settings = pairingURL != nil
+        settings = false
     }
 
     private func activate(_ account: InboxAccount) async throws {
         path = []
+        confirmation = nil
+        firstSyncFailed = false
+        await notifications?.leaveAccount()
         demo = nil
         unsupported = []
         notifications = nil
@@ -174,9 +216,12 @@ final class IOSAppCoordinator {
         }
         notifications = try sessions.transport.flatMap { transport in
             try IOSNotificationController(
-                transport: transport, deviceId: .installed(),
+                client: alerts, transport: transport, deviceId: .installed(),
                 transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
+        }
+        if !joining, let notifications, !notifications.needsFirstVisit {
+            Task { await notifications.reconnect() }
         }
         if let notifications, let tap = launchTap {
             launchTap = nil
@@ -204,6 +249,7 @@ final class IOSAppCoordinator {
     }
 
     func synced(_ store: InboxStore) async {
+        guard store === inbox else { return }
         await notifications?.reconcile(store.cache, freshness: store.freshness)
         for request in store.cache.requests.values where request.revision.state.isTerminal {
             guard case .buildCheck = request.interaction,
@@ -235,6 +281,7 @@ final class IOSAppCoordinator {
         switch route {
         case let .review(id, _), let .receipt(id):
             settings = false
+            pairing = false
             path = [id]
         case let .unavailable(reason):
             error = reason.explanation
@@ -258,28 +305,15 @@ final class IOSAppCoordinator {
         accounts.removeAll { $0.id == account.id }
         try persist()
         if inbox == nil {
+            if let next = accounts.first {
+                try await activate(next)
+            }
             settings = false
         }
     }
 
     private func persist() throws {
         try UserDefaults.standard.set(JSONEncoder().encode(accounts), forKey: "accounts")
-    }
-}
-
-extension IOSAppCoordinator {
-    static func pairingMessage(_ error: Error) -> String {
-        switch error {
-        case InboxError.wrongAccount:
-            "This code is for a different account or server than the one saved here."
-        case URLError.timedOut: "This pairing code expired. Create a new one."
-        case InboxError.rejected(401, _), InboxError.rejected(403, _),
-             URLError.userAuthenticationRequired:
-            "The server didn’t accept this pairing. Nothing on this iPhone changed."
-        case let InboxError.rejected(status, code):
-            "The server refused this pairing (\(status) \(code))."
-        default: "Couldn’t connect. \(error.localizedDescription)"
-        }
     }
 }
 

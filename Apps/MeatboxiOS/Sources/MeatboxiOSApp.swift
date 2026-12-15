@@ -10,13 +10,13 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
     func application(
         _: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
-        Task { await coordinator.notifications?.didRegister(deviceToken) }
+        coordinator.alerts.registered(deviceToken)
     }
 
     func application(
         _: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
-        coordinator.notifications?.registrationFailed(error)
+        coordinator.alerts.failed(error)
     }
 }
 
@@ -69,7 +69,7 @@ private struct InboxRoot: View {
 
     var body: some View {
         Group {
-            if let store = app.inbox {
+            if !app.pairing, let store = app.inbox {
                 IOSInboxView(app: app, store: store)
                     .id(ObjectIdentifier(store))
             } else if app.starting {
@@ -81,7 +81,7 @@ private struct InboxRoot: View {
             }
         }
         .sheet(isPresented: $app.settings) {
-            NavigationStack { IOSPairingSheet(app: app) }
+            NavigationStack { IOSSettingsView(app: app) }
         }
         .onChange(of: app.notifications?.route, initial: true) {
             Task { await app.followRoutes() }

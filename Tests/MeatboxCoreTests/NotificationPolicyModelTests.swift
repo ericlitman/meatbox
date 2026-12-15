@@ -114,9 +114,21 @@ final class NotificationFixture: NotificationCenterClient {
     var badge: Int?
     var allowed = true
     func attach(_: NotificationController) {}
-    func register() {}
-    func permission(request _: Bool) -> NotificationPermission {
-        allowed ? .authorized : .denied
+    var determined = true
+    var prompts = 0
+    var registrations = 0
+
+    func register() {
+        registrations += 1
+    }
+
+    func permission(request: Bool) -> NotificationPermission {
+        if request {
+            prompts += 1
+            determined = true
+        }
+        guard determined else { return .undetermined }
+        return allowed ? .authorized : .denied
     }
 
     func setBadge(_ count: Int) {
@@ -329,4 +341,27 @@ private struct NotificationModel {
     let data = try JSONEncoder().encode(row)
     let change = try JSONDecoder().decode(SyncChange.self, from: data)
     #expect(NotificationEvent(change: change) == NotificationEvent(request: request, eventSeq: 9))
+}
+
+@Test func effectiveDeliveryRequiresPermissionRegistrationAndProvider() throws {
+    var state = NotificationState()
+    state.enabled = true
+    #expect(state.statusText == "Connecting…")
+    state.registration = .registered
+    state.permission = .authorized
+    #expect(state.statusText != "On")
+    let data = Data("""
+    {"pushAvailable":true,"registered":true,"pushEnabled":true,"providerStatus":"configured"}
+    """.utf8)
+    state.capability = try JSONDecoder().decode(PushStatus.self, from: data)
+    #expect(state.statusText == "On")
+    state.permission = .provisional
+    #expect(state.statusText == "Delivered quietly")
+    state.permission = .denied
+    #expect(state.statusText == "Blocked by iOS")
+    state.platform = .macos
+    #expect(state.statusText == "Blocked by macOS")
+    state.enabled = false
+    state.registration = .removalPending
+    #expect(state.statusText == "Turning off…")
 }

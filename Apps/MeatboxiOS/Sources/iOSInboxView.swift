@@ -31,6 +31,7 @@ private struct KeyedEnvelope: Identifiable {
 struct IOSInboxView: View {
     @Bindable var app: IOSAppCoordinator
     @Bindable var store: InboxStore
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var type
     @State private var tab = InboxTab.open
     @State private var buffer = HitTargetStabilityBuffer()
@@ -42,11 +43,29 @@ struct IOSInboxView: View {
     var body: some View {
         NavigationStack(path: $app.path) {
             List {
+                if app.firstSyncFailed {
+                    Text("Paired · Couldn’t load inbox")
+                    Button("Try again") { Task { await app.refresh() } }
+                } else if let confirmation = app.confirmation {
+                    Label(confirmation, systemImage: "checkmark.circle")
+                }
+                if app.notifications?.needsFirstVisit == true {
+                    Text(
+                        "Decision notifications are on for this inbox."
+                    )
+                }
                 filters
                     .listRowSeparator(.hidden)
                 content
             }
             .listStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
+            .task(id: phase == .active && !app.starting && app.notifications != nil) {
+                guard phase == .active, !app.starting, !app.pairing, !app.joining,
+                      let controller = app.notifications else { return }
+                await controller.resumeReview()
+                await controller.visitInbox()
+            }
             .navigationTitle("Inbox")
             .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
             .toolbar {
@@ -73,7 +92,7 @@ struct IOSInboxView: View {
                 }
             }
             .refreshable {
-                try? await store.refresh()
+                await app.refresh()
                 refreshes += 1
                 if !scrolling {
                     applyLive()

@@ -35,7 +35,9 @@ final class MacWorkspace {
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
-    private var pairing: Task<PairedAccount, any Error>?
+    private(set) var joining = false
+    var confirmation: String?
+    var firstSyncFailed = false
 
     init() {
         helper = MacServiceHelperController(preview: preview)
@@ -48,10 +50,6 @@ final class MacWorkspace {
         case .stale: return "Offline"
         case .live: return "Connected"
         }
-    }
-
-    var joining: Bool {
-        pairing != nil
     }
 
     var count: ActionableCountDisplay {
@@ -98,6 +96,9 @@ final class MacWorkspace {
         if let store {
             do {
                 try await store.refresh()
+                if self.store === store {
+                    firstSyncFailed = false
+                }
             } catch {
                 guard self.store === store else { return }
                 report(error)
@@ -140,44 +141,62 @@ final class MacWorkspace {
         reviews[id] = review
         return review
     }
+}
 
-    func join(_ offer: PairingOffer, code: PairingCode, endpoint: URL) async throws {
-        let exchange = Task {
-            try await HTTPInboxTransport(endpoint: endpoint)
-                .exchange(code, deviceName: "Meatbox for Mac")
+extension MacWorkspace {
+    func verify(_ offer: PairingOffer) async throws {
+        if let known = accounts.first(where: { $0.id == offer.accountId }) {
+            try await sessions.verify(offer, saved: known.endpoint, key: known.key)
         }
-        pairing = exchange
-        defer { pairing = nil }
-        let pair = try await exchange.value
-        guard !exchange.isCancelled else { throw CancellationError() }
-        guard pair.accountId == offer.accountId,
-              pair.publicKeyEd25519 == offer.publicKeyEd25519
-        else { throw InboxError.wrongAccount }
-        try join(pair, endpoint: endpoint)
     }
 
-    func cancelJoin() {
-        pairing?.cancel()
-    }
-
-    private func join(_ pair: PairedAccount, endpoint: URL) throws {
-        guard !preview else { throw InboxError.invalidAction("Preview cannot pair accounts.") }
+    func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
+        guard !preview, !joining, !switching else { throw CancellationError() }
+        joining = true
+        defer { joining = false }
+        try await verify(offer)
+        let pair = try await invitation.exchange(offer, device: device, saved: sessions.transport)
+        try Task.checkCancellation()
+        if let stale = pushTransports.removeValue(forKey: offer.accountId) {
+            await stale.stop()
+        }
+        try Task.checkCancellation()
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
-                                 endpoint: endpoint, key: pair.publicKeyEd25519)
-        if let prior = accounts.first(where: { $0.id == saved.id }), prior.key != saved.key {
-            throw InboxError.wrongAccount
+                                 endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
+        do {
+            try HTTPInboxTransport.authorize(
+                pair.token, at: saved.endpoint, key: saved.key,
+                account: AccountDirectory(root: root, accountId: saved.id),
+                credentials: credentials
+            )
+            try save([saved] + accounts.filter { $0.id != saved.id })
+            try await activate(saved)
+            guard current?.id == saved.id, store != nil else { throw PairingProblem.save }
+        } catch {
+            throw PairingProblem.save
         }
-        try HTTPInboxTransport.authorize(pair.token, at: endpoint, key: saved.key,
-                                         account: AccountDirectory(root: root, accountId: saved.id),
-                                         credentials: credentials)
-        try save([saved] + accounts.filter { $0.id != saved.id })
+    }
+
+    func finishPairing(_ enabled: Bool) async {
+        guard let current, let store else { return }
+        confirmation = "Connected to \(current.name)"
         Task {
-            do { try await activate(saved) } catch { report(error) }
-            if !pairingLink.isEmpty {
-                coordinator?.panel.visit(.pairing)
-            }
             await refresh()
+            if self.store === store {
+                firstSyncFailed = store.lastRefresh == nil
+            }
         }
+        joining = true
+        await notifications?.paired(enabled: enabled, foreground: coordinator?.panel.active == true)
+        joining = false
+        guard self.store === store, coordinator?.panel.surface.page == .pairing else { return }
+        coordinator?.openInbox()
+        coordinator?.openQueuedLinks()
+    }
+
+    func checkLocalHealth() async {
+        guard !preview else { return }
+        health = try? await MeatboxRuntime.fetchHealth()
     }
 
     func activate(_ account: SavedAccount) async throws {
@@ -189,6 +208,7 @@ final class MacWorkspace {
         while let next = requested {
             requested = nil
             do {
+                await notifications?.leaveAccount()
                 try reset()
                 try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
                 try commit(next)
@@ -214,7 +234,10 @@ final class MacWorkspace {
                 )
             }
         }
-        coordinator?.openQueuedLinks()
+        if !joining {
+            coordinator?.openQueuedLinks()
+            Task { [notifications] in await notifications?.reconnect() }
+        }
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -231,7 +254,7 @@ final class MacWorkspace {
     }
 
     func switchAccount(_ id: AccountId) async {
-        guard let account = accounts.first(where: { $0.id == id }) else { return }
+        guard !joining, let account = accounts.first(where: { $0.id == id }) else { return }
         do { try await activate(account) } catch { return accountFailed(error) }
         await refresh()
     }
@@ -246,7 +269,7 @@ final class MacWorkspace {
     }
 
     private func revokeCurrent() async throws {
-        guard let current, !switching else { return }
+        guard let current, !switching, !joining else { return }
         await notifications?.disconnect()
         try reset()
         if let transport = pushTransports.removeValue(forKey: current.id) {
@@ -273,7 +296,11 @@ final class MacWorkspace {
 
     private func reset() throws {
         try sessions.close()
-        coordinator?.resetSurfaces()
+        if !joining {
+            coordinator?.resetSurfaces()
+        }
+        confirmation = nil
+        firstSyncFailed = false
         reviews.removeAll()
         current = nil
         media = nil
@@ -290,6 +317,11 @@ final class MacServiceHelperController {
     private let preview: Bool
     @ObservationIgnored private var stdinPipe: Pipe?
     private var process: Process?
+    var available: Bool {
+        let url = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
+        return !preview && FileManager.default.isExecutableFile(atPath: url.path)
+    }
+
     var running: Bool {
         process != nil
     }

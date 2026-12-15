@@ -5,7 +5,7 @@ struct IOSNotificationSettingsView: View {
     let controller: IOSNotificationController
 
     var body: some View {
-        Form {
+        Section("Notifications") {
             Toggle("Decision notifications", isOn: Binding(
                 get: { controller.state.enabled },
                 set: { enabled in Task { await controller.setEnabled(enabled) } }
@@ -20,15 +20,20 @@ struct IOSNotificationSettingsView: View {
                 }
             }
             if let status = controller.state.statusText {
-                Text(status).foregroundStyle(.secondary)
+                HStack {
+                    Text(status).foregroundStyle(.secondary)
+                    if controller.state.canRetry {
+                        Button("Retry") { Task { await controller.retry() } }
+                    }
+                }
             }
-            if let accepted = controller.state.serverAcceptedAt {
-                LabeledContent("APNs accepted", value: accepted.formatted())
-            }
-            if let observed = controller.state.clientObservedAt {
-                LabeledContent("Observed on this device", value: observed.formatted())
+            if controller.state.enabled, controller.state.permission == .denied {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
             }
         }
-        .navigationTitle("Notifications")
     }
 }

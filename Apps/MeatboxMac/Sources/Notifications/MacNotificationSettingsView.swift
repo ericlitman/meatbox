@@ -20,13 +20,15 @@ struct MacNotificationSettingsView: View {
                 }
             }
             if let status = controller.state.statusText {
-                Text(status).foregroundStyle(.secondary)
+                HStack {
+                    Text(status).foregroundStyle(.secondary)
+                    if controller.state.canRetry {
+                        Button("Retry") { Task { await controller.retry() } }
+                    }
+                }
             }
-            if let accepted = controller.state.serverAcceptedAt {
-                LabeledContent("APNs accepted", value: accepted.formatted())
-            }
-            if let observed = controller.state.clientObservedAt {
-                LabeledContent("Observed on this device", value: observed.formatted())
+            if controller.state.enabled, controller.state.permission == .denied {
+                Text("System Settings → Notifications → Meatbox → Allow notifications")
             }
         }
     }
