@@ -5,11 +5,11 @@ struct MacNotificationSettingsView: View {
     let controller: MacNotificationController
 
     var body: some View {
-        Section("Notifications") {
+        Section {
             Toggle("Decision notifications", isOn: Binding(
                 get: { controller.state.enabled },
                 set: { enabled in Task { await controller.setEnabled(enabled) } }
-            ))
+            )).tint(Color.meatbox)
             if controller.state.enabled {
                 Picker("Preview", selection: Binding(
                     get: { controller.state.previewMode },
@@ -19,12 +19,14 @@ struct MacNotificationSettingsView: View {
                     Text("App name only").tag(NotificationPreview.hidden)
                 }
             }
-            if let status = controller.state.statusText {
-                HStack {
-                    Text(status).foregroundStyle(.secondary)
-                    if controller.state.canRetry {
-                        Button("Retry") { Task { await controller.retry() } }
-                    }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            HStack {
+                Text(controller.state.statusText ?? "Off")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if controller.state.canRetry {
+                    Button("Retry") { Task { await controller.retry() } }
                 }
             }
             if controller.state.enabled, controller.state.permission == .denied {

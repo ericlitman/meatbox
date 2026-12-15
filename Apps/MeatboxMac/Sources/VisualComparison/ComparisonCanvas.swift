@@ -10,9 +10,24 @@ struct DraftOwner: Hashable {
 struct ComparisonCanvas: View {
     let review: VisualReview
     let frame: VisualFrame
-    @State private var dragStart: NormalizedPoint?
+    var framed = true
+    var fixedHeight: CGFloat?
+    @GestureState private var dragStart: NormalizedPoint?
+    @GestureState private var movingPin = false
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
+    @Environment(\.readerHeight) private var available
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.palette) private var palette
+
+    private var height: CGFloat {
+        #if os(iOS)
+            ComparisonLayout.wellHeight(available: available - Appearance.target, phone: true)
+        #else
+            Appearance.comparisonHeight(available)
+        #endif
+    }
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -42,9 +57,33 @@ struct ComparisonCanvas: View {
                     )
                 }
             }
-            .frame(height: 320)
-            .background(.quaternary)
-            Text(frame.label).font(.headline)
+            .onChange(of: dragStart != nil || movingPin) { _, active in
+                review.dragging = active
+            }
+            .padding(8)
+            .frame(height: fixedHeight ?? height)
+            .background(palette.well, in: .rect(cornerRadius: review.inspecting ? 0 : 12))
+            .overlay {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                if framed {
+                    shape.strokeBorder(review.chosen(frame) ? Color.meatbox :
+                        contrast == .increased ? palette.metadata : palette.separator,
+                        lineWidth: review.chosen(frame) ? 2 : 1 / displayScale)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if review.lacksSourcePixels(frame) {
+                    Label("Full resolution unavailable", systemImage: "exclamationmark.triangle")
+                        .font(Appearance.metadata)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+            }
+            if frame.sources.isEmpty, review.editable {
+                Text(frame.label).font(Appearance.section)
+            }
         }
     }
 
@@ -58,7 +97,8 @@ struct ComparisonCanvas: View {
             SourceCoordinateMapper(
                 sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
                 viewportSize: viewport,
-                fitMode: review.actualPixels ? .actualPixels(displayScale: displayScale) : .fit,
+                fitMode: review.showsSourcePixels(frame)
+                    ? .actualPixels(displayScale: displayScale) : .fit,
                 zoomScale: review.zoom, panOffset: panOffset
             )
         }
@@ -75,7 +115,7 @@ struct ComparisonCanvas: View {
         ZStack(alignment: .topLeading) {
             Image(image.pixels, scale: 1, orientation: .up,
                   label: Text(frame.attachment?.accessibleDescription ?? frame.label))
-                .resizable()
+                .resizable().interpolation(.high)
                 .frame(width: mapper.imageSize.width, height: mapper.imageSize.height)
                 .offset(x: mapper.imageOrigin.horizontal, y: mapper.imageOrigin.vertical)
                 .allowsHitTesting(false)
@@ -97,15 +137,24 @@ struct ComparisonCanvas: View {
 
     private func panGesture(_ mapper: SourceCoordinateMapper) -> some Gesture {
         DragGesture(coordinateSpace: .named(canvas))
-            .onChanged { drag in
-                let start = dragStart ?? mapper.viewportCenter
-                dragStart = start
+            .updating($dragStart) { drag, start, _ in
+                let origin = start ?? mapper.viewportCenter
+                start = origin
                 review.focus = mapper.panning(
-                    review.focus, from: start,
+                    review.focus, from: origin,
                     by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
                 )
             }
-            .onEnded { _ in dragStart = nil }
+    }
+
+    private func pinGesture(_ pin: AnchoredPin, _ mapper: SourceCoordinateMapper) -> some Gesture {
+        DragGesture(coordinateSpace: .named(canvas)).updating($movingPin) { drag, moving, _ in
+            moving = true
+            let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
+            if let point = mapper.viewportToSource(tap) {
+                review.annotations.movePin(pin.number, to: point)
+            }
+        }
     }
 
     @ViewBuilder private func pinMarker(
@@ -115,17 +164,13 @@ struct ComparisonCanvas: View {
         if mapper.viewportToSource(position) != nil {
             Text("\(pin.number)")
                 .font(.headline.monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(.indigo, in: Circle())
+                .foregroundStyle(scheme == .dark ? Color.black : .white)
+                .frame(width: 28, height: 28)
+                .background(Color.meatbox, in: Circle())
                 .overlay(Circle().stroke(.white, lineWidth: 2))
+                .frame(width: Appearance.target, height: Appearance.target)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(coordinateSpace: .named(canvas)).onChanged { drag in
-                    let tap = ViewportPoint(x: drag.location.x, y: drag.location.y)
-                    if let point = mapper.viewportToSource(tap) {
-                        review.annotations.movePin(pin.number, to: point)
-                    }
-                })
+                .gesture(pinGesture(pin, mapper))
                 .accessibilityLabel("Pin \(pin.number)")
                 .accessibilityActions { pinActions(pin, mapper) }
                 .contextMenu { pinActions(pin, mapper) }
@@ -160,26 +205,48 @@ struct FrameChoices: View {
     let frame: VisualFrame
 
     var body: some View {
-        if frame.sources.count > 1 {
-            Picker("Candidate", selection: Binding(
-                get: { review.activeSource(frame)?.candidateId ?? "" },
-                set: { review.annotations.inspect($0) }
-            )) {
-                ForEach(frame.sources, id: \.self) { source in
-                    Text(review.choice(for: source)?.label ?? source.candidateId)
-                        .tag(source.candidateId)
-                }
-            }
-            .pickerStyle(.segmented)
-        }
-        ForEach(frame.sources, id: \.self) { source in
+        CandidatePicker(review: review, frame: frame)
+        ForEach(frame.sources, id: \.key) { source in
             if let choice = review.choice(for: source) {
                 ChoiceButton(review: review, choice: choice)
             }
         }
         if let source = review.activeSource(frame) {
             FrameNotes(review: review, source: source)
+            #if os(macOS)
+                .padding(.leading, 12)
+            #endif
         }
+    }
+}
+
+struct CandidatePicker: View {
+    let review: VisualReview
+    let frame: VisualFrame
+
+    var body: some View {
+        if frame.sources.count > 1 {
+            Picker("Candidate", selection: Binding(
+                get: { review.activeSource(frame)?.key },
+                set: { key in
+                    if let source = frame.sources.first(where: { $0.key == key }) {
+                        review.annotations.inspect(source.candidateId)
+                    }
+                }
+            )) {
+                ForEach(frame.sources, id: \.key) { source in
+                    Text(review.choice(for: source)?.label ?? source.candidateId)
+                        .tag(Optional(source.key))
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+}
+
+private extension VisualSource {
+    var key: Data {
+        Data(candidateId.utf8)
     }
 }
 
@@ -188,27 +255,35 @@ struct FrameNotes: View {
     let source: VisualSource
 
     var body: some View {
-        Group {
-            noteButton("Candidate note", target: .candidate(source))
-            ForEach(review.annotations.pins(for: source), id: \.number) { pin in
+        let candidate = review.annotations.text(for: .candidate(source))
+        if review.editable {
+            noteButton(candidate.isEmpty ? "Add note" : candidate, target: .candidate(source))
+        } else if !candidate.isEmpty {
+            Text(candidate)
+        }
+        ForEach(review.annotations.pins(for: source), id: \.number) { pin in
+            if review.editable {
                 HStack {
-                    noteButton("Pin \(pin.number) note", target: .pin(pin.number))
+                    noteButton("Pin \(pin.number) · \(pin.note ?? "Add note")",
+                               target: .pin(pin.number))
                     Button("Remove", role: .destructive) {
                         review.annotations.removePin(pin.number)
                     }
                     .accessibilityLabel("Remove pin \(pin.number)")
                 }
+            } else if let note = pin.note {
+                Text("Pin \(pin.number) · \(note)")
             }
         }
-        .disabled(!review.editable)
     }
 
     private func noteButton(_ title: String, target: VisualAnnotationStore.Editor) -> some View {
-        let text = review.annotations.text(for: target)
-        return Button {
+        Button {
             review.annotations.beginNoteEdit(for: target)
         } label: {
-            Label(text.isEmpty ? title : "\(title) · \(text)", systemImage: "pencil")
-        }
+            Label(title, systemImage: "pencil")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: Appearance.target)
+        }.buttonStyle(ReaderButton(link: true))
     }
 }

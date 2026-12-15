@@ -24,7 +24,7 @@ public enum InboxStatus: String, Sendable {
     case conflict = "Not sent · Review changes"
     case reply = "Waiting for reply"
     case agent = "Saved · Waiting for agent"
-    case unknown = "Saved · Delivery unknown"
+    case unknown = "Delivery not confirmed"
     case unavailable = "Answer unavailable"
     case pending = "Waiting to sync"
     case correction = "Correction waiting to sync"
@@ -37,6 +37,10 @@ public enum InboxStatus: String, Sendable {
     case expired = "Expired"
     case replaced = "Replaced"
     case handled = "Handled elsewhere"
+
+    public var unconfirmedDelivery: (label: String, symbol: String)? {
+        self == .unknown ? (rawValue, "questionmark.circle") : nil
+    }
 
     public var section: InboxSection {
         switch self {

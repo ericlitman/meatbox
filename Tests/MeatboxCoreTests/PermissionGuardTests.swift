@@ -35,7 +35,7 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
     #expect(throws: (any Error).self) { try PermissionReviewModel(invalid) }
     let choice = try mixedRequests()[0]
     #expect(PermissionReviewModel.directionDisclosure(for: choice)
-        == "Direction only — authorizes $0.00")
+        == "No spend")
     #expect(throws: (any Error).self) { try PermissionReviewModel(choice) }
 }
 

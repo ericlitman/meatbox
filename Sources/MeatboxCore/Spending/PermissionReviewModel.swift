@@ -61,7 +61,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
               request.authority.kind == .advisoryDecision,
               spec.choices.contains(where: { $0.nonBindingEstimate != nil })
         else { return nil }
-        return "Direction only — authorizes $0.00"
+        return "No spend"
     }
 }
 

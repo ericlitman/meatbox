@@ -1,43 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-struct ConversationLink: View {
-    let request: DecisionRequest
-    var prepare: () -> Bool = { true }
-    var opened: () -> Void = {}
-    @Environment(\.openURL) private var openURL
-    @State private var failed: URL?
-
-    var body: some View {
-        if let url = InboxActionController.openSource(for: request) {
-            Button {
-                guard prepare() else { return }
-                openURL(url) { accepted in
-                    if accepted {
-                        opened()
-                    } else {
-                        failed = url
-                    }
-                }
-            } label: {
-                Label("Talk it through", systemImage: "arrow.up.right")
-            }.buttonStyle(.borderless)
-            if failed == url {
-                Button("Copy conversation link") { copy(url) }
-            }
-        }
-    }
-}
-
-private func copy(_ url: URL) {
-    #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.absoluteString, forType: .string)
-    #else
-        UIPasteboard.general.url = url
-    #endif
-}
-
 struct ReceiptContent<EvidenceView: View>: View {
     let request: DecisionRequest
     let store: InboxStore
@@ -47,12 +10,15 @@ struct ReceiptContent<EvidenceView: View>: View {
     let change: () -> Void
     let replace: (RequestId) -> Void
     @ViewBuilder let evidence: (DecisionRequest, Attachment) -> EvidenceView
+    var measure: (CGFloat) -> Void = { _ in }
+    @Environment(\.colorScheme) private var scheme
     @State private var revision: DecisionRequest?
     @State private var replacement: RequestId?
     @State private var lookupFailed = false
     @State private var saved: [RecoveredDraft] = []
     @State private var attempt = 0
-    @State private var failure = false
+    @State private var wide = false
+    @Environment(\.palette) private var palette
 
     private struct LoadKey: Equatable {
         let attempt: Int
@@ -67,105 +33,83 @@ struct ReceiptContent<EvidenceView: View>: View {
 
     var body: some View {
         let detail = detail
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    identity(detail)
-                    summary(detail)
-                    conversation
-                    screenshots(detail)
+        ScrollView {
+            let columns = wide && request.reviewsVisually
+            let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) :
+                AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+            layout {
+                VStack(alignment: .leading, spacing: 20) {
                     if let original = detail.original {
-                        let hasEvidence = !original.evidence.attachments.isEmpty
-                        if hasEvidence, !detail.options.isEmpty {
-                            HStack(spacing: 16) {
-                                Button("Evidence") { proxy.scrollTo("evidence", anchor: .top) }
-                                Button("Options") { proxy.scrollTo("options", anchor: .top) }
-                            }.buttonStyle(.borderless)
-                        }
-                        history(detail)
-                        options(detail)
-                        attachments(original)
+                        IdentityHeader(request: original, conversation: conversation,
+                                       showDirection: false)
                     } else {
-                        history(detail)
+                        VStack(alignment: .leading, spacing: 12) {
+                            ProjectLine(request: request)
+                            conversation
+                            Text("Original options unavailable")
+                            Button("Retry") { attempt += 1 }
+                        }
                     }
-                    actions(detail)
+                    if detail.status != detail.delivery, detail.status != .unavailable {
+                        StatusPill(status: detail.status)
+                        if detail.status.section == .answeredAndClosed {
+                            let time = detail.status == .expired ? request.revision.expiresAt ??
+                                request.revision.updatedAt : request.revision.updatedAt
+                            Text(time.date.inboxTimestamp).font(Appearance.metadata)
+                                .monospacedDigit()
+                        }
+                    }
+                    answerCard(detail, files: columns ? nil : files)
+                    if let conflict = detail.conflict {
+                        NotSentNotice(code: conflict)
+                    }
+                    ForEach(saved) { item in
+                        DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {
+                            let lines = (item.request ?? request).recoveryLines(item.draft)
+                            ForEach(lines.indices, id: \.self) { Text(verbatim: lines[$0]) }
+                        }
+                    }
+                    if store.failure != nil {
+                        SyncBanner(store: store, refresh: refresh)
+                    }
+                    screenshots(detail)
+                    history(detail)
+                    if !detail.options.isEmpty {
+                        OptionsGroup(options: detail.options, local: detail.record == nil)
+                    }
+                    ProjectMuteButton(store: store, project: request.identity.projectId)
+                        .foregroundStyle(Color.meatbox)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .textSelection(.enabled)
+                if let original = detail.original, !original.evidence.attachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        attachments(original)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Appearance.inset)
+            .padding(.top, 8).padding(.bottom, 24)
+            .font(Appearance.body)
+            .readerTypography(scheme)
+            .textSelection(.enabled)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure($0) }
+        }
+        #if os(iOS)
+        .modifier(ProjectTitle(request: request))
+        #endif
+        .modifier(ReaderScroll(viewport: nil))
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: { wide = $0 }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer(detail) }
+        .onChange(of: detail.status) {
+            AccessibilityNotification.Announcement(detail.status.rawValue).post()
         }
         .task(id: LoadKey(attempt: attempt, cursor: store.cache.cursor,
                           conflict: detail.conflict, request: request)) { await load(detail) }
     }
 
-    @ViewBuilder private func identity(_ detail: RequestDetailPresentation) -> some View {
-        Text(request.presentation.projectDisplay).font(.headline)
-        Text("Received \(request.revision.receivedAt.date.formatted())")
-            .font(.subheadline).foregroundStyle(.secondary)
-        if detail.status != detail.delivery, detail.status != .unavailable {
-            if detail.status.section == .answeredAndClosed {
-                let time = detail.status == .expired ? request.revision.expiresAt ?? request
-                    .revision.updatedAt
-                    : request.revision.updatedAt
-                Text("\(detail.status.rawValue) · \(time.date.formatted())")
-            } else {
-                Text(detail.status.rawValue)
-            }
-        }
-        if let original = detail.original {
-            Text(original.presentation.question).font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-            if let disclosure = detail.disclosure {
-                Label(disclosure, systemImage: "info.circle")
-            }
-            lines(detail.overview)
-            if let context = detail.context {
-                Text(context).foregroundStyle(.secondary)
-            }
-            if let waits = detail.whatWaits {
-                LabeledContent("Waiting on", value: waits)
-            }
-        } else {
-            Text("Original options unavailable")
-            Button("Retry") { attempt += 1 }
-        }
-    }
-
-    private func summary(_ detail: RequestDetailPresentation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(detail.heading).font(.headline).accessibilityAddTraits(.isHeader)
-            lines(detail.facts)
-            if let record = detail.record, let delivery = detail.delivery {
-                Text("Saved \(record.answeredAt.date.formatted())").foregroundStyle(.secondary)
-                Text(delivery.rawValue.replacingOccurrences(of: "Saved · ", with: ""))
-            }
-            if let conflict = detail.conflict {
-                NotSentNotice(code: conflict)
-            }
-            ForEach(saved) { item in
-                DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {
-                    lines((item.request ?? request).recoveryLines(item.draft))
-                }
-            }
-            if !detail.localFacts.isEmpty {
-                Label("On this device", systemImage: "clock").font(.headline)
-                lines(detail.localFacts)
-            }
-            if detail.status.needsRefresh || detail.delivery?.needsRefresh == true {
-                Button("Refresh") {
-                    Task {
-                        do {
-                            try await store.refresh()
-                            failure = false
-                        } catch { failure = true }
-                    }
-                }
-                if failure {
-                    Text("Couldn’t refresh. Try again when online.")
-                }
-            }
-        }
+    private func refresh() {
+        Task { try? await store.refresh() }
     }
 
     @ViewBuilder private func screenshots(_ detail: RequestDetailPresentation) -> some View {
@@ -184,10 +128,6 @@ struct ReceiptContent<EvidenceView: View>: View {
         }
     }
 
-    private func lines(_ lines: [String]) -> some View {
-        ForEach(lines.indices, id: \.self) { index in Text(verbatim: lines[index]) }
-    }
-
     private func history(_ detail: RequestDetailPresentation) -> some View {
         ForEach(detail.history.indices, id: \.self) { index in
             let item = detail.history[index]
@@ -202,44 +142,35 @@ struct ReceiptContent<EvidenceView: View>: View {
         }
     }
 
-    @ViewBuilder private func options(_ detail: RequestDetailPresentation) -> some View {
-        if !detail.options.isEmpty {
-            Text("Options").font(.headline).accessibilityAddTraits(.isHeader).id("options")
-            ForEach(detail.options.indices, id: \.self) { index in
-                let option = detail.options[index]
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(option.label).fontWeight(.semibold)
-                    if option.selected {
-                        Label(detail.record == nil ? "Selected on this device" : "Your choice",
-                              systemImage: "checkmark")
-                    }
-                    Text(option.effect)
-                    if let estimate = option.estimate {
-                        Text(estimate).foregroundStyle(.secondary)
-                    }
-                }.accessibilityElement(children: .combine)
-            }
-        }
-    }
-
     @ViewBuilder private func attachments(_ original: DecisionRequest) -> some View {
         let samples = original.receiptSamples
         if !original.evidence.attachments.isEmpty {
-            Text("Evidence").font(.headline).accessibilityAddTraits(.isHeader).id("evidence")
+            Text("Evidence").sectionLabelStyle()
         }
         ForEach(samples.indices, id: \.self) { index in
             let sample = samples[index]
-            Text(sample.label).font(.headline)
+            Text(sample.label).font(Appearance.section)
             ReviewSample(item: sample.item, sample: original.sample(for: sample.item),
                          title: sample.label, store: files, session: nil, writable: false)
         }
         if !original.blinded {
-            let ids = Set(samples.map(\.item.attachmentId))
+            let ids = Set(samples.map(\.item.attachmentId)).union(compared(original))
+            if original.reviewsVisually, let files {
+                let submitted = detail.record?.submission.answer
+                let draft: VisualDraft? = if case let .choice(answer) = submitted {
+                    VisualDraft(answer)
+                } else {
+                    nil
+                }
+                ComparisonReview(request: original, attachments: files, writable: false,
+                                 draft: draft, save: { _ in }, viewport: .constant(DraftViewport()),
+                                 receipt: true)
+            }
             let items = original.evidence.attachments.filter { !ids.contains($0.id) }
             ForEach(items, id: \.contentKey) { item in
                 if case let .choice(spec) = original.interaction {
                     ForEach(spec.choices.filter { $0.attachmentIds.contains(item.id) }, id: \.id) {
-                        Text($0.label).font(.headline)
+                        Text($0.label).font(Appearance.section)
                     }
                 }
                 evidence(original, item).id(item.contentKey)
@@ -247,22 +178,52 @@ struct ReceiptContent<EvidenceView: View>: View {
         }
     }
 
-    @ViewBuilder private func actions(_ detail: RequestDetailPresentation) -> some View {
-        Divider()
-        if detail.canChange {
-            Button("Change answer", action: change).buttonStyle(.borderless)
-        }
-        if detail.status == .replaced, store.cache.requests[request.identity.requestId] == request {
-            if lookupFailed {
+    private func compared(_ original: DecisionRequest) -> [AttachmentId] {
+        guard files != nil, original.reviewsVisually, case let .choice(spec) = original.interaction
+        else { return [] }
+        let paired = spec.comparisonManifest?.pairs.flatMap {
+            [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
+        } ?? []
+        let images = Set(original.evidence.attachments.filter {
+            $0.mediaType.hasPrefix("image/")
+        }.map(\.id))
+        return (paired + spec.choices.flatMap(\.attachmentIds)).filter(images.contains)
+    }
+
+    @ViewBuilder private func footer(_ detail: RequestDetailPresentation) -> some View {
+        let replaced = detail.status == .replaced
+            && store.cache.requests[request.identity.requestId] == request
+        let retry = replaced && lookupFailed
+        let target = replaced && !lookupFailed
+            ? replacement.flatMap { store.cache.requests[$0] == nil ? nil : $0 } : nil
+        let action = Group {
+            if detail.canChange {
+                Button("Change answer", action: change)
+            }
+            if retry {
                 Button("Retry replacement") { attempt += 1 }
-            } else if let replacement, store.cache.requests[replacement] != nil {
-                Button("View replacement") { replace(replacement) }
+            } else if let target {
+                Button("View replacement") { replace(target) }
             }
         }
-        if let url = try? InboxActionController.copyLink(for: request) {
-            Button("Copy request link") { copy(url) }.buttonStyle(.borderless)
-        }
-        ProjectMuteButton(store: store, project: request.identity.projectId)
+        #if os(macOS)
+            HStack {
+                Spacer()
+                action.buttonStyle(SecondaryAction(tinted: true))
+            }
+            .padding(.horizontal, Appearance.inset).frame(height: 52)
+            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .top) { ReaderDivider() }
+        #else
+            if detail.canChange || retry || target != nil {
+                HStack {
+                    Spacer()
+                    action.buttonStyle(.bordered).controlSize(.large).tint(Color.meatbox)
+                }
+                .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                .background(.bar)
+            }
+        #endif
     }
 
     private func load(_ detail: RequestDetailPresentation) async {
@@ -297,51 +258,93 @@ struct ReceiptContent<EvidenceView: View>: View {
     }
 }
 
-private struct ReceiptScreenshot: View {
-    let digest: ContentDigest
-    let drafts: DraftFileStore
-    let transport: HTTPInboxTransport?
-    @State private var image: Image?
-    @State private var attempt = 0
-    @State private var failed = false
-    @State private var expanded = false
+extension ReceiptContent {
+    private func thumbnail(_ detail: RequestDetailPresentation) -> PresentMedia? {
+        guard let original = detail.original, !original.blinded, original.reviewsVisually,
+              let selected = detail.record?.submission.answer.choiceId,
+              case let .choice(spec) = original.interaction,
+              let choice = spec.candidate(selected) else { return nil }
+        for id in choice.attachmentIds {
+            let item = original.evidence.attachments.first { $0.id == id }
+            guard let item, item.mediaType.hasPrefix("image/") else { continue }
+            if case let .present(media) = item.availability {
+                return media
+            }
+        }
+        return nil
+    }
 
-    var body: some View {
-        Group {
-            if let image {
-                Button {
-                    expanded.toggle()
-                } label: {
-                    image.resizable().scaledToFit()
+    private func answerCard(
+        _ detail: RequestDetailPresentation, files: AttachmentStore?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail.heading).font(Appearance.metadata).foregroundStyle(palette.metadata)
+                        .accessibilityAddTraits(.isHeader)
+                    if let first = detail.facts.first {
+                        Text(verbatim: first).font(Appearance.question).lineSpacing(2)
+                    }
                 }
-                .accessibilityLabel("Inspect screenshot")
-                .sheet(isPresented: $expanded) {
-                    ScrollView([.horizontal, .vertical]) { image }
-                    Button("Done") { expanded = false }.padding()
+                Spacer(minLength: 0)
+                if let thumbnail = thumbnail(detail), let files {
+                    RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
+                        .id(thumbnail.digest)
                 }
-            } else if failed {
-                Button("Retry screenshot") { attempt += 1 }
-            } else {
-                ProgressView("Loading screenshot")
+            }
+            ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
+                Text(verbatim: detail.facts[index])
+            }
+            if !detail.localFacts.isEmpty {
+                Label("On this device", systemImage: "clock").font(Appearance.section)
+                ForEach(detail.localFacts.indices, id: \.self) { index in
+                    Text(verbatim: detail.localFacts[index])
+                }
+            }
+            if let disclosure = detail.disclosure {
+                Label(disclosure, systemImage: "info.circle").font(.footnote)
+                    .foregroundStyle(Appearance.detail)
+            }
+            if let record = detail.record, let status = detail.delivery {
+                let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { saved; Text("·"); delivery(status) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { saved; delivery(status) }
+                }
+                .font(Appearance.metadata).foregroundStyle(palette.metadata)
+            } else if detail.status.needsRefresh {
+                checkAgain
             }
         }
-        .task(id: attempt) {
-            failed = false
-            let local = try? drafts.screenshot(digest)
-            let data: Data? = if let local {
-                local
-            } else if let transport, transport.accountId == drafts.account.accountId {
-                try? await transport.submittedScreenshot(digest)
-            } else {
-                nil
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.selection, in: .rect(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder private func delivery(_ status: InboxStatus) -> some View {
+        switch status {
+        case .received:
+            Label {
+                Text("Agent received")
+                    .foregroundStyle(scheme == .dark ? palette.received : palette.text)
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.received)
             }
-            guard !Task.isCancelled else { return }
-            #if os(macOS)
-                image = data.flatMap { NSImage(data: $0) }.map { Image(nsImage: $0) }
-            #else
-                image = data.flatMap { UIImage(data: $0) }.map { Image(uiImage: $0) }
-            #endif
-            failed = image == nil
+        case .unknown:
+            if let info = status.unconfirmedDelivery {
+                let unconfirmed = Label(info.label, systemImage: info.symbol)
+                ViewThatFits(in: .horizontal) {
+                    HStack { unconfirmed; checkAgain }.fixedSize()
+                    VStack(alignment: .leading) { unconfirmed; checkAgain }
+                }
+            }
+        case .agent: Label("Waiting for agent", systemImage: "clock")
+        default: Text(status.rawValue)
         }
+    }
+
+    private var checkAgain: some View {
+        Button("Check again", action: refresh).buttonStyle(.plain).foregroundStyle(Color.meatbox)
+            .contentShape(Rectangle())
     }
 }

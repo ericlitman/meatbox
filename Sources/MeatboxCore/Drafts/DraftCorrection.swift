@@ -22,7 +22,7 @@ public extension DraftDocument {
     }
 }
 
-extension VisualDraft {
+public extension VisualDraft {
     init(_ answer: ChoiceAnswer) {
         self.init(selectedChoiceId: answer.selectedChoiceId,
                   customResponse: answer.customResponse ?? "", scopes: answer.scopes,

@@ -25,10 +25,10 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
             previous = panel.surface.page
             panel.dismiss()
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 480),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
                               styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Meatbox Settings"
+        window.title = "Settings"
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.minSize = NSSize(width: 360, height: 320)
@@ -38,7 +38,7 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
         ))
         host.sizingOptions = []
         window.contentView = host
-        window.setContentSize(NSSize(width: 520, height: 480))
+        window.setContentSize(NSSize(width: 520, height: 720))
         self.window = window
         window.center()
         NSApp.activate()
@@ -77,24 +77,6 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
     }
 }
 
-struct ConnectionStatus: View {
-    let workspace: MacWorkspace
-
-    var body: some View {
-        HStack {
-            if workspace.preview {
-                Label("Preview", systemImage: "eye")
-            } else {
-                Label(workspace.connection, systemImage: workspace.connection == "Connected"
-                    ? "checkmark.circle" : "wifi.slash")
-            }
-            Button("Refresh", systemImage: "arrow.clockwise") {
-                Task { await workspace.refreshManually() }
-            }.labelStyle(.iconOnly).help("Refresh")
-        }
-    }
-}
-
 struct MacSettingsView: View {
     let workspace: MacWorkspace
     @Bindable var owner: MacSettingsWindow
@@ -104,14 +86,13 @@ struct MacSettingsView: View {
 
     var body: some View {
         Form {
-            if let notifications = workspace.notifications {
-                MacNotificationSettingsView(controller: notifications)
-            }
             Section("Notch & Shortcut") {
                 Toggle("Show at top of screen", isOn: Binding(
                     get: { !hidden }, set: { hidden = !$0 }
-                )).onChange(of: hidden) { workspace.coordinator?.updateAttention() }
-                Toggle("Preview on hover", isOn: $hover).disabled(hidden)
+                )).tint(Color.meatbox)
+                    .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
+                Toggle("Preview on hover", isOn: $hover).tint(Color.meatbox)
+                    .disabled(hidden)
                 let shortcut = workspace.shortcut
                 Picker("Open Meatbox", selection: Binding(
                     get: { shortcut.letter }, set: { shortcut.register($0) }
@@ -124,14 +105,17 @@ struct MacSettingsView: View {
                           systemImage: "exclamationmark.triangle")
                 }
             }
+            if let notifications = workspace.notifications {
+                MacNotificationSettingsView(controller: notifications)
+            }
             Section("Account") {
                 if let current = workspace.current {
-                    Text(current.name).font(.headline)
-                    Text(current.endpoint.absoluteString).textSelection(.enabled)
+                    LabeledContent("Name", value: current.name)
+                    LabeledContent("Server", value: current.endpoint.serverHost)
+                        .textSelection(.enabled)
                     if let date = workspace.store?.lastRefresh {
-                        LabeledContent("Last refresh", value: date.formatted())
+                        LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
-                    Button("Refresh") { Task { await workspace.refreshManually() } }
                 }
                 ForEach(workspace.accounts) { account in
                     if workspace.current?.id != account.id {
@@ -140,10 +124,18 @@ struct MacSettingsView: View {
                         }
                     }
                 }
-                Button("Add account") { owner.pair() }
-                Button("Show pairing QR code") { owner.showingCode = true }
+                ViewThatFits(in: .horizontal) {
+                    HStack { Spacer(); accountActions }
+                    VStack(alignment: .trailing) { accountActions }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }.buttonStyle(.bordered)
                 if workspace.current != nil {
-                    Button("Remove from this device…", role: .destructive) { revoking = true }
+                    HStack {
+                        Spacer()
+                        Button("Remove from This Mac…", role: .destructive) { revoking = true }
+                            .foregroundStyle(.red)
+                            .buttonStyle(.bordered)
+                    }
                 }
                 if let message = workspace.message {
                     Text(message)
@@ -153,13 +145,21 @@ struct MacSettingsView: View {
                 DisclosureGroup("Local Service") { helperControls }
             }.disabled(workspace.preview)
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).tint(.meatbox)
         .task { await workspace.checkLocalHealth() }
         .sheet(isPresented: $owner.showingCode) { PairingQRCode(workspace: workspace) }
         .alert("Remove this account and its local drafts?", isPresented: $revoking) {
             Button("Remove", role: .destructive) { Task { await workspace.revoke() } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Other devices stay connected.") }
+    }
+
+    @ViewBuilder private var accountActions: some View {
+        if workspace.current != nil {
+            Button("Refresh") { Task { await workspace.refreshManually() } }
+        }
+        Button("Add Account…") { owner.pair() }
+        Button("Show Pairing QR Code…") { owner.showingCode = true }
     }
 
     @ViewBuilder private var helperControls: some View {
@@ -190,8 +190,10 @@ struct MacSettingsView: View {
         DisclosureGroup("Connection details") {
             if let health = workspace.health {
                 Label("Connected", systemImage: "checkmark.circle")
-                Text("\(health.app) · Schema \(health.schemaVersion)")
-                Text(health.endpoint).textSelection(.enabled)
+                LabeledContent("Server", value: health.app)
+                LabeledContent("Schema", value: String(health.schemaVersion))
+                LabeledContent("Endpoint", value: health.endpoint).textSelection(.enabled)
+                LabeledContent("Protocol version", value: String(MeatboxRuntime.schemaVersion))
             } else {
                 Label("Unavailable", systemImage: "wifi.slash")
                 Text(MeatboxRuntime.defaultEndpoint)

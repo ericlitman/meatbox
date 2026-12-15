@@ -106,7 +106,7 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
                                                cache: InboxCache(),
                                                now: request.revision.receivedAt.date)
     #expect(detail.options.map(\.estimate) == ["$18–36 · 2–3 hrs · loss of concept review", nil])
-    #expect(detail.disclosure == "Direction only — authorizes $0.00")
+    #expect(detail.disclosure == "No spend")
 }
 
 @Test func reopeningAStudyCorrectionNeedsAnEdit() throws {
@@ -331,4 +331,10 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
         return
     }
     #expect(change.supersedesEventId == latest.eventId)
+}
+
+@Test func sendLabelNamesTheByteExactChoice() throws {
+    let request = try equivalentChoices()
+    #expect(DecisionActionPresenter(request, choice: composed).primary == "Composed")
+    #expect(DecisionActionPresenter(request, choice: decomposed).primary == "Decomposed")
 }

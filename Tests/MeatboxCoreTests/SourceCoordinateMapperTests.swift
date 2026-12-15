@@ -186,3 +186,28 @@ private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
     let panned = wide.panning(shared, from: wide.viewportCenter, by: ViewportPoint(x: -64, y: 0))
     #expect(panned.vertical == shared.vertical)
 }
+
+@Test func inspectionKeepsTheSameSourcePointAcrossColumnAndPhoneWidths() throws {
+    let source = PixelSize(width: 2400, height: 1600)
+    let focus = try NormalizedPoint(x: 0.42, y: 0.6)
+    for scale in [1.0, 2, 3] {
+        for width in [344.0, 358, 1056] {
+            let viewport = PixelSize(width: width - 16, height: 300)
+            let mapper = try #require(SourceCoordinateMapper(
+                sourcePixelSize: source, exifOrientation: .right, viewportSize: viewport,
+                fitMode: .actualPixels(displayScale: scale)
+            ))
+            #expect(abs(mapper.imageSize.width - source.height / scale) < 1e-9)
+            let pan = SourceCoordinateMapper.clampedPanOffset(
+                focus: focus, imageSize: mapper.imageSize, viewportSize: viewport
+            )
+            let moved = try #require(SourceCoordinateMapper(
+                sourcePixelSize: source, exifOrientation: .right, viewportSize: viewport,
+                fitMode: .actualPixels(displayScale: scale), panOffset: pan
+            ))
+            let point = try #require(moved.viewportToSource(moved.sourceToViewport(focus)))
+            #expect(abs(point.horizontal - focus.horizontal) < 1e-9)
+            #expect(abs(point.vertical - focus.vertical) < 1e-9)
+        }
+    }
+}

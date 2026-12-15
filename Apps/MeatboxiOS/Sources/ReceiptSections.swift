@@ -1,0 +1,1 @@
+../../MeatboxMac/Sources/ReceiptSections.swift

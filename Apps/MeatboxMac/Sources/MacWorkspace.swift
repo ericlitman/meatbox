@@ -37,7 +37,6 @@ final class MacWorkspace {
     private var requested: SavedAccount?
     private(set) var joining = false
     var confirmation: String?
-    var firstSyncFailed = false
 
     init() {
         helper = MacServiceHelperController(preview: preview)
@@ -50,8 +49,7 @@ final class MacWorkspace {
     var connection: String {
         guard let store else { return health == nil ? "Unavailable" : "Connected" }
         switch store.freshness {
-        case .unavailable: return "Unavailable"
-        case .stale: return "Offline"
+        case .unavailable, .stale: return store.syncLabel
         case .live: return "Connected"
         }
     }
@@ -74,6 +72,8 @@ final class MacWorkspace {
                 if let id = source.accountId {
                     let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
                     let directory = AccountDirectory(root: folder, accountId: id)
+                    media = AttachmentStore(fixturesAt: URL(fileURLWithPath: path),
+                                            account: directory)
                     store = try InboxStore(engine: SyncEngine(
                         account: directory,
                         transport: source
@@ -100,12 +100,11 @@ final class MacWorkspace {
         if let store {
             do {
                 try await store.refresh()
-                if self.store === store {
-                    firstSyncFailed = false
-                }
             } catch {
                 guard self.store === store else { return }
-                report(error)
+                if store.failure == nil {
+                    report(error)
+                }
             }
             guard self.store === store else { return }
             do { try reloadReviews() } catch { report(error) }
@@ -130,6 +129,12 @@ final class MacWorkspace {
         if let firstError {
             throw firstError
         }
+    }
+
+    func activeEditor(for request: DecisionRequest, surface: MacSurface) -> MacEditor? {
+        guard let review = reviews[request.identity.requestId], let store,
+              review.matches(request, in: store) else { return nil }
+        return MacEditor(review: review, surface: surface)
     }
 
     func review(_ request: DecisionRequest, in store: InboxStore) throws -> MacReview {
@@ -192,12 +197,7 @@ extension MacWorkspace {
     func finishPairing(_ enabled: Bool) async {
         guard let current, let store else { return }
         confirmation = "Connected to \(current.name)"
-        Task {
-            await refresh()
-            if self.store === store {
-                firstSyncFailed = store.lastRefresh == nil
-            }
-        }
+        Task { await refresh() }
         joining = true
         await notifications?.paired(enabled: enabled, foreground: coordinator?.panel.active == true)
         joining = false
@@ -315,7 +315,6 @@ extension MacWorkspace {
             coordinator?.resetSurfaces()
         }
         confirmation = nil
-        firstSyncFailed = false
         reviews.removeAll()
         current = nil
         media = nil

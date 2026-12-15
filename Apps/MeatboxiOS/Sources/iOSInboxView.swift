@@ -26,54 +26,86 @@ struct IOSInboxView: View {
 
     var body: some View {
         NavigationStack(path: $app.path) {
-            ScrollViewReader { proxy in
-                List {
-                    if app.firstSyncFailed {
-                        Text("Paired · Couldn’t load inbox")
-                        Button("Try again") { Task { await app.refresh() } }
-                    } else if let confirmation = app.confirmation {
-                        Label(confirmation, systemImage: "checkmark.circle")
+            inboxContent
+                .onChange(of: store.projection.rows, initial: true) { _, rows in
+                    if appliesLive {
+                        applyLive()
+                    } else {
+                        buffer.update(rows, holding: true)
                     }
-                    if app.notifications?.needsFirstVisit == true {
-                        Text(
-                            "Decision notifications are on for this inbox."
+                }
+                .onChange(of: store.cache.unsupported) {
+                    if appliesLive {
+                        applyLive()
+                    }
+                }
+                .onChange(of: store.filter) { applyLive() }
+                .task(id: store.cache.cursor) { await app.synced(store) }
+                .task(id: store.projection.globalActionableCount) {
+                    await app.notifications?.reconcile(store.cache, freshness: store.freshness)
+                }
+                .onChange(of: app.path, initial: true) { old, next in
+                    guard old != next || !next.isEmpty else { return }
+                    Task {
+                        await app.notifications?.setActiveReview(
+                            next.last,
+                            surface: app.readerSurface
                         )
                     }
-                    filters
-                        .listRowSeparator(.hidden)
-                    content
-                }
-                .listStyle(.plain)
-                .focusable()
-                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                    guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
-                    else { return .ignored }
-                    returned = next.id
-                    proxy.scrollTo(next.id)
-                    return .handled
-                }
-                .onKeyPress(.return) {
-                    guard let row = buffer.rows.first(where: { $0.id == returned })
-                    else { return .ignored }
-                    open(row)
-                    return .handled
-                }
-                .onChange(of: anchor) {
-                    if let anchor {
-                        proxy.scrollTo(anchor)
+                    if next.isEmpty {
+                        let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
+                        changed = nil
+                        applyLive()
+                        returned = buffer.rows.first { $0.id == old.first }?.id ??
+                            buffer.rows.prefix(oldIndex + 1).last?.id
+                        anchor = returned
                     }
                 }
-            }
-            .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
-            .navigationTitle("Inbox")
-            .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
-            .toolbar {
-                let count = buffer.updateCount + envelopeUpdates
-                if count > 0 {
-                    Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
-                        .disabled(scrolling)
+                .task(id: deadline) {
+                    guard let deadline else { return }
+                    try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
+                    guard !Task.isCancelled else { return }
+                    if scrolling {
+                        buffer.update(store.projection.rows, holding: true)
+                    } else {
+                        advance()
+                    }
                 }
-                Button("Settings", systemImage: "gearshape") { app.settings = true }
+                .navigationDestination(for: RequestId.self) { id in
+                    if let request = store.cache.requests[id], request.revision.state != .staged {
+                        IOSReaderDestination(app: app, store: store, request: request,
+                                             changed: $changed)
+                            .id("\(id.stringValue):\(request.revision.revision)")
+                    } else {
+                        ContentUnavailableView("Request unavailable", systemImage: "tray")
+                    }
+                }
+        }
+        .task(id: phase == .active && !app.starting && app.notifications != nil) {
+            guard phase == .active, !app.starting, !app.pairing, !app.joining,
+                  let controller = app.notifications else { return }
+            await controller.resumeReview()
+            await controller.visitInbox()
+        }
+    }
+
+    private var inboxContent: some View {
+        searchableList
+            .toolbar {
+                if showsMenus {
+                    ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let count = buffer.updateCount + envelopeUpdates
+                    if count > 0 {
+                        Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
+                            .disabled(scrolling)
+                    }
+                    Button("Settings", systemImage: "gearshape") {
+                        app.confirmation = nil
+                        app.settings = true
+                    }
+                }
             }
             .onScrollPhaseChange { _, phase in
                 scrolling = switch phase {
@@ -97,65 +129,19 @@ struct IOSInboxView: View {
                     applyLive()
                 }
             }
-            .onChange(of: store.projection.rows, initial: true) { _, rows in
-                if appliesLive {
-                    applyLive()
-                } else {
-                    buffer.update(rows, holding: true)
-                }
-            }
-            .onChange(of: store.cache.unsupported) {
-                if appliesLive {
-                    applyLive()
-                }
-            }
-            .onChange(of: store.filter) { applyLive() }
-            .task(id: store.cache.cursor) { await app.synced(store) }
-            .task(id: store.projection.globalActionableCount) {
-                await app.notifications?.reconcile(store.cache, freshness: store.freshness)
-            }
-            .onChange(of: app.path, initial: true) { old, next in
-                guard old != next || !next.isEmpty else { return }
-                Task {
-                    await app.notifications?.setActiveReview(next.last, surface: app.readerSurface)
-                }
-                if next.isEmpty {
-                    let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
-                    changed = nil
-                    applyLive()
-                    returned = buffer.rows.first { $0.id == old.first }?.id ??
-                        buffer.rows.prefix(oldIndex + 1).last?.id
-                    anchor = returned
-                }
-            }
-            .task(id: deadline) {
-                guard let deadline else { return }
-                try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
-                guard !Task.isCancelled else { return }
-                if scrolling {
-                    buffer.update(store.projection.rows, holding: true)
-                } else {
-                    advance()
-                }
-            }
-            .navigationDestination(for: RequestId.self) { id in
-                if let request = store.cache.requests[id], request.revision.state != .staged {
-                    IOSReaderDestination(app: app, store: store, request: request,
-                                         changed: $changed)
-                        .id("\(id.stringValue):\(request.revision.revision)")
-                } else {
-                    ContentUnavailableView("Request unavailable", systemImage: "tray")
-                }
-            }
-        }
-        .task(id: phase == .active && !app.starting && app.notifications != nil) {
-            guard phase == .active, !app.starting, !app.pairing, !app.joining,
-                  let controller = app.notifications else { return }
-            await controller.resumeReview()
-            await controller.visitInbox()
-        }
     }
 
+    @ViewBuilder private var searchableList: some View {
+        if store.hasCache || !app.unsupported.isEmpty {
+            list.searchable(text: $store.filter.search,
+                            placement: .navigationBarDrawer(displayMode: .always))
+        } else {
+            list
+        }
+    }
+}
+
+extension IOSInboxView {
     private var appliesLive: Bool {
         buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
     }
@@ -197,46 +183,46 @@ struct IOSInboxView: View {
         return (fixtures + cached).filter { store.filter.includes($0.envelope) }
     }
 
-    private var filters: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if app.demo != nil {
-                Text("Local preview").font(.caption.weight(.medium))
-            }
-            IOSInboxStatus(display: store.projection.globalActionableCount)
-            ForEach(pinnedChecks, id: \.identity.requestId) { request in
-                Button {
-                    app.path = [request.identity.requestId]
-                } label: {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text("Resume build check").font(.headline)
-                            Text(request.presentation.question).font(.subheadline)
-                        }
-                    } icon: {
-                        Image(systemName: "checklist")
+    @ViewBuilder private var notices: some View {
+        InboxSummary(store: store)
+        ForEach(pinnedChecks, id: \.identity.requestId) { request in
+            Button {
+                app.path = [request.identity.requestId]
+            } label: {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text("Resume build check").font(.headline)
+                        Text(request.presentation.question).font(.subheadline)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                } icon: {
+                    Image(systemName: "checklist")
                 }
-                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            InboxMenus(store: store)
+            .buttonStyle(.bordered)
         }
     }
 
     @ViewBuilder private var content: some View {
         let envelopes = unsupported
         if buffer.rows.isEmpty, envelopes.isEmpty {
-            InboxEmpty(store: store) { Task { await app.refresh() } }
+            InboxEmpty(store: store) {
+                Task { await app.refresh() }
+            } repair: { app.repair() }
                 .listRowSeparator(.hidden)
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
             let rows = buffer.rows.filter { $0.section == section }
             if !rows.isEmpty || (section == .reference && !envelopes.isEmpty) {
-                Section(section.rawValue) {
+                Section {
                     entries(rows)
                     if section == .reference {
                         ForEach(envelopes) { UnsupportedRow(envelope: $0.envelope) }
                     }
+                } header: {
+                    Text(section.heading(rows))
+                        .font(Appearance.metadata)
+                        .foregroundStyle(Appearance.detail)
                 }
             }
         }
@@ -262,35 +248,77 @@ struct IOSInboxView: View {
                 open(row)
             }
             .id(row.id)
-            .listRowBackground(returned == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
+            .listRowBackground(returned == row.id ? Appearance.selection : Color.clear)
         }
     }
 }
 
 extension IOSInboxView {
+    private var list: some View {
+        ScrollViewReader { proxy in
+            List {
+                if let confirmation = app.confirmation, store.freshness == .live {
+                    Label {
+                        Text(confirmation)
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }.listRowSeparator(.hidden)
+                }
+                if app.notifications?.needsFirstVisit == true {
+                    Text(
+                        "Decision notifications are on for this inbox."
+                    )
+                }
+                notices.listRowSeparator(.hidden)
+                content
+            }
+            .listStyle(.plain)
+            .focusable()
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
+                else { return .ignored }
+                returned = next.id
+                proxy.scrollTo(next.id)
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard let row = buffer.rows.first(where: { $0.id == returned })
+                else { return .ignored }
+                open(row)
+                return .handled
+            }
+            .onChange(of: anchor) {
+                if let anchor {
+                    proxy.scrollTo(anchor)
+                }
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsSyncBanner {
+                SyncBanner(store: store) { Task { await app.refresh() } } repair: { app.repair() }
+                    .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                    .background(.bar)
+            }
+        }
+        .navigationTitle("Inbox")
+        .navigationBarTitleDisplayMode(.large)
+    }
+
+    private var showsSyncBanner: Bool {
+        (store.failure != nil || store.freshness == .stale)
+            && (store.hasCache || !app.unsupported.isEmpty)
+    }
+
+    private var showsMenus: Bool {
+        !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter()
+    }
+
     private var pinnedChecks: [DecisionRequest] {
         store.cache.requests.values.filter { request in
             guard case .buildCheck = request.interaction else { return false }
             return DeviceCheckActivityController.pinned(request)
         }
         .sorted { $0.identity.requestId.stringValue < $1.identity.requestId.stringValue }
-    }
-}
-
-struct IOSInboxStatus: View {
-    let display: ActionableCountDisplay
-
-    var body: some View {
-        Group {
-            switch display {
-            case let .live(value): Text(value == 0 ? "Nothing to answer" : "\(value) to answer")
-            case let .stale(value):
-                Label("Offline · \(value) at last sync", systemImage: "wifi.slash")
-            case .unknownUnavailable: Label("Unavailable", systemImage: "wifi.exclamationmark")
-            }
-        }
-        .font(.subheadline.weight(.medium))
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
     }
 }

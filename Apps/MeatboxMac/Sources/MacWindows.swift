@@ -17,7 +17,9 @@ final class MacSurface {
     var sidebar = false
     var pinned = false
     var constrained = false
-    var pairingDetails = false
+    var measuredHeight: CGFloat?
+
+    var searching = false
     var highlight: PendingDecisionSummary?
     var anchorIndex = 0
     var changed: RequestId?
@@ -46,7 +48,7 @@ final class MacSurface {
         switch page {
         case .collapsed: .collapsed
         case .peek: .peek
-        case .pairing: .pairing(details: pairingDetails)
+        case .pairing: .pairing(details: false)
         case .inbox: .inbox
         case let .review(request):
             workspace.store?.cache.requests[request]?.wide == true ? .wide : .detail
@@ -77,12 +79,20 @@ final class MacSurface {
         return inbox
     }
 
+    func measure(_ height: CGFloat, for target: Page) {
+        guard page == target, !detached else { return }
+        measuredHeight = min(680, max(280, ceil(height) + 44))
+        workspace.coordinator?.panel.position()
+    }
+
     func navigate(_ next: Page) {
         let previous = selection
+        if page != next {
+            measuredHeight = nil
+        }
         page = next
         changed = nil
         stale = false
-        pairingDetails = false
         if next == .inbox {
             resume = nil
         }
@@ -93,6 +103,9 @@ final class MacSurface {
         }
         if let selection {
             resume = selection
+            if workspace.store?.cache.requests[selection]?.reviewsVisually == true {
+                sidebar = false
+            }
         }
         trackReview()
     }
@@ -123,7 +136,7 @@ final class MacSurface {
     }
 }
 
-private extension DecisionRequest {
+extension DecisionRequest {
     var lightweight: Bool {
         guard evidence.attachments.isEmpty,
               ContractCompatibility.checkWriteSupport(self).isEmpty else { return false }

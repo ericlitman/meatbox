@@ -14,11 +14,13 @@ struct IOSRequestReaderView: View {
     let retarget: (Bool) -> Void
     @State var correction: DraftSession?
     @State var asking = false
+    @State private var loaded = false
     @State private var keyboard = false
     @State private var sending = false
     @State private var snoozing = false
     @State private var expired = false
     @State private var refreshes = 0
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var size
 
     init(
@@ -80,28 +82,30 @@ struct IOSRequestReaderView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: request.reviewsVisually ? 0 : 20) {
                 header
                 status
-                if supported {
-                    details
-                } else {
+                if supported, loaded {
+                    VStack(alignment: .leading, spacing: 20) { details }
+                } else if !supported {
                     Label("Update Meatbox to review this request.", systemImage: "arrow.up.circle")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            .padding(.horizontal, Appearance.inset).padding(.top, 8).padding(.bottom, 16)
+            .readerTypography(scheme)
             if inline, editable {
                 footer
             }
         }
+        .modifier(ReaderScroll(viewport: loaded && request.reviewsVisually ? draft.position : nil))
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inline, editable {
                 footer
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .modifier(ProjectTitle(request: request))
         .toolbar { menu }
         .refreshable {
             try? await store.refresh()
@@ -109,7 +113,7 @@ struct IOSRequestReaderView: View {
             refreshes += 1
         }
         .environment(\.attachmentRefreshes, refreshes)
-        .onAppear { draft.load() }
+        .onAppear { draft.load(); loaded = true }
         .onDisappear { draft.close() }
         .onReceive(notifications.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboard = true
@@ -149,44 +153,14 @@ struct IOSRequestReaderView: View {
 
     private var footer: some View {
         IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, base: base,
-                              correcting: $correcting, asking: $asking, sending: $sending)
+                              correcting: $correcting, sending: $sending)
     }
 }
 
 extension IOSRequestReaderView {
     private var header: some View {
-        let copy = request.presentation
-        let mark = ProjectMark(id: request.identity.projectId, name: copy.projectDisplay)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                ProjectBadge(mark: mark)
-                VStack(alignment: .leading) {
-                    Text(mark.name).font(.headline)
-                    Text(request.revision.receivedAt.instant.formatted(
-                        date: .long,
-                        time: .standard
-                    ))
-                    .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
-            Text(copy.question).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            ConversationLink(request: request)
-            if let disclosure = PermissionReviewModel.directionDisclosure(for: request) {
-                Label(disclosure, systemImage: "info.circle")
-            }
-            if let lead = copy.lead ?? copy.summary, lead != copy.question {
-                Text(lead)
-            }
-            if let context = copy.context {
-                Text(context).foregroundStyle(.secondary)
-            }
-            if let waits = copy.whatWaits, waits != copy.question {
-                Label(waits, systemImage: "hourglass")
-                    .font(.subheadline)
-            }
-            if let change = request.revision.changeSummary {
-                Label(change, systemImage: "arrow.triangle.2.circlepath")
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            IdentityHeader(request: request, conversation: ConversationLink(request: request))
             ForEach(request.clarifications.indices, id: \.self) { index in
                 let clarification = request.clarifications[index]
                 Text(clarification.question.text).font(.headline)
@@ -202,10 +176,10 @@ extension IOSRequestReaderView {
             Label("Project muted", systemImage: "bell.slash")
         }
         if let date = store.cache.snoozed[id], date > Date() {
-            Label("Snoozed until \(date.formatted())", systemImage: "clock")
+            Label("Snoozed until \(date.inboxTimestamp)", systemImage: "clock")
         }
-        if store.freshness != .live {
-            Label("Offline", systemImage: "wifi.slash")
+        if store.failure != nil {
+            SyncBanner(store: store) { Task { try? await store.refresh() } }
         }
         if let conflict = store.cache.conflicts[id] {
             Label("Not sent · \(conflict.replacingOccurrences(of: "_", with: " ")). Draft kept.",
@@ -225,9 +199,6 @@ extension IOSRequestReaderView {
             ProgressView("Sending")
         } else if pending, correcting {
             Label(InboxStatus.correction.rawValue, systemImage: "clock")
-        }
-        if store.unsynced.contains(id) {
-            Label("Draft on iPhone", systemImage: "circle.fill")
         }
     }
 
@@ -256,6 +227,7 @@ extension IOSRequestReaderView {
         } else {
             IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         }
+
         if editable, !correcting, kind != .permission {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
@@ -291,8 +263,9 @@ extension IOSRequestReaderView {
         let project = request.identity.projectId
         let muted = store.cache.muted.contains(project)
         return Menu {
-            Button("Copy request link", systemImage: "link") {
-                UIPasteboard.general.url = try? InboxActionController.copyLink(for: request)
+            RequestLinks(request: request)
+            if editable, !correcting {
+                Button("Ask back", systemImage: "bubble.left") { asking = true }
             }
             if supported {
                 if (store.cache.snoozed[id] ?? .distantPast) > Date() {
@@ -306,7 +279,7 @@ extension IOSRequestReaderView {
             }
         } label: {
             Label("Request actions", systemImage: "ellipsis.circle")
-        }
+        }.tint(.primary)
     }
 
     private func perform(_ action: @escaping (InboxActionController) async throws -> Void) {

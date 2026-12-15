@@ -46,9 +46,11 @@ private extension ChoiceAnswer {
         }
         for pin in pins ?? [] {
             let name = label(pin.candidateId, pin.attachmentDigest)
-            let position = "\(pin.point.horizontal), \(pin.point.vertical)"
-            let time = pin.frameMs.map { " · \($0.value) ms" } ?? ""
-            lines.append("Pin \(pin.number) · \(name) · \(position)\(time) · \(pin.note ?? "")")
+            let horizontal = pin.point.horizontal.formatted(.percent.precision(.fractionLength(1)))
+            let vertical = pin.point.vertical.formatted(.percent.precision(.fractionLength(1)))
+            let time = pin.frameMs.map { "\($0.value) ms" }
+            let parts = ["Pin \(pin.number)", name, "\(horizontal), \(vertical)", time, pin.note]
+            lines.append(parts.compactMap(\.self).joined(separator: " · "))
         }
         for id in flaggedPairIds ?? [] {
             let pair = spec?.comparisonManifest?.pairs.first { $0.id.sameBytes(id) }
@@ -80,7 +82,7 @@ extension PermissionAnswer {
         case let .approve(grant):
             ["Authorized once · \(grant.totalCap.amountText)",
              "Batch \(grant.batchId) · Revision \(grant.batchRevision)",
-             "Expires \(grant.expiresAt.date.formatted())"] + Self.terms(original, batch: false)
+             "Expires \(grant.expiresAt.date.inboxTimestamp)"] + Self.terms(original, batch: false)
         }
     }
 
@@ -90,7 +92,7 @@ extension PermissionAnswer {
         if batch {
             lines.append("Batch \(spec.batchId) · Revision \(spec.batchRevision)")
             if let expiry = original?.revision.expiresAt {
-                lines.append("Expires \(expiry.date.formatted())")
+                lines.append("Expires \(expiry.date.inboxTimestamp)")
             }
         }
         lines += [spec.action, "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
@@ -114,7 +116,7 @@ private extension SubsetAnswer {
             let item = spec.items.first { $0.id.sameBytes(id) }
             return item?.paths.joined(separator: ", ") ?? "Item unavailable"
         }
-        return ["Recheck only"] + names + ["Measured \(spec.measurementTime.date.formatted())",
+        return ["Recheck only"] + names + ["Measured \(spec.measurementTime.date.inboxTimestamp)",
                                            "Baseline · \(measurement(spec.baseline))",
                                            "Target · \(measurement(spec.target))",
                                            "Maximum gain · \(measurement(spec.maximumGain))"] +

@@ -4,6 +4,31 @@ public enum SyncFreshness: Sendable {
     case unavailable, stale, live
 }
 
+public enum SyncFailure: Equatable, Sendable {
+    case noNetwork
+    case serverUnreachable(host: String)
+    case unauthorized
+    case other
+
+    init(_ error: any Error, endpoint: URL?) {
+        switch error {
+        case URLError.notConnectedToInternet:
+            self = .noNetwork
+        case InboxError.rejected(401, _), URLError.userAuthenticationRequired:
+            self = .unauthorized
+        case URLError.cannotConnectToHost, URLError.cannotFindHost, URLError.dnsLookupFailed,
+             URLError.timedOut, URLError.networkConnectionLost:
+            if let host = endpoint?.serverHost, !host.isEmpty {
+                self = .serverUnreachable(host: host)
+            } else {
+                self = .other
+            }
+        default:
+            self = .other
+        }
+    }
+}
+
 public actor SyncEngine {
     public nonisolated let drafts: DraftFileStore
     public nonisolated let draftSync: DraftSyncCoordinator?
@@ -12,6 +37,7 @@ public actor SyncEngine {
     private let file: URL
     private var cache: InboxCache
     private var freshness: SyncFreshness
+    private var failure: SyncFailure?
     private var syncing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -115,7 +141,7 @@ public actor SyncEngine {
                 throw rejection
             }
         } catch {
-            freshness = cache.cursor == nil ? .unavailable : .stale
+            await failed(error)
             throw error
         }
     }
@@ -186,9 +212,10 @@ public actor SyncEngine {
                 }
             } while !cache.journal.isEmpty
             try account.access {}
+            failure = nil
             freshness = .live
         } catch {
-            freshness = cache.cursor == nil ? .unavailable : .stale
+            await failed(error)
             throw error
         }
     }
@@ -271,6 +298,22 @@ public actor SyncEngine {
 }
 
 extension SyncEngine {
+    struct InboxState: Sendable {
+        let cache: InboxCache
+        let freshness: SyncFreshness
+        let failure: SyncFailure?
+    }
+
+    func inboxState() throws -> InboxState {
+        try account.access { InboxState(cache: cache, freshness: freshness, failure: failure) }
+    }
+
+    private func failed(_ error: any Error) async {
+        let endpoint = await (transport as? HTTPInboxTransport)?.endpoint
+        failure = SyncFailure(error, endpoint: endpoint)
+        freshness = cache.cursor == nil ? .unavailable : .stale
+    }
+
     private func restage(_ pending: PendingSubmission) async throws {
         guard let uploads = transport as? any ScreenshotTransport,
               let project = cache.requests[pending.requestId]?.identity.projectId else { return }

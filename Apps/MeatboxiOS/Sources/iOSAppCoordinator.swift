@@ -35,7 +35,6 @@ final class IOSAppCoordinator {
     var pairing = false
     var pairingLink = ""
     var confirmation: String?
-    var firstSyncFailed = false
     var error: String?
 
     var inbox: InboxStore? {
@@ -73,7 +72,12 @@ final class IOSAppCoordinator {
                     if let index = option, arguments.indices.contains(index + 1) {
                         let fixtures = try FixtureInbox(path: arguments[index + 1])
                         unsupported = fixtures.unsupported
-                        demo = try fixtures.store()
+                        let preview = try fixtures.store()
+                        attachments = AttachmentStore(
+                            fixturesAt: URL(filePath: arguments[index + 1]),
+                            account: preview.engine.drafts.account
+                        )
+                        demo = preview
                     } else if let current = accounts.first {
                         try await activate(current)
                     }
@@ -81,8 +85,8 @@ final class IOSAppCoordinator {
                 try Task.checkCancellation()
                 if let url {
                     try await route(url)
-                } else if let inbox, await (try? inbox.refresh()) != nil, inbox === self.inbox {
-                    firstSyncFailed = false
+                } else if let inbox {
+                    try? await inbox.refresh()
                 }
             } catch where !Task.isCancelled {
                 self.error = url == nil ? "Couldn’t load this inbox." :
@@ -167,18 +171,16 @@ extension IOSAppCoordinator {
     }
 
     func finishPairing(_ enabled: Bool) async {
-        guard let account = accounts.first, let inbox else { return }
+        guard let account = accounts.first, inbox != nil else { return }
         joining = true
         defer {
             joining = false
             openQueuedLink()
         }
-        confirmation = "Connected to \(account.name)"
+        confirmation = "Connected to \(account.name) · \(account.endpoint.serverHost)"
         Task { await refresh() }
         await notifications?.paired(enabled: enabled,
                                     foreground: UIApplication.shared.applicationState == .active)
-        guard self.inbox === inbox else { return }
-        pairing = false
     }
 
     private func cancelForeground() {
@@ -192,18 +194,22 @@ extension IOSAppCoordinator {
         open(link)
     }
 
+    func cancelPairing() {
+        pairing = false
+        Task { await refresh() }
+    }
+
+    func repair() {
+        settings = false
+        pairing = true
+    }
+
     func refresh() async {
         guard let inbox else { return }
         do {
             try await inbox.refresh()
-            guard self.inbox === inbox else { return }
-            firstSyncFailed = false
-            await synced(inbox)
-        } catch {
-            if self.inbox === inbox, inbox.lastRefresh == nil {
-                firstSyncFailed = true
-            }
-        }
+        } catch { return }
+        await synced(inbox)
     }
 
     func select(_ account: InboxAccount) async throws {
@@ -228,7 +234,6 @@ extension IOSAppCoordinator {
     private func activate(_ account: InboxAccount) async throws {
         path = []
         confirmation = nil
-        firstSyncFailed = false
         await notifications?.leaveAccount()
         demo = nil
         unsupported = []
@@ -313,7 +318,7 @@ extension IOSAppCoordinator {
     }
 
     func revoke(_ account: InboxAccount) async throws {
-        guard !joining else { return }
+        guard !joining, demo == nil else { return }
         accountEpoch += 1
         if account.id == accountId {
             cancelForeground()
@@ -333,6 +338,7 @@ extension IOSAppCoordinator {
                 try await activate(next)
             }
             settings = false
+            await refresh()
         }
     }
 

@@ -1,15 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-extension Color {
-    static let meatbox = Color(nsColor: NSColor(name: nil) { appearance in
-        if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
-            return NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
-        }
-        return NSColor(srgbRed: 99 / 255, green: 75 / 255, blue: 198 / 255, alpha: 1)
-    })
-}
-
 struct MacQueueView: View {
     @Bindable var store: InboxStore
     let surface: MacSurface
@@ -17,7 +8,9 @@ struct MacQueueView: View {
     @State private var hovering = false
     @State private var scrolling = false
     @State private var moving = false
+    @FocusState private var searching: Bool
     @FocusState private var navigating: Bool
+    @Environment(\.palette) private var palette
 
     private var held: Bool {
         hovering || scrolling || moving
@@ -41,18 +34,33 @@ struct MacQueueView: View {
                     ForEach(InboxSection.allCases, id: \.self) { section in
                         let items = buffer.rows.filter { $0.section == section }
                         if !items.isEmpty || (section == .reference && !unsupported.isEmpty) {
-                            Section(section.rawValue) {
+                            Group {
+                                Text(section.heading(items)).font(Appearance.metadata)
+                                    .foregroundStyle(palette.metadata)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, Appearance.inset)
+                                    .padding(.top, 20).padding(.bottom, 8)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                                 ForEach(items) { row in
                                     Button { open(row) } label: {
-                                        MacInboxRow(row: row)
-                                            .padding(.horizontal, 12)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .contentShape(Rectangle())
+                                        InboxRowContent(
+                                            row: row, request: try? store.request(for: row),
+                                            files: surface.workspace.media,
+                                            refreshes: surface.workspace.manualRefreshes
+                                        )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(ReaderButton(
+                                        selected: surface.highlight?.id == row.id, row: true
+                                    ))
                                     .listRowInsets(EdgeInsets())
-                                    .listRowBackground(surface.highlight?.id == row.id
-                                        ? Color.accentColor.opacity(0.16) : Color.clear)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .overlay(alignment: .bottom) {
+                                        if items.last?.id != row.id {
+                                            ReaderDivider().padding(.horizontal, Appearance.inset)
+                                        }
+                                    }
                                     .accessibilityAddTraits(surface.highlight?.id == row
                                         .id ? .isSelected : [])
                                     .id(row.id)
@@ -66,7 +74,9 @@ struct MacQueueView: View {
                         }
                     }
                 }
-                .listStyle(.inset)
+                .contentMargins(.horizontal, 0, for: .scrollContent)
+                .listStyle(.plain)
+                .scrollIndicators(surface.detached ? .automatic : .hidden)
                 .scrollContentBackground(.hidden)
                 .focusable()
                 .focused($navigating)
@@ -122,7 +132,7 @@ struct MacQueueView: View {
                     if buffer.rows.isEmpty, unsupported.isEmpty {
                         InboxEmpty(store: store) {
                             Task { await surface.workspace.refreshManually() }
-                        }
+                        } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
                     }
                 }
             }
@@ -130,18 +140,29 @@ struct MacQueueView: View {
     }
 
     private var filters: some View {
-        VStack(spacing: 10) {
-            HStack {
+        VStack(spacing: 4) {
+            if store.failure != nil, store.hasCache || !unsupported.isEmpty {
+                SyncBanner(store: store) {
+                    Task { await surface.workspace.refreshManually() }
+                } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
+            } else {
+                InboxSummary(store: store)
+            }
+            if surface.detached {
+                InboxMenus(store: store)
+            }
+            if surface.detached || surface.searching {
                 TextField("Search", text: $store.filter.search).textFieldStyle(.roundedBorder)
-                if surface.stale || buffer.updateCount > 0 {
-                    Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
-                        buffer.update(rows, holding: false)
-                        surface.stale = false
-                    }
+                    .focused($searching)
+                    .onAppear { searching = !surface.detached }
+            }
+            if surface.stale || buffer.updateCount > 0 {
+                Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
+                    buffer.update(rows, holding: false)
+                    surface.stale = false
                 }
             }
-            InboxMenus(store: store).menuStyle(.borderlessButton)
-        }.padding(.horizontal, 12)
+        }.padding(.horizontal, Appearance.inset)
     }
 
     private func open(_ row: PendingDecisionSummary) {

@@ -145,6 +145,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard request.value(forHTTPHeaderField: "Authorization") != nil else { return http }
         guard let account, let key, let token else { throw InboxError.wrongAccount }
+        guard http.statusCode != 401 else { throw InboxError.rejected(401, "unauthorized") }
         guard http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
             .stringValue
         else {

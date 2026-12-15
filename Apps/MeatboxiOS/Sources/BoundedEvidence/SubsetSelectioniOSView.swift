@@ -13,49 +13,49 @@ struct SubsetSelectioniOSView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Measured \(spec.measurementTime.stringValue)")
-                Text("Baseline \(value(spec.baseline)) · Target \(value(spec.target))")
-                if let note = spec.sharedBlocksNote {
-                    Text(verbatim: note)
-                }
-                ForEach(spec.exclusions ?? [], id: \.self) { exclusion in
-                    Text("Excluded · \(exclusion)")
-                }
-                ForEach(spec.items, id: \.id) { item in
-                    Toggle(isOn: selection(item.id)) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: item.paths.joined(separator: "\n")).font(.headline)
-                            Text("Estimated gain · \(value(item.estimatedGain))")
-                            Text("Survives · \(item.survives)")
-                            Text("Recovery · \(item.recovery)")
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .disabled(!writable)
-                }
-                if let result = calculation {
-                    let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
-                    Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
-                    Text(verbatim: result.projection).font(.title2)
-                    Text(result.reachesTarget ? "Target within estimate" : "Below target")
-                    if result.isStale {
-                        Label("Measurements may have changed", systemImage: "clock")
-                    }
-                    let updating = request.revision.state == .answered
-                    Button(updating ? "Update answer" : "Recheck selection") {
-                        recheck(result.answer)
-                    }
-                    .disabled(!writable ||
-                        (updating && !request.changesAnswer(.subset(result.answer))))
-                } else {
-                    Text("Invalid measurements or selection")
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Measured \(spec.measurementTime.date.inboxTimestamp)").font(Appearance.metadata)
+                .monospacedDigit()
+            Text("Baseline \(value(spec.baseline)) · Target \(value(spec.target))")
+            if let note = spec.sharedBlocksNote {
+                Text(verbatim: note)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            ForEach(spec.exclusions ?? [], id: \.self) { exclusion in
+                Text("Excluded · \(exclusion)")
+            }
+            ForEach(spec.items, id: \.id) { item in
+                Toggle(isOn: selection(item.id)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: item.paths.joined(separator: "\n")).font(Appearance.section)
+                        Text("Estimated gain · \(value(item.estimatedGain))")
+                        Text("Survives · \(item.survives)")
+                        Text("Recovery · \(item.recovery)")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .disabled(!writable)
+            }
+            if let result = calculation {
+                let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
+                Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
+                Text(verbatim: result.projection).font(Appearance.question)
+                Text(result.reachesTarget ? "Target within estimate" : "Below target")
+                if result.isStale {
+                    Label("Measurements may have changed", systemImage: "clock")
+                }
+                let updating = request.revision.state == .answered
+                Button(updating ? "Update answer" : "Recheck selection") {
+                    recheck(result.answer)
+                }
+                .buttonStyle(ReaderButton(primary: true))
+                .disabled(!writable ||
+                    (updating && !request.changesAnswer(.subset(result.answer))))
+            } else {
+                Text("Invalid measurements or selection")
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(Appearance.effect)
     }
 
     private func value(_ quantity: MeasuredQuantity) -> String {

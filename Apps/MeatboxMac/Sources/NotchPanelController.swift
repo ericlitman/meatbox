@@ -13,6 +13,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private var hoverTask: Task<Void, Never>?
     private var pendingVisit: MacSurface.Page?
     private var mode = NotchGeometry.Body.collapsed
+    private var targetFrame: CGRect?
     private var layout: NotchGeometry?
     private var outline: NSWindow?
     private var dragging = false
@@ -197,17 +198,21 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             return
         }
         let geometry = target.notch
-        if next == mode, panel.isVisible, geometry == layout {
+        var frame = geometry.frame(for: next)
+        let measured = surface.selection != nil || surface.page == .pairing
+        if measured, !surface.detached, let height = surface.measuredHeight {
+            frame = geometry.frame(size: CGSize(width: frame.width, height: height))
+        }
+        if next == mode, panel.isVisible, geometry == layout, frame == targetFrame {
             return
         }
+        targetFrame = frame
         surface.constrained = geometry.constrained
-        let frame = geometry.frame(for: next)
         let prior = mode
         mode = next
         layout = geometry
         if !surface.detached, next != .collapsed {
-            let inset = min(10, frame.width / 4)
-            host.frame = CGRect(origin: .zero, size: frame.size).insetBy(dx: inset, dy: 0)
+            host.frame = CGRect(origin: .zero, size: frame.size)
             host.isHidden = false
         }
         panel.mark.isHidden = next != .collapsed
@@ -234,7 +239,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
 extension NotchPanelController {
     func drag(_ distance: CGFloat) {
-        guard surface.selection != nil, !surface.detached, !cancelled,
+        guard surface.selection != nil || surface.page == .inbox, !surface.detached, !cancelled,
               let screen = panel.screen else { return }
         dragging = true
         guard distance >= 48 else {
@@ -281,7 +286,8 @@ extension NotchPanelController {
     }
 
     func detach() {
-        guard !surface.detached, surface.selection != nil, let screen = panel.screen,
+        guard !surface.detached, surface.selection != nil || surface.page == .inbox,
+              let screen = panel.screen,
               surface.save() else { return }
         let window = DetachedReviewWindow()
         window.delegate = self

@@ -64,7 +64,7 @@ class MediaPlayerController {
         lease = playback.lease
         self.state = state
         self.state.pause()
-        self.title = title
+        self.title = blind ? "Blind review" : title
         failure = false
         if duration.isNumeric {
             self.state.durationMs = duration.convertScale(1000, method: .default).value
@@ -232,6 +232,7 @@ extension AVPlayerLayer {
         }
 
         func updateNSView(_ surface: Surface, context _: Context) {
+            surface.video.videoGravity = .resizeAspect
             surface.video.player = player
             surface.select = select
         }

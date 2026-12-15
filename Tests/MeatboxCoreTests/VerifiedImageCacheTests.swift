@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Testing
@@ -213,4 +214,135 @@ private let pixelBudget = 4096 * 4096
     #expect(cache.images[ids[0]]?.raster == columns)
     #expect(cache.failed.isEmpty)
     #expect(cache.settled(ids[0]))
+}
+
+@MainActor @Test func flippingKeepsBaselineAndCoverageWithoutHiddenRasters() async throws {
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in imageSize }, loader: { _, _ in
+        TestImage(orientedSize: imageSize)
+    })
+    let ids = try ["baseline", "a", "b", "c"].map { try AttachmentId($0) }
+    let source = try media()
+    for key in ids {
+        await cache.verify(key, media: source)
+    }
+    for key in ids.dropFirst() {
+        let visible: Set<AttachmentId> = [ids[0], key]
+        cache.retain(only: visible)
+        for item in visible {
+            await cache.load(item, media: source)
+        }
+        #expect(Set(cache.images.keys) == visible)
+        #expect(Set(cache.dimensions.keys) == Set(ids))
+        #expect(cache.unverified.isEmpty)
+    }
+}
+
+@MainActor @Test func fullResolutionLoadsSourcePixels() async throws {
+    let log = LimitLog()
+    let large = PixelSize(width: 5120, height: 2880)
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in large }, loader: { _, limit in
+        await log.record(limit)
+        return TestImage(orientedSize: large, raster: min(limit, 5120))
+    })
+    let id = try AttachmentId("image-a")
+    let media = try media()
+    cache.retain(only: [id])
+    await cache.load(id, media: media)
+    #expect(cache.images[id]?.raster == 2048)
+    #expect(cache.sourceRasters.isEmpty)
+    cache.retain(only: [id], fullResolution: id)
+    await cache.load(id, media: media)
+    #expect(cache.images[id]?.raster == 5120)
+    #expect(cache.sourceRasters == [id])
+    await cache.load(id, media: media)
+    cache.retain(only: [id])
+    #expect(cache.images[id]?.raster == 2048)
+    #expect(cache.sourceRasters.isEmpty)
+    #expect(await log.limits == [2048, 5120])
+}
+
+@MainActor private func area(_ cache: VerifiedImageCache<TestImage>) -> Double {
+    cache.images.values.reduce(0) { total, image in
+        let size = image.orientedSize
+        let scale = Double(image.raster) / max(size.width, size.height)
+        return total + size.width * scale * size.height * scale
+    }
+}
+
+@MainActor @Test func fullResolutionDecodesOnlyTheDisplayedFrameWithinBudget() async throws {
+    let log = LimitLog()
+    let large = PixelSize(width: 5120, height: 2880)
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in large }, loader: { _, limit in
+        await log.record(limit)
+        return TestImage(orientedSize: large, raster: min(limit, 5120))
+    })
+    let ids = try ["baseline", "a", "b"].map { try AttachmentId($0) }
+    let media = try media()
+    for shown in ids.dropFirst() {
+        cache.retain(only: Set(ids), fullResolution: shown)
+        for id in ids {
+            await cache.load(id, media: media)
+            #expect(area(cache) <= Double(pixelBudget))
+        }
+        #expect(cache.sourceRasters == [shown])
+        #expect(cache.images[shown]?.raster == 5120)
+        for other in ids where other != shown {
+            #expect(try #require(cache.images[other]?.raster) < 2048)
+        }
+    }
+    #expect(await log.limits.filter { $0 == 5120 }.count == 2)
+}
+
+@MainActor @Test func oversizedSourceFallsBackToFit() async throws {
+    let log = LimitLog()
+    let huge = PixelSize(width: 8000, height: 6000)
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in huge }, loader: { _, limit in
+        await log.record(limit)
+        return TestImage(orientedSize: huge, raster: limit)
+    })
+    let id = try AttachmentId("image-a")
+    cache.retain(only: [id], fullResolution: id)
+    try await cache.load(id, media: media())
+    #expect(cache.images[id]?.raster == 2048)
+    #expect(cache.sourceRasters.isEmpty)
+    #expect(cache.fullResolutionUnavailable == [id])
+    #expect(cache.failed.isEmpty)
+    #expect(await log.limits == [2048])
+}
+
+@MainActor @Test func failedFullResolutionKeepsFitRaster() async throws {
+    let large = PixelSize(width: 5120, height: 2880)
+    let cache = VerifiedImageCache<TestImage>(verifier: { _ in large }, loader: { _, limit in
+        guard limit <= 2048 else { throw InboxError.invalidMedia }
+        return TestImage(orientedSize: large, raster: limit)
+    })
+    let id = try AttachmentId("image-a")
+    cache.retain(only: [id], fullResolution: id)
+    try await cache.load(id, media: media())
+    #expect(cache.images[id]?.raster == 2048)
+    #expect(cache.sourceRasters.isEmpty)
+    #expect(cache.fullResolutionUnavailable == [id])
+    #expect(cache.failed.isEmpty)
+    cache.retain(only: [id])
+    #expect(cache.fullResolutionUnavailable.isEmpty)
+}
+
+@Test func fixtureImagesRequireMatchingBytesOnEveryRead() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let blobs = root.appending(path: "blobs")
+    try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+    let store = AttachmentStore(fixturesAt: root.appending(path: "inbox.json"), account: account)
+    let bytes = Data(repeating: 1, count: 42)
+    let hash = SHA256.hash(data: bytes).hex
+    let url = blobs.appending(component: hash)
+    let expected = try PresentMedia(digest: ContentDigest("sha256:" + hash),
+                                    byteSize: media().byteSize)
+    try bytes.write(to: url)
+    #expect(try await store.data(for: expected) == bytes)
+    try Data(repeating: 2, count: 42).write(to: url)
+    await #expect(throws: InboxError.invalidMedia) {
+        try await store.data(for: expected)
+    }
 }

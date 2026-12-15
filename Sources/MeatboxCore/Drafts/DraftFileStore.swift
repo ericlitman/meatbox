@@ -131,16 +131,20 @@ public final class DraftFileStore: Sendable {
         try update(remote.draft) { $0.reconcile(remote, sent: sent) }
     }
 
+    public func saveViewport(_ viewport: DraftViewport, for draft: DraftDocument) throws {
+        try update(draft, initiallyUnsynced: false) { $0.viewport = viewport }
+    }
+
     @discardableResult
     private func update(
-        _ draft: DraftDocument,
+        _ draft: DraftDocument, initiallyUnsynced: Bool = true,
         _ change: (inout LocalDraftRecord) throws -> Void
     ) throws -> LocalDraftRecord {
         guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
         let url = account.draft(draft.requestId, revision: draft.baseRevision)
         return try account.access {
             var record = try account.load(LocalDraftRecord.self, at: url)
-                ?? LocalDraftRecord(draft: draft)
+                ?? LocalDraftRecord(draft: draft, unsynced: initiallyUnsynced)
             guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
             try change(&record)
             try account.write(record, to: url)

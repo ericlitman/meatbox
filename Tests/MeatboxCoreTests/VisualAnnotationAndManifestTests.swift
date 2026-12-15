@@ -4,12 +4,12 @@ import TearPBT
 import Testing
 
 func image(
-    _ id: String, hash: String = "a", missing: Bool = false
+    _ id: String, hash: String = "a", missing: Bool = false, type: String = "image/png"
 ) throws -> MeatboxCore.Attachment {
     let digest = try ContentDigest("sha256:" + String(repeating: hash, count: 64))
     let count = try JSONDecoder().decode(MediaCount.self, from: Data("42".utf8))
     let present = PresentMedia(digest: digest, byteSize: count)
-    return try MeatboxCore.Attachment(id: AttachmentId(id), mediaType: "image/png", label: nil,
+    return try MeatboxCore.Attachment(id: AttachmentId(id), mediaType: type, label: nil,
                                       accessibleDescription: id, asOf: nil, widthPx: 100,
                                       heightPx: 100,
                                       durationMs: nil, blindSafe: false,
@@ -373,4 +373,19 @@ func manifestReview(
     defer { preferences.removePersistentDomain(forName: suite) }
     let first = try DeviceId.installed(preferences)
     #expect(try DeviceId.installed(preferences) == first)
+}
+
+@Test func nonImageEvidenceCannotSatisfyManifestCoverage() throws {
+    let before = try image("before")
+    let after = try image("after", type: "text/plain")
+    let pair = ComparisonPair(id: "page", name: "Page", beforeAttachmentId: before.id,
+                              afterAttachmentId: after.id, isException: false,
+                              exceptionSummary: nil)
+    let options = spec([choice("approve", [], approval: true)], pairs: [pair])
+    let store = try annotations(
+        options,
+        Evidence(declaredItemCount: 1, attachments: [before, after])
+    )
+    #expect(store.manifest?.visiblePairs == [pair])
+    #expect(!store.canSelect("approve"))
 }

@@ -73,7 +73,7 @@ private struct InboxRoot: View {
                 IOSInboxView(app: app, store: store)
                     .id(ObjectIdentifier(store))
             } else if app.starting {
-                ProgressView()
+                ProgressView("Loading inbox…")
             } else {
                 NavigationStack {
                     IOSPairingSheet(app: app)
@@ -97,6 +97,6 @@ private struct InboxRoot: View {
         } message: {
             Text(app.error ?? "")
         }
-        .tint(Color(uiColor: .systemIndigo))
+        .tint(.meatbox)
     }
 }

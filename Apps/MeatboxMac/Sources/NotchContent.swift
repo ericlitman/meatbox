@@ -39,7 +39,11 @@ struct MacInboxSplitView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .scrollIndicators(surface.detached ? .automatic : .hidden)
         .background(surface.detached ? Color(nsColor: .windowBackgroundColor) : .black)
+        .font(Appearance.body)
+        .foregroundStyle(surface.detached ? Color.primary : ReaderPalette.attached.text)
+        .environment(\.palette, surface.detached ? ReaderPalette() : .attached)
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
         .task(id: workspace.count) {
@@ -58,10 +62,7 @@ struct MacInboxSplitView: View {
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }
         case .inbox:
             if let store = workspace.store {
-                if workspace.firstSyncFailed {
-                    Text("Paired · Couldn’t load inbox")
-                    Button("Try again") { Task { await workspace.refreshManually() } }
-                } else if let confirmation = workspace.confirmation {
+                if let confirmation = workspace.confirmation, store.freshness == .live {
                     Label(confirmation, systemImage: "checkmark.circle")
                 }
                 if workspace.notifications?.needsFirstVisit == true {
@@ -69,7 +70,7 @@ struct MacInboxSplitView: View {
                 }
                 MacQueueView(store: store, surface: surface)
                     .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
-                ConnectionStatus(workspace: workspace).padding(12)
+
             } else {
                 ScrollView {
                     ForEach(workspace.unsupported.indices, id: \.self) { index in
@@ -95,24 +96,52 @@ struct MacInboxSplitView: View {
                 if split {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
+                } else if surface.page != .inbox, workspace.store != nil {
+                    Button("Inbox", systemImage: "chevron.left") {
+                        if surface.save() {
+                            surface.navigate(.inbox)
+                        }
+                    }
                 }
                 Spacer()
+                if let id = surface.selection, let request = workspace.store?.cache.requests[id] {
+                    MacRequestMenu(surface: surface, request: request)
+                }
                 Toggle("Stay on Top", isOn: $surface.pinned)
                     .onChange(of: surface.pinned) { _, pinned in controller?.pin(pinned) }
                 Button("Reattach") { controller?.reattach() }
             } else {
-                if surface.page == .inbox || surface.page == .pairing {
-                    Text(surface.page == .inbox ? "Inbox" : "Meatbox").font(.headline)
+                if surface.page == .inbox, let store = workspace.store {
+                    Text("Inbox").font(Appearance.inbox)
+                        .foregroundStyle(ReaderPalette.attached.text)
+                    Button("Search", systemImage: "magnifyingglass") {
+                        surface.searching.toggle()
+                        if !surface.searching {
+                            store.filter.search = ""
+                        }
+                    }.keyboardShortcut("f").help("Search (⌘F)").labelStyle(.iconOnly)
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await workspace.refreshManually() }
+                    }.help("Refresh (⌘R)").labelStyle(.iconOnly)
+                    Spacer(minLength: 0)
+                    InboxMenus(store: store).frame(maxWidth: 132)
+                } else if surface.page == .pairing {
+                    if workspace.current != nil, !workspace.joining {
+                        Button("Cancel") { workspace.coordinator?.openInbox() }
+                    }
+                    Spacer()
                 } else {
                     Button("Inbox", systemImage: "chevron.left") { controller?.back() }
+                    Spacer()
                 }
-                Spacer()
                 if surface.selection != nil {
                     Button("Detach", systemImage: "macwindow.on.rectangle") {
                         controller?.detach()
                     }.labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Detach")
                 }
-                if !workspace.joining {
+                if let id = surface.selection, let request = workspace.store?.cache.requests[id] {
+                    MacRequestMenu(surface: surface, request: request)
+                } else if surface.page == .inbox, !workspace.joining {
                     Button("Settings", systemImage: "gearshape") {
                         workspace.coordinator?.settings()
                     }
@@ -123,11 +152,11 @@ struct MacInboxSplitView: View {
             }
         }
         .controlSize(.large)
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
+        .buttonStyle(.borderless).foregroundStyle(.secondary)
+        .padding(.horizontal, Appearance.inset)
         .frame(height: 44)
         .overlay {
-            if !surface.detached {
+            if !surface.detached, surface.selection != nil || surface.page == .inbox {
                 Capsule().fill(.secondary).frame(width: 32, height: 4)
                     .frame(width: 44, height: 32).contentShape(Rectangle())
                     .gesture(DragGesture().onChanged { value in
@@ -135,7 +164,7 @@ struct MacInboxSplitView: View {
                     }.onEnded { value in
                         controller?.finishDrag(value.translation.height)
                     })
-                    .help("Drag down to detach a review")
+                    .help("Drag down to detach")
                     .accessibilityHidden(true)
             }
         }
@@ -157,7 +186,8 @@ struct MacInboxSplitView: View {
                     }
                     controller?.visit(.review(row.id))
                 } label: {
-                    Text(row.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(row.title).font(Appearance.inbox).lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }.buttonStyle(.plain)
             } else {
                 Text(workspace.count == .live(0) ? "Nothing to answer" : workspace.connection)

@@ -20,15 +20,23 @@ final class VisualReview {
     let cache: VerifiedImageCache<VerifiedImage>
     var zoom = 1.0
     var focus = NormalizedPoint.center
-    var actualPixels = false
+    var flipInPlace = false
+    var inspecting = false
+    var dragging = false
     var annotating = false
     var editable = false
     var baseline = false
     var peeking = false
     var frameIndex = 0
     var pairKey: Data?
+    var actualPixels = false
+    @ObservationIgnored private var savedPairId: String?
+    @ObservationIgnored private var savedItemId: String?
 
-    init(annotations: VisualAnnotationStore, attachments: AttachmentStore) {
+    init(
+        annotations: VisualAnnotationStore, attachments: AttachmentStore,
+        viewport: DraftViewport = DraftViewport()
+    ) {
         self.annotations = annotations
         self.attachments = attachments
         cache = VerifiedImageCache(verifier: { media in
@@ -36,7 +44,7 @@ final class VisualReview {
         }, loader: { media, limit in
             try await VerifiedImage.load(media, maxPixelSize: limit, from: attachments)
         })
-        pairKey = annotations.manifest?.visiblePairs.first.map { Data($0.id.utf8) }
+        restore(viewport)
     }
 
     var choices: [Choice] {
@@ -61,13 +69,17 @@ final class VisualReview {
     }
 
     func show(pair: ComparisonPair?) {
+        savedPairId = nil
+        savedItemId = nil
+        present(pair)
+    }
+
+    private func present(_ pair: ComparisonPair?) {
         annotations.endNoteEdit()
         pairKey = pair.map { Data($0.id.utf8) }
         frameIndex = 0
         baseline = false
         peeking = false
-        zoom = 1
-        focus = .center
     }
 
     var frames: [VisualFrame] {
@@ -88,7 +100,11 @@ final class VisualReview {
         })
         var framed: Set<AttachmentId> = []
         return choices.flatMap { choice in
-            let ids = choice.attachmentIds.filter { !paired.contains($0) }
+            let ids = choice.attachmentIds.filter { id in
+                !paired.contains(id) && annotations.evidence.attachments.first {
+                    $0.id == id
+                }?.mediaType.hasPrefix("image/") != false
+            }
             return ids.compactMap { id -> VisualFrame? in
                 guard framed.insert(id).inserted else { return nil }
                 let owners = choices.filter { $0.attachmentIds.contains(id) }.map(\.label)
@@ -101,15 +117,22 @@ final class VisualReview {
     var flipFrames: [VisualFrame] {
         let frames = frames
         guard let first = frames.first else { return [] }
-        return viewedIndex == 0 ? [first] : [first, frames[viewedIndex]]
+        return viewedIndex == 0 ? Array(frames.prefix(2)) : [first, frames[viewedIndex]]
     }
 
     var viewedIndex: Int {
         frames.indices.contains(frameIndex) ? frameIndex : 0
     }
 
+    func chosen(_ frame: VisualFrame) -> Bool {
+        frame.sources.contains { annotations.isSelected($0.candidateId) }
+    }
+
     var displayedIndex: Int {
-        baseline || peeking ? 0 : viewedIndex
+        if peeking, viewedIndex == 0, frames.count > 1 {
+            return 1
+        }
+        return baseline || peeking ? 0 : viewedIndex
     }
 
     var verified: Bool {
@@ -159,6 +182,7 @@ final class VisualReview {
 
     func inspect(_ index: Int) {
         guard frames.indices.contains(index) else { return }
+        savedItemId = nil
         annotations.endNoteEdit()
         if let id = activeSource(frames[index])?.candidateId {
             annotations.inspect(id)
@@ -216,13 +240,27 @@ final class VisualReview {
 
     private func updateAvailability() {
         annotations.manifest?.setUnavailable(cache.unverified)
-        if pairKey == nil, let first = annotations.manifest?.visiblePairs.first {
-            show(pair: first)
+        let visible = annotations.manifest?.visiblePairs ?? []
+        let saved = savedPairId
+            .flatMap { id in visible.first { $0.id.utf8.elementsEqual(id.utf8) } }
+        if let saved, Data(saved.id.utf8) != pairKey {
+            let item = savedItemId
+            present(saved)
+            if let index = frames.firstIndex(where: { $0.attachment?.id.stringValue == item }) {
+                inspect(index)
+            }
+        } else if pairKey == nil, let first = visible.first {
+            present(first)
+        }
+        if verified {
+            savedPairId = nil
+            savedItemId = nil
         }
     }
 
     func prepare(_ visible: [VisualFrame]) async {
-        cache.retain(only: Set(visible.compactMap { $0.attachment?.id }))
+        cache.retain(only: Set(visible.compactMap { $0.attachment?.id }),
+                     fullResolution: fullResolutionId)
         for frame in visible {
             guard !Task.isCancelled else { return }
             guard let id = frame.attachment?.id, let media = frame.media else { continue }
@@ -255,140 +293,65 @@ final class VisualReview {
     }
 }
 
-struct ComparisonReview: View {
-    let request: DecisionRequest
-    let attachments: AttachmentStore
-    let writable: Bool
-    let draft: VisualDraft?
-    let save: (VisualDraft) -> Void
-    let onSend: (ChoiceAnswer) -> Void
-    let onAskBack: () -> Void
-    var offer: (AnswerPayload?) -> Void = { _ in }
-
-    private var annotations: VisualAnnotationStore? {
-        guard var annotations = VisualAnnotationStore(request: request) else { return nil }
-        if let draft {
-            annotations.restore(draft)
-        }
-        return annotations
+extension VisualReview {
+    struct Rasters: Equatable {
+        let frames: [VisualFrame]
+        let fullResolution: AttachmentId?
     }
 
-    var body: some View {
-        if let annotations {
-            ReviewBody(request: request, annotations: annotations, attachments: attachments,
-                       writable: writable, draft: draft, save: save, onSend: onSend,
-                       onAskBack: onAskBack, offer: offer)
-                .id(DraftOwner(accountId: request.authority.recipientId,
-                               requestId: request.identity.requestId,
-                               attachments: ObjectIdentifier(attachments)))
-        }
-    }
-}
-
-private struct ReviewBody: View {
-    let request: DecisionRequest
-    let writable: Bool
-    let draft: VisualDraft?
-    let save: (VisualDraft) -> Void
-    let onSend: (ChoiceAnswer) -> Void
-    let onAskBack: () -> Void
-    let offer: (AnswerPayload?) -> Void
-    @State private var review: VisualReview
-    @State private var now = Date()
-
-    init(
-        request: DecisionRequest, annotations: VisualAnnotationStore,
-        attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
-        save: @escaping (VisualDraft) -> Void, onSend: @escaping (ChoiceAnswer) -> Void,
-        onAskBack: @escaping () -> Void, offer: @escaping (AnswerPayload?) -> Void
-    ) {
-        self.request = request
-        self.writable = writable
-        self.draft = draft
-        self.save = save
-        self.onSend = onSend
-        self.onAskBack = onAskBack
-        self.offer = offer
-        _review = State(initialValue: VisualReview(annotations: annotations,
-                                                   attachments: attachments))
+    func rasters(_ frames: [VisualFrame]) -> Rasters {
+        Rasters(frames: frames, fullResolution: fullResolutionId)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if review.annotations.manifest != nil {
-                ManifestInspector(review: review, onAskBack: onAskBack)
-            }
-            alignment
-            if !review.frames.isEmpty {
-                PlatformComparison(review: review)
-                ZoomControls(review: review)
-            }
-            let extras = extraChoices
-            ForEach(extras.indices, id: \.self) { index in
-                ChoiceButton(review: review, choice: extras[index])
-            }
-            ReviewFooter(review: review, request: request, onSend: onSend)
-        }
-        .id(ObjectIdentifier(review))
-        .onChange(of: editable, initial: true) { review.editable = editable }
-        .onChange(of: editable ? review.answer.map(AnswerPayload.choice) : nil, initial: true) {
-            offer($1)
-        }
-        .onChange(of: review.annotations.draft) { _, draft in
-            if editable {
-                save(draft)
-            }
-        }
-        .onChange(of: draft) { _, draft in
-            guard let draft = draft ?? VisualAnnotationStore(request: request)?.draft,
-                  draft != review.annotations.draft else { return }
-            review.annotations.restore(draft)
-        }
-        .task(id: request.revision.expiresAt) {
-            now = Date()
-            guard let deadline = request.revision.expiresAt?.date else { return }
-            while now < deadline {
-                try? await Task.sleep(for: .seconds(deadline.timeIntervalSince(now)))
-                guard !Task.isCancelled else { return }
-                now = Date()
-            }
-            review.annotations.endNoteEdit()
-        }
-        .task(id: request) {
-            if !review.annotations.reviews(request) {
-                var annotations = review.annotations
-                annotations.revise(request)
-                review = VisualReview(annotations: annotations, attachments: review.attachments)
-                review.editable = editable
-            }
-            if !review.accepts(request) {
-                review.annotations.endNoteEdit()
-            }
-            await review.verify()
-        }
+    private var fullResolutionId: AttachmentId? {
+        guard actualPixels, frames.indices.contains(displayedIndex) else { return nil }
+        return frames[displayedIndex].attachment?.id
     }
 
-    private var editable: Bool {
-        writable && (review.accepts(request, at: now) || request.revision.state == .answered)
+    func showsSourcePixels(_ frame: VisualFrame) -> Bool {
+        actualPixels && frame.attachment.map { cache.sourceRasters.contains($0.id) } == true
     }
 
-    private var extraChoices: [Choice] {
-        let framed = review.frames.flatMap(\.sources).map(\.candidateId)
-        return review.choices.filter { choice in
-            !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
-        }
+    func lacksSourcePixels(_ frame: VisualFrame) -> Bool {
+        actualPixels &&
+            frame.attachment.map { cache.fullResolutionUnavailable.contains($0.id) } == true
     }
 
-    @ViewBuilder private var alignment: some View {
-        switch review.alignment {
-        case .exactMatch: EmptyView()
-        case .scaledSameAspect:
-            Label("Different pixel sizes · same aspect ratio", systemImage: "aspectratio")
-        case let .mismatchedDimensions(details):
-            let sizes = details.map { "\($0.label) \($0.widthPx)×\($0.heightPx)" }
-            Label("Different aspect ratios · \(sizes.joined(separator: ", "))",
-                  systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+    var viewport: DraftViewport {
+        var value = DraftViewport()
+        let viewed = frames.indices.contains(viewedIndex) ? frames[viewedIndex] : nil
+        value.viewedItemId = savedItemId ?? viewed?.attachment?.id.stringValue
+        value.viewedCandidateId = annotations.viewedCandidateId
+        value.zoomScale = zoom
+        value.panOffset = focus
+        value.actualPixels = actualPixels
+        value.flipInPlace = flipInPlace
+        value.inspecting = inspecting
+        value.pairId = savedPairId ?? pair?.id
+        value.showingAllPairs = annotations.manifest?.showingAll
+        return value
+    }
+
+    private func restore(_ saved: DraftViewport) {
+        annotations.manifest?.showingAll = saved.showingAllPairs == true
+        let pairs = annotations.manifest?.visiblePairs ?? []
+        let requested = saved.pairId.map { Data($0.utf8) }
+        let restored = pairs.first { Data($0.id.utf8) == requested }
+        pairKey = (restored ?? pairs.first).map { Data($0.id.utf8) }
+        savedPairId = saved.pairId
+        if let item = saved.viewedItemId, let index = frames.firstIndex(where: {
+            $0.attachment?.id.stringValue == item
+        }) {
+            inspect(index)
         }
+        savedItemId = saved.viewedItemId
+        if let candidate = saved.viewedCandidateId {
+            annotations.inspect(candidate)
+        }
+        zoom = max(1, saved.zoomScale)
+        focus = saved.panOffset ?? .center
+        actualPixels = saved.actualPixels == true
+        flipInPlace = saved.flipInPlace == true
+        inspecting = saved.inspecting == true
     }
 }

@@ -253,6 +253,7 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     let changed = AnswerPayload.choose(last.id, scopes: ["b", "a"], carrying: blank(choice))
     #expect(!recorded.changesAnswer(nil))
     #expect(!recorded.changesAnswer(previous))
+    #expect(recorded.updateTitle(previous) == "Update answer")
     #expect(recorded.changesAnswer(changed))
     #expect(recorded.updateTitle(changed) == "Update answer · \(last.label)")
     let reverted = AnswerPayload.choose(first.id, scopes: ["b", "a"], carrying: blank(choice))

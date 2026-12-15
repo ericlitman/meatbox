@@ -1,0 +1,121 @@
+import MeatboxCore
+import SwiftUI
+
+extension View {
+    func inspection(_ review: VisualReview) -> some View {
+        @Bindable var state = review
+        #if os(iOS)
+            return fullScreenCover(isPresented: $state.inspecting) {
+                ComparisonInspection(review: review)
+            }
+        #else
+            return sheet(isPresented: $state.inspecting) {
+                ComparisonInspection(review: review).frame(minWidth: 480, minHeight: 540)
+            }
+        #endif
+    }
+}
+
+private struct ComparisonInspection: View {
+    let review: VisualReview
+    @State private var chrome = true
+
+    var body: some View {
+        GeometryReader { geometry in
+            if !review.frames.isEmpty {
+                let frame = review.frames[review.displayedIndex]
+                ComparisonCanvas(review: review, frame: frame, framed: false,
+                                 fixedHeight: geometry.size.height)
+                    .overlay(alignment: .topLeading) {
+                        if chrome, review.chosen(frame) {
+                            Label("Your choice", systemImage: "checkmark.circle.fill")
+                                .font(.footnote.weight(.semibold)).foregroundStyle(Color.meatbox)
+                                .padding(8).background(.regularMaterial, in: Capsule()).padding()
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .modifier(CanvasGestures(review: review))
+                    .simultaneousGesture(TapGesture().onEnded {
+                        if !review.annotating {
+                            chrome.toggle()
+                        }
+                    })
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if chrome {
+                ViewThatFits {
+                    HStack(spacing: 8) { ZoomControls(review: review); tools }
+                    VStack { HStack { tools }; ZoomControls(review: review) }
+                }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if chrome, let frame = shown, review.frames.count > 1 || frame.sources.count > 1 {
+                VStack(spacing: 8) {
+                    CandidatePicker(review: review, frame: frame)
+                    if review.frames.count > 1 {
+                        ScrollView {
+                            Alternatives(review: review)
+                        }.scrollBounceBehavior(.basedOnSize)
+                            .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(Appearance.inset)
+            }
+        }
+        .task(id: review.rasters(review.flipFrames)) { await review.prepare(review.flipFrames) }
+        .tint(.meatbox)
+        #if os(iOS)
+            .toolbarVisibility(chrome ? .visible : .hidden, for: .navigationBar)
+            .statusBarHidden(!chrome)
+            .persistentSystemOverlays(chrome ? .automatic : .hidden)
+        #endif
+    }
+
+    private var shown: VisualFrame? {
+        review.frames.indices.contains(review.displayedIndex)
+            ? review.frames[review.displayedIndex] : nil
+    }
+
+    @ViewBuilder private var tools: some View {
+        Spacer()
+        CanvasTools(review: review)
+        Button("Done") { review.inspecting = false }.buttonStyle(CanvasTool(active: false))
+            .keyboardShortcut(.cancelAction)
+    }
+}
+
+struct CanvasGestures: ViewModifier {
+    let review: VisualReview
+    @State private var start: Double?
+    @State private var claimed = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(MagnifyGesture().onChanged { value in
+                if start == nil {
+                    start = review.zoom
+                }
+                review.zoom = max(1, (start ?? 1) * value.magnification)
+            }.onEnded { _ in start = nil })
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard !review.annotating else { return }
+                if review.zoom > 1 || review.actualPixels {
+                    review.reset()
+                } else {
+                    review.zoom = 2
+                }
+            })
+            .simultaneousGesture(DragGesture(minimumDistance: 32).onChanged { _ in
+                if review.dragging {
+                    claimed = true
+                }
+            }.onEnded { drag in
+                defer { claimed = false }
+                guard !claimed, !review.dragging, review.zoom == 1, !review.actualPixels,
+                      !review.annotating,
+                      abs(drag.translation.width) > abs(drag.translation.height) else { return }
+                review.inspect(review.displayedIndex + (drag.translation.width < 0 ? 1 : -1))
+            })
+    }
+}

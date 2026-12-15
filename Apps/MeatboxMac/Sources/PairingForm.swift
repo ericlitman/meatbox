@@ -2,6 +2,7 @@ import MeatboxCore
 import SwiftUI
 
 struct PairingForm: View {
+    @Environment(\.palette) private var palette
     @Binding var link: String
     let server: URL?
     let localAvailable: Bool
@@ -10,7 +11,8 @@ struct PairingForm: View {
     let verify: (PairingOffer) async throws -> Void
     let join: (PairingInvitation, PairingOffer, String, Bool) async throws -> Void
     let finish: (Bool) async -> Void
-    var details: (Bool) -> Void = { _ in }
+    var openInbox: () -> Void = {}
+    var delivering: () -> Bool = { false }
     @State private var input = ""
     @State private var address = ""
     @State private var changing = false
@@ -49,28 +51,59 @@ struct PairingForm: View {
         #endif
     }
 
-    private var expanded: Bool {
-        preview != nil || help || problem != nil || !input.isEmpty
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let preview {
-                confirmation(preview)
-            } else {
-                entry
-            }
-            if let problem {
-                Label(problem.message, systemImage: "exclamationmark.triangle")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !connected {
-                actions
-            }
+        Group {
+            #if os(iOS)
+                ScrollView {
+                    if connected {
+                        content.containerRelativeFrame(.vertical)
+                    } else {
+                        content
+                    }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle(preview == nil ? "Connect your inbox" : "")
+                .navigationBarTitleDisplayMode(preview == nil ? .large : .inline)
+                .toolbar {
+                    if preview != nil, !connected {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Back", systemImage: "chevron.left", action: back)
+                                .tint(.primary)
+                                .disabled(attempt != nil)
+                        }
+                    } else if let cancel, preview == nil {
+                        ToolbarItem(placement: .cancellationAction) { Button(
+                            "Cancel",
+                            action: cancel
+                        ) }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if connected {
+                        Button(action: openInbox) {
+                            Text("Open Inbox").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(ReaderButton(primary: true))
+                        .padding(Appearance.inset).background(.bar)
+                    } else {
+                        VStack(spacing: 12) {
+                            if preview == nil {
+                                Button { stop(); scanning = true } label: {
+                                    Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                                        .frame(maxWidth: .infinity)
+                                }.buttonStyle(ReaderButton(primary: true))
+                                paste.buttonStyle(.bordered).controlSize(.large)
+                                    .buttonBorderShape(.roundedRectangle(radius: 10))
+                            } else {
+                                actions
+                            }
+                        }.padding(Appearance.inset).background(.bar)
+                    }
+                }
+            #else
+                content
+            #endif
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: expanded, initial: true) { details(expanded) }
         .onChange(of: link, initial: true) {
             guard !link.isEmpty, preview == nil || attempt == nil else { return }
             replace(link)
@@ -90,37 +123,90 @@ struct PairingForm: View {
             }
         #endif
     }
+}
+
+extension PairingForm {
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let preview {
+                confirmation(preview)
+            } else {
+                entry
+            }
+            if let problem {
+                Label(problem.message, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            #if os(macOS)
+                if !connected, preview != nil {
+                    actions
+                }
+            #endif
+        }
+        .padding(Appearance.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var paste: some View {
+        Button {
+            #if os(iOS)
+                replace(UIPasteboard.general.string ?? "", inspect: true)
+            #else
+                replace(NSPasteboard.general.string(forType: .string) ?? "", inspect: true)
+            #endif
+        } label: {
+            Label("Paste link or code", systemImage: "doc.on.clipboard")
+                .frame(maxWidth: .infinity)
+                .font(Appearance.action)
+        }
+    }
 
     @ViewBuilder private var entry: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Connect your inbox", systemImage: "tray")
-                .font(.title2.weight(.semibold))
-            Text("Use the link or code from your Meatbox server.").foregroundStyle(.secondary)
+            #if os(macOS)
+                Text("Connect your inbox").font(Appearance.question)
+            #endif
+            Text("Use the link or code from your Meatbox server.").font(Appearance.body)
+                .foregroundStyle(palette.detail).lineSpacing(Appearance.leading)
         }
         #if os(iOS)
-            Button { stop(); scanning = true } label: {
-                Label("Scan QR code", systemImage: "qrcode.viewfinder")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent)
             if noCamera {
                 Text("Camera unavailable. Paste a link or code instead.")
             }
+        #else
+            paste.buttonStyle(ReaderButton(primary: true))
         #endif
         VStack(alignment: .leading, spacing: 8) {
-            Button("Paste link or code", systemImage: "doc.on.clipboard") {
-                #if os(iOS)
-                    replace(UIPasteboard.general.string ?? "", inspect: true)
-                #else
-                    replace(NSPasteboard.general.string(forType: .string) ?? "", inspect: true)
-                #endif
-            }.frame(minHeight: target)
-            SecureField("Link or code", text: Binding(get: { input }, set: { replace($0) }))
-                .textFieldStyle(.roundedBorder)
-                .frame(minHeight: target)
+            SecureField("Link or code", text: Binding(get: { input }, set: { replace($0) }),
+                        prompt: Text("Link or code").foregroundColor(palette.metadata))
+                .padding(.trailing, Appearance.target)
+                .modifier(PairingField())
                 .autocorrectionDisabled()
-                .onSubmit { proceed() }
+            #if os(iOS)
+                .textContentType(.oneTimeCode)
+                .submitLabel(.continue)
+            #endif
+                .onSubmit {
+                    if !input.isEmpty {
+                        proceed()
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    Button(actionTitle, systemImage: "arrow.right.circle.fill") { proceed() }
+                        .labelStyle(.iconOnly).font(.title2)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
+                        .disabled(attempt != nil || input.isEmpty)
+                        .frame(width: Appearance.target, height: Appearance.target)
+                        .contentShape(Rectangle())
+                }
+            if attempt != nil {
+                HStack { ProgressView("Checking link…"); Button("Cancel") { stop() } }
+            } else if problem != nil {
+                Button(actionTitle) { proceed() }
+            }
             if isLink, let endpoint = invitation?.endpoint {
-                Text(endpoint.absoluteString).foregroundStyle(.secondary)
+                Text(endpoint.serverAddress).foregroundStyle(palette.detail)
             } else if !isLink, !input.isEmpty {
                 serverField
             }
@@ -135,21 +221,13 @@ struct PairingForm: View {
                 Text("meatbox pair create --kind owner_device --label reviewer --short-code")
                     .font(.callout.monospaced()).textSelection(.enabled)
             }.padding(.top, 8)
-        }
-    }
-
-    private var target: CGFloat {
-        #if os(iOS)
-            44
-        #else
-            28
-        #endif
+        }.tint(palette.detail).foregroundStyle(palette.detail)
     }
 
     @ViewBuilder private var serverField: some View {
         if !changing, let server {
             HStack {
-                Text(server.absoluteString)
+                Text(server.serverHost)
                 Spacer()
                 Button("Change") {
                     stop()
@@ -158,8 +236,10 @@ struct PairingForm: View {
                 }
             }
         } else {
-            TextField("Server address", text: $address, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
+            TextField("Server address", text: $address,
+                      prompt: Text("Server address").foregroundColor(palette.metadata),
+                      axis: .vertical)
+                .modifier(PairingField())
                 .onChange(of: address) { stop() }
             #if os(iOS)
                 .keyboardType(.URL)
@@ -171,28 +251,33 @@ struct PairingForm: View {
     }
 
     @ViewBuilder private func confirmation(_ offer: PairingOffer) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(connected ? "Connected to \(offer.accountDisplayName)" :
-                "Connect to \(offer.accountDisplayName)?",
-                systemImage: connected ? "checkmark.circle.fill" : "tray")
-                .font(.title2.weight(.semibold))
-            Text(offer.publicUrl.absoluteString).foregroundStyle(.secondary)
-        }.fixedSize(horizontal: false, vertical: true)
-        if !connected {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Full inbox access", systemImage: "tray.full")
-                LabeledContent("Device", value: device)
-                LabeledContent("Expires", value: offer.expiresAt.date.formatted())
-                DisclosureGroup("Server key") {
-                    Text(offer.publicKeyEd25519).font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                }
+        if connected {
+            VStack(spacing: 12) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 48)).foregroundStyle(.green)
+                    .accessibilityHidden(true)
+                Text("Connected to \(offer.accountDisplayName)").font(Appearance.question)
+                Text(offer.publicUrl.serverHost).foregroundStyle(palette.detail)
+                Text(!notifications ? "Decision notifications off" :
+                    delivering() ? "Decision notifications on" : "Notification preference saved")
+                    .font(.footnote).foregroundStyle(palette.detail)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Decision notifications", isOn: $notifications).toggleStyle(.switch)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+        } else {
+            Text("Connect to \(offer.accountDisplayName)?").font(Appearance.question)
+                .fixedSize(horizontal: false, vertical: true)
+            details(offer).tint(palette.detail)
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: $notifications) {
+                    HStack { Text("Decision notifications"); Spacer(minLength: 8) }
+                }
+                .toggleStyle(.switch).tint(Color.meatbox)
+                .disabled(attempt != nil)
+                .pairingGroup()
                 Text("When a decision needs you, this device can alert you.")
-                    .foregroundStyle(.secondary).font(.callout)
-            }.disabled(attempt != nil)
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
+            }
         }
     }
 
@@ -209,24 +294,27 @@ struct PairingForm: View {
         return "Continue"
     }
 
+    private func back() {
+        stop()
+        preview = nil
+    }
+
     private var actions: some View {
         HStack {
-            if preview != nil || cancel != nil || attempt != nil {
-                Button("Back") {
-                    if preview != nil || attempt != nil {
-                        stop(); preview = nil
-                    } else {
-                        cancel?()
-                    }
-                }
-                .disabled(preview != nil && attempt != nil)
-                .frame(minHeight: target)
-            }
-            Spacer()
+            #if os(macOS)
+                Button("Back", action: back)
+                    .buttonStyle(SecondaryAction())
+                    .disabled(attempt != nil)
+                Spacer()
+            #endif
             Button { proceed() } label: {
-                Text(actionTitle).frame(minHeight: target - 8).padding(.horizontal, 12)
+                #if os(iOS)
+                    Text(actionTitle).frame(maxWidth: .infinity)
+                #else
+                    Text(actionTitle).padding(.horizontal, 12)
+                #endif
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(ReaderButton(primary: true))
             .keyboardShortcut(.defaultAction)
             .disabled(attempt != nil || (input.isEmpty && problem == nil))
         }.controlSize(.large)

@@ -20,6 +20,8 @@ struct MacReceiptView: View {
                            } else {
                                MacEvidenceView(item: item, workspace: workspace)
                            }
+                       }, measure: { height in
+                           surface.measure(height + 52, for: .review(request.identity.requestId))
                        })
     }
 }

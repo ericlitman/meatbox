@@ -204,6 +204,12 @@ public struct DraftConflict: Decodable, Error {
 public struct DraftViewport: Codable, Equatable, Sendable {
     public var viewedItemId: String?
     public var scrollAnchor: String?
+    public var viewedCandidateId: String?
+    public var pairId: String?
+    public var showingAllPairs: Bool?
+    public var actualPixels: Bool?
+    public var flipInPlace: Bool?
+    public var inspecting: Bool?
     public var zoomScale = 1.0
     public var panOffset: NormalizedPoint?
 

@@ -28,7 +28,7 @@ final class MacReview {
     private var local: Inputs
     private var correction: Correction?
     private(set) var conflicts: [DraftBranch] = []
-    private var viewport = DraftViewport()
+    var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
     var busy = false
@@ -198,6 +198,17 @@ struct MacEditor {
 
     var id: RequestId {
         review.id
+    }
+
+    var viewport: Binding<DraftViewport> {
+        Binding(get: { review.viewport }, set: { value in
+            guard writable else { return }
+            review.viewport = value
+            guard !review.correcting else { return }
+            do {
+                try store.engine.drafts.saveViewport(value, for: review.document)
+            } catch { review.problem = error.localizedDescription }
+        })
     }
 
     var pending: Bool {

@@ -158,6 +158,8 @@ private struct NotificationModel {
     await controller.setEnabled(true)
     controller.registrationFailed(NSError(domain: NSCocoaErrorDomain, code: 3000))
     #expect(controller.state.registration == .missingEntitlement)
+    #expect(controller.state.statusText ==
+        "Preference saved. Alerts need the App Store or TestFlight build.")
     await controller.didRegister(Data([0, 255]))
     await controller.didRegister(Data([1]))
     #expect(await server.tokens == ["00ff", "01"])
@@ -203,7 +205,7 @@ private struct NotificationModel {
 @Test func effectiveDeliveryRequiresPermissionRegistrationAndProvider() throws {
     var state = NotificationState()
     state.enabled = true
-    #expect(state.statusText == "Connecting…")
+    #expect(state.statusText == "Connecting to notifications…")
     state.registration = .registered
     state.permission = .authorized
     #expect(state.statusText != "On")
@@ -221,4 +223,43 @@ private struct NotificationModel {
     state.enabled = false
     state.registration = .removalPending
     #expect(state.statusText == "Turning off…")
+}
+
+private func capability(available: Bool, provider: String = "configured") throws -> PushStatus {
+    let data = Data("""
+    {"pushAvailable":\(available),"registered":true,"pushEnabled":true,
+    "providerStatus":"\(provider)"}
+    """.utf8)
+    return try JSONDecoder().decode(PushStatus.self, from: data)
+}
+
+@Test func deliveryNeedsAuthorizedRegistrationAndServerPush() throws {
+    var state = NotificationState()
+    state.enabled = true
+    state.permission = .authorized
+    state.capability = try capability(available: true)
+    #expect(!state.delivering)
+    for registration in [PushRegistrationState.registering, .unavailable, .missingEntitlement] {
+        state.registration = registration
+        #expect(!state.delivering)
+    }
+    state.registration = .registered
+    #expect(state.delivering)
+    #expect(state.statusText == "On")
+    state.capability = nil
+    #expect(!state.delivering)
+    state.capability = try capability(available: false)
+    #expect(!state.delivering)
+    #expect(state.statusText == "This server isn’t sending alerts")
+    state.capability = try capability(available: true, provider: "disabled")
+    #expect(!state.delivering)
+    state.capability = try capability(available: true, provider: "failed")
+    #expect(!state.delivering)
+    state.capability = try capability(available: true)
+    #expect(state.delivering)
+    state.permission = .denied
+    #expect(!state.delivering)
+    state.permission = .provisional
+    state.enabled = false
+    #expect(!state.delivering)
 }
