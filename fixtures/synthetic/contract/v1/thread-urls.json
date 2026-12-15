@@ -1,0 +1,42 @@
+{
+  "valid": [
+    "https://example.invalid/thread/1",
+    "https://example.invalid/thread#frag",
+    "https://example.invalid/a?q=1?x",
+    "https://example.invalid/a#x?y/z",
+    "https://example.invalid/a!$&'()*+,;=:@",
+    "https://example.invalid/%41",
+    "https://example.invalid:443/a",
+    "https://[::1]/a",
+    "t3-thread://v2/env/original%3A1"
+  ],
+  "invalid": [
+    "javascript:alert(1)",
+    "file:///tmp/thread",
+    "data:text/plain,x",
+    "t3://thread/env",
+    "http://example.invalid/thread",
+    "https:///thread",
+    "https://example.invalid/",
+    "https://user@example.invalid/t",
+    "https://example.invalid/a b",
+    "https://example.invalid/%zz",
+    "https://example.invalid/%4",
+    "https://example.invalid/thread#first#second",
+    "https://example.invalid/a[b]",
+    "https://example.invalid/a?q=[1]",
+    "https://example.invalid/a#[x]",
+    "https://example.invalid/a\u0007",
+    "https://example.invalid/a\u007f",
+    "https://example.invalid/\u00e9",
+    "https://example.invalid/a|b",
+    "https://example.invalid/a{b}",
+    "https://example.invalid/a\\b",
+    "https://example.invalid:99999/a",
+    "https://example.invalid:/a",
+    "https://exa%41mple.invalid/a",
+    "t3-thread://v2/env",
+    "t3-thread://v2/env/..",
+    "t3-thread://v2/env/a/b"
+  ]
+}

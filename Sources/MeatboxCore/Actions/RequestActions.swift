@@ -189,7 +189,7 @@ public struct InboxActionController: Sendable {
               url.user == nil, url.password == nil else { return nil }
         switch url.scheme {
         case "https", "t3": return url.host() == nil ? nil : url
-        case "t3-thread": return try? ThreadURL(link).url
+        case "t3-thread": return ThreadURL.isT3Thread(link) ? url : nil
         default: return nil
         }
     }

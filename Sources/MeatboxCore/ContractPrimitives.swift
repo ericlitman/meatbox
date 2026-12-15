@@ -99,7 +99,7 @@ public struct ThreadURL: ContractString {
         return !authority.hasSuffix(":") && (parts.port ?? 0) <= 65535
     }
 
-    private static func isT3Thread(_ link: String) -> Bool {
+    static func isT3Thread(_ link: String) -> Bool {
         let prefix = "t3-thread://v2/"
         guard link.hasPrefix(prefix) else { return false }
         let ids = link.dropFirst(prefix.count)

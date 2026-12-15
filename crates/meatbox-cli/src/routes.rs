@@ -125,8 +125,11 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 impl Routing {
     pub fn intent(&self) -> Value {
         json!({"harness":self.harness,"owner":self.owner,"conversation":self.conversation,
-            "poll":self.poll,"wait":self.wait,
-            "webhookUrl":self.t3_webhook_url.as_ref().or(self.webhook_url.as_ref())})
+            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_flag()})
+    }
+
+    pub fn webhook_flag(&self) -> Option<&String> {
+        self.t3_webhook_url.as_ref().or(self.webhook_url.as_ref())
     }
 
     pub fn explicit_transport(&self) -> bool {

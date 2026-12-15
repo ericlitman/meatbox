@@ -67,17 +67,29 @@ private func linked(_ link: String) throws -> DecisionRequest {
     }
 }
 
-@Test func rejectsInvalidPresentationThreadLinks() throws {
+private struct ThreadLinkVectors: Decodable {
+    let valid: [String]
+    let invalid: [String]
+}
+
+@Test func validatesPresentationThreadLinksLikeRust() throws {
     let request = try mixedRequests()[0]
-    for link in [
-        "javascript:alert(1)", "file:///tmp/thread", "data:text/plain,x", "t3://thread/env",
-        "http://example.invalid/thread", "https:///thread", "https://example.invalid/",
-        "https://user@example.invalid/t", "https://example.invalid/a b",
-        "https://example.invalid/%zz", "t3-thread://v2/env", "t3-thread://v2/env/..",
-        "https://example.invalid/" + String(repeating: "x", count: 2048),
-    ] {
-        #expect(throws: ContractError.self) {
+    let vectors = try fixture("thread-urls.json", as: ThreadLinkVectors.self)
+    let long = "https://example.invalid/" + String(repeating: "x", count: 2048)
+    for link in vectors.invalid + [long] {
+        #expect(throws: ContractError.self, "\(link)") {
             try altered(request, field: "presentation", key: "threadUrl", value: .string(link))
         }
     }
+    for link in vectors.valid {
+        let linked = try altered(request, field: "presentation", key: "threadUrl",
+                                 value: .string(link))
+        #expect(linked.presentation.threadUrl?.stringValue == link)
+    }
+}
+
+@Test func opensLongCanonicalReturnLinks() throws {
+    let link = "t3-thread://v2/env/" + String(repeating: "t", count: 2048)
+    #expect(throws: ContractError.self) { try ThreadURL(link) }
+    #expect(try InboxActionController.openSource(for: linked(link))?.absoluteString == link)
 }

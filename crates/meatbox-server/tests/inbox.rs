@@ -1469,6 +1469,103 @@ async fn webhook_includes_the_origin_and_selected_choice_without_changing_the_an
     assert!(!wake.to_string().contains(&receiver.url));
 }
 
+fn linked(key: &str, receiver: &Receiver, link: &str) -> Value {
+    let mut input = hooked(key);
+    input["presentation"]["threadUrl"] = json!(link);
+    input["returnRoute"] = json!({"transport":"webhook","webhookUrl":receiver.url});
+    input
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_webhook_events_keep_the_thread_link_of_their_revision() {
+    let mut receiver = Receiver::open(0).await;
+    let (owner, _dir) = serve(Inbox::with(Webhooks::AllowPrivate).await).await;
+    let first = "t3-thread://v2/env/first";
+    let published = owner
+        .call(
+            "POST",
+            "/requests",
+            linked("pending", &receiver, first),
+            200,
+        )
+        .await;
+    let rid = published["requestId"].as_str().unwrap();
+    let question = json!({"baseRevision":1,"text":"Which?"});
+    let event = ask(&owner, rid, question, "pending", 200).await["event"]["eventId"].clone();
+    let wake = receiver.next(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        (&wake["eventId"], &wake["threadUrl"]),
+        (&event, &json!(first))
+    );
+    let second = "t3-thread://v2/env/second";
+    let mut replacement = revised(&published["request"], "Which one?");
+    replacement["presentation"]["threadUrl"] = json!(second);
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/revisions"),
+            json!({"requestId":rid,"baseRevision":1,"replyToEventId":event,
+                "replacement":replacement}),
+            200,
+        )
+        .await;
+    let stored = owner
+        .call(
+            "GET",
+            &format!("/requests/{rid}/revisions/2"),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(stored["request"]["presentation"]["threadUrl"], second);
+    receiver.gate.add_permits(1000);
+    let retried = receiver.next(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        (&retried["eventId"], &retried["threadUrl"]),
+        (&event, &json!(first))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revisions_that_omit_the_thread_link_keep_the_origin() {
+    let mut receiver = Receiver::open(1000).await;
+    let (owner, _dir) = serve(Inbox::with(Webhooks::AllowPrivate).await).await;
+    let origin = "t3-thread://v2/env/origin";
+    let published = owner
+        .call("POST", "/requests", linked("kept", &receiver, origin), 200)
+        .await;
+    let rid = published["requestId"].as_str().unwrap();
+    let mut replacement = revised(&published["request"], "Ship now?");
+    replacement["presentation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("threadUrl");
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/revisions"),
+            json!({"requestId":rid,"baseRevision":1,"replacement":replacement}),
+            200,
+        )
+        .await;
+    let stored = owner
+        .call(
+            "GET",
+            &format!("/requests/{rid}/revisions/2"),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(stored["request"]["presentation"]["threadUrl"], origin);
+    let mut answer = submission(rid);
+    answer["baseRevision"] = json!(2);
+    owner
+        .call("POST", &format!("/requests/{rid}/answer"), answer, 200)
+        .await;
+    let wake = receiver.next(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(wake["threadUrl"], origin);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn webhooks_retry_until_acknowledged() {
     let mut receiver = Receiver::open(1000).await;

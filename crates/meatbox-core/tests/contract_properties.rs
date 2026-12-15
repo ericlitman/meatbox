@@ -1,13 +1,15 @@
 use meatbox_core::*;
 use serde_json::{json, Value};
 
-fn row(file: &str, index: usize) -> Value {
+fn fixture(file: &str) -> Value {
     let path = format!(
         "{}/../../fixtures/synthetic/contract/v1/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
-    let rows: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    rows[index].clone()
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn row(file: &str, index: usize) -> Value {
+    fixture(file)[index].clone()
 }
 fn inbox(index: usize) -> Value {
     row("mixed-inbox.json", index)["request"].clone()
@@ -50,30 +52,29 @@ fn round_trip_and_digest(seed: u8, copy: String) {
 
 #[test]
 fn thread_links_are_validated_on_decode() {
+    let vectors = fixture("thread-urls.json");
     let mut raw = inbox(0);
-    for link in [
-        "javascript:alert(1)",
-        "file:///tmp/thread",
-        "data:text/plain,x",
-        "http://example.invalid/thread",
-        "https:///thread",
-        "https://example.invalid/",
-        "https://user@example.invalid/t",
-        "https://example.invalid/a b",
-        "https://example.invalid/%zz",
-        "t3-thread://v2/env",
-        "t3-thread://v2/env/..",
-        "t3-thread://v2/env/a/b",
-        &format!("https://example.invalid/{}", "x".repeat(2048)),
-    ] {
-        raw["presentation"]["threadUrl"] = json!(link);
+    let long = json!(format!("https://example.invalid/{}", "x".repeat(2048)));
+    for link in vectors["invalid"].as_array().unwrap().iter().chain([&long]) {
+        raw["presentation"]["threadUrl"] = link.clone();
         assert!(
             serde_json::from_value::<DecisionRequest>(raw.clone()).is_err(),
             "{link}"
         );
     }
-    raw["presentation"]["threadUrl"] = json!("https://example.invalid/thread/1");
-    assert!(validate_publish(&raw, now()).is_empty());
+    for link in vectors["valid"].as_array().unwrap() {
+        raw["presentation"]["threadUrl"] = link.clone();
+        assert!(validate_publish(&raw, now()).is_empty(), "{link}");
+    }
+}
+
+#[test]
+fn canonical_t3_routes_are_not_capped_like_presentation_links() {
+    let thread = "t".repeat(2048);
+    let route = ThreadUrl::t3_route("env", &thread).unwrap();
+    assert!(route.len() > 2048);
+    assert!(ThreadUrl::is_t3(&route));
+    assert!(route.parse::<ThreadUrl>().is_err());
 }
 
 #[tear_pbt::test]

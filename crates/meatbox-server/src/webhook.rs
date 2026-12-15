@@ -129,15 +129,17 @@ fn select(
 ) -> Result<Option<Job>> {
     Ok(conn
         .query_row(
-            "SELECT e.event_id,CASE WHEN r.request_json->>'$.presentation.threadUrl' IS NULL
+            "SELECT e.event_id,CASE WHEN v.request_json->>'$.presentation.threadUrl' IS NULL
             THEN event_json ELSE json_patch(event_json,json_object(
                 'account',e.account_id,'requestId',e.request_id,
                 'choice',payload_json->>'$.submission.answer.selectedChoiceId',
-                'threadUrl',r.request_json->>'$.presentation.threadUrl'
+                'threadUrl',v.request_json->>'$.presentation.threadUrl'
             )) END,webhook_url,route_version,next_retry_at,
             delivery,a.expires_at FROM envelopes e JOIN conversation_routes c
             USING(account_id,conversation_id)
-            JOIN active_requests r ON r.request_id=e.request_id
+            LEFT JOIN request_revisions v ON v.request_id=e.request_id
+            AND v.revision=coalesce(payload_json->>'$.baseRevision',
+                payload_json->>'$.submission.baseRevision')
             JOIN credentials a ON a.account_id=e.account_id
             AND a.credential_id=e.credential_id
             WHERE e.account_id=?1 AND delivery IN ('saved','transportAccepted')

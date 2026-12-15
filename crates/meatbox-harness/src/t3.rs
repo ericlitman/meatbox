@@ -100,11 +100,10 @@ impl HarnessAdapter for T3HarnessAdapter {
     }
 
     fn verify_deep_link(&self) -> Option<String> {
-        ThreadUrl::t3(
+        ThreadUrl::t3_route(
             self.t3_environment_id.as_deref()?,
             self.t3_thread_id.as_deref()?,
         )
-        .map(|url| url.as_str().to_owned())
     }
 }
 
@@ -127,5 +126,18 @@ mod tests {
         );
         assert!(ThreadUrl::is_t3(&link));
         assert_eq!(adapter.resolve_identity().unwrap(), owner_for(&link));
+    }
+
+    #[test]
+    fn long_canonical_routes_keep_their_owner() {
+        let adapter = T3HarnessAdapter::new("t:".repeat(700), None, Some("env".into()), None);
+        let link = adapter.verify_deep_link().unwrap();
+        assert!(link.len() > 2048);
+        assert_eq!(adapter.resolve_identity().unwrap(), owner_for(&link));
+        let route = adapter
+            .resolve_return_route(owner_for(&link))
+            .unwrap()
+            .verified_conversation_link;
+        assert_eq!(route.as_deref(), Some(link.as_str()));
     }
 }

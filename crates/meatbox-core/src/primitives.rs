@@ -67,18 +67,20 @@ impl ThreadUrl {
         let Some((host, path)) = address.split_once('/') else {
             return false;
         };
+        let target = &rest[host.len()..];
         !host.contains('%')
             && !path.trim_matches('/').is_empty()
+            && target.matches('#').count() <= 1
+            && !target.contains(['[', ']'])
             && crate::validate::valid_app_link(link)
     }
 
-    pub fn t3(environment: &str, thread: &str) -> Option<Self> {
-        let link = format!(
+    pub fn t3_route(environment: &str, thread: &str) -> Option<String> {
+        Some(format!(
             "t3-thread://v2/{}/{}",
             segment(environment)?,
             segment(thread)?
-        );
-        (link.len() <= Self::MAX_BYTES).then_some(Self(link))
+        ))
     }
 
     pub fn is_t3(link: &str) -> bool {

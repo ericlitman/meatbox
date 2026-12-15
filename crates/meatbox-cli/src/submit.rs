@@ -623,11 +623,6 @@ pub fn revision(client: &Client, file: &Path, request: &Value) -> Result<Value> 
     }
     replacement["presentation"]["projectDisplay"] =
         request["presentation"]["projectDisplay"].clone();
-    if let Some(link) = request["presentation"].get("threadUrl") {
-        if replacement["presentation"].get("threadUrl").is_none() {
-            replacement["presentation"]["threadUrl"] = link.clone();
-        }
-    }
     let revision = replacement["revision"]
         .as_object_mut()
         .ok_or("missing revision")?;
@@ -865,8 +860,13 @@ impl Command {
             "explicitProject":input.target.explicit_project});
         let wait = input.routing.wait;
         let explicit_transport = input.routing.explicit_transport();
+        let webhook_flag = input.routing.webhook_flag().is_some();
         let ctx = input.routing.discover(client)?;
-        if let Some(link) = &ctx.thread_link {
+        let derived = ctx
+            .thread_link
+            .as_deref()
+            .map(str::parse::<core::ThreadUrl>);
+        if let Some(Ok(link)) = derived {
             if data["presentation"].get("threadUrl").is_none() {
                 data["presentation"]["threadUrl"] = json!(link);
             }
@@ -876,7 +876,7 @@ impl Command {
         intent["workspace"] = json!({
             "path":hex::encode(Sha256::digest(ctx.workspace_path.as_os_str().as_encoded_bytes())),
             "repoRemote":ctx.repo_remote,"branch":ctx.branch,"projectHints":ctx.project_hints});
-        let t3_webhook = (ctx.harness_kind == "t3")
+        let t3_webhook = (ctx.harness_kind == "t3" && !webhook_flag)
             .then(|| T3HarnessAdapter::from_env().webhook_url)
             .flatten();
         let explicit_transport = explicit_transport || t3_webhook.is_some();

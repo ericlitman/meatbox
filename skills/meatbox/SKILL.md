@@ -78,7 +78,8 @@ reads `$T3CODE_HOME/userdata/environment-id`. Use `--thread-url` to override the
 `presentation.threadUrl` in a creation manifest. The flag takes precedence. **Talk it through**
 opens this link on Mac and iPhone, even after an answer or handoff. The link does not change
 the owner or webhook. Use a canonical T3 link or an HTTPS URL with a host and path, up to
-2048 bytes. Keep the private webhook URL out of the presentation.
+2048 bytes. If the derived T3 link is longer, Meatbox omits it from the presentation. Keep the
+private webhook URL out of the presentation.
 
 ## Submit and resume
 
@@ -115,7 +116,9 @@ the owner or webhook. Use a canonical T3 link or an HTTPS URL with a host and pa
    If options or scope changed, revise the request and explain what changed.
 6. Apply only the current answer. Respect refusals, expiry, cancellations and corrections.
    A wake may repeat, because delivery is at least once. Skip repeated effects for a handled
-   event. Run `meatbox ack <eventId>` in the owning thread after handling the verified event.
+   event. After handling the verified event, acknowledge it in the owning thread with the
+   argument array `["meatbox", "ack", "--account=" + account, "--", eventId]`, using the
+   verified account and event ID. Quote each value as for `meatbox get`.
    Meatbox retries until acknowledgement. After a handoff, Meatbox refuses
    acknowledgements from the earlier route. Retain the conversation and event IDs and use the
    new route owner.
