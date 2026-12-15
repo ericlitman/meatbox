@@ -17,7 +17,7 @@ final class MacWorkspace {
         root: root, credentials: credentials
     )
     weak var coordinator: MacAppCoordinator?
-    let helper = MacServiceHelperController()
+    let helper: MacServiceHelperController
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
     private(set) var current: SavedAccount?
@@ -35,6 +35,10 @@ final class MacWorkspace {
     var pairingLink = ""
     private var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
+
+    init() {
+        helper = MacServiceHelperController(preview: preview)
+    }
 
     var connection: String {
         guard let store else { return health == nil ? "Unavailable" : "Connected" }
@@ -234,6 +238,8 @@ final class MacWorkspace {
 
 @MainActor @Observable
 final class MacServiceHelperController {
+    private let preview: Bool
+    @ObservationIgnored private var stdinPipe: Pipe?
     private var process: Process?
     var running: Bool {
         process != nil
@@ -242,8 +248,16 @@ final class MacServiceHelperController {
     var network = false
     var problem: String?
 
+    init(preview: Bool) {
+        self.preview = preview
+    }
+
+    deinit {
+        try? stdinPipe?.fileHandleForWriting.close()
+    }
+
     func start() {
-        guard !running else { return }
+        guard !preview, !running else { return }
         let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             problem = "Embedded meatbox helper is not bundled in this build"
@@ -251,22 +265,32 @@ final class MacServiceHelperController {
         }
         let task = Process()
         task.executableURL = helper
-        task.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420"]
+        let bind = network ? "0.0.0.0:7420" : "127.0.0.1:7420"
+        task.arguments = ["serve", "--bind", bind, "--exit-on-stdin-eof"]
+        let pipe = Pipe()
+        task.standardInput = pipe
+        defer { try? pipe.fileHandleForReading.close() }
         task.terminationHandler = { [weak self] task in
             Task { @MainActor in
                 guard let self, self.process === task else { return }
-                self.process = nil
+                self.stop()
                 self.problem = "Service stopped. Check the helper and port 7420."
             }
         }
         do {
             try task.run()
+            stdinPipe = pipe
             process = task
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch {
+            try? pipe.fileHandleForWriting.close()
+            problem = error.localizedDescription
+        }
     }
 
     func stop() {
+        try? stdinPipe?.fileHandleForWriting.close()
+        stdinPipe = nil
         if let process, process.isRunning {
             process.terminate()
         }

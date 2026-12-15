@@ -1,11 +1,11 @@
 use serde_json::Value;
 use std::{
     fs::Permissions,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -48,11 +48,136 @@ fn invalid_bind() {
 
 struct Server(Child);
 
+impl Server {
+    fn exit_status(&mut self) -> ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn expect_clean_exit(&mut self) {
+        let status = self.exit_status();
+        assert!(status.success(), "{status}");
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn serve_on_any_port(dir: &Path, stdin: impl Into<Stdio>, flags: &[&str]) -> (Server, String) {
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_meatbox"))
+            .args([
+                "serve",
+                "--json-startup",
+                "--bind",
+                "127.0.0.1:0",
+                "--data-dir",
+            ])
+            .arg(dir)
+            .args(flags)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut startup = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut startup)
+        .unwrap();
+    let startup: Value = serde_json::from_str(&startup).unwrap();
+    let url = startup["endpoint"].as_str().unwrap().to_string();
+    assert!(!url.ends_with(":0"), "{url}");
+    (server, url)
+}
+
+fn health(url: &str) -> u16 {
+    ureq::get(format!("{url}/health"))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn stdin_eof_shutdown_is_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let flags = ["--exit-on-stdin-eof"];
+
+    let (mut helper, url) = serve_on_any_port(dir.path(), Stdio::piped(), &flags);
+    assert_eq!(health(&url), 200);
+    drop(helper.0.stdin.take().unwrap());
+    helper.expect_clean_exit();
+
+    serve_on_any_port(dir.path(), Stdio::null(), &flags)
+        .0
+        .expect_clean_exit();
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    rustix::io::ioctl_fionbio(&reader, true).unwrap();
+    let (mut nonblocking, url) = serve_on_any_port(dir.path(), reader, &flags);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(health(&url), 200);
+    assert!(nonblocking.0.try_wait().unwrap().is_none());
+    drop(writer);
+    nonblocking.expect_clean_exit();
+
+    let (mut standalone, url) = serve_on_any_port(dir.path(), Stdio::null(), &[]);
+    assert_eq!(health(&url), 200);
+    assert!(standalone.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn stdin_eof_shutdown_rejects_a_terminal() {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+    let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&controller).unwrap();
+    unlockpt(&controller).unwrap();
+    let terminal = ptsname(&controller, Vec::new()).unwrap();
+    let terminal = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(terminal.to_str().unwrap())
+            .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let serve = |args: &[&str]| {
+        Server(
+            Command::new(env!("CARGO_BIN_EXE_meatbox"))
+                .args(["serve", "--exit-on-stdin-eof", "--bind", "127.0.0.1:0"])
+                .arg("--data-dir")
+                .arg(dir.path())
+                .args(args)
+                .stdin(terminal())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    };
+
+    let mut rejected = serve(&[]);
+    assert_eq!(rejected.exit_status().code(), Some(2));
+    let mut stderr = String::new();
+    rejected
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.contains("requires piped stdin"), "{stderr}");
+    serve(&["--check"]).expect_clean_exit();
 }
 
 fn meatbox(state: &Path, env: &[(&str, &str)], args: &[&str]) -> Value {
@@ -192,15 +317,7 @@ fn pairing_migration_and_shutdown() {
         .status()
         .unwrap()
         .success());
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = server.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert!(status.success());
+    server.expect_clean_exit();
     assert_eq!(
         std::fs::metadata(data.join("meatbox.sqlite3-wal"))
             .unwrap()

@@ -1408,7 +1408,7 @@ async fn serve(inbox: Inbox) -> (Client, tempfile::TempDir) {
         dir,
     } = inbox;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    tokio::spawn(service.serve(listener));
+    tokio::spawn(service.serve(listener, std::future::pending()));
     (owner, dir)
 }
 
@@ -2233,7 +2233,7 @@ async fn dropping_serve_releases_the_data_directory() {
     } = Inbox::open().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let serving = tokio::spawn(service.serve(listener));
+    let serving = tokio::spawn(service.serve(listener, std::future::pending()));
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     stream
         .write_all(b"GET /health HTTP/1.1\r\nHost: inbox\r\nConnection: close\r\n\r\n")
