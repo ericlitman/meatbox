@@ -144,6 +144,8 @@ pub struct Input {
     title: Option<String>,
     #[arg(long, help = "Summarize the request or artifact")]
     summary: Option<String>,
+    #[arg(long, help = "Open the originating T3 thread or HTTPS conversation")]
+    thread_url: Option<core::ThreadUrl>,
     #[arg(long, help = "Upload a local file (repeatable)")]
     attach: Vec<PathBuf>,
     #[arg(long, help = "Reuse this key when retrying the same submission")]
@@ -621,6 +623,11 @@ pub fn revision(client: &Client, file: &Path, request: &Value) -> Result<Value> 
     }
     replacement["presentation"]["projectDisplay"] =
         request["presentation"]["projectDisplay"].clone();
+    if let Some(link) = request["presentation"].get("threadUrl") {
+        if replacement["presentation"].get("threadUrl").is_none() {
+            replacement["presentation"]["threadUrl"] = link.clone();
+        }
+    }
     let revision = replacement["revision"]
         .as_object_mut()
         .ok_or("missing revision")?;
@@ -831,6 +838,9 @@ impl Command {
         if let Some(summary) = input.summary {
             data["presentation"]["summary"] = json!(summary);
         }
+        if let Some(url) = input.thread_url {
+            data["presentation"]["threadUrl"] = json!(url);
+        }
         let files = Files::prepare(&mut data, input.file.as_deref(), &input.attach)?;
         if input.routing.conversation.is_none() {
             if let Some(cid) = data["conversationId"].as_str() {
@@ -856,6 +866,11 @@ impl Command {
         let wait = input.routing.wait;
         let explicit_transport = input.routing.explicit_transport();
         let ctx = input.routing.discover(client)?;
+        if let Some(link) = &ctx.thread_link {
+            if data["presentation"].get("threadUrl").is_none() {
+                data["presentation"]["threadUrl"] = json!(link);
+            }
+        }
         intent["ownerConsumerId"] = json!(ctx.owner_consumer_id);
         intent["conversationId"] = json!(ctx.conversation_id);
         intent["workspace"] = json!({

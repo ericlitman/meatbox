@@ -575,7 +575,7 @@ impl Attachment {
     }
 }
 
-fn valid_app_link(url: &str) -> bool {
+pub(crate) fn valid_app_link(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };

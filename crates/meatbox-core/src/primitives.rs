@@ -53,6 +53,83 @@ wire_string!(ContentDigest, |s: &str| s.len() == 71
 wire_string!(CurrencyCode, |s: &str| s.len() == 3
     && s.bytes().all(|b| b.is_ascii_uppercase()));
 
+wire_string!(ThreadUrl, |link: &str| link.len() <= ThreadUrl::MAX_BYTES
+    && (ThreadUrl::is_t3(link) || ThreadUrl::is_https(link)));
+
+impl ThreadUrl {
+    const MAX_BYTES: usize = 2048;
+
+    fn is_https(link: &str) -> bool {
+        let Some(rest) = link.strip_prefix("https://") else {
+            return false;
+        };
+        let address = rest.split(['?', '#']).next().unwrap_or_default();
+        let Some((host, path)) = address.split_once('/') else {
+            return false;
+        };
+        !host.contains('%')
+            && !path.trim_matches('/').is_empty()
+            && crate::validate::valid_app_link(link)
+    }
+
+    pub fn t3(environment: &str, thread: &str) -> Option<Self> {
+        let link = format!(
+            "t3-thread://v2/{}/{}",
+            segment(environment)?,
+            segment(thread)?
+        );
+        (link.len() <= Self::MAX_BYTES).then_some(Self(link))
+    }
+
+    pub fn is_t3(link: &str) -> bool {
+        link.strip_prefix("t3-thread://v2/")
+            .and_then(|ids| ids.split_once('/'))
+            .is_some_and(|(environment, thread)| canonical(environment) && canonical(thread))
+    }
+}
+
+fn segment(value: &str) -> Option<String> {
+    if matches!(value, "" | "." | "..") || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let mut encoded = String::new();
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            use std::fmt::Write;
+            write!(encoded, "%{b:02X}").unwrap();
+        }
+    }
+    Some(encoded)
+}
+
+fn canonical(encoded: &str) -> bool {
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(byte) = encoded
+                .get(i + 1..i + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            else {
+                return false;
+            };
+            decoded.push(byte);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .and_then(|value| segment(&value))
+        .as_deref()
+        == Some(encoded)
+}
+
 macro_rules! text_codec {
     ($name:ident) => {
         impl<'de> Deserialize<'de> for $name {

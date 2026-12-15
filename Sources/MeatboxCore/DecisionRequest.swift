@@ -46,6 +46,7 @@ public struct Presentation: Codable, Equatable, Sendable {
     public let whatWaits: String?
     public let projectDisplay: String
     public let provenance: String?
+    public let threadUrl: ThreadURL?
 }
 
 public struct Evidence: Codable, Equatable, Sendable {

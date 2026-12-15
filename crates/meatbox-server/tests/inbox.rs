@@ -1438,6 +1438,38 @@ async fn answer(client: &Client, publisher: &Client, key: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn webhook_includes_the_origin_and_selected_choice_without_changing_the_answer() {
+    let mut receiver = Receiver::open(1).await;
+    let (owner, _dir) = serve(Inbox::with(Webhooks::AllowPrivate).await).await;
+    let mut input = hooked("thread");
+    let origin = "t3-thread://v2/env/thread";
+    input["presentation"]["threadUrl"] = json!(origin);
+    input["returnRoute"] = json!({"transport":"webhook","webhookUrl":receiver.url,
+        "verifiedConversationLink":"t3-thread://v2/env/other"});
+    input["interaction"] = json!({"kind":"choice","allowCustomResponse":false,
+        "optionalScopes":[],"choices":[
+            {"id":"a","label":"A","effect":"Use A","attachmentIds":[]},
+            {"id":"b","label":"B","effect":"Use B","attachmentIds":[]}]});
+    let published = owner.call("POST", "/requests", input, 200).await;
+    let rid = published["requestId"].as_str().unwrap();
+    let mut answer = submission(rid);
+    answer["answer"] = json!({"kind":"choice","selectedChoiceId":"b","scopes":[]});
+    let result = owner
+        .call("POST", &format!("/requests/{rid}/answer"), answer, 200)
+        .await;
+    let wake = receiver.next(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(wake["requestId"], rid);
+    assert_eq!(
+        wake["account"],
+        published["request"]["authority"]["recipientId"]
+    );
+    assert_eq!(wake["threadUrl"], origin);
+    assert_eq!(wake["choice"], "b");
+    assert_eq!(wake["payload"], result["event"]["payload"]);
+    assert!(!wake.to_string().contains(&receiver.url));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn webhooks_retry_until_acknowledged() {
     let mut receiver = Receiver::open(1000).await;
     let inbox = Inbox::with(Webhooks::AllowPrivate).await;

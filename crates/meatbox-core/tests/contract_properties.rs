@@ -28,7 +28,13 @@ fn resealed(raw: Value) -> Value {
 fn round_trip_and_digest(seed: u8, copy: String) {
     let mut raw = inbox(usize::from(seed % 8));
     raw["presentation"]["title"] = json!(copy);
+    let without_link = serde_json::from_value(raw.clone()).unwrap();
+    raw["presentation"]["threadUrl"] = json!(format!("t3-thread://v2/env/thread-{seed}"));
     let request: DecisionRequest = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(
+        canonical_content_digest(&request),
+        canonical_content_digest(&without_link)
+    );
     assert_eq!(json!(request), raw);
     let reversed = raw.as_object().unwrap().clone().into_iter().rev().collect();
     let mut other = Value::Object(reversed);
@@ -40,6 +46,34 @@ fn round_trip_and_digest(seed: u8, copy: String) {
         canonical_content_digest(&request),
         canonical_content_digest(&second)
     );
+}
+
+#[test]
+fn thread_links_are_validated_on_decode() {
+    let mut raw = inbox(0);
+    for link in [
+        "javascript:alert(1)",
+        "file:///tmp/thread",
+        "data:text/plain,x",
+        "http://example.invalid/thread",
+        "https:///thread",
+        "https://example.invalid/",
+        "https://user@example.invalid/t",
+        "https://example.invalid/a b",
+        "https://example.invalid/%zz",
+        "t3-thread://v2/env",
+        "t3-thread://v2/env/..",
+        "t3-thread://v2/env/a/b",
+        &format!("https://example.invalid/{}", "x".repeat(2048)),
+    ] {
+        raw["presentation"]["threadUrl"] = json!(link);
+        assert!(
+            serde_json::from_value::<DecisionRequest>(raw.clone()).is_err(),
+            "{link}"
+        );
+    }
+    raw["presentation"]["threadUrl"] = json!("https://example.invalid/thread/1");
+    assert!(validate_publish(&raw, now()).is_empty());
 }
 
 #[tear_pbt::test]

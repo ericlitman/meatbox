@@ -48,3 +48,36 @@ private func linked(_ link: String) throws -> DecisionRequest {
     }
     #expect(try InboxActionController.openSource(for: linked("ftp://example.invalid/x")) == nil)
 }
+
+@Test func opensOriginalThreadAfterHandoff() throws {
+    let route = try linked("t3-thread://v2/env/next")
+    for link in ["t3-thread://v2/env/original%3A1", "https://example.invalid/thread/1"] {
+        let request = try altered(route, field: "presentation", key: "threadUrl",
+                                  value: .string(link))
+        #expect(try request.canonicalContent() == route.canonicalContent())
+        for state in ["open", "waitingForReply", "answered"] {
+            let current = try altered(
+                request,
+                field: "revision",
+                key: "state",
+                value: .string(state)
+            )
+            #expect(InboxActionController.openSource(for: current)?.absoluteString == link)
+        }
+    }
+}
+
+@Test func rejectsInvalidPresentationThreadLinks() throws {
+    let request = try mixedRequests()[0]
+    for link in [
+        "javascript:alert(1)", "file:///tmp/thread", "data:text/plain,x", "t3://thread/env",
+        "http://example.invalid/thread", "https:///thread", "https://example.invalid/",
+        "https://user@example.invalid/t", "https://example.invalid/a b",
+        "https://example.invalid/%zz", "t3-thread://v2/env", "t3-thread://v2/env/..",
+        "https://example.invalid/" + String(repeating: "x", count: 2048),
+    ] {
+        #expect(throws: ContractError.self) {
+            try altered(request, field: "presentation", key: "threadUrl", value: .string(link))
+        }
+    }
+}
