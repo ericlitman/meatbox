@@ -4,10 +4,10 @@ import Observation
 @MainActor @Observable
 open class NotificationController: NSObject {
     public internal(set) var state = NotificationState()
-    public private(set) var route: NotificationRoute?
+    public internal(set) var route: NotificationRoute?
     let transport: any PushInboxTransport
     private let transportFor: @MainActor (AccountId) -> (any PushInboxTransport)?
-    private let center: any NotificationCenterClient
+    let center: any NotificationCenterClient
     private let deviceId: DeviceId
     private let environment: PushEnvironment
     let preferences: UserDefaults
@@ -15,8 +15,8 @@ open class NotificationController: NSObject {
     private let removals: PushRemovalRegistry
     private(set) var activeAccountId: AccountId?
     private var token: Data?
-    private var policy = NotificationPolicyEngine()
-    private var cache = InboxCache()
+    var policy = NotificationPolicyEngine()
+    var cache = InboxCache()
     private var writes: Task<Void, Never>?
     private var registrationGeneration = 0
     private var checkingPermission = false
@@ -25,7 +25,7 @@ open class NotificationController: NSObject {
     private var cleanedUp = false
     private var removal: Task<Bool, Never>?
     private var reconnectRequested = false
-    private var tapGeneration = 0
+    var tapGeneration = 0
     let leaseRenewal: Duration
     var reviews: [SurfaceReview] = []
     var reviewSuspended = false
@@ -125,6 +125,7 @@ open class NotificationController: NSObject {
                 promptPending = false
                 Task { await requestRegistration(prompt: true) }
             }
+            resumeReconnect()
         }
         let generation = registrationGeneration
         var permission = await center.permission(request: false)
@@ -161,7 +162,7 @@ open class NotificationController: NSObject {
     }
 
     public func didRegister(_ token: Data) async {
-        guard self.token != token else { return }
+        guard self.token != token || state.registration != .registered else { return }
         await register(token, refreshed: true)
     }
 
@@ -249,18 +250,16 @@ public extension NotificationController {
     }
 
     private func removeRegistration() async {
-        if let removal, await removal.value {
-            return
+        let generation = registrationGeneration
+        if let removal {
+            guard await !removal.value, generation == registrationGeneration else { return }
         }
         let task = Task { await performRemoval() }
         removal = task
         _ = await task.value
         guard removal == task else { return }
         removal = nil
-        if reconnectRequested {
-            reconnectRequested = false
-            await reconnect()
-        }
+        resumeReconnect()
     }
 
     private func performRemoval() async -> Bool {
@@ -287,17 +286,28 @@ public extension NotificationController {
         guard generation == registrationGeneration else { return false }
         center.remove(delivered.compactMap { $1.accountId == transport.accountId ? $0 : nil })
         await center.setBadge(0)
-        return true
+        return generation == registrationGeneration
+    }
+
+    private func resumeReconnect() {
+        guard reconnectRequested, !reconnecting, !checkingPermission, removal == nil else { return }
+        Task { await reconnect() }
     }
 
     func reconnect() async {
-        reconnectRequested = removal != nil
-        guard !reconnecting, !checkingPermission, removal == nil else { return }
+        guard !reconnecting, !checkingPermission, removal == nil else {
+            reconnectRequested = true
+            return
+        }
+        reconnectRequested = false
         if activeAccountId == nil, state.registration != .removalPending {
             return
         }
         reconnecting = true
-        defer { reconnecting = false }
+        defer {
+            reconnecting = false
+            resumeReconnect()
+        }
         let pending = transport.accountId.map(removals.contains) == true
         if pending {
             await removeRegistration()
@@ -323,77 +333,5 @@ public extension NotificationController {
         }
         guard let refreshed = await refreshedCache() else { return }
         await reconcile(refreshed, freshness: .live)
-    }
-}
-
-public extension NotificationController {
-    private func refreshedCache() async -> InboxCache? {
-        guard let account = activeAccountId, let snapshot = try? await transport.snapshot(),
-              account == activeAccountId else { return nil }
-        var refreshed = cache
-        guard snapshot.cursor >= (cache.cursor ?? 0),
-              (try? refreshed.reset(snapshot, account: account)) != nil else { return nil }
-        return refreshed
-    }
-
-    func reconcile(_ current: InboxCache, freshness: SyncFreshness) async {
-        guard let account = activeAccountId, freshness == .live, current.cursor != nil,
-              (current.cursor ?? 0) >= (cache.cursor ?? 0),
-              current.requests.values.allSatisfy({ $0.authority.recipientId == account })
-        else { return }
-        cache = current
-        let delivered = await center.delivered()
-        guard account == activeAccountId else { return }
-        for event in delivered.values where event.accountId == account {
-            policy.observe(event)
-            state.clientObservedAt = Date()
-        }
-        let changes = NotificationPolicyEngine.reconciliation(
-            cache: cache, freshness: freshness, accountId: account, delivered: delivered
-        )
-        center.remove(changes.remove)
-        if let count = changes.badge {
-            await center.setBadge(state.enabled ? count : 0)
-        }
-    }
-
-    func foregroundSync(_ change: SyncChange, cache current: InboxCache) async {
-        guard let account = activeAccountId else { return }
-        await reconcile(current, freshness: .live)
-        guard account == activeAccountId, let event = NotificationEvent(change: change),
-              let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: cache, state: state) else { return }
-        await center.present(alert)
-    }
-
-    internal func foregroundPush(
-        _ event: NotificationEvent, title: String, body: String
-    ) async -> Bool {
-        guard let account = activeAccountId, event.accountId == account,
-              let refreshed = await refreshedCache(),
-              activeAccountId == account else { return false }
-        await reconcile(refreshed, freshness: .live)
-        guard activeAccountId == account,
-              let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: cache, state: state) else { return false }
-        if alert.title == title, alert.body ?? "" == body {
-            return true
-        }
-        await center.present(alert)
-        return false
-    }
-
-    func tapped(_ event: NotificationEvent) async {
-        tapGeneration += 1
-        let generation = tapGeneration
-        if event.accountId == activeAccountId {
-            policy.observe(event)
-            state.clientObservedAt = Date()
-        }
-        let result = await NotificationRouteResolver.resolve(
-            event, transport: transport, activeAccountId: { self.activeAccountId }
-        )
-        guard generation == tapGeneration, activeAccountId != nil else { return }
-        route = result
     }
 }

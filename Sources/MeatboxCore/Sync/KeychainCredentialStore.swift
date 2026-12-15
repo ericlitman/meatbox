@@ -8,14 +8,16 @@
         }
 
         private let root: URL
+        private let service: String
 
-        public init(root: URL) {
+        public init(root: URL, service: String = "Meatbox") {
             self.root = root
+            self.service = service
         }
 
         private func query(_ account: AccountId) -> [String: Any] {
             [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: "Meatbox",
+             kSecAttrService as String: service,
              kSecAttrAccount as String: account.stringValue,
              kSecUseDataProtectionKeychain as String: true]
         }

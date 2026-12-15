@@ -93,10 +93,87 @@ import Testing
     harness.center.allowed = true
     await controller.reconnect()
     await harness.server.release()
-    for _ in 0 ..< 1000 where harness.center.registrations == 0 {
-        await Task.yield()
-    }
-    #expect(harness.center.registrations == 1)
+    await harness.center.registered(1)
     #expect(controller.state.permission == .authorized)
     #expect(controller.state.registration == .registering)
+}
+
+@Test @MainActor func returningFromSettingsWhileReconnectRemovesReconnects() async throws {
+    let harness = try ControllerHarness()
+    let controller = harness.controller
+    await harness.enable()
+    harness.center.allowed = false
+    await harness.server.holdDeletes()
+    let leaving = Task { await controller.reconnect() }
+    while await harness.server.deletes == 0 {
+        await Task.yield()
+    }
+    harness.center.allowed = true
+    await controller.reconnect()
+    await harness.server.release()
+    await leaving.value
+    await harness.center.registered(2)
+    #expect(controller.state.permission == .authorized)
+    #expect(controller.state.registration == .registering)
+}
+
+@Test @MainActor func foregroundRetryAfterAFailedRegistrationResendsTheSameToken() async throws {
+    let harness = try ControllerHarness()
+    let controller = harness.controller
+    await harness.server.failRegistrations(true)
+    await harness.enable()
+    #expect(controller.state.registration == .unavailable)
+    await harness.server.failRegistrations(false)
+    await controller.reconnect()
+    #expect(harness.center.registrations == 2)
+    await controller.didRegister(Data([1]))
+    #expect(await harness.server.registrations.count == 2)
+    #expect(controller.state.registration == .registered)
+}
+
+@Test @MainActor func reenablingDuringAHeldOptOutKeepsTheRegistration() async throws {
+    let harness = try ControllerHarness()
+    let controller = harness.controller
+    await harness.enable()
+    await harness.server.holdDeletes()
+    let off = Task { await controller.setEnabled(false) }
+    while await harness.server.deletes == 0 {
+        await Task.yield()
+    }
+    await controller.setEnabled(true)
+    let offAgain = Task { await controller.setEnabled(false) }
+    while controller.state.enabled {
+        await Task.yield()
+    }
+    await controller.setEnabled(true)
+    await harness.server.release()
+    await off.value
+    await offAgain.value
+    await controller.didRegister(Data([1]))
+    #expect(await harness.server.deletes == 1)
+    #expect(controller.state.enabled)
+    #expect(controller.state.registration == .registered)
+}
+
+@Test @MainActor func optOutAfterReregisteringDuringBadgeClearDeletesAgain() async throws {
+    let harness = try ControllerHarness()
+    let controller = harness.controller
+    await harness.enable()
+    harness.center.holdingBadges = true
+    let off = Task { await controller.setEnabled(false) }
+    while harness.center.heldBadge == nil {
+        await Task.yield()
+    }
+    await controller.setEnabled(true)
+    await controller.didRegister(Data([1]))
+    #expect(await harness.server.registrations.count == 2)
+    let offAgain = Task { await controller.setEnabled(false) }
+    while controller.state.enabled {
+        await Task.yield()
+    }
+    harness.center.releaseBadge()
+    await off.value
+    await offAgain.value
+    #expect(await harness.server.deletes == 2)
+    #expect(controller.state.registration == .disabled)
 }

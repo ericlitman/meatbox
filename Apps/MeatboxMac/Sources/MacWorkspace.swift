@@ -14,7 +14,9 @@ final class MacWorkspace {
     private let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
     @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
     @ObservationIgnored private lazy var sessions = AccountSessionManager(
-        root: root, credentials: credentials
+        root: root, credentials: credentials,
+        replaced: KeychainCredentialStore(root: root.appending(path: "Replaced"),
+                                          service: "Meatbox replaced")
     )
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
@@ -27,6 +29,7 @@ final class MacWorkspace {
     @ObservationIgnored var alerts: AppleNotificationCenter?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
+    private var healthChecks = 0
     let preview = CommandLine.arguments.contains("--demo-fixtures")
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
@@ -106,10 +109,8 @@ final class MacWorkspace {
             guard self.store === store else { return }
             do { try reloadReviews() } catch { report(error) }
             await notifications?.reconcile(store.cache, freshness: store.freshness)
-        } else if !preview {
-            let status = try? await MeatboxRuntime.fetchHealth()
-            guard store == nil, !switching else { return }
-            health = status
+        } else {
+            await checkLocalHealth()
         }
         coordinator?.updateAttention()
     }
@@ -144,9 +145,10 @@ final class MacWorkspace {
 }
 
 extension MacWorkspace {
-    func verify(_ offer: PairingOffer) async throws {
-        if let known = accounts.first(where: { $0.id == offer.accountId }) {
-            try await sessions.verify(offer, saved: known.endpoint, key: known.key)
+    func verify(_ offer: PairingOffer) throws {
+        let known = accounts.first { $0.id == offer.accountId }
+        if let known, known.key != offer.publicKeyEd25519 {
+            throw PairingProblem.changed
         }
     }
 
@@ -166,19 +168,15 @@ extension MacWorkspace {
     private func exchange(
         _ invitation: PairingInvitation, offer: PairingOffer, device: String
     ) async throws {
-        try await verify(offer)
+        try verify(offer)
         let pair = try await invitation.exchange(offer, device: device, saved: sessions.transport)
-        try Task.checkCancellation()
-        await retirePush(offer.accountId)
         try Task.checkCancellation()
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
         do {
-            try HTTPInboxTransport.authorize(
-                pair.token, at: saved.endpoint, key: saved.key,
-                account: AccountDirectory(root: root, accountId: saved.id),
-                credentials: credentials
-            )
+            try await sessions.authorize(pair.token, for: saved.id, at: saved.endpoint,
+                                         key: saved.key)
+            await pushTransports.removeValue(forKey: saved.id)?.stop()
             try save([saved] + accounts.filter { $0.id != saved.id })
             try await activate(saved)
             guard current?.id == saved.id, store != nil else { throw PairingProblem.save }
@@ -199,23 +197,19 @@ extension MacWorkspace {
         joining = true
         await notifications?.paired(enabled: enabled, foreground: coordinator?.panel.active == true)
         joining = false
-        guard self.store === store, coordinator?.panel.surface.page == .pairing else { return }
-        coordinator?.openInbox()
-        coordinator?.openQueuedLinks()
-    }
-
-    private func retirePush(_ id: AccountId) async {
-        if id == current?.id {
-            await notifications?.disconnect()
-        } else {
-            try? await pushTransport(for: id)?.deletePush()
+        if self.store === store, coordinator?.panel.surface.page == .pairing {
+            coordinator?.openInbox()
         }
-        await pushTransports.removeValue(forKey: id)?.stop()
+        coordinator?.openQueuedLinks()
     }
 
     func checkLocalHealth() async {
         guard !preview else { return }
-        health = try? await MeatboxRuntime.fetchHealth()
+        healthChecks += 1
+        let check = healthChecks
+        let status = try? await MeatboxRuntime.fetchHealth()
+        guard check == healthChecks else { return }
+        health = status
     }
 
     func activate(_ account: SavedAccount) async throws {
@@ -294,6 +288,7 @@ extension MacWorkspace {
         if let transport = pushTransports.removeValue(forKey: current.id) {
             await transport.stop()
         }
+        await sessions.retireReplaced(current.id, endpoint: current.endpoint, key: current.key)
         try sessions.revoke(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
@@ -325,6 +320,7 @@ extension MacWorkspace {
         media = nil
         notifications = nil
         store = nil
+        healthChecks += 1
         health = nil
         message = nil
         coordinator?.updateAttention()
@@ -371,11 +367,7 @@ final class MacServiceHelperController {
         task.standardInput = pipe
         defer { try? pipe.fileHandleForReading.close() }
         task.terminationHandler = { [weak self] task in
-            Task { @MainActor in
-                guard let self, self.process === task else { return }
-                self.stop()
-                self.problem = "Service stopped. Check the helper and port 7420."
-            }
+            Task { @MainActor in self?.exited(task) }
         }
         do {
             try task.run()
@@ -394,6 +386,15 @@ final class MacServiceHelperController {
         if let process, process.isRunning {
             process.terminate()
         }
+    }
+
+    private func exited(_ task: Process) {
+        guard process === task else { return }
+        let unexpected = stdinPipe != nil
+        stop()
         process = nil
+        if unexpected {
+            problem = "Service stopped. Check the helper and port 7420."
+        }
     }
 }

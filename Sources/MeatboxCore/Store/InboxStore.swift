@@ -117,10 +117,14 @@
         public private(set) var transport: HTTPInboxTransport?
         private let root: URL
         private let credentials: any CredentialStore
+        private let replaced: any CredentialStore
 
-        public init(root: URL, credentials: any CredentialStore) {
+        public init(
+            root: URL, credentials: any CredentialStore, replaced: any CredentialStore
+        ) {
             self.root = root
             self.credentials = credentials
+            self.replaced = replaced
         }
 
         public func activate(_ id: AccountId, endpoint: URL, key: String) async throws {
@@ -132,6 +136,51 @@
             transport = client
             inbox = store
             try await store.reload()
+            if (try? replaced.token(for: id)) != nil {
+                Task { await retireReplaced(id, endpoint: endpoint, key: key) }
+            }
+        }
+
+        public func authorize(
+            _ token: String, for id: AccountId, at endpoint: URL, key: String
+        ) async throws {
+            let account = AccountDirectory(root: root, accountId: id)
+            let previous = try account.access { try credentials.token(for: id) }
+            try HTTPInboxTransport.authorize(token, at: endpoint, key: key, account: account,
+                                             credentials: credentials)
+            guard let previous, previous != token else { return }
+            let held = InMemoryCredentialStore()
+            held.setToken(previous, for: id)
+            if await !retirePush(id, endpoint: endpoint, key: key, credentials: held) {
+                try? replaced.setToken(previous, for: id)
+            }
+        }
+
+        public func retireReplaced(_ id: AccountId, endpoint: URL, key: String) async {
+            if await retirePush(id, endpoint: endpoint, key: key, credentials: replaced) {
+                try? replaced.setToken(nil, for: id)
+            }
+        }
+
+        private func retirePush(
+            _ id: AccountId, endpoint: URL, key: String, credentials store: any CredentialStore
+        ) async -> Bool {
+            guard (try? store.token(for: id)) != nil,
+                  let client = try? HTTPInboxTransport(
+                      endpoint: endpoint, account: AccountDirectory(root: root, accountId: id),
+                      publicKeyEd25519: key, credentials: store
+                  ) else { return false }
+            let settled: Bool
+            do {
+                try await client.deletePush()
+                settled = true
+            } catch let InboxError.rejected(status, _) {
+                settled = status < 500 && status != 408 && status != 429
+            } catch {
+                settled = error as? InboxError == .wrongAccount
+            }
+            await client.stop()
+            return settled
         }
 
         public func verify(_ offer: PairingOffer, saved: URL, key: String) async throws {
@@ -174,6 +223,7 @@
                 try close()
             }
             try credentials.setToken(nil, for: id)
+            try replaced.setToken(nil, for: id)
             let account = AccountDirectory(root: root, accountId: id)
             try account.invalidate {
                 if FileManager.default.fileExists(atPath: account.directory.path) {

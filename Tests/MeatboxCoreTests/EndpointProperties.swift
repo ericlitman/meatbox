@@ -94,7 +94,8 @@ private func writeMovedEndpoint(_ account: AccountDirectory, token: String, key:
     try writeMovedEndpoint(account, token: "old-token", key: key)
     let credentials = InMemoryCredentialStore()
     credentials.setToken("old-token", for: id)
-    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let sessions = AccountSessionManager(root: root, credentials: credentials,
+                                         replaced: InMemoryCredentialStore())
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     try await sessions.activate(id, endpoint: paired, key: key)
     #expect(await sessions.transport?.endpoint.absoluteString == "https://moved.example.invalid")
@@ -129,7 +130,8 @@ private final class RefusingCredentialStore: CredentialStore {
     let id = try AccountId("synthetic")
     let key = Data(repeating: 2, count: 32).base64URL
     let credentials = RefusingCredentialStore()
-    let sessions = AccountSessionManager(root: root, credentials: credentials)
+    let sessions = AccountSessionManager(root: root, credentials: credentials,
+                                         replaced: InMemoryCredentialStore())
     let paired = try #require(URL(string: "https://paired.example.invalid"))
     try await sessions.activate(id, endpoint: paired, key: key)
     try sessions.close()

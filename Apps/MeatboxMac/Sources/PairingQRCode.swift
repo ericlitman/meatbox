@@ -59,7 +59,7 @@ struct PairingQRCode: View {
             do {
                 let invitation = try PairingInvitation(text)
                 let offer = try await invitation.inspect()
-                try await workspace.verify(offer)
+                try workspace.verify(offer)
                 try Task.checkCancellation()
                 let filter = CIFilter.qrCodeGenerator()
                 filter.message = Data(text.utf8)

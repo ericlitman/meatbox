@@ -250,6 +250,7 @@ extension PairingForm {
     private func replace(_ text: String, inspect: Bool = false) {
         stop()
         preview = nil
+        connected = false
         input = text
         if inspect, isLink {
             proceed()

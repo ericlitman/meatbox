@@ -50,7 +50,11 @@ final class IOSAppCoordinator {
     init() {
         sessions = AccountSessionManager(
             root: .applicationSupportDirectory,
-            credentials: credentials
+            credentials: credentials,
+            replaced: KeychainCredentialStore(
+                root: .applicationSupportDirectory.appending(path: "Replaced"),
+                service: "Meatbox replaced"
+            )
         )
         let data = UserDefaults.standard.data(forKey: "accounts") ?? Data()
         accounts = (try? JSONDecoder().decode([InboxAccount].self, from: data)) ?? []
@@ -144,19 +148,12 @@ extension IOSAppCoordinator {
         let paired = try await invitation.exchange(offer, device: device, saved: sessions.transport)
         try Task.checkCancellation()
         guard epoch == accountEpoch else { throw CancellationError() }
-        await retirePush(offer.accountId)
-        try Task.checkCancellation()
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: invitation.endpoint, key: paired.publicKeyEd25519)
         do {
-            try HTTPInboxTransport.authorize(
-                paired.token, at: account.endpoint, key: account.key,
-                account: AccountDirectory(
-                    root: .applicationSupportDirectory,
-                    accountId: account.id
-                ),
-                credentials: credentials
-            )
+            try await sessions.authorize(paired.token, for: account.id, at: account.endpoint,
+                                         key: account.key)
+            await pushTransports.removeValue(forKey: account.id)?.stop()
             accountEpoch += 1
             foreground?.cancel()
             accounts = [account] + accounts.filter { $0.id != account.id }
@@ -187,15 +184,6 @@ extension IOSAppCoordinator {
         guard let link = queuedLink else { return }
         queuedLink = nil
         open(link)
-    }
-
-    private func retirePush(_ id: AccountId) async {
-        if id == accountId {
-            await notifications?.disconnect()
-        } else {
-            try? await pushTransport(for: id)?.deletePush()
-        }
-        await pushTransports.removeValue(forKey: id)?.stop()
     }
 
     func refresh() async {
@@ -331,6 +319,7 @@ extension IOSAppCoordinator {
         if let transport = pushTransports.removeValue(forKey: account.id) {
             await transport.stop()
         }
+        await sessions.retireReplaced(account.id, endpoint: account.endpoint, key: account.key)
         try sessions.revoke(account.id)
         accounts.removeAll { $0.id == account.id }
         try persist()
