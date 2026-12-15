@@ -48,15 +48,21 @@ struct MacInboxSplitView: View {
         switch surface.page {
         case .collapsed: EmptyView()
         case .peek: peek
-        case .settings: MacSettingsView(workspace: workspace)
         case .pairing:
-            ScrollView {
-                PairingView(workspace: workspace, surface: surface)
-                ConnectionView(workspace: workspace)
-            }
+            ScrollView { MacPairingView(workspace: workspace, surface: surface) }
         case .inbox:
             if let store = workspace.store {
+                if workspace.firstSyncFailed {
+                    Text("Paired · Couldn’t load inbox")
+                    Button("Try again") { Task { await workspace.refreshManually() } }
+                } else if let confirmation = workspace.confirmation {
+                    Label(confirmation, systemImage: "checkmark.circle")
+                }
+                if workspace.notifications?.needsFirstVisit == true {
+                    Text("Decision notifications are on for this inbox.")
+                }
                 MacQueueView(store: store, surface: surface)
+                    .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
                 ConnectionStatus(workspace: workspace).padding(12)
             } else {
                 ScrollView {
@@ -100,7 +106,7 @@ struct MacInboxSplitView: View {
                         controller?.detach()
                     }.labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Detach")
                 }
-                if surface.page != .settings {
+                if !workspace.joining {
                     Button("Settings", systemImage: "gearshape") {
                         workspace.coordinator?.settings()
                     }

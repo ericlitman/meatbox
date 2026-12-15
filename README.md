@@ -25,7 +25,7 @@ curl -fsS http://127.0.0.1:7420/health
 ```
 
 Expect `{"app":"Meatbox","endpoint":"http://127.0.0.1:7420","schemaVersion":1,"status":"ok"}`.
-The Mac and iPhone simulator can check this address before pairing. Stop the server with
+The Mac and iPhone simulator share this loopback address. Stop the server with
 Control-C before starting the [walkthrough](fixtures/synthetic/walkthrough/README.md).
 The walkthrough uses separate data and credentials.
 
@@ -76,8 +76,11 @@ open DerivedData/Build/Products/Debug/Meatbox.app
 Click the mark below the camera or menu bar to open Meatbox. Use **Detach** to keep a
 review in a resizable window. **Reattach** returns it to the panel.
 
-Before pairing, the panel shows `Meatbox`, `Schema 1`, the endpoint and `Connected` while the
-server runs. Stop the server and click Refresh to see `Unavailable`.
+The first launch opens **Connect your inbox**. Ask the owner for a
+[fresh device invitation](docs/self-hosting.md). Paste the link or type the short code
+and choose a server. Check the account and address before you choose **Connect**.
+Decision notifications start on unless you previously turned them off for this account.
+Open **Settings → Advanced → Local Service → Connection details** to check local health.
 
 ## Run on an iPhone simulator
 
@@ -96,7 +99,8 @@ xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/Me
 xcrun simctl launch "$UDID" com.meatbox.ios
 ```
 
-In **Pair inbox**, check **Local server**. The simulator shares the Mac's loopback address.
-Use **Refresh** to check the connection after stopping or restarting the server. A physical
-iPhone needs a [reachable service URL](docs/self-hosting.md). If you change the signing
+After pairing the simulator with the local server, open **Settings → Account → Connection
+details** and use **Refresh** to check its status. On a physical iPhone, scan the QR code
+from **Settings → Account → Show pairing QR code** on Mac or paste an invitation with a
+[reachable HTTPS address](docs/self-hosting.md). If you change the signing
 prefix, substitute your bundle ID for `com.meatbox.ios` in the launch command.

@@ -2,11 +2,24 @@ import Foundation
 @preconcurrency import UserNotifications
 
 @MainActor
+public protocol NotificationCenterClient: AnyObject {
+    func attach(_ controller: NotificationController)
+    func permission(request: Bool) async -> NotificationPermission
+    func register()
+    func setBadge(_ count: Int) async
+    func delivered() async -> [String: NotificationEvent]
+    func remove(_ identifiers: [String])
+    func present(_ alert: NotificationAlert) async
+}
+
+@MainActor
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
+    private var generation = 0
+    private var registering: Int?
 
     public init(_ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void) {
         self.center = center
@@ -16,6 +29,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     }
 
     public func attach(_ controller: NotificationController) {
+        generation += 1
         self.controller = controller
         let taps = launchTaps
         launchTaps.removeAll()
@@ -32,11 +46,32 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     }
 
     public func register() {
+        guard registering == nil else { return }
+        registering = generation
         startRegistration()
     }
 
+    private func recipient() -> NotificationController? {
+        let owner = registering
+        registering = nil
+        guard let owner, owner != generation else { return controller }
+        if controller?.state.registration == .registering {
+            register()
+        }
+        return nil
+    }
+
+    public func registered(_ token: Data) {
+        guard let target = recipient() else { return }
+        Task { await target.didRegister(token) }
+    }
+
+    public func failed(_ error: any Error) {
+        recipient()?.registrationFailed(error)
+    }
+
     public func permission(request: Bool) async -> NotificationPermission {
-        if request {
+        if request, await center.notificationSettings().authorizationStatus == .notDetermined {
             _ = try? await center.requestAuthorization(options: [.alert, .badge])
         }
         switch await center.notificationSettings().authorizationStatus {
@@ -89,6 +124,7 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
         guard let event = NotificationEvent(userInfo: content.userInfo) else { return [] }
+        guard await controller?.accepts(event) == true else { return [] }
         if notification.request.trigger is UNPushNotificationTrigger {
             let (title, body) = (content.title, content.body)
             guard await controller?.foregroundPush(event, title: title, body: body) == true

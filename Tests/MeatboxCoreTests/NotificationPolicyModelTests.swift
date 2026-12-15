@@ -3,141 +3,6 @@ import Foundation
 import TearPBT
 import Testing
 
-actor PushFixture: PushInboxTransport {
-    nonisolated let accountId: AccountId?
-    var current: SyncSnapshot
-    var replacement: RequestId?
-    private(set) var refreshes = 0
-    private(set) var leases: [RequestId?] = []
-    private(set) var registrations: [PushRegistration] = []
-    private(set) var deletes = 0
-    private var holdingRegistrations = false
-    private var holdingSnapshot = false
-    private var failingDeletes = false
-    private var held: [CheckedContinuation<Void, Never>] = []
-
-    init(_ initial: SyncSnapshot, account: AccountId) {
-        accountId = account
-        current = initial
-    }
-
-    var tokens: [String] {
-        registrations.map(\.tokenHex)
-    }
-
-    func update(_ snapshot: SyncSnapshot, replacement: RequestId? = nil) {
-        current = snapshot
-        self.replacement = replacement
-    }
-
-    func holdRegistrations() {
-        holdingRegistrations = true
-    }
-
-    func holdNextSnapshot() {
-        holdingSnapshot = true
-    }
-
-    func failDeletes(_ failing: Bool) {
-        failingDeletes = failing
-    }
-
-    func release() {
-        holdingRegistrations = false
-        for continuation in held {
-            continuation.resume()
-        }
-        held = []
-    }
-
-    private func hold() async {
-        await withCheckedContinuation { held.append($0) }
-    }
-
-    func snapshot() async -> SyncSnapshot {
-        refreshes += 1
-        let captured = current
-        if holdingSnapshot {
-            holdingSnapshot = false
-            await hold()
-        }
-        return captured
-    }
-
-    func replacementRequestId(for _: RequestId) -> RequestId? {
-        replacement
-    }
-
-    func setActiveReview(_ requestId: RequestId?, ttlSeconds _: Int) {
-        leases.append(requestId)
-    }
-
-    func registerPush(_ registration: PushRegistration) async {
-        registrations.append(registration)
-        if holdingRegistrations {
-            await hold()
-        }
-    }
-
-    func deletePush() throws {
-        deletes += 1
-        if failingDeletes {
-            throw URLError(.notConnectedToInternet)
-        }
-    }
-
-    func notificationStatus() throws -> PushStatus {
-        let data = Data("""
-        {"pushAvailable":true,"registered":true,"pushEnabled":true,
-        "providerStatus":"configured","lastApnsAcceptedAt":"2026-06-10T12:00:00Z"}
-        """.utf8)
-        return try JSONDecoder().decode(PushStatus.self, from: data)
-    }
-
-    func changes(cursor _: UInt64) throws -> SyncPage {
-        throw InboxError.invalidCursor
-    }
-
-    func config(etag _: String?) -> (config: InboxConfig, etag: String)? {
-        nil
-    }
-
-    func submit(_: PendingSubmission) throws -> SubmissionReceipt {
-        throw InboxError.invalidAction("Notifications have no authority")
-    }
-}
-
-@MainActor
-final class NotificationFixture: NotificationCenterClient {
-    var events: [String: NotificationEvent] = [:]
-    var alerts: [NotificationAlert] = []
-    var badge: Int?
-    var allowed = true
-    func attach(_: NotificationController) {}
-    func register() {}
-    func permission(request _: Bool) -> NotificationPermission {
-        allowed ? .authorized : .denied
-    }
-
-    func setBadge(_ count: Int) {
-        badge = count
-    }
-
-    func delivered() -> [String: NotificationEvent] {
-        events
-    }
-
-    func remove(_ identifiers: [String]) {
-        for identifier in identifiers {
-            events[identifier] = nil
-        }
-    }
-
-    func present(_ alert: NotificationAlert) {
-        alerts.append(alert)
-    }
-}
-
 private struct NotificationModel {
     let original: DecisionRequest
     let other: AccountId
@@ -329,4 +194,27 @@ private struct NotificationModel {
     let data = try JSONEncoder().encode(row)
     let change = try JSONDecoder().decode(SyncChange.self, from: data)
     #expect(NotificationEvent(change: change) == NotificationEvent(request: request, eventSeq: 9))
+}
+
+@Test func effectiveDeliveryRequiresPermissionRegistrationAndProvider() throws {
+    var state = NotificationState()
+    state.enabled = true
+    #expect(state.statusText == "Connecting…")
+    state.registration = .registered
+    state.permission = .authorized
+    #expect(state.statusText != "On")
+    let data = Data("""
+    {"pushAvailable":true,"registered":true,"pushEnabled":true,"providerStatus":"configured"}
+    """.utf8)
+    state.capability = try JSONDecoder().decode(PushStatus.self, from: data)
+    #expect(state.statusText == "On")
+    state.permission = .provisional
+    #expect(state.statusText == "Delivered quietly")
+    state.permission = .denied
+    #expect(state.statusText == "Blocked by iOS")
+    state.platform = .macos
+    #expect(state.statusText == "Blocked by macOS")
+    state.enabled = false
+    state.registration = .removalPending
+    #expect(state.statusText == "Turning off…")
 }

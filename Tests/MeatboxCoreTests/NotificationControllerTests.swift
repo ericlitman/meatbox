@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @MainActor
-private struct ControllerHarness {
+struct ControllerHarness {
     let request: DecisionRequest
     let server: PushFixture
     let center = NotificationFixture()
@@ -285,4 +285,74 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(await firstServer.deletes == 2)
     #expect(await second.deletes == 0)
     #expect(harness.removals.accounts.isEmpty)
+}
+
+@Test @MainActor func restorationWaitsForTheFirstInboxVisit() async throws {
+    let harness = try ControllerHarness()
+    let controller = harness.controller
+    harness.center.determined = false
+    #expect(controller.state.enabled)
+    #expect(controller.needsFirstVisit)
+    await controller.reconnect()
+    #expect(harness.center.prompts == 0)
+    #expect(harness.center.registrations == 0)
+    await controller.visitInbox()
+    await controller.visitInbox()
+    #expect(harness.center.prompts == 1)
+    #expect(harness.center.registrations == 1)
+    #expect(!controller.needsFirstVisit)
+    await controller.didRegister(Data([7]))
+    await controller.didRegister(Data([7]))
+    #expect(await harness.server.tokens == ["07"])
+    controller.deactivate()
+    await controller.didRegister(Data([8]))
+    controller.registrationFailed(URLError(.cancelled))
+    #expect(await harness.server.tokens == ["07"])
+}
+
+@Test @MainActor func removalPreservesBothDeliberateChoices() async throws {
+    for choice in [false, true] {
+        let harness = try ControllerHarness()
+        let controller = harness.controller
+        let account = harness.request.authority.recipientId
+        let device = try DeviceId("test")
+        harness.center.determined = false
+        await controller.paired(enabled: choice, foreground: true)
+        #expect(harness.center.prompts == (choice ? 1 : 0))
+        await controller.disconnect()
+        let saved = NotificationController.preference(account: account, device: device,
+                                                      defaults: harness.defaults)
+        #expect(saved == choice)
+        let restored = NotificationController(
+            transport: harness.server, center: harness.center, deviceId: device,
+            platform: .ios, environment: .sandbox, preferences: harness.defaults
+        )
+        #expect(restored.state.enabled == choice)
+        await restored.visitInbox()
+        #expect(harness.center.prompts == (choice ? 1 : 0))
+    }
+}
+
+@Test @MainActor func deniedPairStaysEnabledAndRepairsWithoutAnotherPrompt() async throws {
+    let harness = try ControllerHarness()
+    harness.center.determined = false
+    harness.center.allowed = false
+    await harness.controller.paired(enabled: true, foreground: true)
+    #expect(harness.controller.state.enabled)
+    #expect(harness.controller.state.statusText == "Blocked by iOS")
+    #expect(harness.center.registrations == 0)
+    harness.center.allowed = true
+    await harness.controller.reconnect()
+    #expect(harness.center.prompts == 1)
+    #expect(harness.center.registrations == 1)
+}
+
+@Test @MainActor func backgroundPairDefersPromptUntilVisit() async throws {
+    let harness = try ControllerHarness()
+    harness.center.determined = false
+    await harness.controller.paired(enabled: true, foreground: false)
+    await harness.controller.reconnect()
+    #expect(harness.center.prompts == 0)
+    await harness.controller.visitInbox()
+    #expect(harness.center.prompts == 1)
 }

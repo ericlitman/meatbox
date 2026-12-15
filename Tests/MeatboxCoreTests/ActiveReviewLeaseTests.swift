@@ -38,3 +38,18 @@ import Testing
     try await Task.sleep(for: .milliseconds(120))
     #expect(await server.leases.count == settled)
 }
+
+@Test @MainActor func deactivatedControllerCannotRestartAReview() async throws {
+    let request = try mixedRequests()[1]
+    let server = PushFixture(snapshot([request]), account: request.authority.recipientId)
+    let controller = try NotificationController(
+        transport: server, center: NotificationFixture(), deviceId: DeviceId("test"),
+        platform: .ios, environment: .sandbox
+    )
+    await controller.setActiveReview(request.identity.requestId, surface: UUID())
+    await controller.leaveAccount()
+    await controller.setActiveReview(request.identity.requestId, surface: UUID())
+    await controller.resumeReview()
+    #expect(await server.leases == [request.identity.requestId, nil])
+    #expect(controller.state.review == nil)
+}

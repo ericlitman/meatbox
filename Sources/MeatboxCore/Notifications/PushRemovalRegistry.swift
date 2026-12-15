@@ -3,9 +3,11 @@ import Foundation
 struct PushRemovalRegistry {
     private let preferences: UserDefaults
     private let key: String
+    private let deviceId: DeviceId
 
     init(preferences: UserDefaults, deviceId: DeviceId) {
         self.preferences = preferences
+        self.deviceId = deviceId
         key = "notifications.removals.\(deviceId.stringValue)"
     }
 
@@ -34,7 +36,7 @@ struct PushRemovalRegistry {
         for account in accounts where account != own {
             guard let transport = transportFor(account) else { continue }
             try? await transport.setActiveReview(nil, ttlSeconds: 120)
-            if await (try? transport.deletePush()) != nil {
+            if await (try? transport.deletePush(deviceId: deviceId)) != nil {
                 remove(account)
             }
         }

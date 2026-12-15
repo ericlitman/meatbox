@@ -2,7 +2,7 @@ import Foundation
 
 public protocol PushInboxTransport: InboxTransport {
     func registerPush(_ registration: PushRegistration) async throws
-    func deletePush() async throws
+    func deletePush(deviceId: DeviceId) async throws
     func setActiveReview(_ requestId: RequestId?, ttlSeconds: Int) async throws
     func notificationStatus() async throws -> PushStatus
     func replacementRequestId(for requestId: RequestId) async throws -> RequestId?
@@ -15,8 +15,14 @@ extension HTTPInboxTransport: PushInboxTransport {
         _ = try await send(call, accepting: [204])
     }
 
-    public func deletePush() async throws {
-        _ = try await send(request("v1/devices/push", method: "DELETE"), accepting: [204])
+    public func deletePush(deviceId: DeviceId) async throws {
+        var call = try request("v1/devices/push", method: "DELETE")
+        var url = call.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        let value = deviceId.stringValue
+            .addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+        url?.percentEncodedQuery = "deviceId=" + (value ?? "")
+        call.url = url?.url
+        _ = try await send(call, accepting: [204])
     }
 
     public func setActiveReview(_ requestId: RequestId?, ttlSeconds: Int = 120) async throws {

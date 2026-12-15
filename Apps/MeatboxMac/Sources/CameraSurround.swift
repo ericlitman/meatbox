@@ -57,9 +57,10 @@ final class GlobalShortcutController {
     var invoke: (() -> Void)?
 
     func register(_ letter: String) {
+        guard hotKey == nil || self.letter != letter else { return }
+        let previous = self.letter
+        let wasRegistered = hotKey != nil
         stop()
-        self.letter = letter
-        UserDefaults.standard.set(letter, forKey: "shortcut")
         let code = letter == "I" ? kVK_ANSI_I : kVK_ANSI_M
         let identity = EventHotKeyID(signature: 0x4D42_4F58, id: 1)
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
@@ -83,6 +84,14 @@ final class GlobalShortcutController {
             UInt32(code), UInt32(cmdKey | optionKey), identity,
             GetApplicationEventTarget(), 0, &hotKey
         ) != noErr
+        if !conflict {
+            self.letter = letter
+            UserDefaults.standard.set(letter, forKey: "shortcut")
+        } else if wasRegistered {
+            stop()
+            register(previous)
+            conflict = true
+        }
     }
 
     func stop() {

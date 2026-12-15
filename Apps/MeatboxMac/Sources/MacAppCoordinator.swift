@@ -9,6 +9,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     let workspace = MacWorkspace()
     lazy var panel = NotchPanelController(workspace: workspace)
     private lazy var status = StatusItemController(coordinator: self)
+    lazy var settingsWindow = MacSettingsWindow(coordinator: self)
     private var restored = false
     private(set) var locked = false
     private var monitor: Any?
@@ -77,13 +78,13 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     func application(
         _: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
-        Task { await workspace.notifications?.didRegister(deviceToken) }
+        workspace.alerts?.registered(deviceToken)
     }
 
     func application(
         _: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
-        workspace.notifications?.registrationFailed(error)
+        workspace.alerts?.failed(error)
     }
 
     private func followRoutes() {
@@ -152,6 +153,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
                 links.append(url)
             } else if url.host == "pair" {
                 guard !workspace.preview else { continue }
+                if workspace.joining {
+                    links.append(url)
+                    continue
+                }
                 workspace.pairingLink = url.absoluteString
                 panel.visit(.pairing)
             } else if let account = workspace.current {
@@ -200,8 +205,18 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         panel.visit(.review(id))
     }
 
+    @objc func closeWindow() {
+        if panel.active {
+            panel.dismiss(keyboard: true)
+        } else if let sheet = NSApp.keyWindow, sheet.sheetParent != nil {
+            sheet.performClose(nil)
+        } else {
+            settingsWindow.close()
+        }
+    }
+
     @objc func settings() {
-        panel.visit(.settings)
+        settingsWindow.open()
     }
 
     func togglePanel() {
@@ -231,6 +246,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     @objc private func lockChanged(_ notification: Notification) {
         locked = notification.name.rawValue == "com.apple.screenIsLocked"
+        if locked {
+            settingsWindow.clearCode()
+        }
         panel.visibilityChanged()
         if locked, !panel.surface.visiting {
             panel.dismiss()
@@ -243,6 +261,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_: Notification) {
         panel.visibilityChanged()
+        if !workspace.joining, let controller = workspace.notifications {
+            Task { await controller.reconnect() }
+        }
     }
 
     func updateAttention() {
@@ -255,6 +276,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func resetSurfaces() {
+        settingsWindow.reset()
         panel.reset()
     }
 }
@@ -264,7 +286,11 @@ extension MacAppCoordinator {
         panel.active ? panel.surface : nil
     }
 
-    func sendAnswer() {
+    @objc func refresh() {
+        Task { await workspace.refreshManually() }
+    }
+
+    @objc func sendAnswer() {
         guard let window = NSApp.keyWindow, !window.composing, !window.webEditing,
               window.attachedSheet == nil,
               NSApp.currentEvent?.type != .keyDown || NSApp.currentEvent?.isARepeat != true
@@ -314,7 +340,7 @@ extension MacAppCoordinator {
             event.window?.makeFirstResponder(nil)
         } else if surface.detached {
             panel.dismiss(keyboard: true)
-        } else if surface.selection != nil || surface.page == .settings {
+        } else if surface.selection != nil {
             panel.back()
         } else {
             panel.dismiss(keyboard: true)

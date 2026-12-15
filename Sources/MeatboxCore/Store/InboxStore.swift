@@ -5,6 +5,7 @@
     @MainActor @Observable
     public final class InboxStore {
         public private(set) var cache = InboxCache()
+        public private(set) var lastRefresh: Date?
         public private(set) var freshness = SyncFreshness.unavailable
         public private(set) var unsynced: Set<RequestId> = []
         public var filter = InboxFilter()
@@ -96,6 +97,7 @@
                 throw error
             }
             try await reload()
+            lastRefresh = Date()
         }
 
         func close() throws {
@@ -130,6 +132,14 @@
             transport = client
             inbox = store
             try await store.reload()
+        }
+
+        public func authorize(
+            _ token: String, for id: AccountId, at endpoint: URL, key: String
+        ) throws {
+            try HTTPInboxTransport.authorize(token, at: endpoint, key: key,
+                                             account: AccountDirectory(root: root, accountId: id),
+                                             credentials: credentials)
         }
 
         public func recognizes(

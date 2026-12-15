@@ -1,21 +1,79 @@
 import MeatboxCore
 import SwiftUI
 
-struct ConnectionView: View {
-    let workspace: MacWorkspace
+@MainActor @Observable
+final class MacSettingsWindow: NSObject, NSWindowDelegate {
+    private unowned let coordinator: MacAppCoordinator
+    private var window: NSWindow?
+    private var previous: MacSurface.Page?
+    var showingCode = false
 
-    var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                if let health = workspace.health {
-                    Text("\(health.app) · Schema \(health.schemaVersion)")
-                    Spacer()
-                }
-                ConnectionStatus(workspace: workspace)
-            }
-            Text(verbatim: workspace.health?.endpoint ?? MeatboxRuntime.defaultEndpoint)
-                .foregroundStyle(.secondary).textSelection(.enabled)
-        }.padding(.horizontal, 20)
+    init(coordinator: MacAppCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func open() {
+        guard !coordinator.workspace.joining else { return }
+        if let window {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let panel = coordinator.panel
+        if panel.surface.visiting, !panel.surface.detached {
+            guard panel.surface.save() else { return }
+            previous = panel.surface.page
+            panel.dismiss()
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 480),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "Meatbox Settings"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.minSize = NSSize(width: 360, height: 320)
+        window.delegate = self
+        let host = NSHostingView(rootView: MacSettingsView(
+            workspace: coordinator.workspace, owner: self
+        ))
+        host.sizingOptions = []
+        window.contentView = host
+        window.setContentSize(NSSize(width: 520, height: 480))
+        self.window = window
+        window.center()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func close() {
+        window?.performClose(nil)
+    }
+
+    func clearCode() {
+        showingCode = false
+    }
+
+    func pair() {
+        previous = .pairing
+        window?.close()
+    }
+
+    func reset() {
+        clearCode()
+        if window != nil {
+            previous = .inbox
+        }
+    }
+
+    func windowWillClose(_: Notification) {
+        clearCode()
+        window = nil
+        defer { previous = nil }
+        guard let previous else { return }
+        if previous != .pairing, coordinator.panel.surface.visiting {
+            return
+        }
+        coordinator.panel.visit(previous == .inbox ? coordinator.panel.surface.inbox : previous)
     }
 }
 
@@ -39,44 +97,21 @@ struct ConnectionStatus: View {
 
 struct MacSettingsView: View {
     let workspace: MacWorkspace
+    @Bindable var owner: MacSettingsWindow
     @AppStorage("hideSurround") private var hidden = false
+    @AppStorage("previewOnHover") private var hover = true
     @State private var revoking = false
 
     var body: some View {
         Form {
-            Section("Inbox") {
-                ConnectionStatus(workspace: workspace)
-                if let current = workspace.current {
-                    Text(current.endpoint.absoluteString).textSelection(.enabled)
-                }
-                if !workspace.accounts.isEmpty {
-                    Picker("Account", selection: Binding(
-                        get: { workspace.current?.id },
-                        set: { id in
-                            if let id {
-                                Task { await workspace.switchAccount(id) }
-                            }
-                        }
-                    )) {
-                        if workspace.current == nil {
-                            Text("Choose").tag(AccountId?.none)
-                        }
-                        ForEach(workspace.accounts) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                }
-                if workspace.current != nil {
-                    Button("Revoke on This Mac…", role: .destructive) { revoking = true }
-                }
-                Button("Pair Account…") { workspace.coordinator?.panel.visit(.pairing) }
-            }.disabled(workspace.switching || workspace.preview)
             if let notifications = workspace.notifications {
                 MacNotificationSettingsView(controller: notifications)
             }
-            Section("Local Service") { helperControls }
-                .disabled(workspace.preview)
-            Section("Access") {
-                Toggle("Hide camera surround", isOn: $hidden)
-                    .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
+            Section("Notch & Shortcut") {
+                Toggle("Show at top of screen", isOn: Binding(
+                    get: { !hidden }, set: { hidden = !$0 }
+                )).onChange(of: hidden) { workspace.coordinator?.updateAttention() }
+                Toggle("Preview on hover", isOn: $hover).disabled(hidden)
                 let shortcut = workspace.shortcut
                 Picker("Open Meatbox", selection: Binding(
                     get: { shortcut.letter }, set: { shortcut.register($0) }
@@ -85,205 +120,89 @@ struct MacSettingsView: View {
                     Text("⌥⌘M").tag("M")
                 }
                 if shortcut.conflict {
-                    Label(
-                        "Shortcut unavailable. Choose another.",
-                        systemImage: "exclamationmark.triangle"
-                    )
+                    Label("Shortcut unavailable. Choose another.",
+                          systemImage: "exclamationmark.triangle")
                 }
             }
+            Section("Account") {
+                if let current = workspace.current {
+                    Text(current.name).font(.headline)
+                    Text(current.endpoint.absoluteString).textSelection(.enabled)
+                    if let date = workspace.store?.lastRefresh {
+                        LabeledContent("Last refresh", value: date.formatted())
+                    }
+                    Button("Refresh") { Task { await workspace.refreshManually() } }
+                }
+                ForEach(workspace.accounts) { account in
+                    if workspace.current?.id != account.id {
+                        Button("Switch to \(account.name)") {
+                            Task { await workspace.switchAccount(account.id) }
+                        }
+                    }
+                }
+                Button("Add account") { owner.pair() }
+                Button("Show pairing QR code") { owner.showingCode = true }
+                if workspace.current != nil {
+                    Button("Remove from this device…", role: .destructive) { revoking = true }
+                }
+                if let message = workspace.message {
+                    Text(message)
+                }
+            }.disabled(workspace.switching || workspace.preview)
+            Section("Advanced") {
+                DisclosureGroup("Local Service") { helperControls }
+            }.disabled(workspace.preview)
         }
         .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
+        .task { await workspace.checkLocalHealth() }
+        .sheet(isPresented: $owner.showingCode) { PairingQRCode(workspace: workspace) }
         .alert("Remove this account and its local drafts?", isPresented: $revoking) {
             Button("Remove", role: .destructive) { Task { await workspace.revoke() } }
             Button("Cancel", role: .cancel) {}
-        }
+        } message: { Text("Other devices stay connected.") }
     }
 
     @ViewBuilder private var helperControls: some View {
         @Bindable var helper = workspace.helper
-        Toggle("Allow LAN and Tailnet connections", isOn: $helper.network)
-            .disabled(helper.running)
-        Text(helper.network ? "0.0.0.0:7420" : "127.0.0.1:7420").monospacedDigit()
-        Button(helper.running ? "Stop Service" : "Start Service") {
-            if helper.running {
-                helper.stop()
-            } else {
-                helper.start()
-            }
-            Task { await workspace.refresh() }
+        let occupied = workspace.health != nil && !helper.running
+        if occupied {
+            Text("Another service is using port 7420.")
+        } else if !helper.available {
+            Text("This build doesn’t include the local service.")
+        } else if helper.running {
+            Text(workspace.health == nil ? "Starting…" : "Running")
+            Text("Stop the service to change access. Quitting Meatbox stops it.")
+        } else {
+            Text("Stopped")
+        }
+        Picker("Access", selection: $helper.network) {
+            Text("This Mac only").tag(false)
+            Text("Other devices on my network").tag(true)
+        }.disabled(helper.running || occupied)
+        if helper.running {
+            Button("Stop") { helper.stop() }
+        } else if helper.available, !occupied {
+            Button("Start") { helper.start() }
         }
         if let problem = helper.problem {
             Text(problem).foregroundStyle(.red)
         }
-    }
-}
-
-struct PairingEntry: Equatable {
-    var endpoint = MeatboxRuntime.defaultEndpoint
-    var input = ""
-    var shortCode = false
-
-    var parsed: Self? {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.lowercased().hasPrefix("meatbox:") else { return self }
-        guard let link = URLComponents(string: text), link.scheme?.lowercased() == "meatbox",
-              link.host?.lowercased() == "pair",
-              let url = link.queryItems?.first(where: { $0.name == "url" })?.value,
-              let token = link.queryItems?.first(where: { $0.name == "token" })?.value,
-              !url.isEmpty, !token.isEmpty
-        else { return nil }
-        return Self(endpoint: url, input: token, shortCode: false)
-    }
-
-    var code: PairingCode {
-        shortCode ? .shortCode(input) : .token(input)
-    }
-}
-
-struct PairingView: View {
-    private enum Step {
-        case entry, inspecting
-        case offer(PairingOffer, endpoint: URL, code: PairingCode)
-        case joining(PairingOffer)
-    }
-
-    let workspace: MacWorkspace
-    let surface: MacSurface
-    @State private var step = Step.entry
-    @State private var entry = PairingEntry()
-    @State private var problem: String?
-    @State private var attempt: Task<Void, Never>?
-
-    private var shown: PairingOffer? {
-        switch step {
-        case let .offer(offer, _, _), let .joining(offer): offer
-        case .entry, .inspecting: nil
-        }
-    }
-
-    private var busy: Bool {
-        switch step {
-        case .inspecting, .joining: true
-        case .entry, .offer: false
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Pair Account").font(.title2.bold())
-            if let offer = shown {
-                Text(offer.accountDisplayName).font(.headline)
-                Text(offer.publicUrl.absoluteString)
-                Text(offer.allowedOperations.joined(separator: ", "))
-                Text(offer.publicKeyEd25519).font(.caption.monospaced()).textSelection(.enabled)
+        DisclosureGroup("Connection details") {
+            if let health = workspace.health {
+                Label("Connected", systemImage: "checkmark.circle")
+                Text("\(health.app) · Schema \(health.schemaVersion)")
+                Text(health.endpoint).textSelection(.enabled)
             } else {
-                Group {
-                    TextField("Service URL", text: $entry.endpoint)
-                    Picker("Pair with", selection: $entry.shortCode) {
-                        Text("Link or token").tag(false)
-                        Text("Short code").tag(true)
-                    }.pickerStyle(.segmented)
-                    SecureField(entry.shortCode ? "Short code" : "Pairing link or token",
-                                text: $entry.input)
-                }.disabled(busy)
+                Label("Unavailable", systemImage: "wifi.slash")
+                Text(MeatboxRuntime.defaultEndpoint)
             }
-            if let problem {
-                Text(problem).foregroundStyle(.red)
-            }
-            HStack {
-                Button("Cancel") { cancel() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(shown == nil ? "Inspect" : "Join") { proceed() }
-                    .disabled(busy || entry.input.isEmpty).keyboardShortcut(.defaultAction)
-            }
+            Button("Refresh") { Task { await workspace.checkLocalHealth() } }
         }
-        .padding(20)
-        .onChange(of: shown != nil || problem != nil) { _, details in
-            surface.pairingDetails = details
-            workspace.coordinator?.panel.position()
-        }
-        .onChange(of: workspace.pairingLink, initial: true) { receive(workspace.pairingLink) }
-        .onDisappear { stopAttempt() }
-    }
-
-    private func stopAttempt() {
-        attempt?.cancel()
-        attempt = nil
-    }
-
-    private func cancel() {
-        stopAttempt()
-        workspace.cancelJoin()
-        workspace.coordinator?.panel.dismiss()
-    }
-
-    private func receive(_ link: String) {
-        guard !link.isEmpty else { return }
-        if case .joining = step {
-            return
-        }
-        workspace.pairingLink = ""
-        stopAttempt()
-        step = .entry
-        problem = nil
-        accept(PairingEntry(endpoint: entry.endpoint, input: link, shortCode: entry.shortCode))
-    }
-
-    @discardableResult
-    private func accept(_ candidate: PairingEntry) -> Bool {
-        guard let parsed = candidate.parsed else {
-            entry = PairingEntry(endpoint: candidate.endpoint, shortCode: candidate.shortCode)
-            problem = "Invalid pairing link."
-            return false
-        }
-        entry = parsed
-        return true
-    }
-
-    private func proceed() {
-        switch step {
-        case .entry: inspect()
-        case let .offer(offer, endpoint, code): join(offer, endpoint: endpoint, code: code)
-        case .inspecting, .joining: break
-        }
-    }
-
-    private func inspect() {
-        problem = nil
-        guard accept(entry) else { return }
-        guard let url = URL(string: entry.endpoint) else {
-            problem = "Pairing failed. Check the service address and code."
-            return
-        }
-        let code = entry.code
-        step = .inspecting
-        attempt = Task {
-            do {
-                let offer = try await HTTPInboxTransport(endpoint: url).inspect(code)
-                guard !Task.isCancelled else { return }
-                step = .offer(offer, endpoint: url, code: code)
-            } catch {
-                guard !Task.isCancelled else { return }
-                step = .entry
-                problem = "Pairing failed. Check the service address and code."
-            }
-        }
-    }
-
-    private func join(_ offer: PairingOffer, endpoint url: URL, code: PairingCode) {
-        step = .joining(offer)
-        problem = nil
-        Task {
-            do {
-                try await workspace.join(offer, code: code, endpoint: url)
-                if workspace.pairingLink.isEmpty {
-                    workspace.coordinator?.panel.dismiss()
-                }
-            } catch {
-                step = .offer(offer, endpoint: url, code: code)
-                problem = "Pairing failed. Check the service address and code."
-                receive(workspace.pairingLink)
+        .task(id: helper.running) {
+            await workspace.checkLocalHealth()
+            while helper.running, workspace.health == nil, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                await workspace.checkLocalHealth()
             }
         }
     }

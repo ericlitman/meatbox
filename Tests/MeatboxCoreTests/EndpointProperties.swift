@@ -379,3 +379,17 @@ func pairedTransport(
     }
     #expect(ids[0] != nil && ids[0] == ids[1])
 }
+
+@Test func deletingPushNamesTheDeviceAndKeepsGatewayFailuresRetryable() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try StubServer(responding: "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+    let transport = try await pairedTransport(server.start(), root: root,
+                                              credentials: InMemoryCredentialStore())
+    await #expect(throws: InboxError.rejected(502, "http_error")) {
+        try await transport.deletePush(deviceId: DeviceId("a+b&c"))
+    }
+    let sent = try #require(server.received.withLock { $0 }.first
+        .flatMap { String(bytes: $0, encoding: .utf8) })
+    #expect(sent.hasPrefix("DELETE /v1/devices/push?deviceId=a%2Bb%26c HTTP/1.1\r\n"))
+}

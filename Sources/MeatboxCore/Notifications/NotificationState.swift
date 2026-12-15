@@ -79,6 +79,7 @@ public struct ActiveReview: Sendable {
 
 public struct NotificationState: Sendable {
     public var enabled = false
+    public var platform = PushPlatform.ios
     public var permission = NotificationPermission.undetermined
     public var registration = PushRegistrationState.disabled
     public var previewMode = NotificationPreview.generic
@@ -124,26 +125,80 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
 }
 
 public extension NotificationState {
-    var statusText: String? {
+    var canRetry: Bool {
         if registration == .removalPending {
-            return "Waiting to turn off push on the server"
+            return true
+        }
+        guard enabled, permission != .denied else { return false }
+        if registration == .unavailable {
+            return true
+        }
+        guard registration == .registered else { return false }
+        guard let capability else { return true }
+        guard capability.pushAvailable, capability.providerStatus != .disabled else { return false }
+        return capability.providerStatus != .configured || !capability.registered ||
+            !capability.pushEnabled
+    }
+
+    var statusText: String? {
+        if enabled, permission == .denied {
+            return platform == .ios ? "Blocked by iOS" : "Blocked by macOS"
+        }
+        if registration == .removalPending {
+            return "Turning off…"
         }
         guard enabled else { return nil }
-        if permission == .denied {
-            return "Notifications are off in system settings"
+        switch registration {
+        case .missingEntitlement: return "This build can’t receive alerts"
+        case .unavailable: return "Couldn’t register"
+        case .disabled, .registering, .removalPending: return "Connecting…"
+        case .registered: break
         }
-        if registration == .missingEntitlement {
-            return "This build doesn’t support push"
+        if canRetry {
+            return "Couldn’t register"
         }
-        if registration == .unavailable {
-            return "Device registration failed"
+        guard capability?.pushAvailable == true, capability?.providerStatus != .disabled
+        else { return "This server isn’t sending alerts" }
+        if permission == .provisional {
+            return "Delivered quietly"
         }
-        switch capability?.providerStatus {
-        case .disabled: return "This server has no APNs key"
-        case .failed: return "The last push failed"
-        case .unregistered: return "APNs no longer recognizes this device"
-        case nil: return "Server status unavailable"
-        case .configured: return registration == .registering ? "Registering device" : nil
+        return permission == .authorized ? "On" : "Connecting…"
+    }
+}
+
+public extension NotificationController {
+    internal static func key(account: AccountId?, device: DeviceId) -> String {
+        "notifications.\(account?.stringValue ?? "").\(device.stringValue)"
+    }
+
+    static func preference(
+        account: AccountId?, device: DeviceId, defaults: UserDefaults = .standard
+    ) -> Bool {
+        defaults.object(forKey: key(account: account, device: device)) as? Bool ?? true
+    }
+
+    static func recordPairing(
+        account: AccountId, device: DeviceId, enabled: Bool, defaults: UserDefaults = .standard
+    ) {
+        defaults.set(enabled, forKey: key(account: account, device: device))
+        if !enabled {
+            PushRemovalRegistry(preferences: defaults, deviceId: device).insert(account)
+        }
+    }
+
+    internal func accepts(_ event: NotificationEvent) -> Bool {
+        state.enabled && event.accountId == activeAccountId
+    }
+
+    var needsFirstVisit: Bool {
+        activeAccountId != nil && preferences.object(forKey: preferenceKey) == nil
+    }
+
+    func visitInbox() async {
+        if needsFirstVisit || preferences.bool(forKey: preferenceKey + ".pending") {
+            await setEnabled(true)
+        } else {
+            await reconnect()
         }
     }
 }
