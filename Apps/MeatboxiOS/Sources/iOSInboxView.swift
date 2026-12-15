@@ -26,14 +26,71 @@ struct IOSInboxView: View {
 
     var body: some View {
         NavigationStack(path: $app.path) {
-            Group {
-                if store.hasCache || !app.unsupported.isEmpty {
-                    list.searchable(text: $store.filter.search,
-                                    placement: .navigationBarDrawer(displayMode: .always))
-                } else {
-                    list
+            inboxContent
+                .onChange(of: store.projection.rows, initial: true) { _, rows in
+                    if appliesLive {
+                        applyLive()
+                    } else {
+                        buffer.update(rows, holding: true)
+                    }
                 }
-            }
+                .onChange(of: store.cache.unsupported) {
+                    if appliesLive {
+                        applyLive()
+                    }
+                }
+                .onChange(of: store.filter) { applyLive() }
+                .task(id: store.cache.cursor) { await app.synced(store) }
+                .task(id: store.projection.globalActionableCount) {
+                    await app.notifications?.reconcile(store.cache, freshness: store.freshness)
+                }
+                .onChange(of: app.path, initial: true) { old, next in
+                    guard old != next || !next.isEmpty else { return }
+                    Task {
+                        await app.notifications?.setActiveReview(
+                            next.last,
+                            surface: app.readerSurface
+                        )
+                    }
+                    if next.isEmpty {
+                        let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
+                        changed = nil
+                        applyLive()
+                        returned = buffer.rows.first { $0.id == old.first }?.id ??
+                            buffer.rows.prefix(oldIndex + 1).last?.id
+                        anchor = returned
+                    }
+                }
+                .task(id: deadline) {
+                    guard let deadline else { return }
+                    try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
+                    guard !Task.isCancelled else { return }
+                    if scrolling {
+                        buffer.update(store.projection.rows, holding: true)
+                    } else {
+                        advance()
+                    }
+                }
+                .navigationDestination(for: RequestId.self) { id in
+                    if let request = store.cache.requests[id], request.revision.state != .staged {
+                        IOSReaderDestination(app: app, store: store, request: request,
+                                             changed: $changed)
+                            .id("\(id.stringValue):\(request.revision.revision)")
+                    } else {
+                        ContentUnavailableView("Request unavailable", systemImage: "tray")
+                    }
+                }
+        }
+        .task(id: phase == .active && !app.starting && app.notifications != nil) {
+            guard phase == .active, !app.starting, !app.pairing, !app.joining,
+                  let controller = app.notifications else { return }
+            await controller.resumeReview()
+            await controller.visitInbox()
+        }
+    }
+
+    private var inboxContent: some View {
+        searchableList
             .toolbar {
                 if showsMenus {
                     ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
@@ -72,65 +129,14 @@ struct IOSInboxView: View {
                     applyLive()
                 }
             }
-            .onChange(of: store.projection.rows, initial: true) { _, rows in
-                if appliesLive {
-                    applyLive()
-                } else {
-                    buffer.update(rows, holding: true)
-                }
-            }
-            .onChange(of: store.cache.unsupported) {
-                if appliesLive {
-                    applyLive()
-                }
-            }
-            .onChange(of: store.filter) { applyLive() }
-            .task(id: store.cache.cursor) { await app.synced(store) }
-            .task(id: store.projection.globalActionableCount) {
-                await app.notifications?.reconcile(store.cache, freshness: store.freshness)
-            }
-            .onChange(of: app.path, initial: true) { old, next in
-                guard old != next || !next.isEmpty else { return }
-                Task {
-                    await app.notifications?.setActiveReview(
-                        next.last,
-                        surface: app.readerSurface
-                    )
-                }
-                if next.isEmpty {
-                    let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
-                    changed = nil
-                    applyLive()
-                    returned = buffer.rows.first { $0.id == old.first }?.id ??
-                        buffer.rows.prefix(oldIndex + 1).last?.id
-                    anchor = returned
-                }
-            }
-            .task(id: deadline) {
-                guard let deadline else { return }
-                try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
-                guard !Task.isCancelled else { return }
-                if scrolling {
-                    buffer.update(store.projection.rows, holding: true)
-                } else {
-                    advance()
-                }
-            }
-            .navigationDestination(for: RequestId.self) { id in
-                if let request = store.cache.requests[id], request.revision.state != .staged {
-                    IOSReaderDestination(app: app, store: store, request: request,
-                                         changed: $changed)
-                        .id("\(id.stringValue):\(request.revision.revision)")
-                } else {
-                    ContentUnavailableView("Request unavailable", systemImage: "tray")
-                }
-            }
-        }
-        .task(id: phase == .active && !app.starting && app.notifications != nil) {
-            guard phase == .active, !app.starting, !app.pairing, !app.joining,
-                  let controller = app.notifications else { return }
-            await controller.resumeReview()
-            await controller.visitInbox()
+    }
+
+    @ViewBuilder private var searchableList: some View {
+        if store.hasCache || !app.unsupported.isEmpty {
+            list.searchable(text: $store.filter.search,
+                            placement: .navigationBarDrawer(displayMode: .always))
+        } else {
+            list
         }
     }
 }
