@@ -6,6 +6,8 @@ struct ConversationLink: View {
     var prepare: () -> Bool = { true }
     var opened: () -> Void = {}
     @Environment(\.openURL) private var openURL
+    @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var size
     @State private var failed: URL?
 
     var body: some View {
@@ -18,11 +20,13 @@ struct ConversationLink: View {
                     open(links.openCandidates[...], copyURL: links.portableCopyURL)
                 } label: {
                     Label("Talk it through", systemImage: "bubble.left.and.bubble.right")
+                        .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .frame(minHeight: Appearance.actionHeight - 8)
                 }
                 .buttonStyle(ReaderButton())
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10).strokeBorder(Appearance.separator)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.separator)
                         .allowsHitTesting(false)
                 }
                 if failed == links.portableCopyURL {
@@ -129,6 +133,8 @@ struct IdentityHeader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                 }
+                .foregroundStyle(palette.text)
+                .tint(palette.detail)
             }
             DecisionContextCard(copy: copy)
         }

@@ -40,11 +40,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             layout {
                 VStack(alignment: .leading, spacing: 20) {
                     if let original = detail.original {
-                        IdentityHeader(request: original, conversation: conversation)
+                        IdentityHeader(request: original)
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             ProjectLine(request: request)
-                            conversation
                             Text("Original options unavailable")
                             Button("Retry") { attempt += 1 }
                         }
@@ -208,8 +207,10 @@ struct ReceiptContent<EvidenceView: View>: View {
                 Button("View replacement") { replace(target) }
             }
         }
+        let hasConversation = InboxActionController.openSource(for: request) != nil
         #if os(macOS)
-            HStack {
+            HStack(spacing: 12) {
+                conversation
                 Spacer()
                 action.buttonStyle(SecondaryAction(tinted: true))
             }
@@ -217,10 +218,11 @@ struct ReceiptContent<EvidenceView: View>: View {
             .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { ReaderDivider() }
         #else
-            if detail.canChange || retry || target != nil {
-                HStack {
-                    Spacer()
-                    action.buttonStyle(.bordered).controlSize(.large).tint(Color.meatbox)
+            if hasConversation || detail.canChange || retry || target != nil {
+                HStack(spacing: 12) {
+                    conversation
+                    Spacer(minLength: 8)
+                    action.buttonStyle(ReaderButton(selected: true, tinted: true))
                 }
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
                 .background(.bar)
