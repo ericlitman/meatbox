@@ -112,6 +112,7 @@ public struct PairingInvitation: Sendable {
             try Task.checkCancellation()
             let failure = PairingProblem.failure(error, exchanging: true)
             guard failure == .lost, let saved, saved.accountId == offer.accountId,
+                  await (try? EndpointMigration.normalized(saved.endpoint)) == endpoint,
                   let session = try? await saved.sessionInfo(),
                   session.publicKeyEd25519 == offer.publicKeyEd25519 else { throw failure }
             throw PairingProblem.stillConnected

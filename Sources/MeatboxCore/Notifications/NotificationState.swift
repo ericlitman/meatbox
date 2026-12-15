@@ -177,6 +177,15 @@ public extension NotificationController {
         defaults.object(forKey: key(account: account, device: device)) as? Bool ?? true
     }
 
+    static func recordPairing(
+        account: AccountId, device: DeviceId, enabled: Bool, defaults: UserDefaults = .standard
+    ) {
+        defaults.set(enabled, forKey: key(account: account, device: device))
+        if !enabled {
+            PushRemovalRegistry(preferences: defaults, deviceId: device).insert(account)
+        }
+    }
+
     internal func accepts(_ event: NotificationEvent) -> Bool {
         state.enabled && event.accountId == activeAccountId
     }

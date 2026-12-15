@@ -259,7 +259,7 @@ public extension NotificationController {
         if let removal {
             guard await !removal.value, generation == registrationGeneration else { return }
         }
-        let task = Task { await performRemoval() }
+        let task = Task { await performRemoval(expected: generation) }
         removal = task
         _ = await task.value
         guard removal == task else { return }
@@ -267,7 +267,8 @@ public extension NotificationController {
         resumeReconnect()
     }
 
-    private func performRemoval() async -> Bool {
+    private func performRemoval(expected: Int) async -> Bool {
+        guard expected == registrationGeneration else { return false }
         registrationGeneration += 1
         token = nil
         let generation = registrationGeneration

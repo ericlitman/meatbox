@@ -150,21 +150,23 @@ extension MacWorkspace {
         }
     }
 
-    func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
+    func join(
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+    ) async throws {
         guard !preview, !joining, !switching else { throw CancellationError() }
         joining = true
+        defer { joining = false }
         do {
-            try await exchange(invitation, offer: offer, device: device)
-            joining = false
+            try await exchange(invitation, offer: offer, device: device,
+                               notifications: notifications)
         } catch {
-            joining = false
             coordinator?.openQueuedLinks()
             throw error
         }
     }
 
     private func exchange(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
     ) async throws {
         try verify(offer)
         let pair = try await invitation.exchange(offer, device: device, saved: sessions.transport)
@@ -173,6 +175,8 @@ extension MacWorkspace {
                                  endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
         do {
             try sessions.authorize(pair.token, for: saved.id, at: saved.endpoint, key: saved.key)
+            try NotificationController.recordPairing(account: saved.id, device: .installed(),
+                                                     enabled: notifications)
             await pushTransports.removeValue(forKey: saved.id)?.stop()
             try save([saved] + accounts.filter { $0.id != saved.id })
             try await activate(saved)

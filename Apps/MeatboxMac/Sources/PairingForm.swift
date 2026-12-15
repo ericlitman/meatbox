@@ -8,7 +8,7 @@ struct PairingForm: View {
     let device: String
     let cancel: (() -> Void)?
     let verify: (PairingOffer) async throws -> Void
-    let join: (PairingInvitation, PairingOffer, String) async throws -> Void
+    let join: (PairingInvitation, PairingOffer, String, Bool) async throws -> Void
     let finish: (Bool) async -> Void
     var details: (Bool) -> Void = { _ in }
     @State private var input = ""
@@ -271,7 +271,7 @@ extension PairingForm {
             }
             do {
                 if let preview, let invitation = inspected {
-                    try await join(invitation, preview, device)
+                    try await join(invitation, preview, device, notifications)
                     input = ""
                     inspected = nil
                     connected = true

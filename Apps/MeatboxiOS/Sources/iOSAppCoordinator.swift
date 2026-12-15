@@ -122,11 +122,14 @@ extension IOSAppCoordinator {
         else { throw PairingProblem.changed }
     }
 
-    func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
+    func join(
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+    ) async throws {
         guard !joining, demo == nil else { throw CancellationError() }
         joining = true
         do {
-            try await exchange(invitation, offer: offer, device: device)
+            try await exchange(invitation, offer: offer, device: device,
+                               notifications: notifications)
             joining = false
         } catch {
             joining = false
@@ -136,7 +139,7 @@ extension IOSAppCoordinator {
     }
 
     private func exchange(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
     ) async throws {
         pairing = true
         let epoch = accountEpoch
@@ -149,6 +152,8 @@ extension IOSAppCoordinator {
         do {
             try sessions.authorize(paired.token, for: account.id, at: account.endpoint,
                                    key: account.key)
+            try NotificationController.recordPairing(account: account.id, device: .installed(),
+                                                     enabled: notifications)
             await pushTransports.removeValue(forKey: account.id)?.stop()
             accountEpoch += 1
             cancelForeground()
