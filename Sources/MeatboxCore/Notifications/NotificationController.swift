@@ -3,9 +3,9 @@ import Observation
 
 @MainActor @Observable
 open class NotificationController: NSObject {
-    public private(set) var state = NotificationState()
+    public internal(set) var state = NotificationState()
     public private(set) var route: NotificationRoute?
-    private let transport: any PushInboxTransport
+    let transport: any PushInboxTransport
     private let transportFor: @MainActor (AccountId) -> (any PushInboxTransport)?
     private let center: any NotificationCenterClient
     private let deviceId: DeviceId
@@ -23,7 +23,8 @@ open class NotificationController: NSObject {
     private var promptPending = false
     private var reconnecting = false
     private var cleanedUp = false
-    private var removal: Task<Void, Never>?
+    private var removal: Task<Bool, Never>?
+    private var reconnectRequested = false
     private var tapGeneration = 0
     let leaseRenewal: Duration
     var reviews: [SurfaceReview] = []
@@ -60,7 +61,7 @@ open class NotificationController: NSObject {
 
     public func paired(enabled: Bool, foreground: Bool) async {
         guard activeAccountId != nil else { return }
-        state.enabled = enabled
+        choose(enabled)
         preferences.set(enabled, forKey: preferenceKey)
         preferences.set(enabled && !foreground, forKey: preferenceKey + ".pending")
         if !enabled {
@@ -76,7 +77,7 @@ open class NotificationController: NSObject {
 
     public func setEnabled(_ enabled: Bool) async {
         guard activeAccountId != nil else { return }
-        state.enabled = enabled
+        choose(enabled)
         preferences.removeObject(forKey: preferenceKey + ".pending")
         preferences.set(enabled, forKey: preferenceKey)
         if enabled {
@@ -84,6 +85,13 @@ open class NotificationController: NSObject {
         } else {
             await removeRegistration()
         }
+    }
+
+    private func choose(_ enabled: Bool) {
+        if enabled != state.enabled {
+            registrationGeneration += 1
+        }
+        state.enabled = enabled
     }
 
     public func setPreview(_ mode: NotificationPreview) async {
@@ -145,9 +153,9 @@ open class NotificationController: NSObject {
         guard activeAccountId != nil else { return }
         if !state.enabled || state.permission == .denied {
             await removeRegistration()
-        } else if let token {
-            await register(token, refreshed: false)
         } else {
+            token = nil
+            state.registration = .disabled
             await requestRegistration(prompt: true)
         }
     }
@@ -194,7 +202,7 @@ open class NotificationController: NSObject {
             ? .missingEntitlement : .unavailable
     }
 
-    private func serialize(_ operation: @escaping @MainActor () async -> Void) async {
+    func serialize(_ operation: @escaping @MainActor () async -> Void) async {
         let previous = writes
         let task = Task {
             await previous?.value
@@ -235,25 +243,27 @@ public extension NotificationController {
     }
 
     func disconnect() async {
-        if let removal {
-            await removal.value
-        }
+        _ = await removal?.value
         deactivate()
         await removeRegistration()
     }
 
     private func removeRegistration() async {
-        if let removal {
-            await removal.value
+        if let removal, await removal.value {
             return
         }
         let task = Task { await performRemoval() }
         removal = task
-        await task.value
+        _ = await task.value
+        guard removal == task else { return }
         removal = nil
+        if reconnectRequested {
+            reconnectRequested = false
+            await reconnect()
+        }
     }
 
-    private func performRemoval() async {
+    private func performRemoval() async -> Bool {
         registrationGeneration += 1
         token = nil
         let generation = registrationGeneration
@@ -263,8 +273,8 @@ public extension NotificationController {
             try? await self.transport.setActiveReview(nil, ttlSeconds: 120)
             do {
                 try await self.transport.deletePush()
-                guard generation == self.registrationGeneration else { return }
                 self.removals.remove(self.transport.accountId)
+                guard generation == self.registrationGeneration else { return }
                 self.cleanedUp = true
                 self.state.registration = .disabled
                 self.state.capability = nil
@@ -274,12 +284,14 @@ public extension NotificationController {
             }
         }
         let delivered = await center.delivered()
-        guard generation == registrationGeneration else { return }
+        guard generation == registrationGeneration else { return false }
         center.remove(delivered.compactMap { $1.accountId == transport.accountId ? $0 : nil })
         await center.setBadge(0)
+        return true
     }
 
     func reconnect() async {
+        reconnectRequested = removal != nil
         guard !reconnecting, !checkingPermission, removal == nil else { return }
         if activeAccountId == nil, state.registration != .removalPending {
             return
@@ -383,17 +395,5 @@ public extension NotificationController {
         )
         guard generation == tapGeneration, activeAccountId != nil else { return }
         route = result
-    }
-}
-
-extension NotificationController {
-    func sendLease(_ requestId: RequestId?) async {
-        guard activeAccountId != nil else { return }
-        state.review = requestId.map { ActiveReview(requestId: $0,
-                                                    expiresAt: Date().addingTimeInterval(120)) }
-        await serialize {
-            guard self.activeAccountId != nil else { return }
-            try? await self.transport.setActiveReview(requestId, ttlSeconds: 120)
-        }
     }
 }

@@ -180,10 +180,7 @@ struct MacSettingsView: View {
             Text("Other devices on my network").tag(true)
         }.disabled(helper.running || occupied)
         if helper.running {
-            Button("Stop") {
-                helper.stop()
-                Task { await workspace.checkLocalHealth() }
-            }
+            Button("Stop") { helper.stop() }
         } else if helper.available, !occupied {
             Button("Start") { helper.start() }
         }
@@ -202,9 +199,10 @@ struct MacSettingsView: View {
             Button("Refresh") { Task { await workspace.checkLocalHealth() } }
         }
         .task(id: helper.running) {
+            await workspace.checkLocalHealth()
             while helper.running, workspace.health == nil, !Task.isCancelled {
-                await workspace.checkLocalHealth()
                 try? await Task.sleep(for: .seconds(1))
+                await workspace.checkLocalHealth()
             }
         }
     }

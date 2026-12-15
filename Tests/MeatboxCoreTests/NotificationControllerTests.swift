@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @MainActor
-private struct ControllerHarness {
+struct ControllerHarness {
     let request: DecisionRequest
     let server: PushFixture
     let center = NotificationFixture()

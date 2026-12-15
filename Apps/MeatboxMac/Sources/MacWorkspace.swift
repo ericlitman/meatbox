@@ -153,13 +153,23 @@ extension MacWorkspace {
     func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
         guard !preview, !joining, !switching else { throw CancellationError() }
         joining = true
-        defer { joining = false }
+        do {
+            try await exchange(invitation, offer: offer, device: device)
+            joining = false
+        } catch {
+            joining = false
+            coordinator?.openQueuedLinks()
+            throw error
+        }
+    }
+
+    private func exchange(
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String
+    ) async throws {
         try await verify(offer)
         let pair = try await invitation.exchange(offer, device: device, saved: sessions.transport)
         try Task.checkCancellation()
-        if let stale = pushTransports.removeValue(forKey: offer.accountId) {
-            await stale.stop()
-        }
+        await retirePush(offer.accountId)
         try Task.checkCancellation()
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
@@ -192,6 +202,15 @@ extension MacWorkspace {
         guard self.store === store, coordinator?.panel.surface.page == .pairing else { return }
         coordinator?.openInbox()
         coordinator?.openQueuedLinks()
+    }
+
+    private func retirePush(_ id: AccountId) async {
+        if id == current?.id {
+            await notifications?.disconnect()
+        } else {
+            try? await pushTransport(for: id)?.deletePush()
+        }
+        await pushTransports.removeValue(forKey: id)?.stop()
     }
 
     func checkLocalHealth() async {

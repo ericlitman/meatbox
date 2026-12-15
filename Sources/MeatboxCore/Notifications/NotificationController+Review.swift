@@ -47,3 +47,15 @@ public extension NotificationController {
         }
     }
 }
+
+extension NotificationController {
+    func sendLease(_ requestId: RequestId?) async {
+        guard activeAccountId != nil else { return }
+        state.review = requestId.map { ActiveReview(requestId: $0,
+                                                    expiresAt: Date().addingTimeInterval(120)) }
+        await serialize {
+            guard self.activeAccountId != nil else { return }
+            try? await self.transport.setActiveReview(requestId, ttlSeconds: 120)
+        }
+    }
+}

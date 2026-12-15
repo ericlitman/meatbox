@@ -76,12 +76,18 @@ public struct PairingInvitation: Sendable {
         guard let url = URL(string: address, encodingInvalidCharacters: false),
               let normalized = try? EndpointMigration.normalized(url)
         else { throw PairingProblem.address }
-        let host = normalized.host() ?? ""
-        let loopback = ["localhost", "[::1]", "::1"].contains(host) || host.hasPrefix("127.")
-        if physicalPhone, loopback {
+        if physicalPhone, Self.isLoopback(normalized.host() ?? "") {
             throw PairingProblem.loopback
         }
         endpoint = normalized
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        var address = in_addr()
+        if inet_pton(AF_INET, host, &address) == 1 {
+            return UInt32(bigEndian: address.s_addr) >> 24 == 127
+        }
+        return ["localhost", "[::1]", "::1"].contains(host)
     }
 
     private static func isToken(_ text: String) -> Bool {

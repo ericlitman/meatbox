@@ -21,7 +21,6 @@ struct PairingForm: View {
     @State private var inspected: PairingInvitation?
     @State private var preview: PairingOffer?
     @State private var connected = false
-    @State private var retryAfter: Date?
     #if os(iOS)
         @State private var scanning = false
         @State private var noCamera = false
@@ -77,7 +76,7 @@ struct PairingForm: View {
             replace(link)
             link = ""
         }
-        .onDisappear { stop() }
+        .onDisappear { stopInspecting() }
         #if os(iOS)
             .sheet(isPresented: $scanning) {
                 PairingScanner { result in
@@ -229,15 +228,8 @@ struct PairingForm: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(attempt != nil || retryAfter != nil || (input.isEmpty && problem == nil))
+            .disabled(attempt != nil || (input.isEmpty && problem == nil))
         }.controlSize(.large)
-            .task(id: retryAfter) {
-                guard let retryAfter else { return }
-                try? await Task.sleep(for: .seconds(max(0, retryAfter.timeIntervalSinceNow)))
-                if !Task.isCancelled {
-                    self.retryAfter = nil
-                }
-            }
     }
 }
 
@@ -249,17 +241,23 @@ extension PairingForm {
         problem = nil
     }
 
+    private func stopInspecting() {
+        if preview == nil {
+            stop()
+        }
+    }
+
     private func replace(_ text: String, inspect: Bool = false) {
         stop()
         preview = nil
         input = text
-        if inspect, isLink || invitation != nil {
+        if inspect, isLink {
             proceed()
         }
     }
 
     private func proceed() {
-        guard attempt == nil, retryAfter == nil else { return }
+        guard attempt == nil else { return }
         if problem?.retryable == false {
             replace(""); return
         }
@@ -299,9 +297,6 @@ extension PairingForm {
                 problem = failure
                 if !failure.retryable || isLink && failure == .address {
                     input = ""
-                }
-                if failure == .limited {
-                    retryAfter = Date().addingTimeInterval(60)
                 }
             }
         }

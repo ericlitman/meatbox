@@ -60,12 +60,6 @@ struct IOSInboxView: View {
             }
             .listStyle(.plain)
             .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
-            .task(id: phase == .active && !app.starting && app.notifications != nil) {
-                guard phase == .active, !app.starting, !app.pairing, !app.joining,
-                      let controller = app.notifications else { return }
-                await controller.resumeReview()
-                await controller.visitInbox()
-            }
             .navigationTitle("Inbox")
             .searchable(text: $store.filter.search, placement: .navigationBarDrawer)
             .toolbar {
@@ -140,6 +134,12 @@ struct IOSInboxView: View {
                     ContentUnavailableView("Request unavailable", systemImage: "tray")
                 }
             }
+        }
+        .task(id: phase == .active && !app.starting && app.notifications != nil) {
+            guard phase == .active, !app.starting, !app.pairing, !app.joining,
+                  let controller = app.notifications else { return }
+            await controller.resumeReview()
+            await controller.visitInbox()
         }
     }
 

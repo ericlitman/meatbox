@@ -25,6 +25,7 @@ final class IOSAppCoordinator {
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private var foreground: Task<Void, Never>?
     private(set) var joining = false
+    private var queuedLink: URL?
     private var accountEpoch: UInt64 = 0
     private var launchTap: NotificationEvent?
     private var followingRoutes = false
@@ -57,6 +58,7 @@ final class IOSAppCoordinator {
 
     func open(_ url: URL?) {
         if joining {
+            queuedLink = url ?? queuedLink
             return
         }
         foreground?.cancel()
@@ -123,16 +125,26 @@ extension IOSAppCoordinator {
     func join(_ invitation: PairingInvitation, offer: PairingOffer, device: String) async throws {
         guard !joining, demo == nil else { throw CancellationError() }
         joining = true
-        defer { joining = false }
+        do {
+            try await exchange(invitation, offer: offer, device: device)
+            joining = false
+        } catch {
+            joining = false
+            openQueuedLink()
+            throw error
+        }
+    }
+
+    private func exchange(
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String
+    ) async throws {
         pairing = true
         let epoch = accountEpoch
         try await verify(offer)
         let paired = try await invitation.exchange(offer, device: device, saved: sessions.transport)
         try Task.checkCancellation()
         guard epoch == accountEpoch else { throw CancellationError() }
-        if let stale = pushTransports.removeValue(forKey: offer.accountId) {
-            await stale.stop()
-        }
+        await retirePush(offer.accountId)
         try Task.checkCancellation()
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: invitation.endpoint, key: paired.publicKeyEd25519)
@@ -159,13 +171,31 @@ extension IOSAppCoordinator {
     func finishPairing(_ enabled: Bool) async {
         guard let account = accounts.first, let inbox else { return }
         joining = true
-        defer { joining = false }
+        defer {
+            joining = false
+            openQueuedLink()
+        }
         confirmation = "Connected to \(account.name)"
         Task { await refresh() }
         await notifications?.paired(enabled: enabled,
                                     foreground: UIApplication.shared.applicationState == .active)
         guard self.inbox === inbox else { return }
         pairing = false
+    }
+
+    private func openQueuedLink() {
+        guard let link = queuedLink else { return }
+        queuedLink = nil
+        open(link)
+    }
+
+    private func retirePush(_ id: AccountId) async {
+        if id == accountId {
+            await notifications?.disconnect()
+        } else {
+            try? await pushTransport(for: id)?.deletePush()
+        }
+        await pushTransports.removeValue(forKey: id)?.stop()
     }
 
     func refresh() async {

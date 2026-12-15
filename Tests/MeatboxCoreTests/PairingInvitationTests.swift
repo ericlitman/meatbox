@@ -26,11 +26,17 @@ private let link = "meatbox://pair?url=\(address)&token=\(syntheticToken)"
     }
 }
 
-@Test func physicalPhoneDoesNotUseLoopback() {
-    for server in ["http://localhost", MeatboxRuntime.defaultEndpoint, "https://[::1]"] {
+@Test func physicalPhoneDoesNotUseLoopback() throws {
+    for server in [
+        "http://localhost", MeatboxRuntime.defaultEndpoint, "https://[::1]", "https://127.8.9.10",
+    ] {
         #expect(throws: PairingProblem.loopback) {
             try PairingInvitation(syntheticToken, server: server, physicalPhone: true)
         }
+    }
+    for server in ["https://127.example.invalid", "https://127.0.0.1.example.invalid"] {
+        let invitation = try PairingInvitation(syntheticToken, server: server, physicalPhone: true)
+        #expect(invitation.endpoint.host() == String(server.dropFirst(8)))
     }
 }
 

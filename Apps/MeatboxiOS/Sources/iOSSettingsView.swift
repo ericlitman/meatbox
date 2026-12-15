@@ -36,6 +36,11 @@ struct IOSSettingsView: View {
                     if account.id != app.accountId {
                         Button("Switch to \(account.name)") { run { try await app.select(account) }
                         }
+                        if app.accountId == nil {
+                            Button("Remove \(account.name)…", role: .destructive) {
+                                removing = account
+                            }
+                        }
                     }
                 }
                 Button("Add account") {

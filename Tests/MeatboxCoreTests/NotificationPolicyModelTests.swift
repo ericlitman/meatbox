@@ -13,7 +13,9 @@ actor PushFixture: PushInboxTransport {
     private(set) var deletes = 0
     private var holdingRegistrations = false
     private var holdingSnapshot = false
+    private var holdingDeletes = false
     private var failingDeletes = false
+    private var provider = "configured"
     private var held: [CheckedContinuation<Void, Never>] = []
 
     init(_ initial: SyncSnapshot, account: AccountId) {
@@ -38,12 +40,21 @@ actor PushFixture: PushInboxTransport {
         holdingSnapshot = true
     }
 
+    func holdDeletes() {
+        holdingDeletes = true
+    }
+
+    func invalidateToken() {
+        provider = "unregistered"
+    }
+
     func failDeletes(_ failing: Bool) {
         failingDeletes = failing
     }
 
     func release() {
         holdingRegistrations = false
+        holdingDeletes = false
         for continuation in held {
             continuation.resume()
         }
@@ -79,8 +90,11 @@ actor PushFixture: PushInboxTransport {
         }
     }
 
-    func deletePush() throws {
+    func deletePush() async throws {
         deletes += 1
+        if holdingDeletes {
+            await hold()
+        }
         if failingDeletes {
             throw URLError(.notConnectedToInternet)
         }
@@ -89,7 +103,7 @@ actor PushFixture: PushInboxTransport {
     func notificationStatus() throws -> PushStatus {
         let data = Data("""
         {"pushAvailable":true,"registered":true,"pushEnabled":true,
-        "providerStatus":"configured","lastApnsAcceptedAt":"2026-06-10T12:00:00Z"}
+        "providerStatus":"\(provider)","lastApnsAcceptedAt":"2026-06-10T12:00:00Z"}
         """.utf8)
         return try JSONDecoder().decode(PushStatus.self, from: data)
     }
