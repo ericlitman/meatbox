@@ -190,13 +190,15 @@ struct ReviewFooter: View {
                 ), axis: .vertical)
                     .textFieldStyle(.roundedBorder)
             }
-            Button("Send") {
+            let updating = request.revision.state == .answered
+            let answer = review.answer.map(AnswerPayload.choice)
+            Button(updating ? request.updateTitle(answer) : "Send") {
                 if review.editable, let answer = review.answer {
                     onSend(answer)
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(review.answer == nil)
+            .disabled(answer == nil || (updating && !request.changesAnswer(answer)))
         }
         .disabled(!review.editable)
     }

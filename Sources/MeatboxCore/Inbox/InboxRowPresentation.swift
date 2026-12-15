@@ -18,10 +18,128 @@ public struct ProjectMark: Equatable, Sendable {
     }
 }
 
-public enum WaitingStatus: String, Sendable {
+public enum InboxStatus: String, Sendable {
+    case open = "To answer"
+    case update = "Update required"
+    case conflict = "Not sent · Review changes"
     case reply = "Waiting for reply"
-    case agent = "Answer saved, waiting for agent"
-    case pending = "Pending sync"
+    case agent = "Saved · Waiting for agent"
+    case unknown = "Saved · Delivery unknown"
+    case unavailable = "Answer unavailable"
+    case pending = "Waiting to sync"
+    case correction = "Correction waiting to sync"
+    case question = "Question waiting to sync"
+    case confirmation = "Checking confirmation"
+    case reference = "Reference"
+    case received = "Agent received"
+    case retired = "Delivery stopped"
+    case cancelled = "Cancelled"
+    case expired = "Expired"
+    case replaced = "Replaced"
+    case handled = "Handled elsewhere"
+
+    public var section: InboxSection {
+        switch self {
+        case .open, .update, .conflict: .toAnswer
+        case .reference: .reference
+        case .received, .retired, .cancelled, .expired, .replaced, .handled: .answeredAndClosed
+        default: .waiting
+        }
+    }
+
+    public var editable: Bool {
+        self == .open || self == .conflict
+    }
+
+    public var needsRefresh: Bool {
+        self == .unknown || self == .unavailable || self == .confirmation
+    }
+
+    static func resolve(
+        _ request: DecisionRequest, cache: InboxCache, now: Date,
+        pending: PendingSubmission.Operation?
+    ) -> Self {
+        let revision = request.revision
+        if let final = terminal(revision, now: now) {
+            return final
+        }
+        if revision.state == .open, !ContractCompatibility.checkWriteSupport(request).isEmpty {
+            return .update
+        }
+        switch pending {
+        case .askBack: return .question
+        case .correct: return .correction
+        case .answer:
+            return InteractionKind(request.interaction) == .permission ? .confirmation : .pending
+        case nil: break
+        }
+        if revision.state == .answered {
+            guard let record = request.recordedAnswer else { return .unavailable }
+            return delivery(cache.deliveries[record.eventId])
+        }
+        if revision.state == .waitingForReply {
+            return .reply
+        }
+        if revision.state == .reference || InteractionKind(request.interaction) == .artifact {
+            return .reference
+        }
+        return cache.conflicts[request.identity.requestId] == nil ? .open : .conflict
+    }
+
+    private static func terminal(_ revision: Revision, now: Date) -> Self? {
+        switch revision.state {
+        case .cancelled: return .cancelled
+        case .expired: return .expired
+        case .superseded: return .replaced
+        case .handledElsewhere: return .handled
+        case .open, .waitingForReply:
+            if let expiry = revision.expiresAt, expiry.date <= now {
+                return .expired
+            }
+        default: break
+        }
+        return nil
+    }
+
+    static func delivery(_ state: DeliveryState?) -> Self {
+        switch state {
+        case .saved, .transportAccepted: .agent
+        case .acknowledged: .received
+        case .retired: .retired
+        case nil: .unknown
+        }
+    }
+}
+
+extension DecisionRequest {
+    public var recordedAnswer: AnswerRecord? {
+        guard revision.state == .answered, case let .answered(record) = outcome,
+              record.submission.requestId == identity.requestId else { return nil }
+        return record
+    }
+
+    var searchableAnswer: [String] {
+        guard !blinded, let submission = recordedAnswer?.submission else { return [] }
+        switch submission.answer {
+        case let .response(answer): return [answer.text]
+        case let .choice(answer):
+            var text = (answer.candidateNotes ?? []).map(\.text)
+            text += (answer.pins ?? []).compactMap(\.note)
+            if let custom = answer.customResponse {
+                return text + [custom]
+            }
+            guard submission.baseRevision == revision.revision,
+                  case let .choice(spec) = interaction else { return text }
+            let choice = answer.selectedChoiceId.flatMap(spec.candidate)
+            return text + [choice?.label].compactMap(\.self)
+        case let .buildCheck(answer):
+            return [answer.observedBuild] + answer.checks.compactMap(\.note)
+        case .rank, .rate:
+            guard submission.baseRevision == revision.revision else { return [] }
+            return submission.answer.lines(for: self)
+        default: return []
+        }
+    }
 }
 
 public enum RowCue: Equatable, Sendable {
@@ -30,10 +148,10 @@ public enum RowCue: Equatable, Sendable {
     case thumbnail(ContentDigest)
     case study(Int)
     case duration(UInt64)
-    case waiting(WaitingStatus)
 }
 
 public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
+    public let identity: Identity
     public let accountId: AccountId
     public let id: RequestId
     public let expectedRevision: UInt32
@@ -44,34 +162,35 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let kind: InteractionKind
     public let receivedAt: Timestamp
     public let updatedAt: Timestamp
+    public let expiresAt: Timestamp?
     public let evidenceAsOf: Timestamp?
-    public let group: InboxGroup
-    public let waiting: WaitingStatus?
-    public let actionable: Bool
+    public let status: InboxStatus
+    public let muted: Bool
+    public let snoozed: Bool
+    public let updated: Bool
     public let unsynced: Bool
     public let cue: RowCue?
     let searchFields: [String]
 
+    public var actionable: Bool {
+        status.editable
+    }
+
+    public var counted: Bool {
+        actionable && !muted && !snoozed
+    }
+
     public var section: InboxSection {
-        if waiting != nil {
-            return .waiting
-        }
-        switch group {
-        case .open: return .needsYou
-        case .answered, .history: return .outcomes
-        case .reference: return .forReference
-        }
+        status.section
     }
 
     init(
-        _ request: DecisionRequest,
-        deliveries: [EventId: DeliveryState],
-        now: Date,
-        pending: Bool,
-        unsynced: Bool
+        _ request: DecisionRequest, cache: InboxCache, now: Date,
+        pending: PendingSubmission.Operation?, unsynced: Bool
     ) {
         let copy = request.presentation
         let revision = request.revision
+        identity = request.identity
         accountId = request.authority.recipientId
         id = request.identity.requestId
         expectedRevision = revision.revision
@@ -82,52 +201,22 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         kind = InteractionKind(request.interaction)
         receivedAt = revision.receivedAt
         updatedAt = revision.updatedAt
+        expiresAt = revision.expiresAt
         let attachments = request.blinded ? [] : request.evidence.attachments
         evidenceAsOf = attachments.compactMap(\.asOf).max()
         searchFields = [title, copy.question, copy.projectDisplay, projectId.stringValue,
-                        summary ?? ""] + attachments.compactMap(\.label)
+                        summary ?? ""] + attachments.compactMap(\.label) + request.searchableAnswer
         self.unsynced = unsynced
-        let expired = revision.expiresAt.map { $0.date <= now } ?? false
-        group = Self.group(revision.state, expired: expired)
-        waiting = Self.status(request, deliveries: deliveries, pending: pending, group: group)
-        actionable = group == .open && waiting == nil && kind != .artifact
-            && ContractCompatibility.checkWriteSupport(request).isEmpty
-        cue = Self.cue(request, media: attachments, waiting: waiting)
-    }
-
-    private static func group(_ state: RequestState, expired: Bool) -> InboxGroup {
-        switch state {
-        case .answered: .answered
-        case .reference, .staged: .reference
-        case .open, .waitingForReply: expired ? .history : .open
-        default: .history
-        }
-    }
-
-    private static func status(
-        _ request: DecisionRequest,
-        deliveries: [EventId: DeliveryState],
-        pending: Bool,
-        group: InboxGroup
-    ) -> WaitingStatus? {
-        if pending {
-            return .pending
-        }
-        if group == .open, request.revision.state == .waitingForReply {
-            return .reply
-        }
-        guard case let .answered(record) = request.outcome else { return nil }
-        let state = deliveries[record.eventId]
-        if state == .saved || state == .transportAccepted {
-            return .agent
-        }
-        return nil
+        muted = cache.muted.contains(projectId)
+        snoozed = (cache.snoozed[id] ?? .distantPast) > now
+        updated = revision.revision > 1 || request.clarifications.contains { $0.reply != nil }
+        status = .resolve(request, cache: cache, now: now, pending: pending)
+        cue = Self.cue(request, media: attachments)
     }
 
     private static func cue(
         _ request: DecisionRequest,
-        media: [Attachment],
-        waiting: WaitingStatus?
+        media: [Attachment]
     ) -> RowCue? {
         if case let .permission(spec) = request.interaction {
             guard ContractCompatibility.permissionIssues(request, spec).isEmpty else { return nil }
@@ -155,7 +244,7 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         if let duration = media.first?.durationMs {
             return .duration(duration.value)
         }
-        return waiting.map(RowCue.waiting)
+        return nil
     }
 }
 

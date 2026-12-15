@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MacReaderDestination: View {
     let surface: MacSurface
-    @State private var review: MacReview?
     @State private var failure: String?
 
     private var request: DecisionRequest? {
@@ -11,27 +10,68 @@ struct MacReaderDestination: View {
         return surface.workspace.store?.cache.requests[id]
     }
 
+    @State private var now = Date()
+
     var body: some View {
         Group {
-            if let review, let request, review.matches(request, in: surface.workspace.store) {
-                MacRequestReaderView(editor: MacEditor(review: review, surface: surface))
-                    .id(ObjectIdentifier(review))
-            } else if let failure {
-                ContentUnavailableView(failure, systemImage: "exclamationmark.triangle")
+            if let request, let store = surface.workspace.store, request.revision.state != .staged {
+                content(request, store: store)
             } else {
                 ContentUnavailableView("Request unavailable", systemImage: "tray")
             }
         }
-        .onChange(of: request, initial: true) { _, next in
-            failure = nil
-            guard let next, let store = surface.workspace.store else {
-                review = nil
-                return
+        .task(id: request?.revision.expiresAt) {
+            now = Date()
+            guard let date = request?.revision.expiresAt?.date, date > now else { return }
+            try? await Task.sleep(for: .seconds(date.timeIntervalSinceNow))
+            if !Task.isCancelled {
+                now = Date()
             }
-            do {
-                review = try surface.workspace.review(next, in: store)
-            } catch { failure = error.localizedDescription }
         }
+    }
+
+    @ViewBuilder private func content(_ request: DecisionRequest, store: InboxStore) -> some View {
+        let detail = RequestDetailPresentation(request, cache: store.cache, now: now)
+        let active = surface.workspace.reviews[request.identity.requestId]
+            .flatMap { $0.matches(request, in: store) ? $0 : nil }
+        let id = request.identity.requestId
+        if surface.changed == id, detail.status.editable {
+            RevisionNotice(request: request) { surface.changed = nil }
+        } else if !detail.status.editable, active?.correcting != true {
+            MacReceiptView(surface: surface, store: store, request: request) {
+                begin(request, store: store, correcting: true)
+            }
+            .id(detail.record?.eventId)
+            .id(request.revision.state)
+            .id(request.revision.revision)
+            .onAppear {
+                active?.cancelCorrection()
+                store.release(id, surface: surface.id)
+            }
+            if let failure {
+                Text(failure)
+            }
+        } else if let active {
+            MacRequestReaderView(editor: MacEditor(review: active, surface: surface))
+                .id(ObjectIdentifier(active))
+                .onAppear { store.editHere(id, surface: surface.id) }
+        } else if let failure {
+            ContentUnavailableView(failure, systemImage: "exclamationmark.triangle")
+            Button("Retry") { self.failure = nil }
+        } else {
+            ProgressView().onAppear { begin(request, store: store, correcting: false) }
+        }
+    }
+
+    private func begin(_ request: DecisionRequest, store: InboxStore, correcting: Bool) {
+        failure = nil
+        do {
+            let editor = try surface.workspace.review(request, in: store)
+            if correcting {
+                try editor.correct()
+            }
+            store.editHere(request.identity.requestId, surface: surface.id)
+        } catch { failure = error.localizedDescription }
     }
 }
 
@@ -75,8 +115,10 @@ struct MacRequestReaderView: View {
                                 }
                             }
                         }
-                        MacReceiptView(editor: editor)
-                        ForEach(request.supplementary, id: \.id) { item in
+                        if !review.correcting {
+                            MacDraftRecovery(editor: editor)
+                        }
+                        ForEach(request.supplementary, id: \.contentKey) { item in
                             if item.webBrief != nil, let media = workspace.media {
                                 MacBriefEvidence(request: request, item: item, media: media)
                                     .containerRelativeFrame(.vertical)
@@ -124,6 +166,17 @@ struct MacRequestReaderView: View {
         if let problem = review.problem {
             Label(problem, systemImage: "exclamationmark.triangle").padding(10)
         }
+        if review.correcting, editor.pending {
+            Label(InboxStatus.correction.rawValue, systemImage: "clock").padding(10)
+        }
+        if review.correcting, let conflict = editor.store.cache.conflicts[editor.id] {
+            NotSentNotice(code: conflict).padding(10)
+        }
+        if review.correcting, let lines = review.replaced {
+            ReplacedAnswerNotice(lines: lines, reload: {
+                do { try review.correct() } catch { review.problem = error.localizedDescription }
+            }, replace: review.replaceLatest).padding(10)
+        }
         Divider()
         MacActionBar(editor: editor, asking: $asking)
     }
@@ -138,13 +191,7 @@ struct MacRequestReaderView: View {
                     .foregroundStyle(.secondary)
             }.font(.callout)
             Text(copy.question).font(.title2.bold()).textSelection(.enabled)
-            if let url = InboxActionController.openSource(for: request) {
-                Button("Talk it through", systemImage: "bubble.left.and.text.bubble.right") {
-                    if !NSWorkspace.shared.open(url) {
-                        review.problem = "Couldn’t open the source conversation."
-                    }
-                }
-            }
+            editor.surface.conversation(request)
             if let change = request.revision.changeSummary {
                 Label(change, systemImage: "arrow.triangle.2.circlepath")
             }
@@ -174,12 +221,6 @@ struct MacRequestReaderView: View {
         switch request.interaction {
         case let .choice(spec): MacChoiceView(editor: editor, spec: spec)
         case let .response(spec): MacResponseView(editor: editor, spec: spec)
-        case let .artifact(spec):
-            Label("For reference", systemImage: "info.circle").font(.headline)
-            Text(spec.whatChanged)
-            if let summary = spec.sourceSummary {
-                Text(summary)
-            }
         default: EmptyView()
         }
     }
@@ -197,14 +238,21 @@ struct MacRequestReaderView: View {
                                  onAskBack: { asking = true }, offer: offer)
             }
             choiceEvidence(images: false)
-            TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
-                .disabled(!editor.writable)
+            if !correcting {
+                TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
+                    .disabled(!editor.writable)
+            }
         case .permission: permission.containerRelativeFrame(.vertical)
         case let .subset(spec):
-            SubsetSelectionMacView(spec: spec, selected: editor.subset, writable: editor.writable,
-                                   recheck: { editor.submit(.subset($0), correcting: correcting) },
-                                   offer: offer)
-                .containerRelativeFrame(.vertical)
+            SubsetSelectionMacView(
+                request: request,
+                spec: spec,
+                selected: editor.subset,
+                writable: editor.writable,
+                recheck: { editor.submit(.subset($0), correcting: correcting) },
+                offer: offer
+            )
+            .containerRelativeFrame(.vertical)
         default:
             if let session = editor.review.studySession {
                 study(session, media: workspace.media, correcting: correcting, offer: offer)
@@ -288,32 +336,12 @@ struct MacRequestReaderView: View {
     }
 }
 
-private struct MacReceiptView: View {
+private struct MacDraftRecovery: View {
     let editor: MacEditor
 
     var body: some View {
-        if let conflict = editor.store.cache.conflicts[editor.id] {
-            Label("Submission not accepted · \(conflict)", systemImage: "exclamationmark.triangle")
-        }
-        if editor.pending {
-            if case .permission = editor.request.interaction {
-                Text("Confirmation unverified. Refresh to check receipt.")
-            } else {
-                Label("Queued for sync", systemImage: "clock.arrow.circlepath")
-            }
-        }
-        if case let .answered(record) = editor.request.outcome {
-            let delivery = editor.store.cache.deliveries[record.eventId]
-            let title = switch delivery {
-            case .acknowledged: "Agent acknowledged"
-            case .saved, .transportAccepted: "Answer saved, waiting for agent"
-            case .retired: "Retired"
-            case nil: "Answered"
-            }
-            Label("\(title) · \(record.answeredAt.local)", systemImage: "checkmark.circle")
-            Text(receipt(record.submission.answer)).textSelection(.enabled)
-        } else if editor.request.revision.state.isTerminal {
-            Text(editor.request.revision.state.rawValue.capitalized).font(.headline)
+        if editor.store.cache.conflicts[editor.id] != nil {
+            Label("Not sent · Review changes", systemImage: "exclamationmark.triangle")
         }
         if editor.store.unsynced.contains(editor.id) {
             Label("Draft on this Mac", systemImage: "icloud.slash").font(.caption)
@@ -335,46 +363,6 @@ private struct MacReceiptView: View {
                     .disabled(!editor.writable)
             }
         }
-    }
-
-    private func receipt(_ answer: AnswerPayload) -> String {
-        switch answer {
-        case let .choice(value):
-            let label = DecisionActionPresenter(editor.request, choice: value.selectedChoiceId)
-            return ([value.customResponse ?? label.primary] + value.scopes).joined(separator: " · ")
-        case let .response(value): return value.text
-        case let .permission(value):
-            return permissionReceipt(value.decision)
-        case let .subset(value): return value.selectedItemIds.joined(separator: ", ")
-        case let .buildCheck(value): return "\(value.observedBuild) · \(value.disposition.rawValue)"
-        case let .rank(value):
-            return studyReceipt(value.result)
-        case let .rate(value):
-            return studyReceipt(value.result)
-        case .unknown:
-            return "Answered"
-        }
-    }
-
-    private func studyReceipt(_ result: RankingResult) -> String {
-        if case .earlyStop = result {
-            return "Stopped early"
-        }
-        return "Ranking sent"
-    }
-
-    private func studyReceipt(_ result: RatingResult) -> String {
-        if case .earlyStop = result {
-            return "Stopped early"
-        }
-        return "Ratings sent"
-    }
-
-    private func permissionReceipt(_ decision: GrantDecision) -> String {
-        if case let .approve(approval) = decision {
-            return "Authorized once · \(approval.totalCap.display)"
-        }
-        return "Declined"
     }
 }
 

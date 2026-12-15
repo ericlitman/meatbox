@@ -17,7 +17,7 @@ struct ReviewSample: View {
     let sample: Sample?
     let title: String
     let store: AttachmentStore?
-    let session: DraftSession
+    let session: DraftSession?
     let writable: Bool
     @AppStorage("playbackRate") private var rate = 1.0
     @State private var content: TextPreview?
@@ -72,7 +72,8 @@ struct ReviewSample: View {
         }
         .task(id: SampleLoad(sample: sample, attempt: attempt)) { await load() }
         .onChange(of: controller.state) { _, state in
-            guard ready, state.moved, state.playheadMs != session.document.playheadMs(for: item),
+            guard ready, state.moved, let session,
+                  state.playheadMs != session.document.playheadMs(for: item),
                   !state.isPlaying || Date().timeIntervalSince(savedAt) >= 2 else { return }
             remember(state.playheadMs)
         }
@@ -88,7 +89,7 @@ struct ReviewSample: View {
     }
 
     private func remember(_ playheadMs: Int64) {
-        guard writable else { return }
+        guard writable, let session else { return }
         let item = item
         savedAt = Date()
         session.update { $0.remember(playheadMs: playheadMs, for: item) }
@@ -126,8 +127,10 @@ struct ReviewSample: View {
             let playback = try await MediaPlayerController.playback(sample, store: store,
                                                                     refresh: attempt > 0)
             try Task.checkCancellation()
-            let restoring = MediaPlaybackState(playheadMs: session.document.playheadMs(for: item),
-                                               rate: Float(rate))
+            let restoring = MediaPlaybackState(
+                playheadMs: session?.document.playheadMs(for: item) ?? 0,
+                rate: Float(rate)
+            )
             try await controller.load(playback, title: title, blind: sample.blind,
                                       restoring: restoring)
             ready = true
@@ -241,7 +244,7 @@ struct ReviewSample: View {
     }
 
     @ViewBuilder private var notes: some View {
-        let saved = session.document.notes(for: [item])
+        let saved = session?.document.notes(for: [item]) ?? []
         ForEach(saved.indices, id: \.self) { index in
             let entry = saved[index]
             Text((entry.playheadMs.map { timestamp(Int64($0.value)) + " · " } ?? "") + entry.text)
@@ -254,7 +257,7 @@ struct ReviewSample: View {
             Button("Save note") {
                 guard writable else { return }
                 let text = note
-                session.update { $0.addNote(text, at: anchor) }
+                session?.update { $0.addNote(text, at: anchor) }
                 note = ""
                 self.anchor = nil
             }
@@ -304,21 +307,15 @@ struct MediaReviewView: View {
                         .id(SampleIdentity(item))
                     ratings(item, engine).disabled(!writable)
                 }
-                Group {
-                    let complete = engine.answer()
-                    Button("Submit ratings") { send(complete) }.disabled(!accepts(complete))
-                        .onChange(of: accepts(complete) ? complete : nil, initial: true) {
-                            offer($1.map(AnswerPayload.rate))
-                        }
-                    if spec.completion == .allowEarlyStop {
-                        TextField("Feedback", text: Binding(get: { engine.feedback }, set: { text in
-                            change(spec) { $0.setFeedback(text) }
-                        }), axis: .vertical)
-                        let early = engine.answer(earlyStop: engine.feedback)
-                        Button("Stop early with feedback") { send(early) }
-                            .disabled(!accepts(early))
-                    }
-                }.disabled(!writable)
+                StudySubmission(
+                    request: request, session: session, correcting: correcting,
+                    completion: spec.completion,
+                    feedback: Binding(get: { engine.feedback }, set: { text in
+                        change(spec) { $0.setFeedback(text) }
+                    }), complete: engine.answer().map(AnswerPayload.rate),
+                    partial: engine.answer(earlyStop: engine.feedback).map(AnswerPayload.rate),
+                    offer: offer, submit: submit
+                ).disabled(!writable)
             }.padding()
         }
         .safeAreaInset(edge: .bottom) {
@@ -344,21 +341,6 @@ struct MediaReviewView: View {
             var engine = MediaReviewEngine(spec: spec, document: document)
             edit(&engine)
             document = engine.document
-        }
-    }
-
-    private func accepts(_ answer: RateAnswer?) -> Bool {
-        answer.map {
-            InboxActionController.issues(for: .rate($0), request: request,
-                                         correcting: correcting).isEmpty
-        } ?? false
-    }
-
-    private func send(_ answer: RateAnswer?) {
-        guard writable, let answer, accepts(answer) else { return }
-        Task {
-            await session.flush()
-            submit(.rate(answer))
         }
     }
 

@@ -2,6 +2,7 @@ import MeatboxCore
 import SwiftUI
 
 struct SubsetSelectionMacView: View {
+    let request: DecisionRequest
     let spec: SubsetSpec
     @Binding var selected: Set<String>
     let writable: Bool
@@ -43,8 +44,12 @@ struct SubsetSelectionMacView: View {
                     if result.isStale {
                         Label("Measurements may have changed", systemImage: "clock")
                     }
-                    Button("Recheck selection") { recheck(result.answer) }
-                        .disabled(!writable)
+                    let updating = request.revision.state == .answered
+                    Button(updating ? "Update answer" : "Recheck selection") {
+                        recheck(result.answer)
+                    }
+                    .disabled(!writable ||
+                        (updating && !request.changesAnswer(.subset(result.answer))))
                 } else {
                     Text("Invalid measurements or selection")
                 }

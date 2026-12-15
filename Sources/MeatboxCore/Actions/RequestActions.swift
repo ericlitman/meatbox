@@ -82,16 +82,24 @@ public struct InboxActionController: Sendable {
         request: DecisionRequest,
         correcting: Bool
     ) -> [ValidationIssue] {
-        issues(for: payload, request: correcting ? request.updating(.open) : request)
+        if correcting, !request.changesAnswer(payload) {
+            return [ValidationIssue(
+                "unchanged",
+                "/answer",
+                "Answer unchanged.",
+                "Edit the answer."
+            )]
+        }
+        return issues(for: payload, request: correcting ? request.updating(.open) : request)
     }
 
     public func submit(
         _ payload: AnswerPayload,
         for request: DecisionRequest,
-        correcting: Bool
+        correcting base: EventId?
     ) async throws {
-        if correcting {
-            try await correct(payload, for: request)
+        if let base {
+            try await correct(payload, for: request, replacing: base)
         } else {
             try await answer(payload, for: request)
         }
@@ -119,9 +127,14 @@ public struct InboxActionController: Sendable {
         try await engine.confirm(PendingSubmission(operation: .answer(answer)), request: request)
     }
 
-    public func correct(_ payload: AnswerPayload, for request: DecisionRequest) async throws {
-        guard request.revision.state == .answered, case let .answered(old) = request.outcome,
-              InteractionKind(request.interaction) != .permission
+    public func correct(
+        _ payload: AnswerPayload, for request: DecisionRequest, replacing base: EventId
+    ) async throws {
+        guard request.replacedAnswer(since: base) == nil else {
+            throw InboxError.invalidAction("Updated on another device")
+        }
+        guard request.canChangeAnswer(at: Date()), let old = request.recordedAnswer,
+              request.changesAnswer(payload)
         else {
             throw InboxError.invalidAction("not correctable")
         }

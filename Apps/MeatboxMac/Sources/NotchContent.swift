@@ -42,6 +42,12 @@ struct MacInboxSplitView: View {
         .background(surface.detached ? Color(nsColor: .windowBackgroundColor) : .black)
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
+        .task(id: workspace.count) {
+            workspace.coordinator?.updateAttention()
+            if let store = workspace.store {
+                await workspace.notifications?.reconcile(store.cache, freshness: store.freshness)
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -77,7 +83,7 @@ struct MacInboxSplitView: View {
                     MacQueueView(store: store, surface: surface).frame(width: 300)
                     Divider()
                 }
-                MacReaderDestination(surface: surface)
+                MacReaderDestination(surface: surface).id(surface.selection)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

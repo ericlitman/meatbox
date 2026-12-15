@@ -53,7 +53,8 @@ public struct NotificationPolicyEngine: Sendable {
         switch (request.revision.state, InteractionKind(request.interaction)) {
         case (.reference, .artifact): state.quietArtifactsMuted ? nil : "New update ready"
         case (.open, .artifact): nil
-        case (.open, _): "New decision waiting"
+        case (.open, _): ContractCompatibility.checkWriteSupport(request)
+            .isEmpty ? "New decision waiting" : nil
         default: nil
         }
     }
@@ -65,7 +66,7 @@ public struct NotificationPolicyEngine: Sendable {
         let projection = InboxOrdering.project(cache, freshness: freshness, now: now)
         guard case let .live(count) = projection.globalActionableCount else { return (nil, []) }
         let active = Dictionary(uniqueKeysWithValues: projection.rows.filter {
-            $0.actionable || $0.group == .reference
+            $0.actionable || $0.section == .reference
         }.map { ($0.id, $0.expectedRevision) })
         return (count, delivered.compactMap { key, event in
             guard event.accountId == accountId, event.eventSeq <= (cache.cursor ?? 0) else {

@@ -46,12 +46,17 @@ extension HTTPInboxTransport: PushInboxTransport {
 
     public func replacementRequestId(for requestId: RequestId) async throws -> RequestId? {
         struct Detail: Decodable {
+            let request: DecisionRequest
             let replacementRequestId: RequestId?
         }
         guard requestId.isPathSegment else { throw URLError(.badURL) }
         var call = try request("v1/requests")
         call.url = call.url?.appending(component: requestId.stringValue)
         let (data, _) = try await send(call)
-        return try JSONDecoder().decode(Detail.self, from: data).replacementRequestId
+        let detail = try JSONDecoder().decode(Detail.self, from: data)
+        guard detail.request.identity.requestId == requestId,
+              detail.request.authority.recipientId == accountId,
+              detail.request.revision.state == .superseded else { return nil }
+        return detail.replacementRequestId
     }
 }

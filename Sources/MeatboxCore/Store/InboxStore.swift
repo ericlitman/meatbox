@@ -12,20 +12,42 @@
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
         private var active = true
+        private var deadlineTask: Task<Void, Never>?
+
+        private func scheduleDeadline() {
+            deadlineTask?.cancel()
+            guard let deadline = cache.nextInboxDeadline else { return }
+            deadlineTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
+                guard !Task.isCancelled, let self, active else { return }
+                withMutation(keyPath: \.projection) {}
+                scheduleDeadline()
+            }
+        }
 
         public init(engine: SyncEngine) {
             self.engine = engine
         }
 
         public var projection: InboxProjection {
-            InboxOrdering.project(cache, freshness: freshness, filter: filter, unsynced: unsynced)
+            access(keyPath: \.projection)
+            return InboxOrdering.project(cache, freshness: freshness, filter: filter,
+                                         unsynced: unsynced)
         }
 
         public func request(for row: PendingDecisionSummary) throws -> DecisionRequest {
-            guard row.accountId == engine.drafts.account.accountId,
-                  let request = cache.requests[row.id],
-                  request.revision.revision == row.expectedRevision
+            let request = try currentRequest(for: row)
+            guard request.revision.revision == row.expectedRevision
             else { throw InboxError.invalidAction("stale revision") }
+            return request
+        }
+
+        public func currentRequest(for row: PendingDecisionSummary) throws -> DecisionRequest {
+            guard active, row.accountId == engine.drafts.account.accountId,
+                  let request = cache.requests[row.id], request.identity == row.identity,
+                  request.authority.recipientId == row.accountId, request.revision.state != .staged,
+                  request.revision.revision >= row.expectedRevision
+            else { throw InboxError.invalidAction("Request unavailable") }
             return request
         }
 
@@ -67,6 +89,7 @@
             let (latest, status) = try await engine.current()
             guard active else { throw CancellationError() }
             cache = latest
+            scheduleDeadline()
             freshness = status
             unsynced = try Set(cache.requests.values.compactMap { request in
                 let id = request.identity.requestId
@@ -103,6 +126,7 @@
         func close() throws {
             engine.drafts.close()
             active = false
+            deadlineTask?.cancel()
             cache = InboxCache()
             freshness = .unavailable
             unsynced.removeAll()

@@ -5,19 +5,36 @@ import SwiftUI
 final class ReaderDraft {
     let store: InboxStore
     let request: DecisionRequest
+    private let correcting: Bool
     private let surface = UUID()
     private var viewport = DraftViewport()
     private(set) var document: DraftDocument
     private(set) var recovered: [RecoveredDraft] = []
     var issue: String?
 
-    init(store: InboxStore, request: DecisionRequest) {
+    init(store: InboxStore, request: DecisionRequest, correcting: Bool = false) {
+        self.correcting = correcting
         self.store = store
         self.request = request
         document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+        if correcting, case let .answered(record) = request.outcome {
+            let answer = record.submission.answer
+            document.seed(answer, for: request)
+            switch answer {
+            case let .response(value):
+                self.value("response").wrappedValue = value.text
+                flag("wrapUp").wrappedValue = value.wrapUp
+            case let .choice(choice):
+                if let custom = choice.customResponse {
+                    value("response").wrappedValue = custom
+                }
+            default: break
+            }
+        }
     }
 
     func load() {
+        guard !correcting else { return }
         store.editHere(document.requestId, surface: surface)
         try? store.engine.drafts.remember(request)
         do {
@@ -33,6 +50,7 @@ final class ReaderDraft {
     }
 
     func close() {
+        guard !correcting else { return }
         store.release(document.requestId, surface: surface)
         let draft = document
         Task {
@@ -43,6 +61,10 @@ final class ReaderDraft {
 
     func edit(_ change: (inout DraftDocument) throws -> Void) {
         do {
+            if correcting {
+                try change(&document)
+                return
+            }
             let timestamp = Date().ISO8601Format(.init(includingFractionalSeconds: true))
             let updatedAt = try Timestamp(timestamp)
             document = try store.edit(document, viewport: viewport, surface: surface) { next in

@@ -5,6 +5,7 @@ struct IOSDecisionFooterView: View {
     let draft: ReaderDraft
     let request: DecisionRequest
     let embeds: Bool
+    let base: EventId?
     @Binding var correcting: Bool
     @Binding var asking: Bool
     @Binding var sending: Bool
@@ -32,12 +33,12 @@ struct IOSDecisionFooterView: View {
                         send(answer)
                     }
                 } label: {
-                    Text(correcting ? "Send correction" : title)
+                    Text(correcting ? request.updateTitle(answer) : title)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(answer == nil)
+                .disabled(answer == nil || (correcting && !request.changesAnswer(answer)))
             }
         }
         .disabled(sending)
@@ -50,14 +51,13 @@ struct IOSDecisionFooterView: View {
     private func send(_ answer: AnswerPayload) {
         guard !sending else { return }
         sending = true
-        let (target, correction) = (request, correcting)
+        let (target, base) = (request, correcting ? base : nil)
         Task {
             defer { sending = false }
             do {
                 try await draft.store.perform {
-                    try await $0.submit(answer, for: target, correcting: correction)
+                    try await $0.submit(answer, for: target, correcting: base)
                 }
-                correcting = false
             } catch {
                 draft.report(error)
             }

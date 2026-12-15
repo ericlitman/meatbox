@@ -49,7 +49,7 @@ struct MacChoiceView: View {
         }
         if spec.allowCustomResponse {
             TextField("Custom response", text: Binding(
-                get: { editor.review.displayedSelections.custom },
+                get: { editor.review.selections.custom },
                 set: { value in editor.setCustom(value) }
             ), axis: .vertical)
         }
@@ -59,7 +59,9 @@ struct MacChoiceView: View {
                 set: { included in editor.edit { $0.include(scope, included) } }
             ))
         }
-        TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
+        if !editor.review.correcting {
+            TextField("Private note", text: editor.field(\.generalNote).text, axis: .vertical)
+        }
     }
 }
 

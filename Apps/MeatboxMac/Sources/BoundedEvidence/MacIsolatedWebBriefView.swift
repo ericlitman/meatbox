@@ -258,7 +258,10 @@ struct MacBriefEvidence: View {
                 ProgressView()
             }
         }
-        .task(id: item.id) {
+        .task(id: item.contentKey) {
+            policy = nil
+            failed = false
+            context = nil
             guard case let .present(content) = item.availability else {
                 failed = true
                 return

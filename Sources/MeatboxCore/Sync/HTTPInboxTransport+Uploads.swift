@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 private struct UploadInit: Encodable {
@@ -33,6 +34,16 @@ public protocol ScreenshotTransport: Sendable {
 extension HTTPInboxTransport: ScreenshotTransport {}
 
 public extension HTTPInboxTransport {
+    func submittedScreenshot(_ digest: ContentDigest) async throws -> Data {
+        let file = try await download(digest)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = try Data(contentsOf: file)
+        guard "sha256:" + SHA256.hash(data: bytes).hex == digest.stringValue else {
+            throw InboxError.invalidMedia
+        }
+        return bytes
+    }
+
     func uploadScreenshot(
         _ digest: ContentDigest,
         project: ProjectId,

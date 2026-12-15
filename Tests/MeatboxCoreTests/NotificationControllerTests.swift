@@ -137,10 +137,18 @@ private func liveState() -> NotificationState {
     }
     await harness.server.update(snapshot([harness.request.updating(.answered)], cursor: 2))
     await controller.tapped(event)
-    #expect(controller.route == .receipt(event.requestId))
+    #expect(controller.route == .receipt(
+        event.requestId,
+        revision: event.revision,
+        state: .answered
+    ))
     await harness.server.release()
     await slow.value
-    #expect(controller.route == .receipt(event.requestId))
+    #expect(controller.route == .receipt(
+        event.requestId,
+        revision: event.revision,
+        state: .answered
+    ))
 }
 
 @Test @MainActor func hiddenPreviewReplacesGenericRemoteAlert() async throws {
@@ -231,7 +239,11 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
         try await Task.sleep(for: .milliseconds(50))
     }
     await server.release()
-    #expect(await resolving.value == .unavailable(.expired))
+    #expect(await resolving.value == .receipt(
+        event.requestId,
+        revision: event.revision,
+        state: .open
+    ))
 }
 
 @Test @MainActor func unmutedReferenceArtifactAlertsAndRoutes() async throws {
@@ -250,7 +262,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     let server = PushFixture(snapshot([artifact]), account: account)
     let route = await NotificationRouteResolver.resolve(event, transport: server,
                                                         activeAccountId: { account })
-    #expect(route == .review(artifact.identity.requestId, revision: artifact.revision.revision))
+    #expect(route == .receipt(event.requestId, revision: event.revision, state: .reference))
     let kept = NotificationPolicyEngine.reconciliation(
         cache: current, freshness: .live, accountId: account, delivered: ["artifact": event]
     )

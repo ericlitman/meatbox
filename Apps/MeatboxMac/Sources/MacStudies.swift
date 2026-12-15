@@ -37,6 +37,12 @@ struct MacEvidenceView: View {
             }
         }
         .onChange(of: workspace.manualRefreshes) { failure = false }
+        .onChange(of: item.contentKey) {
+            player?.pause()
+            player = nil
+            file = nil
+            failure = false
+        }
         .onDisappear { player?.pause() }
     }
 

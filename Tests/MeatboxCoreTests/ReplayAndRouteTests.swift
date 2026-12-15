@@ -113,7 +113,7 @@ private func buildCheckRequest() throws -> DecisionRequest {
     #expect(try await engine.current().0.journal.isEmpty)
 }
 
-@Test func receiptRouteNeedsAnAnsweredRequest() throws {
+@Test func receiptRouteRejectsAStillEditableRequest() throws {
     let open = try mixedRequests()[1]
     let id = open.identity.requestId
     let submission = try AnswerSubmission(requestId: id, baseRevision: open.revision.revision,
@@ -126,7 +126,7 @@ private func buildCheckRequest() throws -> DecisionRequest {
     try stale.reset(snapshot([open]), account: open.authority.recipientId)
     var current = InboxCache()
     try current.reset(snapshot([answered]), account: open.authority.recipientId)
-    let route = NotificationRoute.receipt(id)
+    let route = NotificationRoute.receipt(id, revision: open.revision.revision, state: .answered)
     #expect(route.confirmed(by: stale) == .unavailable(.refreshFailed))
     #expect(route.confirmed(by: InboxCache()) == .unavailable(.refreshFailed))
     #expect(route.confirmed(by: current) == route)
@@ -190,5 +190,47 @@ private func buildCheckRequest() throws -> DecisionRequest {
     }
     #expect(throws: WebBriefPolicy.Failure.tooLarge) {
         try WebBriefPolicy(request: request, attachmentId: id, file: file, byteLimit: limit - 1)
+    }
+}
+
+@Test func notificationKeepsHistoricalReceiptsAndVerifiesReplacement() async throws {
+    let source = try mixedRequests()[1].updating(.superseded)
+    let account = source.authority.recipientId
+    let next = try altered(source.updating(.open), field: "identity", key: "requestId",
+                           value: .string("next"))
+    let server = PushFixture(snapshot([source, next]), account: account)
+    var cache = InboxCache()
+    try cache.reset(snapshot([source, next]), account: account)
+    let route = NotificationRoute.receipt(source.identity.requestId,
+                                          revision: source.revision.revision, state: .superseded)
+    #expect(route.confirmed(by: cache) == route)
+    await server.update(snapshot([source, next]), replacement: next.identity.requestId)
+    let resolved = try await NotificationRouteResolver.replacement(
+        for: source, cache: cache, transport: server
+    )
+    #expect(resolved == next)
+    let other = try PushFixture(snapshot([source, next]), account: AccountId("other"))
+    #expect(try await NotificationRouteResolver.replacement(for: source, cache: cache,
+                                                            transport: other) == nil)
+    let wrong = try altered(next, field: "identity", key: "projectId", value: .string("other"))
+    for invalid in [wrong, next.updating(.superseded), next.updating(.staged)] {
+        try cache.reset(snapshot([source, invalid]), account: account)
+        let rejected = try await NotificationRouteResolver.replacement(
+            for: source, cache: cache, transport: server
+        )
+        #expect(rejected == nil)
+    }
+}
+
+@Test func everyReadOnlyStateCanBeConfirmedAfterRefresh() throws {
+    let request = try mixedRequests()[1]
+    let states: [RequestState] = [.cancelled, .expired, .superseded, .handledElsewhere,
+                                  .waitingForReply, .reference, .answered]
+    for state in states {
+        let route = NotificationRoute.receipt(request.identity.requestId,
+                                              revision: request.revision.revision, state: state)
+        var cache = InboxCache()
+        try cache.reset(snapshot([request.updating(state)]), account: request.authority.recipientId)
+        #expect(route.confirmed(by: cache) == route)
     }
 }

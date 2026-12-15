@@ -9,33 +9,42 @@ struct IOSRequestReaderView: View {
     let transport: HTTPInboxTransport?
     @State var draft: ReaderDraft
     @State var session: DraftSession?
-    @State var correcting = false
+    @Binding var correcting: Bool
+    let base: EventId?
+    let retarget: (Bool) -> Void
     @State var correction: DraftSession?
-    @State var receipt: DraftSession?
     @State var asking = false
     @State private var keyboard = false
     @State private var sending = false
     @State private var snoozing = false
-    @State private var until = Date()
     @State private var expired = false
     @State private var refreshes = 0
     @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.openURL) private var openURL
 
     init(
         store: InboxStore, request: DecisionRequest, files: AttachmentStore?,
-        transport: HTTPInboxTransport?
+        transport: HTTPInboxTransport?, correcting: Binding<Bool>, base: EventId?,
+        retarget: @escaping (Bool) -> Void
     ) {
+        _correcting = correcting
+        self.base = base
+        self.retarget = retarget
+        let editing = correcting.wrappedValue
+        _correction = State(initialValue: editing ? try? DraftSession(correcting: request) : nil)
         self.store = store
         self.request = request
         self.files = files
         self.transport = transport
-        _draft = State(initialValue: ReaderDraft(store: store, request: request))
+        _draft = State(initialValue: ReaderDraft(
+            store: store,
+            request: request,
+            correcting: editing
+        ))
         let studies = switch request.interaction {
         case .rank, .rate, .buildCheck: true
         default: false
         }
-        _session = State(initialValue: studies ? try? DraftSession(
+        _session = State(initialValue: studies && !editing ? try? DraftSession(
             request: request, store: store.engine.drafts, sync: store.engine.draftSync
         ) : nil)
     }
@@ -56,8 +65,12 @@ struct IOSRequestReaderView: View {
         ContractCompatibility.checkWriteSupport(request).isEmpty
     }
 
+    var replaced: [String]? {
+        correcting ? base.flatMap { request.replacedAnswer(since: $0) } : nil
+    }
+
     var editable: Bool {
-        supported && !expired && !pending && kind != .artifact &&
+        supported && !expired && !pending && kind != .artifact && replaced == nil &&
             (request.revision.state == .open || (correcting && kind != .permission))
     }
 
@@ -121,17 +134,12 @@ struct IOSRequestReaderView: View {
                 reload()
             }
         }
-        .onChange(of: request, initial: true) {
-            asking = false
-            correcting = false
-            receipt = session != nil && request.revision.state == .answered
-                ? try? DraftSession(correcting: request) : nil
-        }
-        .onChange(of: correcting) {
-            correction = correcting ? try? DraftSession(correcting: request) : nil
-        }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
-        .sheet(isPresented: $snoozing) { snoozeSheet }
+        .sheet(isPresented: $snoozing) {
+            IOSSnoozeSheet(presented: $snoozing) { until in
+                perform { try await $0.snooze(id, until: until) }
+            }
+        }
     }
 
     private func reload() {
@@ -140,7 +148,7 @@ struct IOSRequestReaderView: View {
     }
 
     private var footer: some View {
-        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds,
+        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, base: base,
                               correcting: $correcting, asking: $asking, sending: $sending)
     }
 }
@@ -162,16 +170,7 @@ extension IOSRequestReaderView {
                 }
             }
             Text(copy.question).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            if let url = InboxActionController.openSource(for: request) {
-                Button("Talk it through", systemImage: "bubble.left.and.text.bubble.right") {
-                    openURL(url) { success in
-                        if !success {
-                            draft.issue = "Couldn’t open the source conversation."
-                        }
-                    }
-                }
-                .buttonStyle(.bordered)
-            }
+            ConversationLink(request: request)
             if let disclosure = PermissionReviewModel.directionDisclosure(for: request) {
                 Label(disclosure, systemImage: "info.circle")
             }
@@ -212,60 +211,23 @@ extension IOSRequestReaderView {
             Label("Not sent · \(conflict.replacingOccurrences(of: "_", with: " ")). Draft kept.",
                   systemImage: "exclamationmark.triangle")
         }
+        if let replaced {
+            ReplacedAnswerNotice(lines: replaced, reload: { retarget(true) },
+                                 replace: { retarget(false) })
+        }
+        if correcting, !editable {
+            Button("Back to receipt") { correcting = false }.frame(minHeight: 44)
+        }
         if let issue = draft.issue {
             Text(issue).foregroundStyle(.red)
         }
         if sending {
             ProgressView("Sending")
-        } else if pending {
-            Text(kind == .permission ? "Confirmation uncertain. Refresh before trying again." :
-                "Queued on this iPhone")
-        } else if case let .answered(record) = request.outcome {
-            receipt(record)
-        } else if expired || request.revision.state == .expired {
-            Text("Expired")
-        } else if request.revision.state == .waitingForReply {
-            Label("Waiting for reply", systemImage: "hourglass")
-        } else if request.revision.state.isTerminal {
-            Text(request.revision.state == .handledElsewhere ? "Handled elsewhere" :
-                request.revision.state.rawValue.capitalized)
+        } else if pending, correcting {
+            Label(InboxStatus.correction.rawValue, systemImage: "clock")
         }
         if store.unsynced.contains(id) {
             Label("Draft on iPhone", systemImage: "circle.fill")
-        }
-    }
-
-    @ViewBuilder private func receipt(_ record: AnswerRecord) -> some View {
-        Label("Answer saved · \(record.answeredAt.instant.formatted())",
-              systemImage: "checkmark.circle.fill")
-        answerSummary(record.submission.answer)
-        let state = store.cache.deliveries[record.eventId]
-        if state == .saved || state == .transportAccepted {
-            Text("Waiting for agent")
-        }
-        if supported, !correcting, !expired, correctable {
-            Button("Correct Answer") { correcting = true }.frame(minHeight: 44)
-        }
-    }
-
-    @ViewBuilder private func answerSummary(_ answer: AnswerPayload) -> some View {
-        switch answer {
-        case let .choice(value):
-            choiceSummary(value)
-        case let .response(value): Text(value.text)
-        case let .permission(value):
-            if case let .approve(approval) = value.decision {
-                Text("Authorized once · \(approval.totalCap.display)")
-            } else {
-                Text("Declined")
-            }
-        case let .subset(value): Text("\(value.selectedItemIds.count) selected for recheck")
-        case let .buildCheck(value): Text(
-                "Build \(value.observedBuild) · \(value.disposition.rawValue)"
-            )
-        case .rank: Text("Ranking recorded")
-        case .rate: Text("Ratings recorded")
-        case .unknown: Text("Answer recorded")
         }
     }
 
@@ -294,7 +256,7 @@ extension IOSRequestReaderView {
         } else {
             IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         }
-        if editable, kind != .permission {
+        if editable, !correcting, kind != .permission {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)
                     .lineLimit(3...).draftField()
@@ -325,24 +287,11 @@ extension IOSRequestReaderView {
 }
 
 extension IOSRequestReaderView {
-    @ViewBuilder private func choiceSummary(_ value: ChoiceAnswer) -> some View {
-        if case let .choice(spec) = request.interaction {
-            let option = spec.choices.first { $0.id == value.selectedChoiceId }
-            if let option {
-                Text(option.label)
-            }
-        }
-        if let text = value.customResponse {
-            Text(text)
-        }
-        ForEach(value.scopes, id: \.self) { Text($0) }
-    }
-
     private var menu: some View {
         let project = request.identity.projectId
         let muted = store.cache.muted.contains(project)
         return Menu {
-            Button("Copy Link", systemImage: "link") {
+            Button("Copy request link", systemImage: "link") {
                 UIPasteboard.general.url = try? InboxActionController.copyLink(for: request)
             }
             if supported {
@@ -357,21 +306,6 @@ extension IOSRequestReaderView {
             }
         } label: {
             Label("Request actions", systemImage: "ellipsis.circle")
-        }
-    }
-
-    private var snoozeSheet: some View {
-        NavigationStack {
-            Form {
-                DatePicker("Until", selection: $until, in: Date()...)
-                Button("Snooze") {
-                    perform { try await $0.snooze(id, until: until) }
-                    snoozing = false
-                }
-                .disabled(until <= Date())
-            }
-            .navigationTitle("Snooze")
-            .toolbar { Button("Cancel") { snoozing = false } }
         }
     }
 

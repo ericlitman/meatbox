@@ -237,3 +237,22 @@ private func askable() throws -> [DecisionRequest] {
     #expect(saved?.draft.askBackDraft == nil)
     #expect(saved?.draft.items == [ranking])
 }
+
+@Test func clarificationReceiptSeparatesLocalAndSharedQuestions() throws {
+    let request = try mixedRequests()[1]
+    let question = ClarificationQuestion(requestId: request.identity.requestId,
+                                         baseRevision: request.revision.revision,
+                                         text: "What is the deadline?")
+    let pending = try PendingSubmission(operation: .askBack(question, [], IdempotencyKey("ask")))
+    var cache = InboxCache()
+    cache.journal = [pending]
+    let queued = RequestDetailPresentation(request, cache: cache)
+    #expect(queued.status == .question && queued.localFacts == [question.text])
+    #expect(queued.history.isEmpty && cache.journal == [pending])
+    let waiting = request.updating(.waitingForReply, question: question)
+    cache.journal = []
+    let shared = RequestDetailPresentation(waiting, cache: cache)
+    #expect(shared.heading == "Your question" && shared.localFacts.isEmpty)
+    #expect(shared.facts == [question.text] && shared.history.first?.question == question)
+    #expect(!shared.canChange)
+}

@@ -15,7 +15,7 @@ final class MacReview {
 
     private struct Correction {
         var inputs: Inputs
-        let eventId: EventId
+        var eventId: EventId
         let session: DraftSession
     }
 
@@ -27,7 +27,6 @@ final class MacReview {
     let session: DraftSession?
     private var local: Inputs
     private var correction: Correction?
-    private var receipt: (eventId: EventId, session: DraftSession)?
     private(set) var conflicts: [DraftBranch] = []
     private var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
@@ -49,18 +48,13 @@ final class MacReview {
     }
 
     private var active: Correction? {
-        guard let correction, case let .answered(record) = request.outcome,
-              record.eventId == correction.eventId else { return nil }
+        guard let correction, store.cache.keepsCorrection(of: id, from: correction.eventId)
+        else { return nil }
         return correction
     }
 
-    private var answered: Inputs? {
-        guard active == nil, case let .answered(record) = request.outcome else { return nil }
-        return try? recorded(record)
-    }
-
     private func recorded(_ record: AnswerRecord) throws -> Inputs {
-        var document = local.document
+        var document = DraftDocument(request: request, updatedAt: record.answeredAt)
         document.seed(record.submission.answer, for: request)
         let selections = try MacSelections(correcting: record.submission.answer,
                                            document: &document)
@@ -68,7 +62,7 @@ final class MacReview {
     }
 
     var document: DraftDocument {
-        (active?.inputs ?? answered ?? local).document
+        (active?.inputs ?? local).document
     }
 
     var selections: MacSelections {
@@ -80,15 +74,15 @@ final class MacReview {
     }
 
     var studySession: DraftSession? {
-        if let active {
-            return active.session
-        }
-        guard case let .answered(record) = request.outcome else { return session }
-        return receipt.flatMap { $0.eventId == record.eventId ? $0.session : nil } ?? session
+        active?.session ?? session
     }
 
-    var displayedSelections: MacSelections {
-        (active?.inputs ?? answered ?? local).selections
+    var base: EventId? {
+        active?.eventId
+    }
+
+    var replaced: [String]? {
+        active.flatMap { request.replacedAnswer(since: $0.eventId) }
     }
 
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
@@ -111,10 +105,6 @@ final class MacReview {
             document: DraftDocument(request: request, updatedAt: request.revision.updatedAt),
             selections: saved?.selections ?? MacSelections()
         )
-        if saved == nil, let file {
-            try? JSONEncoder().encode(Sidecar(selections: MacSelections()))
-                .write(to: file, options: .atomic)
-        }
         let prior = revision > 1
             ? (try? Self.sidecar(at: Self.file(id, revision: revision - 1, in: directory))) : nil
         previousInputs = prior?.selections.summary ?? []
@@ -145,13 +135,6 @@ final class MacReview {
             conflicts = record.conflictBranches
         }
         session?.reload()
-        if session != nil, case let .answered(record) = request.outcome {
-            if receipt?.eventId != record.eventId {
-                receipt = try (record.eventId, DraftSession(correcting: request))
-            }
-        } else {
-            receipt = nil
-        }
     }
 
     func mutate(from surface: UUID, _ change: (inout DraftDocument) -> Void) throws {
@@ -172,11 +155,18 @@ final class MacReview {
 
     func correct() throws {
         guard case let .answered(record) = request.outcome else { return }
+        primary = nil
         correction = try Correction(inputs: recorded(record), eventId: record.eventId,
                                     session: DraftSession(correcting: request))
     }
 
+    func replaceLatest() {
+        guard correcting, let record = request.recordedAnswer else { return }
+        correction?.eventId = record.eventId
+    }
+
     func cancelCorrection() {
+        primary = nil
         correction = nil
     }
 
@@ -311,7 +301,7 @@ struct MacEditor {
     }
 
     var selections: Binding<MacSelections> {
-        Binding(get: { review.displayedSelections }, set: { next in
+        Binding(get: { review.selections }, set: { next in
             guard writable else { return }
             do {
                 try review.save(next)
@@ -379,12 +369,13 @@ struct MacEditor {
 
     func submit(_ answer: AnswerPayload, correcting: Bool) {
         let target = request
-        guard !pending, !expired else { return }
-        guard correcting == review.correcting else {
+        guard !pending, !expired, !correcting || request.changesAnswer(answer) else { return }
+        guard correcting == review.correcting, review.replaced == nil else {
             review.problem = "This answer changed while sending. Review it and send again."
             return
         }
-        perform { try await $0.submit(answer, for: target, correcting: correcting) }
+        let base = correcting ? review.base : nil
+        perform { try await $0.submit(answer, for: target, correcting: base) }
     }
 }
 

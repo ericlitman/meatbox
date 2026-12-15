@@ -9,6 +9,7 @@ struct DeviceCheckiOSView: View {
     let transport: (any ScreenshotTransport)?
     let writable: Bool
     let correcting: Bool
+    @State private var disposition: Disposition?
     let submit: (AnswerPayload) async throws -> Bool
     @State private var pinned = false
     @State private var sending = false
@@ -54,10 +55,7 @@ struct DeviceCheckiOSView: View {
                         || engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Section {
-                send("Approve build", engine.answer(.approved))
-                send("Request changes", engine.answer(.needsChanges))
-                send("Reject build", engine.answer(.rejected))
-                send("Submit as later", engine.answer(.later))
+                dispositionControls(engine)
                 if let message = message ?? session.status {
                     Text(message).foregroundStyle(.red)
                 }
@@ -96,6 +94,30 @@ struct DeviceCheckiOSView: View {
                                       project: request.identity.projectId, session: session,
                                       store: store, transport: transport, writable: writable)
                 .id(engine.observedBuild)
+        }
+    }
+
+    @ViewBuilder private func dispositionControls(_ engine: DeviceCheckEngine) -> some View {
+        if correcting {
+            Picker("Disposition", selection: $disposition) {
+                Text("Approve build").tag(Disposition.approved as Disposition?)
+                Text("Request changes").tag(Disposition.needsChanges as Disposition?)
+                Text("Reject build").tag(Disposition.rejected as Disposition?)
+                Text("Later").tag(Disposition.later as Disposition?)
+            }
+            .onAppear {
+                let answer = request.outcome
+                guard case let .answered(record) = answer else { return }
+                if case let .buildCheck(value) = record.submission.answer {
+                    disposition = value.disposition
+                }
+            }
+            send("Update answer", disposition.flatMap { engine.answer($0) })
+        } else {
+            send("Approve build", engine.answer(.approved))
+            send("Request changes", engine.answer(.needsChanges))
+            send("Reject build", engine.answer(.rejected))
+            send("Submit as later", engine.answer(.later))
         }
     }
 

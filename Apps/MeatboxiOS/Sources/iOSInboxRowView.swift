@@ -8,28 +8,21 @@ struct IOSInboxRowView: View {
     let refreshes: Int
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var size
-    @State private var showProject = false
     @State private var image: UIImage?
     @State private var imageDigest: ContentDigest?
 
     var body: some View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
             AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        layout {
-            Button { showProject = true } label: {
-                ProjectBadge(mark: row.project)
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showProject) {
-                Text(row.project.name).padding().presentationCompactAdaptation(.popover)
-            }
-            Button(action: open) {
+        Button(action: open) {
+            layout {
+                ProjectBadge(mark: row.project).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     let metadata = size.isAccessibilitySize ?
                         AnyLayout(VStackLayout(alignment: .leading)) :
                         AnyLayout(HStackLayout(alignment: .firstTextBaseline))
                     metadata {
-                        Label(kind.label, systemImage: kind.icon)
+                        Text(row.project.name)
                         if !size.isAccessibilitySize {
                             Spacer(minLength: 0)
                         }
@@ -47,10 +40,14 @@ struct IOSInboxRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .combine)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+        .accessibilityElement(children: .combine)
         .task(id: [thumbnail?.id.stringValue, media?.digest.stringValue, String(refreshes)]) {
             await loadThumbnail()
         }
@@ -86,14 +83,7 @@ struct IOSInboxRowView: View {
     }
 
     private var received: some View {
-        let date = row.receivedAt.instant
-        let formatter = DateFormatter()
-        formatter.doesRelativeDateFormatting = true
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return Text(formatter.string(from: date))
-            .monospacedDigit()
-            .accessibilityValue(Text(date, style: .relative))
+        Text(row.receivedAt.instant.formatted()).monospacedDigit()
     }
 
     @ViewBuilder private var indicators: some View {
@@ -117,32 +107,16 @@ struct IOSInboxRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel(thumbnail?.accessibleDescription ?? "Image")
             }
-        case .waiting, nil: EmptyView()
+        case nil: EmptyView()
         }
-        if let expiry = request?.revision.expiresAt, row.group == .open {
+        if let expiry = request?.revision.expiresAt, row.section == .toAnswer {
             Label {
                 Text("Expires in \(expiry.instant, style: .relative)")
             } icon: { Image(systemName: "clock") }
         }
-        if let waiting = row.waiting {
-            Label(waiting.rawValue, systemImage: "hourglass")
-        }
+        RowStatus(row: row)
         if row.unsynced {
             Label("Draft on iPhone", systemImage: "circle.fill").foregroundStyle(.tint)
-        }
-    }
-
-    private var kind: (label: String, icon: String) {
-        switch row.kind {
-        case .choice: ("Choose", "checkmark.circle")
-        case .response: ("Reply", "text.bubble")
-        case .artifact: ("Reference", "doc.text")
-        case .permission: ("Permission", "lock")
-        case .subset: ("Recheck", "checklist")
-        case .rank: ("Rank", "list.number")
-        case .rate: ("Rate", "star")
-        case .buildCheck: ("Build check", "iphone")
-        case .unknown: ("Unsupported", "questionmark.circle")
         }
     }
 }
