@@ -89,7 +89,7 @@ impl RouteRecord {
                 .route
                 .verified_conversation_link
                 .as_deref()
-                .filter(|link| t3::is_thread_link(link))
+                .filter(|link| meatbox_core::ThreadUrl::is_t3(link))
             else {
                 return Err(invalid("T3 route requires a verified thread link"));
             };

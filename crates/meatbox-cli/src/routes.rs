@@ -92,6 +92,9 @@ pub struct Routing {
     pub wait: bool,
     #[arg(long, help = "Register a private webhook URL for this conversation")]
     webhook_url: Option<String>,
+    #[arg(long, conflicts_with_all = ["webhook_url", "wait", "poll", "owner"])]
+    #[arg(help = "Deliver to the webhook bound to this T3 thread")]
+    t3_webhook_url: Option<String>,
 }
 
 pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId> {
@@ -122,11 +125,15 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 impl Routing {
     pub fn intent(&self) -> Value {
         json!({"harness":self.harness,"owner":self.owner,"conversation":self.conversation,
-            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_url})
+            "poll":self.poll,"wait":self.wait,"webhookUrl":self.webhook_flag()})
+    }
+
+    pub fn webhook_flag(&self) -> Option<&String> {
+        self.t3_webhook_url.as_ref().or(self.webhook_url.as_ref())
     }
 
     pub fn explicit_transport(&self) -> bool {
-        self.poll || self.wait || self.webhook_url.is_some()
+        self.poll || self.wait || self.webhook_url.is_some() || self.t3_webhook_url.is_some()
     }
 
     pub fn discover(self, client: &Client) -> Result<HarnessContext> {
@@ -143,9 +150,12 @@ impl Routing {
                     "Use --harness standalone for --owner, --poll or --wait",
                 ));
             }
-            t3.webhook_url = self.webhook_url.or(t3.webhook_url);
+            t3.webhook_url = self.t3_webhook_url.or(self.webhook_url).or(t3.webhook_url);
             t3.discover(account, self.conversation)?
         } else {
+            if self.t3_webhook_url.is_some() {
+                return Err(invalid("--t3-webhook-url requires a T3 thread"));
+            }
             let owner = match self.owner {
                 Some(v) => v,
                 None => default_owner(client, &account)?,

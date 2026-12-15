@@ -32,7 +32,7 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 | requiredFeatures? | Omit or use an empty array |
 | identity | requestId, workspaceId, projectId, conversationId |
 | revision | revision, state, receivedAt, updatedAt, expiresAt?, contentDigest, changeSummary?, invalidatedIds? |
-| presentation | question, projectDisplay, title?, summary?, lead?, context?, whatWaits?, provenance? |
+| presentation | question, projectDisplay, title?, summary?, lead?, context?, whatWaits?, provenance?, threadUrl? |
 | evidence | attachments[], declaredItemCount? |
 | authority | recipientId, publisherId, kind, explicitProjectConfirmed |
 | returnRoute | routeRevision, ownerConsumerId, transport, verifiedConversationLink? |
@@ -43,6 +43,8 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
 and digests of the form `sha256:` followed by 64 lowercase hex digits. Revisions start at 1.
 Supply a change summary on later revisions. The core computes the canonical content digest.
+The optional [originating thread link](../SKILL.md#return-to-the-originating-thread) is
+navigation metadata. It does not affect the schema 1 content digest.
 States are `staged`, `open`, `waitingForReply`, `reference`, `answered`, `cancelled`, `expired`,
 `superseded` and `handledElsewhere`. The last five are terminal.
 Transport is `t3Thread`, `webhook`, `outboundConsumer` or `pollOnly`.

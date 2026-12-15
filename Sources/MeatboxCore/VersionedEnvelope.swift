@@ -168,6 +168,7 @@ public extension DecisionRequest {
         }
         copy.removeValue(forKey: "projectDisplay")
         copy.removeValue(forKey: "provenance")
+        copy.removeValue(forKey: "threadUrl")
         let items = try evidence.attachments.map { attachment in
             var item: [String: JSONValue] = try [
                 "id": .string(attachment.id.stringValue),

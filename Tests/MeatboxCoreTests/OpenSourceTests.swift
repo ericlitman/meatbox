@@ -48,3 +48,48 @@ private func linked(_ link: String) throws -> DecisionRequest {
     }
     #expect(try InboxActionController.openSource(for: linked("ftp://example.invalid/x")) == nil)
 }
+
+@Test func opensOriginalThreadAfterHandoff() throws {
+    let route = try linked("t3-thread://v2/env/next")
+    for link in ["t3-thread://v2/env/original%3A1", "https://example.invalid/thread/1"] {
+        let request = try altered(route, field: "presentation", key: "threadUrl",
+                                  value: .string(link))
+        #expect(try request.canonicalContent() == route.canonicalContent())
+        for state in ["open", "waitingForReply", "answered"] {
+            let current = try altered(
+                request,
+                field: "revision",
+                key: "state",
+                value: .string(state)
+            )
+            #expect(InboxActionController.openSource(for: current)?.absoluteString == link)
+        }
+    }
+}
+
+private struct ThreadLinkVectors: Decodable {
+    let valid: [String]
+    let invalid: [String]
+}
+
+@Test func validatesPresentationThreadLinksLikeRust() throws {
+    let request = try mixedRequests()[0]
+    let vectors = try fixture("thread-urls.json", as: ThreadLinkVectors.self)
+    let long = "https://example.invalid/" + String(repeating: "x", count: 2048)
+    for link in vectors.invalid + [long] {
+        #expect(throws: ContractError.self, "\(link)") {
+            try altered(request, field: "presentation", key: "threadUrl", value: .string(link))
+        }
+    }
+    for link in vectors.valid {
+        let linked = try altered(request, field: "presentation", key: "threadUrl",
+                                 value: .string(link))
+        #expect(linked.presentation.threadUrl?.stringValue == link)
+    }
+}
+
+@Test func opensLongCanonicalReturnLinks() throws {
+    let link = "t3-thread://v2/env/" + String(repeating: "t", count: 2048)
+    #expect(throws: ContractError.self) { try ThreadURL(link) }
+    #expect(try InboxActionController.openSource(for: linked(link))?.absoluteString == link)
+}

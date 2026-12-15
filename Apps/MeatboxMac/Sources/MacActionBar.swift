@@ -44,9 +44,6 @@ struct MacActionBar: View {
                 NSPasteboard.general.setString(url.absoluteString, forType: .string)
             } catch { editor.review.problem = error.localizedDescription }
         }
-        if let url = InboxActionController.openSource(for: request) {
-            Button("Open Source") { NSWorkspace.shared.open(url) }
-        }
         if editor.supported, editor.ownsLease {
             Divider()
             if request.revision.state == .open {

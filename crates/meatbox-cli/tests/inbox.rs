@@ -1842,6 +1842,100 @@ async fn publish_webhook_requires_the_owning_thread() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_thread_link_is_independent_of_the_webhook_and_route_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let hook = "http://127.0.0.1:1/thread";
+    let route = "t3-thread://v2/test/task%3A1";
+    let ask = |args: &[&str]| {
+        let mut cmd = t3_cli(root, "task:1");
+        cmd.env("MEATBOX_T3_WEBHOOK_URL", hook)
+            .args(["ask", "--harness", "t3"])
+            .args(args);
+        let result = run(&mut cmd, 0);
+        assert_eq!(result["state"], "open");
+        assert!(!result.to_string().contains(hook));
+        assert_eq!(
+            result["request"]["returnRoute"]["verifiedConversationLink"],
+            route
+        );
+        result["request"]["presentation"]["threadUrl"].clone()
+    };
+    assert_eq!(ask(&["--question", "Ship?"]), route);
+    let manifest = "https://example.invalid/thread/2";
+    let data = json!({"presentation":{"question":"Ship?","threadUrl":manifest},
+        "interaction":{"kind":"response"}});
+    fs::write(root.join("request.json"), data.to_string()).unwrap();
+    assert_eq!(ask(&["--file", "request.json"]), manifest);
+    let origin = "t3-thread://v2/test/original";
+    assert_eq!(
+        ask(&[
+            "--file",
+            "request.json",
+            "--thread-url",
+            origin,
+            "--t3-webhook-url",
+            hook
+        ]),
+        origin
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_t3_routes_publish_without_a_derived_thread_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let thread = "t:".repeat(700);
+    let route = format!("t3-thread://v2/test/{}", "t%3A".repeat(700));
+    let ask = |args: &[&str]| {
+        let mut cmd = t3_cli(root, &thread);
+        cmd.env("MEATBOX_T3_WEBHOOK_URL", "http://127.0.0.1:1/long")
+            .args(["ask", "--harness", "t3", "--question", "Ship?"])
+            .args(args);
+        let result = run(&mut cmd, 0);
+        assert_eq!(result["state"], "open");
+        assert_eq!(
+            result["request"]["returnRoute"]["verifiedConversationLink"],
+            route
+        );
+        result["request"]["presentation"]["threadUrl"].clone()
+    };
+    assert_eq!(ask(&[]), Value::Null);
+    let origin = "https://example.invalid/thread/long";
+    assert_eq!(ask(&["--thread-url", origin]), origin);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_ignores_a_shadowed_t3_webhook_environment_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(cli(root).args(["project", "create", "demo"]), 0);
+    let ask = |shadowed: &str| {
+        let mut cmd = t3_cli(root, "retry");
+        cmd.env("MEATBOX_T3_WEBHOOK_URL", shadowed)
+            .args(["ask", "--harness", "t3", "--question", "Ship?"])
+            .args(["--idempotency-key", "shadowed", "--expires-in", "600"])
+            .args(["--t3-webhook-url", "http://127.0.0.1:1/flag"]);
+        run(&mut cmd, 0)
+    };
+    let first = ask("http://127.0.0.1:1/before");
+    let retried = ask("http://127.0.0.1:1/after");
+    assert_eq!(retried["requestId"], first["requestId"]);
+    assert_eq!(retried["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t3_ask_replaces_the_webhook() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
