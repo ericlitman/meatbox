@@ -132,9 +132,15 @@ pub fn default_owner(client: &Client, account: &AccountId) -> Result<ConsumerId>
 
 impl Routing {
     pub fn workflow(&self, data: &Value) -> Result<Option<T3WorkflowRoute>> {
+        let manifest_workflow = data.get("t3Workflow").is_some_and(|value| !value.is_null());
         let workflow = match self.harness.as_deref() {
+            Some(kind) if kind != "t3-workflow" && manifest_workflow => {
+                return Err(invalid(
+                    "Manifest t3Workflow requires --harness t3-workflow",
+                ));
+            }
             Some(kind) => kind == "t3-workflow",
-            None => data.get("t3Workflow").is_some(),
+            None => manifest_workflow,
         };
         if !workflow {
             if self.run_id.is_some() || self.wait_name.is_some() || self.environment_id.is_some() {
@@ -147,8 +153,12 @@ impl Routing {
         if self.owner.is_some()
             || self.conversation.is_some()
             || self.explicit_transport()
-            || data.get("conversationId").is_some()
-            || data.get("standaloneOwnerId").is_some()
+            || data
+                .get("conversationId")
+                .is_some_and(|value| !value.is_null())
+            || data
+                .get("standaloneOwnerId")
+                .is_some_and(|value| !value.is_null())
         {
             return Err(invalid(
                 "T3 workflows cannot use an owner, conversation, --poll, --wait or webhook",

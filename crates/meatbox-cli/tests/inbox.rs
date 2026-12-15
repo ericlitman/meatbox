@@ -2251,6 +2251,21 @@ async fn t3_workflow_submission_delivery_and_closeout() {
     );
     let id = stage["requestId"].as_str().unwrap();
     assert_eq!(call(&["publish", id, "--revision", "1"])["state"], "open");
+    let mut nullable = manifest.clone();
+    nullable["conversationId"] = Value::Null;
+    fs::write(&file, nullable.to_string()).unwrap();
+    assert_eq!(call(&["ask", "--file", "workflow.json"])["state"], "open");
+
+    fs::write(&file, manifest.to_string()).unwrap();
+    let explicit = run(
+        cli(root).args(["ask", "--file", "workflow.json", "--harness", "standalone"]),
+        2,
+    );
+    assert_eq!(explicit["code"], "invalid_args");
+    assert_eq!(
+        explicit["message"],
+        "Manifest t3Workflow requires --harness t3-workflow"
+    );
     for key in ["conversationId", "standaloneOwnerId"] {
         let mut conflict = manifest.clone();
         conflict[key] = json!("other");
