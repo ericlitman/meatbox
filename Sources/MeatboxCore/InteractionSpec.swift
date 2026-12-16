@@ -62,7 +62,15 @@ public struct ChoiceSpec: Codable, Equatable, Sendable {
     public let optionalScopes: [String]
     public let recommendedChoiceId: String?
     public let wrapUpChoiceId: String?
+    public private(set) var noteRequired: Bool?
     public private(set) var comparisonManifest: ComparisonManifest?
+
+    public var orderedChoices: [Choice] {
+        guard let recommendedChoiceId, let first = candidate(recommendedChoiceId) else {
+            return choices
+        }
+        return [first] + choices.filter { !$0.id.sameBytes(recommendedChoiceId) }
+    }
 }
 
 public struct ComparisonManifest: Codable, Equatable, Sendable {

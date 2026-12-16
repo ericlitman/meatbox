@@ -322,6 +322,33 @@
           ]
         }
       ]
+    },
+    {
+      "file": "choice-with-context.json",
+      "expected": [
+        {
+          "publish": [],
+          "support": [],
+          "answers": [
+            [],
+            [
+              "note_required"
+            ],
+            [
+              "note_required"
+            ],
+            [],
+            [
+              "invalid_answer"
+            ]
+          ]
+        },
+        {
+          "publish": [],
+          "support": [],
+          "answers": []
+        }
+      ]
     }
   ]
 }

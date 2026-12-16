@@ -33,15 +33,8 @@ final class ReaderDraft {
         if correcting, case let .answered(record) = request.outcome {
             let answer = record.submission.answer
             document.seed(answer, for: request)
-            switch answer {
-            case let .response(value):
-                self.value("response").wrappedValue = value.text
+            if case let .response(value) = answer {
                 flag("wrapUp").wrappedValue = value.wrapUp
-            case let .choice(choice):
-                if let custom = choice.customResponse {
-                    value("response").wrappedValue = custom
-                }
-            default: break
             }
         }
     }
@@ -81,8 +74,11 @@ final class ReaderDraft {
             let timestamp = Date().ISO8601Format(.init(includingFractionalSeconds: true))
             let updatedAt = try Timestamp(timestamp)
             document = try store.edit(document, viewport: viewport, surface: surface) { next in
+                let before = next
                 try change(&next)
-                next.updatedAt = updatedAt
+                if next != before {
+                    next.updatedAt = updatedAt
+                }
             }
             issue = nil
         } catch { issue = "Couldn’t save this edit." }
@@ -121,38 +117,10 @@ final class ReaderDraft {
                        set: { field.wrappedValue = $0 ? "yes" : "" })
     }
 
-    func selected(_ option: String) -> Binding<Bool> {
-        Binding(get: { self.document.scopeExtensions.contains(option) }, set: { selected in
-            self.edit {
-                $0.scopeExtensions.removeAll { $0 == option }
-                if selected {
-                    $0.scopeExtensions.append(option)
-                }
-            }
+    var replyText: Binding<String> {
+        Binding(get: { self.document.replyText ?? "" }, set: { text in
+            self.edit { $0.replyText = text }
         })
-    }
-
-    var response: String {
-        value("response").wrappedValue
-    }
-
-    private var choiceAnswer: AnswerPayload? {
-        if let choice = document.selectedChoiceId {
-            return .choose(choice, scopes: document.scopeExtensions, carrying: document)
-        }
-        guard !response.isBlank else { return nil }
-        return .choose(nil, custom: response, scopes: document.scopeExtensions,
-                       carrying: document)
-    }
-
-    func answer() -> AnswerPayload? {
-        switch request.interaction {
-        case .choice: return choiceAnswer
-        case .response:
-            guard !response.isBlank else { return nil }
-            return .respond(response, wrapUp: flag("wrapUp").wrappedValue)
-        default: return nil
-        }
     }
 }
 

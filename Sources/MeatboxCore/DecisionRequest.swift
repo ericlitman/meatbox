@@ -47,6 +47,21 @@ public struct Presentation: Codable, Equatable, Sendable {
     public let projectDisplay: String
     public let provenance: String?
     public let threadUrl: ThreadURL?
+    @OmitEmpty public private(set) var sources: [SourceReference]
+    public let ifWrong: String?
+    public let toUndo: String?
+}
+
+public enum SourceReferenceKind: String, Codable, Sendable {
+    case issue
+    case pullRequest
+}
+
+public struct SourceReference: Codable, Equatable, Sendable {
+    public let kind: SourceReferenceKind
+    public let label: String
+    public let title: String?
+    public let url: SourceURL
 }
 
 public struct Evidence: Codable, Equatable, Sendable {

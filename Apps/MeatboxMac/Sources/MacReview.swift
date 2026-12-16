@@ -1,6 +1,7 @@
 import CryptoKit
+import Foundation
 import MeatboxCore
-import SwiftUI
+import Observation
 
 @MainActor @Observable
 final class MacReview {
@@ -34,6 +35,7 @@ final class MacReview {
     var busy = false
     var problem: String?
     var primary: AnswerPayload?
+    var choiceOrder: [String] = []
 
     var request: DecisionRequest {
         guard let current = store.cache.requests[id], current.revision.revision == revision else {
@@ -56,8 +58,7 @@ final class MacReview {
     private func recorded(_ record: AnswerRecord) throws -> Inputs {
         var document = DraftDocument(request: request, updatedAt: record.answeredAt)
         document.seed(record.submission.answer, for: request)
-        let selections = try MacSelections(correcting: record.submission.answer,
-                                           document: &document)
+        let selections = try MacSelections(correcting: record.submission.answer)
         return Inputs(document: document, selections: selections)
     }
 
@@ -181,217 +182,5 @@ final class MacReview {
                 .write(to: file, options: .atomic)
         }
         local.selections = next
-    }
-}
-
-@MainActor
-struct MacEditor {
-    let review: MacReview
-    let surface: MacSurface
-    var request: DecisionRequest {
-        review.request
-    }
-
-    var store: InboxStore {
-        review.store
-    }
-
-    var id: RequestId {
-        review.id
-    }
-
-    var viewport: Binding<DraftViewport> {
-        Binding(get: { review.viewport }, set: { value in
-            guard writable else { return }
-            review.viewport = value
-            guard !review.correcting else { return }
-            do {
-                try store.engine.drafts.saveViewport(value, for: review.document)
-            } catch { review.problem = error.localizedDescription }
-        })
-    }
-
-    var pending: Bool {
-        store.cache.journal.contains { $0.requestId == id }
-    }
-
-    var supported: Bool {
-        ContractCompatibility.checkWriteSupport(request).isEmpty
-            && InteractionKind(request.interaction) != .artifact
-    }
-
-    var ownsLease: Bool {
-        surface.workspace.store === store && store.editOwners[id] == surface.id
-            && store.cache.requests[id]?.revision.revision == review.revision
-    }
-
-    var expired: Bool {
-        request.revision.expiresAt.map { $0.instant <= Date() } == true
-    }
-
-    var writable: Bool {
-        guard supported, ownsLease, !pending, !review.busy, !expired else { return false }
-        return request.revision.state == .open ||
-            (review.correcting && request.revision.state == .answered &&
-                InteractionKind(request.interaction) != .permission)
-    }
-
-    func field<Value: Sendable>(
-        _ path: WritableKeyPath<DraftDocument, Value> & Sendable
-    ) -> Binding<Value> {
-        Binding(get: { review.document[keyPath: path] }, set: { value in
-            edit { $0[keyPath: path] = value }
-        })
-    }
-
-    @discardableResult
-    func edit(_ change: (inout DraftDocument) -> Void) -> Bool {
-        guard writable else { return false }
-        do {
-            try review.mutate(from: surface.id, change)
-            return true
-        } catch {
-            review.problem = error.localizedDescription
-            return false
-        }
-    }
-
-    func choose(_ choice: String?) {
-        guard edit({ document in
-            document.selectedChoiceId = choice
-            guard visual, var annotations = VisualAnnotationStore(request: request) else { return }
-            if let saved = document.visualDraft {
-                annotations.restore(saved)
-            }
-            if let choice {
-                annotations.select(choice)
-            }
-            document.setVisualDraft(annotations.draft)
-        }) else { return }
-        if choice != nil, !review.selections.custom.isEmpty {
-            change { $0.custom = "" }
-        }
-    }
-
-    func setCustom(_ value: String) {
-        guard writable else { return }
-        let previous = review.selections
-        var next = previous
-        next.custom = value
-        do {
-            try review.save(next)
-        } catch {
-            review.problem = error.localizedDescription
-            return
-        }
-        guard !value.isEmpty else { return }
-        if !edit({ $0.selectedChoiceId = nil }) {
-            try? review.save(previous)
-        }
-    }
-
-    var subset: Binding<Set<String>> {
-        Binding(get: { Set(review.document.scopeExtensions) }, set: { selected in
-            guard case let .subset(spec) = request.interaction else { return }
-            edit { $0.scopeExtensions = spec.items.map(\.id).filter(selected.contains) }
-        })
-    }
-
-    func adopt(_ branch: DraftBranch) {
-        guard edit({ $0 = branch.draft }) else { return }
-        review.session?.reload()
-        if branch.draft.selectedChoiceId != nil, !review.selections.custom.isEmpty {
-            change { $0.custom = "" }
-        }
-    }
-
-    func change(_ edit: (inout MacSelections) -> Void) {
-        var next = review.selections
-        edit(&next)
-        selections.wrappedValue = next
-    }
-
-    var selections: Binding<MacSelections> {
-        Binding(get: { review.selections }, set: { next in
-            guard writable else { return }
-            do {
-                try review.save(next)
-            } catch { review.problem = error.localizedDescription }
-        })
-    }
-
-    func perform(_ action: @escaping (InboxActionController) async throws -> Void) {
-        guard ownsLease, !review.busy, supported else { return }
-        review.busy = true
-        review.problem = nil
-        Task {
-            defer {
-                review.busy = false
-                surface.workspace.coordinator?.updateAttention()
-            }
-            var failure: (any Error)?
-            do { try await store.perform(action) } catch { failure = error }
-            do { try surface.workspace.reloadReviews() } catch {
-                review.problem = error.localizedDescription
-            }
-            switch failure {
-            case nil: break
-            case let InboxError.preflight(issues)?:
-                review.problem = issues.map(\.message).joined(separator: " ")
-            case let InboxError.invalidAction(reason)?: review.problem = reason
-            case let error?:
-                if !pending {
-                    review.problem = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    var embedsSubmission: Bool {
-        switch request.interaction {
-        case .permission, .subset, .rank, .rate, .buildCheck: true
-        case .choice: visual
-        default: false
-        }
-    }
-
-    var visual: Bool {
-        request.reviewsVisually && surface.workspace.media != nil
-    }
-
-    func send() {
-        guard surface.selection == id, writable else { return }
-        guard !embedsSubmission else {
-            let (answer, correcting) = (review.primary, review.correcting)
-            guard let answer else { return }
-            Task {
-                await review.studySession?.flush()
-                submit(answer, correcting: correcting)
-            }
-            return
-        }
-        do {
-            try submit(review.selections.answer(for: request, draft: review.document),
-                       correcting: review.correcting)
-        } catch let InboxError.invalidAction(reason) {
-            review.problem = reason
-        } catch { review.problem = error.localizedDescription }
-    }
-
-    func submit(_ answer: AnswerPayload, correcting: Bool) {
-        let target = request
-        guard !pending, !expired, !correcting || request.changesAnswer(answer) else { return }
-        guard correcting == review.correcting, review.replaced == nil else {
-            review.problem = "This answer changed while sending. Review it and send again."
-            return
-        }
-        let base = correcting ? review.base : nil
-        perform { try await $0.submit(answer, for: target, correcting: base) }
-    }
-}
-
-extension Binding where Value == String? {
-    var text: Binding<String> {
-        Binding<String>(get: { wrappedValue ?? "" }, set: { wrappedValue = $0.isEmpty ? nil : $0 })
     }
 }

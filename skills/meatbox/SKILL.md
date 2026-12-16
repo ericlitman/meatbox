@@ -11,7 +11,7 @@ Proceed with reversible implementation choices. Check the project, prior answers
 evidence first. Interrupt when only the recipient can choose the outcome, accept a material risk
 or authorize the exact action. Keep working on independent tasks.
 
-Name the blocked action in `presentation.whatWaits`. Ask a direct question. Give the observation
+Ask a direct question. Give the observation
 that changes the choice, its source and its date. For each option, say what happens if selected.
 Recommend an option when the evidence supports one. Keep blind comparisons neutral.
 
@@ -42,8 +42,17 @@ Run `meatbox context` first. If `projectAmbiguous` is true, choose a slug from
 ```sh
 meatbox ask -p demo --question 'How often should we report?' \
   --choice 'd:Daily:Send a report each day' --choice 'w:Weekly:Send one every Friday' \
-  --recommend d --scope include-charts
+  --recommend d --scope 'Include charts' --note-required \
+  --issue 'DEMO-12|Report cadence|https://example.com/issues/12' \
+  --pr 'demo/charts#42|https://example.com/pull/42' \
+  --if-wrong 'Weekly reports could hide a one-day outage.' \
+  --to-undo 'Change the schedule in Settings.'
 ```
+
+Repeat `--issue` and `--pr` for related work. Each takes a label, an optional title and an
+HTTPS URL separated by pipes. Use `--scope` with the exact text the recipient should see.
+Use `--note-required` when the recipient needs to explain a selection. The owner can answer
+with `meatbox answer <request-id> --choice d --note 'Include weekends.'`.
 
 For richer requests, save a **creation manifest** like this as `request.json`. Use a future
 `expiresAt` for a grant. Other requests can omit the expiry.

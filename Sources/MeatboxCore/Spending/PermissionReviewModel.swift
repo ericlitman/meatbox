@@ -55,14 +55,6 @@ public struct PermissionReviewModel: Equatable, Sendable {
         let amount = value.amount.stringValue
         return currency == "USD" ? "$" + amount : currency + " " + amount
     }
-
-    public static func directionDisclosure(for request: DecisionRequest) -> String? {
-        guard case let .choice(spec) = request.interaction,
-              request.authority.kind == .advisoryDecision,
-              spec.choices.contains(where: { $0.nonBindingEstimate != nil })
-        else { return nil }
-        return "No spend"
-    }
 }
 
 public enum PermissionReviewPhase: Equatable, Sendable {

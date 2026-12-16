@@ -76,6 +76,23 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         edit(Self.visualReview, digest: Self.visualReviewDigest) { $0.encode(draft) }
     }
 
+    static let replyNote = "reply:text"
+    static let replyNoteDigest = ContentDigest(hashing: "meatbox.reply.text.v1")
+
+    public var replyText: String? {
+        get { item(Self.replyNote, digest: Self.replyNoteDigest)?.note }
+        set {
+            if let newValue, !newValue.isEmpty {
+                edit(Self.replyNote, digest: Self.replyNoteDigest) { $0.note = newValue }
+            } else {
+                items.removeAll {
+                    $0.itemId.utf8.elementsEqual(Self.replyNote.utf8)
+                        && $0.attachmentDigest == Self.replyNoteDigest
+                }
+            }
+        }
+    }
+
     static let studyFeedback = "study:feedback"
     static let studyFeedbackDigest = ContentDigest(hashing: "meatbox.study.feedback.v1")
 
@@ -250,5 +267,18 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
 extension ContentDigest {
     init(hashing text: String) {
         stringValue = "sha256:" + SHA256.hash(data: Data(text.utf8)).hex
+    }
+}
+
+public extension DraftDocument {
+    func includes(_ scope: String) -> Bool {
+        scopeExtensions.contains { $0.utf8.elementsEqual(scope.utf8) }
+    }
+
+    mutating func include(_ scope: String, _ included: Bool) {
+        scopeExtensions.removeAll { $0.utf8.elementsEqual(scope.utf8) }
+        if included {
+            scopeExtensions.append(scope)
+        }
     }
 }

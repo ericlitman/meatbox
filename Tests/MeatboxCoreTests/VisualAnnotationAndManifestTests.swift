@@ -37,7 +37,7 @@ private func baseRequest() throws -> DecisionRequest {
     return base
 }
 
-private func request(
+func request(
     _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil,
     features: [String] = [], expiresAt: Timestamp? = nil
 ) throws -> DecisionRequest {
@@ -125,6 +125,9 @@ private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) thro
     #expect(answer.pins?.first?.point == moved)
     #expect(answer.pins?.first?.note == "Roofline")
     #expect(answer.candidateNotes?.first?.candidateId == "b")
+    var removed = store
+    removed.removeCandidateNote(for: source)
+    #expect(removed.answer()?.candidateNotes == nil && removed.answer()?.pins == answer.pins)
     try validate(store, answer: answer)
     let replacement = try image("image-b", hash: "b")
     try store.revise(request(options, Evidence(declaredItemCount: 2,
@@ -228,21 +231,23 @@ func manifestReview(
     let evidence = Evidence(declaredItemCount: 1, attachments: [first])
     let options = [choice("a", [first.id])]
     var store = try annotations(spec(options, custom: true), evidence)
-    store.setCustomResponse("  ")
-    #expect(store.answer() == nil)
-    store.setCustomResponse("Something warmer")
-    let answer = try #require(store.answer())
+    #expect(store.answer(replyText: "  ") == nil)
+    let answer = try #require(store.answer(replyText: "Something warmer"))
     #expect(answer.selectedChoiceId == nil)
     #expect(answer.customResponse == "Something warmer")
     try validate(store, answer: answer)
     store.select("a")
-    #expect(store.customResponse.isEmpty)
-    #expect(store.answer()?.customResponse == nil)
-    store.setCustomResponse("Neither")
-    #expect(store.selectedChoiceId == nil)
-    var closed = try annotations(spec(options), evidence)
-    closed.setCustomResponse("Neither")
-    #expect(closed.answer() == nil)
+    let selected = try #require(store.answer(replyText: "Something warmer"))
+    #expect(selected.customResponse == nil)
+    #expect(selected.note == "Something warmer")
+    #expect(selected.selectedChoiceId == "a")
+    store.restore(VisualDraft(selectedChoiceId: nil, customResponse: "keep legacy", scopes: [],
+                              pins: [], candidateNotes: [], flaggedPairIds: []))
+    store.select("a")
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(store.draft))
+    #expect((encoded as? [String: Any])?["customResponse"] as? String == "")
+    let closed = try annotations(spec(options), evidence)
+    #expect(closed.answer(replyText: "Neither") == nil)
 }
 
 @Test func choiceScopeAndPairIdsCompareUTF8Bytes() throws {
@@ -302,9 +307,6 @@ func manifestReview(
     #expect(store.manifest?.flaggedPairIds.isEmpty == true)
     #expect(store.pins.count == 1)
     #expect(store.answer() == nil)
-    store.setCustomResponse("Later")
-    try store.revise(request(options, evidence, revision: original.revision.revision + 2))
-    #expect(store.customResponse.isEmpty)
 }
 
 @Test func anotherAccountNeverInheritsAnnotations() throws {

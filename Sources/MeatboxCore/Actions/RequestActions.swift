@@ -1,17 +1,76 @@
 import Foundation
 
+extension ChoiceAnswer {
+    init(
+        selectedChoiceId: String?, replyText: String?, scopes: [String], pins: [AnchoredPin]?,
+        candidateNotes: [CandidateNote]?, flaggedPairIds: [String]?
+    ) {
+        let text = replyText?.hasText == true ? replyText : nil
+        self.init(selectedChoiceId: selectedChoiceId,
+                  customResponse: selectedChoiceId == nil ? text : nil,
+                  note: selectedChoiceId == nil ? nil : text, scopes: scopes,
+                  pins: pins?.isEmpty == false ? pins : nil,
+                  candidateNotes: candidateNotes?.isEmpty == false ? candidateNotes : nil,
+                  flaggedPairIds: flaggedPairIds?.isEmpty == false ? flaggedPairIds : nil)
+    }
+}
+
+public extension DraftDocument {
+    func reply(for request: DecisionRequest, wrapUp: Bool) -> AnswerPayload? {
+        let payload: AnswerPayload
+        switch request.interaction {
+        case .choice:
+            payload = .choose(selectedChoiceId, scopes: scopeExtensions, carrying: self)
+        case .response:
+            payload = .respond(replyText ?? "", wrapUp: wrapUp)
+        default: return nil
+        }
+        return request.validReply(payload)
+    }
+
+    func sendHint(for request: DecisionRequest, correcting: Bool) -> String? {
+        let hasNote = replyText?.hasText == true
+        switch request.interaction {
+        case let .choice(spec):
+            let visual = request.reviewsVisually ? visualDraft : nil
+            let selected = visual == nil ? selectedChoiceId : visual?.selectedChoiceId
+            if selected == nil {
+                if spec.allowCustomResponse {
+                    return hasNote ? (correcting ? "Change your answer to update" : nil) :
+                        "Select an option or write a note"
+                }
+                return spec.noteRequired == true ?
+                    "Select an option and add a note" : "Select an option"
+            }
+            if spec.noteRequired == true, !hasNote {
+                return "Add a note to send"
+            }
+            return correcting ? "Change your answer to update" : nil
+        case .response:
+            return hasNote ? (correcting ? "Change your answer to update" : nil) :
+                "Write a response to send"
+        default: return nil
+        }
+    }
+}
+
+public extension DecisionRequest {
+    func validReply(_ payload: AnswerPayload) -> AnswerPayload? {
+        InboxActionController.issues(for: payload, request: self,
+                                     correcting: revision.state == .answered)
+            .isEmpty ? payload : nil
+    }
+}
+
 public extension AnswerPayload {
     static func choose(
-        _ id: String?, custom: String? = nil, scopes: [String], carrying draft: DraftDocument
+        _ id: String?, scopes: [String], carrying draft: DraftDocument
     ) -> Self {
         let visual = draft.visualDraft
-        func kept<Value>(_ values: [Value]?) -> [Value]? {
-            values?.isEmpty == false ? values : nil
-        }
-        return .choice(ChoiceAnswer(selectedChoiceId: id, customResponse: custom, scopes: scopes,
-                                    pins: kept(visual?.pins),
-                                    candidateNotes: kept(visual?.candidateNotes),
-                                    flaggedPairIds: kept(visual?.flaggedPairIds)))
+        return .choice(ChoiceAnswer(selectedChoiceId: id, replyText: draft.replyText,
+                                    scopes: scopes, pins: visual?.pins,
+                                    candidateNotes: visual?.candidateNotes,
+                                    flaggedPairIds: visual?.flaggedPairIds))
     }
 
     static func respond(_ text: String, wrapUp: Bool = false) -> Self {

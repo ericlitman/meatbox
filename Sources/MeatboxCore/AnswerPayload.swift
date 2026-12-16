@@ -61,6 +61,7 @@ public enum AnswerPayload: Codable, Equatable, Sendable {
 public struct ChoiceAnswer: Codable, Equatable, Sendable {
     public let selectedChoiceId: String?
     public let customResponse: String?
+    public private(set) var note: String?
     public let scopes: [String]
     public private(set) var pins: [AnchoredPin]?
     public private(set) var candidateNotes: [CandidateNote]?

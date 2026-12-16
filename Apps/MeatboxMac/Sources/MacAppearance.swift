@@ -26,8 +26,14 @@ enum Appearance {
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ?
             NSColor(white: 0.75, alpha: 1) : NSColor(white: 0.25, alpha: 1)
     })
-    static let well = Color(nsColor: .controlBackgroundColor)
-    static let separator = Color(nsColor: .separatorColor)
+    static let well = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ?
+            NSColor(white: 0.145, alpha: 1) : NSColor(white: 0.955, alpha: 1)
+    })
+    static let separator = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ?
+            NSColor(white: 1, alpha: 0.12) : NSColor(white: 0, alpha: 0.12)
+    })
     static let hover = Color.primary.opacity(0.06)
     static let selection = Color.meatbox.opacity(0.14)
     static let question = Font.system(size: 22, weight: .semibold)

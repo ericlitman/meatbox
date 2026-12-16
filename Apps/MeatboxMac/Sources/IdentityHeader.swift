@@ -6,24 +6,47 @@ struct ConversationLink: View {
     var prepare: () -> Bool = { true }
     var opened: () -> Void = {}
     @Environment(\.openURL) private var openURL
+    @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var size
     @State private var failed: URL?
 
     var body: some View {
         if let url = InboxActionController.openSource(for: request) {
-            Button {
-                guard prepare() else { return }
-                openURL(url) { accepted in
-                    if accepted {
-                        opened()
-                    } else {
-                        failed = url
-                    }
+            let links = ThreadLinkResolver(url)
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    guard prepare() else { return }
+                    failed = nil
+                    open(links.openCandidates[...], copyURL: links.portableCopyURL)
+                } label: {
+                    Label("Talk it through", systemImage: "bubble.left.and.bubble.right")
+                        .lineLimit(size.isAccessibilitySize ? nil : 1)
+                        .frame(minHeight: Appearance.actionHeight - 8)
                 }
-            } label: {
-                Label("Talk it through", systemImage: "arrow.up.right")
-            }.buttonStyle(ReaderButton(link: true))
-            if failed == url {
-                Button("Copy conversation link") { copy(url) }
+                .buttonStyle(ReaderButton())
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.separator)
+                        .allowsHitTesting(false)
+                }
+                if failed == links.portableCopyURL {
+                    Button("Copy conversation link") { copy(links.portableCopyURL) }
+                        .buttonStyle(ReaderButton(link: true))
+                }
+            }
+        }
+    }
+
+    private func open(_ candidates: ArraySlice<URL>, copyURL: URL) {
+        guard let next = candidates.first else {
+            failed = copyURL
+            return
+        }
+        openURL(next) { accepted in
+            if accepted {
+                opened()
+            } else {
+                open(candidates.dropFirst(), copyURL: copyURL)
             }
         }
     }
@@ -46,7 +69,9 @@ struct RequestLinks: View {
             Button("Copy request link", systemImage: "link") { copy(url) }
         }
         if let url = InboxActionController.openSource(for: request) {
-            Button("Copy conversation link", systemImage: "bubble.left") { copy(url) }
+            Button("Copy conversation link", systemImage: "bubble.left") {
+                copy(ThreadLinkResolver(url).portableCopyURL)
+            }
         }
     }
 }
@@ -75,40 +100,43 @@ struct RequestLinks: View {
 
 struct IdentityHeader: View {
     let request: DecisionRequest
-    let conversation: ConversationLink
+    var conversation: ConversationLink?
     var draft = false
-    var showDirection = true
     @Environment(\.palette) private var palette
 
     var body: some View {
         let copy = request.presentation
         VStack(alignment: .leading, spacing: 12) {
             ProjectLine(request: request, draft: draft)
+            SourceLinksSection(sources: copy.sources)
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy.question).font(Appearance.question).lineSpacing(2)
                     .accessibilityAddTraits(.isHeader).textSelection(.enabled)
-                if let lead = copy.lead, lead != copy.question {
-                    Text(lead).font(Appearance.effect).foregroundStyle(palette.detail)
-                }
-                if let summary = copy.summary, summary != copy.question, summary != copy.lead {
-                    Text(summary).font(Appearance.effect).foregroundStyle(palette.detail)
+                ForEach(request.overview, id: \.self) { line in
+                    Text(verbatim: line).font(Appearance.effect).foregroundStyle(palette.detail)
                 }
                 conversation
-            }
-            let disclosure = PermissionReviewModel.directionDisclosure(for: request)
-            if showDirection, let disclosure {
-                Label(disclosure, systemImage: "info.circle").font(.footnote)
-                    .foregroundStyle(palette.detail)
             }
             if let change = request.revision.changeSummary {
                 Label(change, systemImage: "arrow.triangle.2.circlepath")
             }
-            if let context = copy.context {
-                DisclosureGroup("Background") { Text(context).textSelection(.enabled) }
+            if request.backgroundText != nil || copy.legacyContext != nil {
+                DisclosureGroup("Background") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let context = request.backgroundText {
+                            Text(verbatim: context)
+                        }
+                        if let waits = copy.legacyContext {
+                            Text(verbatim: waits).foregroundStyle(palette.detail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                }
+                .foregroundStyle(palette.text)
+                .tint(palette.detail)
             }
-            if let waits = copy.whatWaits, waits != copy.question {
-                LabeledContent("Waiting on", value: waits)
-            }
+            DecisionContextCard(copy: copy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)

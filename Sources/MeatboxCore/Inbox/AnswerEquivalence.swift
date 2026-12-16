@@ -22,6 +22,7 @@ public extension AnswerPayload {
         case let .choice(value):
             try .choice(ChoiceAnswer(selectedChoiceId: value.selectedChoiceId,
                                      customResponse: value.customResponse,
+                                     note: value.note,
                                      scopes: value.scopes.unordered(),
                                      pins: (value.pins ?? []).unordered(),
                                      candidateNotes: (value.candidateNotes ?? []).unordered(),

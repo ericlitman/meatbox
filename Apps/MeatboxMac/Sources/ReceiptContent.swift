@@ -40,12 +40,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             layout {
                 VStack(alignment: .leading, spacing: 20) {
                     if let original = detail.original {
-                        IdentityHeader(request: original, conversation: conversation,
-                                       showDirection: false)
+                        IdentityHeader(request: original)
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             ProjectLine(request: request)
-                            conversation
                             Text("Original options unavailable")
                             Button("Retry") { attempt += 1 }
                         }
@@ -87,7 +85,12 @@ struct ReceiptContent<EvidenceView: View>: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            #else
             .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
             .padding(.horizontal, Appearance.inset)
             .padding(.top, 8).padding(.bottom, 24)
             .font(Appearance.body)
@@ -169,7 +172,10 @@ struct ReceiptContent<EvidenceView: View>: View {
             let items = original.evidence.attachments.filter { !ids.contains($0.id) }
             ForEach(items, id: \.contentKey) { item in
                 if case let .choice(spec) = original.interaction {
-                    ForEach(spec.choices.filter { $0.attachmentIds.contains(item.id) }, id: \.id) {
+                    ForEach(
+                        spec.orderedChoices.filter { $0.attachmentIds.contains(item.id) },
+                        id: \.id
+                    ) {
                         Text($0.label).font(Appearance.section)
                     }
                 }
@@ -187,7 +193,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         let images = Set(original.evidence.attachments.filter {
             $0.mediaType.hasPrefix("image/")
         }.map(\.id))
-        return (paired + spec.choices.flatMap(\.attachmentIds)).filter(images.contains)
+        return (paired + spec.orderedChoices.flatMap(\.attachmentIds)).filter(images.contains)
     }
 
     @ViewBuilder private func footer(_ detail: RequestDetailPresentation) -> some View {
@@ -196,34 +202,11 @@ struct ReceiptContent<EvidenceView: View>: View {
         let retry = replaced && lookupFailed
         let target = replaced && !lookupFailed
             ? replacement.flatMap { store.cache.requests[$0] == nil ? nil : $0 } : nil
-        let action = Group {
-            if detail.canChange {
-                Button("Change answer", action: change)
-            }
-            if retry {
-                Button("Retry replacement") { attempt += 1 }
-            } else if let target {
-                Button("View replacement") { replace(target) }
-            }
-        }
-        #if os(macOS)
-            HStack {
-                Spacer()
-                action.buttonStyle(SecondaryAction(tinted: true))
-            }
-            .padding(.horizontal, Appearance.inset).frame(height: 52)
-            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { ReaderDivider() }
-        #else
-            if detail.canChange || retry || target != nil {
-                HStack {
-                    Spacer()
-                    action.buttonStyle(.bordered).controlSize(.large).tint(Color.meatbox)
-                }
-                .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                .background(.bar)
-            }
-        #endif
+        ReceiptFooterBar(
+            request: request, conversation: conversation, canChange: detail.canChange,
+            retry: retry, target: target, change: change, attempt: { attempt += 1 },
+            replace: replace
+        )
     }
 
     private func load(_ detail: RequestDetailPresentation) async {
@@ -300,10 +283,6 @@ extension ReceiptContent {
                 ForEach(detail.localFacts.indices, id: \.self) { index in
                     Text(verbatim: detail.localFacts[index])
                 }
-            }
-            if let disclosure = detail.disclosure {
-                Label(disclosure, systemImage: "info.circle").font(.footnote)
-                    .foregroundStyle(Appearance.detail)
             }
             if let record = detail.record, let status = detail.delivery {
                 let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()

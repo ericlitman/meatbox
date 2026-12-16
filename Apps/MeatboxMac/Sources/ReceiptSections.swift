@@ -13,33 +13,27 @@ extension View {
     }
 }
 
-struct RecommendedTag: View {
+struct OptionTitle: View {
+    let label: String
+    let recommended: Bool
+
     var body: some View {
-        Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(Appearance.detail)
-            .padding(.horizontal, 7).padding(.vertical, 3).background(.quaternary, in: Capsule())
-    }
-}
-
-enum ReplyStrings {
-    static let custom = "Custom reply"
-    static func include(_ scope: String) -> String {
-        "Also include \(scope)"
-    }
-
-    static func unchanged(_ request: DecisionRequest) -> String {
-        if case .choice = request.interaction {
-            return "Choose a different option to update"
+        let title = Text(verbatim: label).font(Appearance.effect.weight(.semibold))
+        if recommended {
+            let marker = Text(" · Recommended").font(Appearance.metadata)
+                .foregroundColor(.meatbox)
+            Text("\(title)\(marker)")
+        } else {
+            title
         }
-        return "Edit your answer to update"
     }
 }
 
 struct OptionsGroup: View {
     let options: [RequestDetailPresentation.Option]
     var local = false
-    var select: ((Int) -> Void)?
+    var select: ((String) -> Void)?
     @Environment(\.palette) private var palette
-    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -51,7 +45,7 @@ struct OptionsGroup: View {
                     }
                     let option = options[index]
                     if let select {
-                        Button { select(index) } label: { row(option) }
+                        Button { select(option.id) } label: { row(option) }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(option.selected ? .isSelected : [])
                     } else {
@@ -64,39 +58,32 @@ struct OptionsGroup: View {
     }
 
     private func row(_ option: RequestDetailPresentation.Option) -> some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
-            AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             if select != nil {
                 Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(option.selected ? Color.meatbox : palette.metadata)
                     .accessibilityHidden(true)
             }
-            layout {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(option.label).font(Appearance.effect.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                OptionTitle(label: option.label, recommended: option.recommended)
+                if option.effect != option.label {
                     Text(option.effect).font(Appearance.effect).foregroundStyle(palette.detail)
-                    if let estimate = option.estimate, !estimate.isEmpty {
-                        Text(estimate).font(.footnote).foregroundStyle(Appearance.detail)
-                            .monospacedDigit()
-                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if option.recommended || (select == nil && option.selected) {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        if option.recommended {
-                            RecommendedTag()
-                        }
-                        if select == nil, option.selected {
-                            Label(local ? "Selected on this device" : "Your choice",
-                                  systemImage: "checkmark.circle.fill")
-                                .font(Appearance.metadata).foregroundStyle(Color.meatbox)
-                        }
-                    }
+                if let estimate = option.estimate {
+                    Text(estimate).font(.footnote).foregroundStyle(palette.detail)
+                        .monospacedDigit()
+                }
+                if select == nil, option.selected {
+                    Label(local ? "Selected on this device" : "Your choice",
+                          systemImage: "checkmark.circle.fill")
+                        .font(Appearance.metadata).foregroundStyle(Color.meatbox)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(minHeight: Appearance.target)
         .contentShape(Rectangle())
         .background(option.selected ? palette.selection : .clear)
         .accessibilityElement(children: .combine)
@@ -148,6 +135,68 @@ struct ReceiptScreenshot: View {
                 image = data.flatMap { UIImage(data: $0) }.map { Image(uiImage: $0) }
             #endif
             failed = image == nil
+        }
+    }
+}
+
+struct ReceiptFooterBar: View {
+    let request: DecisionRequest
+    let conversation: ConversationLink
+    let canChange: Bool
+    let retry: Bool
+    let target: RequestId?
+    let change: () -> Void
+    let attempt: () -> Void
+    let replace: (RequestId) -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let hasAction = canChange || retry || target != nil
+        let hasConversation = InboxActionController.openSource(for: request) != nil
+        #if os(macOS)
+            HStack(spacing: 12) {
+                conversation
+                Spacer()
+                actions.buttonStyle(SecondaryAction(tinted: true))
+            }
+            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Appearance.inset).frame(height: 52)
+            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .top) { ReaderDivider() }
+        #else
+            if hasConversation || hasAction {
+                HStack(spacing: 12) {
+                    conversation
+                    if hasAction {
+                        actions.buttonStyle(ReaderButton(selected: true, tinted: true))
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                .background(.bar)
+            }
+        #endif
+    }
+
+    @ViewBuilder private var actions: some View {
+        if canChange {
+            labelButton("Change answer", action: change)
+        }
+        if retry {
+            labelButton("Retry replacement", action: attempt)
+        } else if let target {
+            labelButton("View replacement") { replace(target) }
+        }
+    }
+
+    private func labelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+            #if os(iOS)
+                .frame(maxWidth: .infinity)
+            #endif
         }
     }
 }

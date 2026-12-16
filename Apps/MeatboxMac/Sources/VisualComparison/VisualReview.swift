@@ -48,7 +48,7 @@ final class VisualReview {
     }
 
     var choices: [Choice] {
-        annotations.spec.choices
+        annotations.spec.orderedChoices
     }
 
     func choice(for source: VisualSource) -> Choice? {
@@ -223,11 +223,11 @@ final class VisualReview {
         annotations.canSelect(choice.id) && !(choice.requiresFullCoverage == true && needsCoverage)
     }
 
-    var answer: ChoiceAnswer? {
+    func answer(replyText: String?) -> ChoiceAnswer? {
         if let choice = annotations.selectedChoice, !canSelect(choice) {
             return nil
         }
-        return annotations.answer()
+        return annotations.answer(replyText: replyText)
     }
 
     func image(for frame: VisualFrame) -> VerifiedImage? {
@@ -353,5 +353,20 @@ extension VisualReview {
         actualPixels = saved.actualPixels == true
         flipInPlace = saved.flipInPlace == true
         inspecting = saved.inspecting == true
+    }
+}
+
+extension VisualReview {
+    var extraChoices: [Choice] {
+        let framed = frames.flatMap(\.sources).map(\.candidateId)
+        return choices.filter { choice in
+            !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
+        }
+    }
+
+    var displayedChoiceIds: [String] {
+        var seen: Set<Data> = []
+        return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))
+            .filter { seen.insert(Data($0.utf8)).inserted }
     }
 }

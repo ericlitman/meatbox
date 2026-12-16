@@ -57,12 +57,23 @@ impl DecisionRequest {
                         "Supply both attachments for every declared pair before approval.",
                     );
                 }
+                let has_note = a.note.as_ref().is_some_and(|text| !text.trim().is_empty());
+                check(
+                    &mut issues,
+                    c.note_required != Some(true) || a.selected_choice_id.is_none() || has_note,
+                    "note_required",
+                    "/answer/note",
+                    "Include a note with the selected choice.",
+                );
                 let selected = match (&a.selected_choice_id, &a.custom_response) {
                     (Some(_), None) => choice.is_some(),
-                    (None, Some(text)) => c.allow_custom_response && !text.trim().is_empty(),
+                    (None, Some(text)) => {
+                        c.allow_custom_response && !text.trim().is_empty() && a.note.is_none()
+                    }
                     _ => false,
                 };
                 selected
+                    && (a.note.is_none() || has_note || c.note_required == Some(true))
                     && distinct(a.scopes.iter())
                     && a.scopes.iter().all(|v| c.optional_scopes.contains(v))
                     && c.accepts_annotations(a, &self.evidence)

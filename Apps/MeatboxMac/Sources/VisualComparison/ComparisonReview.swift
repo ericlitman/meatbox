@@ -8,7 +8,9 @@ struct ComparisonReview: View {
     let draft: VisualDraft?
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
+    var replyText: String?
     var offer: (AnswerPayload?) -> Void = { _ in }
+    var order: ([String]) -> Void = { _ in }
     var receipt = false
 
     private var annotations: VisualAnnotationStore? {
@@ -26,7 +28,7 @@ struct ComparisonReview: View {
         if let annotations {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        writable: writable, draft: draft, save: save, viewport: $viewport,
-                       offer: offer, receipt: receipt)
+                       replyText: replyText, offer: offer, order: order, receipt: receipt)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -40,8 +42,10 @@ private struct ReviewBody: View {
     let draft: VisualDraft?
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
+    let replyText: String?
     let receipt: Bool
     let offer: (AnswerPayload?) -> Void
+    let order: ([String]) -> Void
     @State private var review: VisualReview
     @State private var now = Date()
 
@@ -49,14 +53,17 @@ private struct ReviewBody: View {
         request: DecisionRequest, annotations: VisualAnnotationStore,
         attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
         save: @escaping (VisualDraft) -> Void, viewport: Binding<DraftViewport>,
-        offer: @escaping (AnswerPayload?) -> Void, receipt: Bool
+        replyText: String?, offer: @escaping (AnswerPayload?) -> Void,
+        order: @escaping ([String]) -> Void, receipt: Bool
     ) {
         self.request = request
         self.writable = writable
         self.draft = draft
         self.save = save
         _viewport = viewport
+        self.replyText = replyText
         self.offer = offer
+        self.order = order
         self.receipt = receipt
         _review = State(initialValue: VisualReview(annotations: annotations,
                                                    attachments: attachments,
@@ -77,7 +84,7 @@ private struct ReviewBody: View {
                 }
             }
             if !receipt {
-                let extras = extraChoices
+                let extras = review.extraChoices
                 ForEach(extras.indices, id: \.self) { index in
                     ChoiceButton(review: review, choice: extras[index])
                 }
@@ -100,6 +107,7 @@ private struct ReviewBody: View {
         .onChange(of: offered.flatMap { try? $0.canonicalBytes() }, initial: true) {
             offer(offered)
         }
+        .onChange(of: review.displayedChoiceIds, initial: true) { _, ids in order(ids) }
         .onChange(of: review.annotations.draft) { _, draft in
             if editable {
                 save(draft)
@@ -141,18 +149,12 @@ private struct ReviewBody: View {
     }
 
     private var offered: AnswerPayload? {
-        editable ? review.answer.map(AnswerPayload.choice) : nil
+        guard editable, let answer = review.answer(replyText: replyText) else { return nil }
+        return request.validReply(.choice(answer))
     }
 
     private var editable: Bool {
         writable && (review.accepts(request, at: now) || request.revision.state == .answered)
-    }
-
-    private var extraChoices: [Choice] {
-        let framed = review.frames.flatMap(\.sources).map(\.candidateId)
-        return review.choices.filter { choice in
-            !framed.contains { $0.utf8.elementsEqual(choice.id.utf8) }
-        }
     }
 
     @ViewBuilder private var alignment: some View {

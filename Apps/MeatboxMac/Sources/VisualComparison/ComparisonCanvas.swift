@@ -256,10 +256,16 @@ struct FrameNotes: View {
 
     var body: some View {
         let candidate = review.annotations.text(for: .candidate(source))
-        if review.editable {
-            noteButton(candidate.isEmpty ? "Add note" : candidate, target: .candidate(source))
-        } else if !candidate.isEmpty {
-            Text(candidate)
+        if !candidate.isEmpty {
+            HStack {
+                Text(candidate)
+                if review.editable {
+                    Button("Remove", role: .destructive) {
+                        review.annotations.removeCandidateNote(for: source)
+                    }
+                    .accessibilityLabel("Remove image note")
+                }
+            }
         }
         ForEach(review.annotations.pins(for: source), id: \.number) { pin in
             if review.editable {

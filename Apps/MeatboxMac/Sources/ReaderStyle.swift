@@ -37,6 +37,7 @@ struct ReaderButton: ButtonStyle {
     var selected = false
     var row = false
     var link = false
+    var tinted = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -47,8 +48,12 @@ struct ReaderButton: ButtonStyle {
         let fill = selected ? palette.selection : hovering && enabled ? palette.hover : Color.clear
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
-            let ink = Color(sRGB: enabled ? 0x1A1530 : 0x7E7E8A)
-            let actionFill = Color(sRGB: enabled ? 0xB7A5FF : 0x1C1C22)
+            let dark = scheme == .dark || palette.coloredStatus
+            let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x8E8E99) :
+                (enabled ? .white : Color(sRGB: 0x59595F))
+            let darkDisabled = palette.coloredStatus ? 0x222228 : 0x2C2C32
+            let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : darkDisabled) :
+                (enabled ? Color.meatbox : Color(sRGB: 0xE5E5EA))
         #else
             let ink: Color = enabled ? (scheme == .dark ? .black : .white) :
                 Color(sRGB: scheme == .dark ? 0x98989F : 0x59595F)
@@ -56,16 +61,16 @@ struct ReaderButton: ButtonStyle {
                 (palette.coloredStatus ? 0x1C1C22 : 0x1E1E24)
             let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
-        let label = link ? Color.meatbox : palette.text
+        let label = link || tinted ? Color.meatbox : palette.text
         configuration.label
-            .font(primary ? Appearance.action : Appearance.section)
+            .font(primary || tinted ? Appearance.action : Appearance.section)
             .foregroundStyle(primary ? ink : enabled ? label : palette.metadata)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, row || link ? 0 : 12)
             .padding(.vertical, row ? 0 : 4)
             .frame(minWidth: Appearance.target,
-                   minHeight: primary ? Appearance.actionHeight : Appearance.target)
+                   minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
             .background(primary ? actionFill : fill, in: shape)
             .contentShape(Rectangle())
             .animation(reduced ? nil : .easeOut(duration: 0.1), value: hovering)

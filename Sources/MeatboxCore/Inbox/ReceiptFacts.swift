@@ -40,7 +40,12 @@ private extension ChoiceAnswer {
         if let selectedChoiceId, selectedChoiceId.sameBytes(spec?.wrapUpChoiceId) {
             lines.append("Wrap up")
         }
-        lines += scopes.map { "Also included · \($0)" }
+        if let note {
+            lines.append("Note · \(note)")
+        }
+        if !scopes.isEmpty {
+            lines.append("Add-ons · \(scopes.joined(separator: ", "))")
+        }
         for note in candidateNotes ?? [] {
             lines.append("\(label(note.candidateId, note.attachmentDigest)) · \(note.text)")
         }

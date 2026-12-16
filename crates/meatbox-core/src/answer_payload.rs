@@ -52,6 +52,8 @@ pub struct ChoiceAnswer {
     pub selected_choice_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_response: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub scopes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pins: Option<Vec<AnchoredPin>>,

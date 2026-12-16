@@ -75,6 +75,30 @@ public struct IdempotencyKey: ContractString {
     }
 }
 
+public struct SourceURL: ContractString {
+    public let stringValue: String
+    public let url: URL
+
+    public init(_ value: String) throws {
+        guard let parts = URLComponents(string: value, encodingInvalidCharacters: false),
+              Self.isHTTPS(value, parts), let url = parts.url
+        else { throw ContractError.invalid("source URL") }
+        stringValue = value
+        self.url = url
+    }
+
+    fileprivate static func isHTTPS(_ link: String, _ parts: URLComponents) -> Bool {
+        guard link.hasPrefix("https://"), parts.host?.isEmpty == false,
+              parts.percentEncodedHost?.contains("%") == false,
+              parts.user == nil, parts.password == nil else { return false }
+        let authority = link.dropFirst("https://".count).prefix { !"/?#".contains($0) }
+        guard !authority.hasSuffix("]"), let colon = authority.lastIndex(of: ":") else {
+            return true
+        }
+        return UInt16(authority[authority.index(after: colon)...]) != nil
+    }
+}
+
 public struct ThreadURL: ContractString {
     public let stringValue: String
     public let url: URL
@@ -83,20 +107,11 @@ public struct ThreadURL: ContractString {
         guard value.utf8.count <= 2048,
               let parts = URLComponents(string: value, encodingInvalidCharacters: false),
               let url = parts.url,
-              Self.isT3Thread(value) || Self.isHTTPS(value, parts)
+              Self.isT3Thread(value) || (SourceURL.isHTTPS(value, parts)
+                  && parts.percentEncodedPath.contains(where: { $0 != "/" }))
         else { throw ContractError.invalid("threadUrl") }
         stringValue = value
         self.url = url
-    }
-
-    private static func isHTTPS(_ link: String, _ parts: URLComponents) -> Bool {
-        guard link.hasPrefix("https://"), parts.host?.isEmpty == false,
-              parts.percentEncodedHost?.contains("%") == false,
-              parts.user == nil, parts.password == nil,
-              parts.percentEncodedPath.contains(where: { $0 != "/" })
-        else { return false }
-        let authority = link.dropFirst("https://".count).prefix { $0 != "/" }
-        return !authority.hasSuffix(":") && (parts.port ?? 0) <= 65535
     }
 
     static func isT3Thread(_ link: String) -> Bool {

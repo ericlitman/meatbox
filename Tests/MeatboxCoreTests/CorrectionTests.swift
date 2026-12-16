@@ -253,16 +253,68 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     let changed = AnswerPayload.choose(last.id, scopes: ["b", "a"], carrying: blank(choice))
     #expect(!recorded.changesAnswer(nil))
     #expect(!recorded.changesAnswer(previous))
-    #expect(recorded.updateTitle(previous) == "Update answer")
     #expect(recorded.changesAnswer(changed))
-    #expect(recorded.updateTitle(changed) == "Update answer · \(last.label)")
     let reverted = AnswerPayload.choose(first.id, scopes: ["b", "a"], carrying: blank(choice))
     #expect(!recorded.changesAnswer(reverted))
     let reply = try answered(request(1), .respond("Original"))
     #expect(!reply.changesAnswer(.respond("Original")))
     #expect(reply.changesAnswer(.respond("Edited")))
     #expect(reply.changesAnswer(.respond("Original", wrapUp: true)))
-    #expect(reply.updateTitle(.respond("Edited")) == "Update answer")
     #expect(InboxActionController.issues(for: .respond("Edited"), request: reply,
                                          correcting: true).isEmpty)
+}
+
+@Test func visualCorrectionHintFollowsTheVisualSelection() throws {
+    let shot = try image("shot")
+    let visual = try request(spec([choice("a", [shot.id])], custom: true),
+                             Evidence(declaredItemCount: 1, attachments: [shot]))
+    let cleared = VisualDraft(selectedChoiceId: nil, customResponse: "", scopes: [], pins: [],
+                              candidateNotes: [], flaggedPairIds: [])
+    var draft = blank(visual)
+    draft.selectedChoiceId = "a"
+    draft.setVisualDraft(cleared)
+    #expect(draft.sendHint(for: visual, correcting: true) == "Select an option or write a note")
+    let plain = try request(0)
+    var ordinary = blank(plain)
+    ordinary.selectedChoiceId = "fast"
+    ordinary.setVisualDraft(cleared)
+    #expect(ordinary.sendHint(for: plain, correcting: true) == "Change your answer to update")
+}
+
+@Test func replyNoteLivesInDraftItemsApartFromLegacyText() throws {
+    let choice = try request(0)
+    var draft = blank(choice)
+    draft.selectedChoiceId = "fast"
+    draft.edit("response", digest: choice.revision.contentDigest) { $0.note = "abandoned" }
+    draft.generalNote = "private"
+    #expect(draft.replyText == nil)
+    #expect(AnswerPayload.choose("fast", scopes: [], carrying: draft)
+        == .choice(ChoiceAnswer(selectedChoiceId: "fast", customResponse: nil, scopes: [])))
+    draft.replyText = "my note"
+    let data = try JSONEncoder().encode(draft)
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(json["replyText"] == nil)
+    var decoded = try JSONDecoder().decode(DraftDocument.self, from: data)
+    #expect(decoded == draft && decoded.replyText == "my note")
+    decoded.replyText = ""
+    #expect(decoded.replyText == nil && decoded.items.count == draft.items.count - 1)
+    let response = try request(1)
+    let seeds: [(AnswerPayload, String)] = [
+        (.choice(ChoiceAnswer(selectedChoiceId: "fast", customResponse: nil, note: "picked",
+                              scopes: [])), "picked"),
+        (.choice(ChoiceAnswer(selectedChoiceId: nil, customResponse: "custom", scopes: [])),
+         "custom"),
+        (.respond("typed"), "typed"),
+    ]
+    for (answer, text) in seeds {
+        let open = text == "typed" ? response : choice
+        var seeded = blank(open)
+        seeded.seed(answer, for: open)
+        #expect(seeded.replyText == text && seeded.reply(for: open, wrapUp: false) == answer)
+        #expect(try seeded.reply(for: answered(open, answer), wrapUp: false) == nil)
+    }
+    var typed = blank(response)
+    typed.seed(.respond("typed"), for: response)
+    #expect(try typed.reply(for: answered(response, .respond("newer")), wrapUp: false)
+        == .respond("typed"))
 }

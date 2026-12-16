@@ -53,23 +53,23 @@ wire_string!(ContentDigest, |s: &str| s.len() == 71
 wire_string!(CurrencyCode, |s: &str| s.len() == 3
     && s.bytes().all(|b| b.is_ascii_uppercase()));
 
+wire_string!(SourceUrl, |link: &str| ThreadUrl::is_https(link, false));
+
 wire_string!(ThreadUrl, |link: &str| link.len() <= ThreadUrl::MAX_BYTES
-    && (ThreadUrl::is_t3(link) || ThreadUrl::is_https(link)));
+    && (ThreadUrl::is_t3(link) || ThreadUrl::is_https(link, true)));
 
 impl ThreadUrl {
     const MAX_BYTES: usize = 2048;
 
-    fn is_https(link: &str) -> bool {
+    fn is_https(link: &str, require_path: bool) -> bool {
         let Some(rest) = link.strip_prefix("https://") else {
             return false;
         };
         let address = rest.split(['?', '#']).next().unwrap_or_default();
-        let Some((host, path)) = address.split_once('/') else {
-            return false;
-        };
+        let (host, path) = address.split_once('/').unwrap_or((address, ""));
         let target = &rest[host.len()..];
         !host.contains('%')
-            && !path.trim_matches('/').is_empty()
+            && (!require_path || !path.trim_matches('/').is_empty())
             && target.matches('#').count() <= 1
             && !target.contains(['[', ']'])
             && crate::validate::valid_app_link(link)
