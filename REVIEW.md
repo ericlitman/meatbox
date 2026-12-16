@@ -7,3 +7,4 @@ Unfret reads this file and `CODING_STANDARDS.md` at the pull request's base comm
 - `Apps/Config/Base.xcconfig` must build for Mac and Simulator without a provisioning profile.
   Local team and bundle overrides belong in the ignored `Apps/Config/LocalSigning.xcconfig`.
 - Keep the package and app sources compatible with Swift 6.0 and Xcode 16 on `macos-15`.
+- Meatbox is currently a single-operator deployment upgraded in lockstep (server, Mac app, and iPhone app together) with clean cutovers. Pre-upgrade client binaries editing or correcting post-upgrade requests or answers, rolling binaries back against post-upgrade database rows or local sidecar files, and migrating retired legacy draft fields are out of scope unless a ticket explicitly requires them. Keep data integrity, wire-contract validity, and security invariants strict for current-version clients and servers.
