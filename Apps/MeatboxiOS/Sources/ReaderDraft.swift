@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class ReaderDraft {
+    let replyFiles = ReplyFileState()
     let store: InboxStore
     let request: DecisionRequest
     private let correcting: Bool

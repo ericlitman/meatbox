@@ -56,16 +56,31 @@ const UPLOAD_IDLE_SECONDS: i64 = 3600;
 async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let operation = input["operationKind"].as_str().ok_or(INVALID)?;
-        let owner_screenshot = operation == "buildCheck" && caller.require_owner().is_ok();
-        if !owner_screenshot {
-            caller.operation(operation)?;
-        }
+        let owner_upload = match operation {
+            "replyAttachment" => {
+                caller.require_owner()?;
+                true
+            }
+            "buildCheck" if caller.require_owner().is_ok() => true,
+            _ => {
+                caller.operation(operation)?;
+                false
+            }
+        };
         let project = inbox::resolve(conn, account, caller, &input, operation)?;
         let files: Vec<FileSpec> =
             serde_json::from_value(input["files"].clone()).map_err(|_| INVALID)?;
         let mut uploads = Vec::new();
         let expires = now() + UPLOAD_IDLE_SECONDS;
         for file in files {
+            if operation == "replyAttachment"
+                && file.byte_size > meatbox_core::MAX_REPLY_ATTACHMENT_BYTES as i64
+            {
+                return Err(Error::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "upload_too_large",
+                ));
+            }
             if file.byte_size < 0 || file.media_type.trim().is_empty() {
                 return Err(INVALID);
             }
@@ -74,7 +89,7 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
                 account: &account.account_id,
                 project: &project.project_id,
                 credential: &caller.credential_id,
-                owner_uploads: owner_screenshot,
+                owner_uploads: owner_upload,
             }
             .attachable_size(conn, hex)?;
             if present.is_some_and(|n| n != file.byte_size) {
@@ -377,7 +392,8 @@ struct Claimant<'a> {
     owner_uploads: bool,
 }
 
-const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND s.operation_kind='buildCheck'
+const STAGED_BY_CLAIMANT: &str = "s.credential_id=?4 OR ?6 AND
+    s.operation_kind IN ('buildCheck','replyAttachment')
     AND s.credential_id IN (
     SELECT credential_id FROM credentials WHERE account_id=?1 AND kind='owner_device'
     AND allow_all_projects AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?5)
@@ -408,6 +424,20 @@ impl Claimant<'_> {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    fn claim_file(
+        &self,
+        conn: &Connection,
+        request: &DecisionRequest,
+        digest: &ContentDigest,
+        size: u64,
+    ) -> Result<()> {
+        let hex = &digest.as_str()[7..];
+        if self.attachable_size(conn, hex)? != Some(size as i64) {
+            return Err(missing_blob());
+        }
+        self.claim(conn, request, hex)
     }
 
     fn claim(&self, conn: &Connection, request: &DecisionRequest, hex: &str) -> Result<()> {
@@ -454,16 +484,12 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
         let Availability::Present(media) = &file.availability else {
             continue;
         };
-        let hex = &media.digest.as_str()[7..];
-        if claimant.attachable_size(conn, hex)? != Some(media.byte_size as i64) {
-            return Err(missing_blob());
-        }
-        claimant.claim(conn, request, hex)?;
+        claimant.claim_file(conn, request, &media.digest, media.byte_size)?;
     }
     Ok(())
 }
 
-pub(super) fn promote_screenshots(
+pub(super) fn promote_answer_blobs(
     conn: &Connection,
     account: &Account,
     caller: &Credential,
@@ -472,14 +498,17 @@ pub(super) fn promote_screenshots(
     let Some(TerminalOutcome::Answered(record)) = &request.outcome else {
         return Ok(());
     };
-    let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
-        return Ok(());
-    };
     let claimant = Claimant {
         account: &account.account_id,
         project: request.identity.project_id.as_str(),
         credential: &caller.credential_id,
         owner_uploads: caller.require_owner().is_ok(),
+    };
+    for file in record.submission.answer.attachments() {
+        claimant.claim_file(conn, request, &file.digest, file.byte_size)?;
+    }
+    let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
+        return Ok(());
     };
     let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
     for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
@@ -545,7 +574,8 @@ fn visible_size(
              SELECT 1 FROM staged_uploads s WHERE s.account_id=?1 AND s.sha256_hex=?2
              AND s.status='uploaded' AND s.expires_at>?6
              AND (?3 OR s.project_id IN (SELECT value FROM json_each(?4)))
-             AND (s.credential_id=?5 OR ?7 AND s.operation_kind='buildCheck'
+             AND (s.credential_id=?5 OR ?7 AND
+             s.operation_kind IN ('buildCheck','replyAttachment')
              AND s.credential_id IN (
                  SELECT credential_id FROM credentials WHERE account_id=?1
                  AND kind='owner_device' AND allow_all_projects AND revoked_at IS NULL
@@ -575,6 +605,8 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
         let size = visible_size(conn, account, caller, &hex)?.ok_or(MISSING)? as u64;
         let tag = format!("\"{hex}\"");
         let mut response = Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_DISPOSITION, "attachment")
             .header(header::ETAG, &tag)
             .header(header::ACCEPT_RANGES, "bytes");
         if if_none_match(&headers, &tag) {

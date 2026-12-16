@@ -10,12 +10,25 @@ extension AttachmentStore {
         guard case let .present(media) = attachment.availability else {
             throw InboxError.invalidMedia
         }
+        let name = Self.exportName(label, digest: String(media.digest.stringValue.suffix(64)),
+                                   mediaType: attachment.mediaType)
+        return try await export(media, name: name, progress: progress)
+    }
+
+    public func typedFile(for file: ReplyAttachment) async throws -> URL {
+        let media = try file.media()
+        let name = file.filename.replacingOccurrences(of: ":", with: "-")
+        return try await export(media, name: name, progress: { _ in })
+    }
+
+    private func export(
+        _ media: PresentMedia, name: String, progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> URL {
         let lease = try await leased(media, progress: progress)
         let blob = lease.url
         let digest = blob.lastPathComponent
         let export = account.directory.appending(path: "exports").appending(component: digest)
-            .appending(component: Self.exportName(label, digest: digest,
-                                                  mediaType: attachment.mediaType))
+            .appending(component: name)
         try withExtendedLifetime(lease) {
             try account.access {
                 let manager = FileManager.default

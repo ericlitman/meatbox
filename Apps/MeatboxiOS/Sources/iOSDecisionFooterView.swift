@@ -15,7 +15,8 @@ struct IOSDecisionFooterView: View {
         )
         Group {
             if !embeds || visual {
-                let enabled = answer != nil
+                let ready = draft.replyFiles.ready(draft.document, for: request)
+                let enabled = answer != nil && ready
                 let hint = enabled ? nil : draft.document.sendHint(
                     for: request,
                     correcting: correcting

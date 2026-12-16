@@ -130,6 +130,78 @@
           "customResponse": "Offer both.",
           "note": "Keep daily."
         }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "files",
+        "answer": {
+          "kind": "choice",
+          "scopes": [
+            "Also include a weekly summary"
+          ],
+          "selectedChoiceId": "daily",
+          "note": "Keep the outage visible.",
+          "attachments": [
+            {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "filename": "chart..daily.png",
+              "mediaType": "image/png",
+              "byteSize": 0
+            },
+            {
+              "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "filename": "overview.mov",
+              "mediaType": "video/quicktime",
+              "byteSize": 104857600
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "no-note",
+        "answer": {
+          "kind": "choice",
+          "scopes": [],
+          "selectedChoiceId": "daily",
+          "attachments": [
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "summary.pdf",
+              "mediaType": "application/pdf",
+              "byteSize": 1500
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "interval",
+        "baseRevision": 1,
+        "idempotencyKey": "duplicate-digest",
+        "answer": {
+          "kind": "choice",
+          "scopes": [
+            "Also include a weekly summary"
+          ],
+          "selectedChoiceId": "daily",
+          "note": "Keep the outage visible.",
+          "attachments": [
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "summary.pdf",
+              "mediaType": "application/pdf",
+              "byteSize": 1500
+            },
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "summary.pdf",
+              "mediaType": "application/pdf",
+              "byteSize": 1500
+            }
+          ]
+        }
       }
     ]
   },

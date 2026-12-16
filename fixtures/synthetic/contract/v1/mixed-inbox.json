@@ -120,6 +120,96 @@
           "text": "Add a legend.",
           "wrapUp": false
         }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "document",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false,
+          "attachments": [
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "summary.pdf",
+              "mediaType": "application/pdf",
+              "byteSize": 1500
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "no-text",
+        "answer": {
+          "kind": "response",
+          "text": " ",
+          "wrapUp": false,
+          "attachments": [
+            {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "filename": "chart..daily.png",
+              "mediaType": "image/png",
+              "byteSize": 0
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "path",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false,
+          "attachments": [
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "../a",
+              "mediaType": "application/pdf",
+              "byteSize": 1500
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "too-large",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false,
+          "attachments": [
+            {
+              "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "filename": "overview.mov",
+              "mediaType": "video/quicktime",
+              "byteSize": 104857601
+            }
+          ]
+        }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "control",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false,
+          "attachments": [
+            {
+              "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "filename": "summary.pdf",
+              "mediaType": "text/\nplain",
+              "byteSize": 1500
+            }
+          ]
+        }
       }
     ]
   },

@@ -278,6 +278,11 @@ extension ReceiptContent {
             ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
                 Text(verbatim: detail.facts[index])
             }
+            if let answer = detail.record?.submission.answer {
+                ForEach(answer.replyAttachments, id: \.digest) { file in
+                    ReplyFileLabel(file: file, files: self.files)
+                }
+            }
             if !detail.localFacts.isEmpty {
                 Label("On this device", systemImage: "clock").font(Appearance.section)
                 ForEach(detail.localFacts.indices, id: \.self) { index in

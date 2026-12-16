@@ -66,6 +66,7 @@ public struct ChoiceAnswer: Codable, Equatable, Sendable {
     public private(set) var pins: [AnchoredPin]?
     public private(set) var candidateNotes: [CandidateNote]?
     public private(set) var flaggedPairIds: [String]?
+    public private(set) var attachments: [ReplyAttachment]?
 }
 
 public struct AnchoredPin: Codable, Equatable, Sendable {
@@ -87,6 +88,7 @@ public struct CandidateNote: Codable, Equatable, Sendable {
 public struct ResponseAnswer: Codable, Equatable, Sendable {
     public let text: String
     public let wrapUp: Bool
+    public private(set) var attachments: [ReplyAttachment]?
 }
 
 public struct PermissionAnswer: Codable, Equatable, Sendable {

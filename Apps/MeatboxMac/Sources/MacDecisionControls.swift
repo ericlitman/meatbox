@@ -15,6 +15,7 @@ struct MacChoiceView: View {
                     set: { included in editor.edit { $0.include(scope, included) } })
         }
         UnifiedNoteField(text: editor.replyText, spec: spec)
+        editor.shelf
     }
 }
 
@@ -28,6 +29,7 @@ struct MacResponseView: View {
             Button(step) { text.wrappedValue = step }
         }
         UnifiedNoteField(text: text, hint: spec.promptHint)
+        editor.shelf
         if spec.allowWrapUp == true {
             Toggle("Wrap up", isOn: editor.selections.wrapUp)
         }

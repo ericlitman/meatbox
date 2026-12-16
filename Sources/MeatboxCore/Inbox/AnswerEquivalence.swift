@@ -26,7 +26,8 @@ public extension AnswerPayload {
                                      scopes: value.scopes.unordered(),
                                      pins: (value.pins ?? []).unordered(),
                                      candidateNotes: (value.candidateNotes ?? []).unordered(),
-                                     flaggedPairIds: (value.flaggedPairIds ?? []).unordered()))
+                                     flaggedPairIds: (value.flaggedPairIds ?? []).unordered(),
+                                     attachments: value.attachments))
         case let .subset(value):
             try .subset(SubsetAnswer(selectedItemIds: value.selectedItemIds.unordered(),
                                      permittedAction: value.permittedAction))

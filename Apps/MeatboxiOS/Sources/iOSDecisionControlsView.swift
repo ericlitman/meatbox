@@ -45,6 +45,7 @@ struct IOSDecisionControlsView: View {
                     .frame(minHeight: 44)
             }
             UnifiedNoteField(text: draft.replyText, hint: spec.promptHint)
+            draft.shelf(files: files)
             if spec.allowWrapUp == true {
                 Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
             }

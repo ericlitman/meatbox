@@ -1,0 +1,106 @@
+import Foundation
+import UniformTypeIdentifiers
+
+public enum ReplyFileError: LocalizedError {
+    case tooLarge, duplicate, unreadable
+
+    public var errorDescription: String? {
+        switch self {
+        case .tooLarge: "Choose a file up to 100 MiB."
+        case .duplicate: "This file is already attached."
+        case .unreadable: "Couldn’t read this file. Choose another file."
+        }
+    }
+}
+
+public extension DraftFileStore {
+    private func folder(_ id: RequestId) -> URL {
+        account.drafts(id).appending(path: "reply-files")
+    }
+
+    func importReplyFile(_ source: URL, for id: RequestId) throws -> ReplyAttachment {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer {
+            if scoped {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+        let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else { throw ReplyFileError.unreadable }
+        guard values.fileSize ?? 0 <= ReplyAttachment.maxBytes
+        else { throw ReplyFileError.tooLarge }
+        let manager = FileManager.default
+        let root = folder(id)
+        let temp = root.appending(component: UUID().uuidString)
+        try account.access {
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data().write(to: temp, options: .withoutOverwriting)
+        }
+        defer { try? manager.removeItem(at: temp) }
+        let output = try FileHandle(forWritingTo: temp)
+        defer { try? output.close() }
+        let blob = try BlobContent(source, copyingTo: output)
+        try output.synchronize()
+        let type = UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
+        let file = try ReplyAttachment(digest: ContentDigest(blob.digest),
+                                       filename: source.lastPathComponent,
+                                       mediaType: type ?? "application/octet-stream",
+                                       byteSize: Int64(blob.size))
+        guard file.isValid else { throw ReplyFileError.unreadable }
+        let target = root.appending(component: String(blob.digest.suffix(64)))
+        try account.access { try install(temp, at: target) }
+        return file
+    }
+
+    func replyFile(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
+        let media = try file.media()
+        let cached = account.blob(file.digest)
+        let local = folder(id).appending(component: cached.lastPathComponent)
+        let url = try account.access {
+            FileManager.default.fileExists(atPath: local.path) ? local : cached
+        }
+        guard try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
+        return url
+    }
+
+    private func install(_ source: URL, at target: URL) throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: target.path) {
+            _ = try manager.replaceItemAt(target, withItemAt: source)
+        } else {
+            try manager.moveItem(at: source, to: target)
+        }
+    }
+
+    internal func promote(_ files: [ReplyAttachment], for id: RequestId) {
+        let manager = FileManager.default
+        for file in files {
+            let cached = account.blob(file.digest)
+            let local = folder(id).appending(component: cached.lastPathComponent)
+            try? account.access {
+                guard manager.fileExists(atPath: local.path) else { return }
+                try manager.createDirectory(at: cached.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+                try install(local, at: cached)
+            }
+        }
+        try? account.access {
+            let stored = try AttachmentStore.contents(of: folder(id))
+            guard !stored.isEmpty else { return }
+            var keep = Set(files.map(\.digest))
+            for base in try manager.contentsOfDirectory(atPath: account.drafts(id).path) {
+                guard let revision = UInt32(base),
+                      let record = try account.load(LocalDraftRecord.self,
+                                                    at: account.draft(id, revision: revision))
+                else { continue }
+                let drafts = [record.draft] + record.conflictBranches.map(\.draft)
+                keep.formUnion(drafts.flatMap(\.replyAttachments).map(\.digest))
+            }
+            for url in stored {
+                guard let digest = try? ContentDigest("sha256:" + url.lastPathComponent),
+                      !keep.contains(digest) else { continue }
+                try manager.removeItem(at: url)
+            }
+        }
+    }
+}

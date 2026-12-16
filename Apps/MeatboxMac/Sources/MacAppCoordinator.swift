@@ -319,6 +319,10 @@ extension MacAppCoordinator {
             return nil
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let paste = modifiers == .command && event.charactersIgnoringModifiers == "v"
+        if paste, !event.isARepeat, !window.composing, pasteImage(on: surface) {
+            return nil
+        }
         if event.keyCode == 36, modifiers == .command {
             if !event.isARepeat, !window.composing {
                 surface.submit?()
@@ -331,6 +335,16 @@ extension MacAppCoordinator {
         }
         guard event.keyCode == 53, !window.composing else { return event }
         return event.isARepeat ? nil : escape(event, on: surface)
+    }
+
+    private func pasteImage(on surface: MacSurface) -> Bool {
+        guard let id = surface.selection, let request = workspace.store?.cache.requests[id],
+              [.choice, .response].contains(InteractionKind(request.interaction)),
+              let editor = workspace.activeEditor(for: request, surface: surface), editor.writable,
+              NSPasteboard.general.availableType(from: [.string, .fileURL]) == nil,
+              let image = NSPasteboard.general.replyImage else { return false }
+        editor.shelf.paste(image)
+        return true
     }
 
     private func escape(_ event: NSEvent, on surface: MacSurface) -> NSEvent? {

@@ -177,10 +177,14 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     func send(
-        _ request: URLRequest, accepting: Set<Int> = [200]
+        _ request: URLRequest, accepting: Set<Int> = [200], file: URL? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         let origin = destination
-        let (data, response) = try await session.data(for: request, delegate: TransferDelegate())
+        let (data, response) = if let file {
+            try await session.upload(for: request, fromFile: file, delegate: TransferDelegate())
+        } else {
+            try await session.data(for: request, delegate: TransferDelegate())
+        }
         let http = try verified(response, for: request, sentTo: origin)
         guard !accepting.contains(http.statusCode) else { return (data, http) }
         let failure = try? JSONDecoder().decode(FailureBody.self, from: data)

@@ -248,6 +248,7 @@ extension IOSRequestReaderView {
 
         if case let .choice(spec) = request.interaction {
             UnifiedNoteField(text: draft.replyText, spec: spec).disabled(!editable)
+            draft.shelf(files: files).disabled(!editable)
         } else if editable, !correcting, kind != .permission, kind != .response {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)

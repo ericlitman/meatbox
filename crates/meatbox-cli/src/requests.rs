@@ -2,6 +2,15 @@ use super::*;
 
 #[derive(Subcommand)]
 pub enum Command {
+    #[command(about = "Download and verify reply attachments")]
+    Download {
+        request_id: RequestId,
+        digest: Option<meatbox_core::ContentDigest>,
+        #[arg(long, help = "Destination directory, or a file for one digest")]
+        out: Option<PathBuf>,
+        #[arg(long, help = "Replace existing files")]
+        force: bool,
+    },
     #[command(
         about = "Fetch the request, outcome, clarifications and delivery state",
         after_help = "meatbox get --account=acct_id -- req_id"
@@ -140,6 +149,12 @@ impl Command {
             client.post(&format!("/v1/requests/{}/{op}", segment(id.as_str())), data)
         };
         match self {
+            Self::Download {
+                request_id,
+                digest,
+                out,
+                force,
+            } => download::run(client, request_id, digest, out, force),
             Self::Get { request_id } => get(client, &request_id),
             Self::List { project, state } => summaries(client, "/v1/requests", project, &state),
             Self::Search { project, query } => summaries(

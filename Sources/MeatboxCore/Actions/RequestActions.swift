@@ -3,7 +3,8 @@ import Foundation
 extension ChoiceAnswer {
     init(
         selectedChoiceId: String?, replyText: String?, scopes: [String], pins: [AnchoredPin]?,
-        candidateNotes: [CandidateNote]?, flaggedPairIds: [String]?
+        candidateNotes: [CandidateNote]?, flaggedPairIds: [String]?,
+        attachments: [ReplyAttachment] = []
     ) {
         let text = replyText?.hasText == true ? replyText : nil
         self.init(selectedChoiceId: selectedChoiceId,
@@ -11,7 +12,8 @@ extension ChoiceAnswer {
                   note: selectedChoiceId == nil ? nil : text, scopes: scopes,
                   pins: pins?.isEmpty == false ? pins : nil,
                   candidateNotes: candidateNotes?.isEmpty == false ? candidateNotes : nil,
-                  flaggedPairIds: flaggedPairIds?.isEmpty == false ? flaggedPairIds : nil)
+                  flaggedPairIds: flaggedPairIds?.isEmpty == false ? flaggedPairIds : nil,
+                  attachments: attachments.isEmpty ? nil : attachments)
     }
 }
 
@@ -22,7 +24,7 @@ public extension DraftDocument {
         case .choice:
             payload = .choose(selectedChoiceId, scopes: scopeExtensions, carrying: self)
         case .response:
-            payload = .respond(replyText ?? "", wrapUp: wrapUp)
+            payload = .respond(replyText ?? "", wrapUp: wrapUp, attachments: replyAttachments)
         default: return nil
         }
         return request.validReply(payload)
@@ -70,11 +72,15 @@ public extension AnswerPayload {
         return .choice(ChoiceAnswer(selectedChoiceId: id, replyText: draft.replyText,
                                     scopes: scopes, pins: visual?.pins,
                                     candidateNotes: visual?.candidateNotes,
-                                    flaggedPairIds: visual?.flaggedPairIds))
+                                    flaggedPairIds: visual?.flaggedPairIds,
+                                    attachments: draft.replyAttachments))
     }
 
-    static func respond(_ text: String, wrapUp: Bool = false) -> Self {
-        .response(ResponseAnswer(text: text, wrapUp: wrapUp))
+    static func respond(
+        _ text: String, wrapUp: Bool = false, attachments: [ReplyAttachment] = []
+    ) -> Self {
+        .response(ResponseAnswer(text: text, wrapUp: wrapUp,
+                                 attachments: attachments.isEmpty ? nil : attachments))
     }
 }
 

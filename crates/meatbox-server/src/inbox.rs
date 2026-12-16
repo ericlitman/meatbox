@@ -849,7 +849,7 @@ async fn commit_answer(
             return Err(conflict("already_answered", &r));
         }
         save(conn, &r)?;
-        blobs::promote_screenshots(conn, account, caller, &r)?;
+        blobs::promote_answer_blobs(conn, account, caller, &r)?;
         events::insert(
             conn,
             &r,

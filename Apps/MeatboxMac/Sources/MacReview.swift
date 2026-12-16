@@ -20,6 +20,7 @@ final class MacReview {
         let session: DraftSession
     }
 
+    let replyFiles = ReplyFileState()
     let store: InboxStore
     let id: RequestId
     let revision: UInt32

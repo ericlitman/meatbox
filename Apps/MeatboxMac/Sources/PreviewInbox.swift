@@ -10,14 +10,17 @@ extension JSONValue {
 struct PreviewInbox: InboxTransport {
     private struct Fixture: Decodable {
         let request: VersionedDecisionRequest
+        let draft: RemoteDraft?
     }
 
+    private let drafts: [RemoteDraft]
     let accountId: AccountId?
     let requests: [DecisionRequest]
     let unsupported: [UnsupportedEnvelope]
 
     init(file: URL) throws {
         let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: file))
+        drafts = fixtures.compactMap(\.draft)
         requests = fixtures.compactMap {
             if case let .supported(value) = $0.request {
                 return value
@@ -37,7 +40,7 @@ struct PreviewInbox: InboxTransport {
         try JSONValue.object([
             "cursor": .number(0), "configVersion": .number(1),
             "projects": .array([]), "requests": JSONValue(encoding: requests),
-            "deliveryStates": .array([]), "drafts": .array([]),
+            "deliveryStates": .array([]), "drafts": JSONValue(encoding: drafts),
         ]).decoded()
     }
 

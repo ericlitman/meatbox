@@ -9,6 +9,7 @@ struct ComparisonReview: View {
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
     var replyText: String?
+    var replyAttachments: [ReplyAttachment] = []
     var offer: (AnswerPayload?) -> Void = { _ in }
     var order: ([String]) -> Void = { _ in }
     var receipt = false
@@ -28,7 +29,8 @@ struct ComparisonReview: View {
         if let annotations {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        writable: writable, draft: draft, save: save, viewport: $viewport,
-                       replyText: replyText, offer: offer, order: order, receipt: receipt)
+                       replyText: replyText, replyAttachments: replyAttachments,
+                       offer: offer, order: order, receipt: receipt)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -43,6 +45,7 @@ private struct ReviewBody: View {
     let save: (VisualDraft) -> Void
     @Binding var viewport: DraftViewport
     let replyText: String?
+    let replyAttachments: [ReplyAttachment]
     let receipt: Bool
     let offer: (AnswerPayload?) -> Void
     let order: ([String]) -> Void
@@ -53,7 +56,8 @@ private struct ReviewBody: View {
         request: DecisionRequest, annotations: VisualAnnotationStore,
         attachments: AttachmentStore, writable: Bool, draft: VisualDraft?,
         save: @escaping (VisualDraft) -> Void, viewport: Binding<DraftViewport>,
-        replyText: String?, offer: @escaping (AnswerPayload?) -> Void,
+        replyText: String?, replyAttachments: [ReplyAttachment],
+        offer: @escaping (AnswerPayload?) -> Void,
         order: @escaping ([String]) -> Void, receipt: Bool
     ) {
         self.request = request
@@ -62,6 +66,7 @@ private struct ReviewBody: View {
         self.save = save
         _viewport = viewport
         self.replyText = replyText
+        self.replyAttachments = replyAttachments
         self.offer = offer
         self.order = order
         self.receipt = receipt
@@ -149,7 +154,9 @@ private struct ReviewBody: View {
     }
 
     private var offered: AnswerPayload? {
-        guard editable, let answer = review.answer(replyText: replyText) else { return nil }
+        guard editable, let answer = review.answer(replyText: replyText,
+                                                   files: replyAttachments)
+        else { return nil }
         return request.validReply(.choice(answer))
     }
 

@@ -153,7 +153,8 @@ struct MacEditor {
     }
 
     func send() {
-        guard surface.selection == id, writable else { return }
+        guard surface.selection == id, writable,
+              review.replyFiles.ready(review.document, for: request) else { return }
         guard !embedsSubmission else {
             let (answer, correcting) = (review.primary, review.correcting)
             guard let answer else { return }
@@ -169,6 +170,7 @@ struct MacEditor {
     }
 
     var answer: AnswerPayload? {
+        guard review.replyFiles.ready(review.document, for: request) else { return nil }
         if embedsSubmission {
             return review.primary
         }
