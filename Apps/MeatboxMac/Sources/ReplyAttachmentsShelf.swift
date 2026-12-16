@@ -7,17 +7,29 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class ReplyFileState {
-    var problem: String?
+    var problems = [String]()
 
     init() {
         let arguments = CommandLine.arguments
         if arguments.contains("--demo-fixtures"), arguments.contains("--demo-oversized-reply") {
-            problem = ReplyFileError.tooLarge.localizedDescription
+            let demo = ReplyFileError.tooLarge("Screen recording.mov", 142_000_000)
+            problems = [demo.localizedDescription]
         }
     }
 
     var importing = 0
     var available = Set<ContentDigest>()
+
+    func clearProblems() {
+        problems = []
+    }
+
+    func report(_ message: String) {
+        if !problems.contains(message) {
+            problems.append(message)
+        }
+        AccessibilityNotification.Announcement(message).post()
+    }
 
     func ready(_ draft: DraftDocument, for request: DecisionRequest) -> Bool {
         let submitted = request.recordedAnswer?.submission.answer.replyAttachments ?? []
@@ -57,7 +69,7 @@ struct ReplyAttachmentsShelf: View {
                                    state: state)
                     Button {
                         attachments.removeAll { $0.digest == file.digest }
-                        state.problem = nil
+                        state.clearProblems()
                     } label: {
                         Image(systemName: "xmark.circle").foregroundStyle(palette.detail)
                     }
@@ -67,9 +79,12 @@ struct ReplyAttachmentsShelf: View {
                 .padding(.leading, 8)
                 .background(palette.well, in: .rect(cornerRadius: Appearance.radius))
             }
-            if let problem = state.problem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(palette.text).font(Appearance.metadata)
+            ForEach(state.problems, id: \.self) { problem in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.problem)
+                    Text(verbatim: problem).foregroundStyle(palette.text)
+                }
+                .font(Appearance.metadata)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,18 +103,19 @@ struct ReplyAttachmentsShelf: View {
     }
 
     private func picked(_ result: Result<[URL], Error>) {
+        state.clearProblems()
         switch result {
         case let .success(urls):
             for url in urls {
                 add { url }
             }
-        case .failure: state.problem = ReplyFileError.unreadable.localizedDescription
+        case .failure: state.report(ReplyFileError.unreadable(nil).localizedDescription)
         }
     }
 
     private var label: some View {
         Label("Attach files", systemImage: "paperclip").font(Appearance.section)
-            .foregroundStyle(palette.detail).frame(minHeight: Appearance.target)
+            .foregroundStyle(Color.meatbox).frame(minHeight: Appearance.target)
     }
 
     private var picker: some View {
@@ -112,11 +128,12 @@ struct ReplyAttachmentsShelf: View {
                               matching: .any(of: [.images, .videos]))
                 .onChange(of: photos) { _, selected in
                     guard !selected.isEmpty else { return }
+                    state.clearProblems()
                     photos = []
                     for item in selected {
                         add(temporary: true) {
                             guard let photo = try await item.loadTransferable(type: PickedFile.self)
-                            else { throw ReplyFileError.unreadable }
+                            else { throw ReplyFileError.unreadable(nil) }
                             return photo.url
                         }
                     }
@@ -128,7 +145,6 @@ struct ReplyAttachmentsShelf: View {
 
     func add(temporary: Bool = false, source: @escaping @MainActor () async throws -> URL) {
         state.importing += 1
-        state.problem = nil
         Task {
             defer { state.importing -= 1 }
             do {
@@ -142,12 +158,13 @@ struct ReplyAttachmentsShelf: View {
                     try drafts.importReplyFile(url, for: requestId)
                 }.value
                 guard !attachments.contains(where: { $0.digest == file.digest }) else {
-                    throw ReplyFileError.duplicate
+                    throw ReplyFileError.duplicate(file.filename)
                 }
                 state.available.insert(file.digest)
                 attachments.append(file)
             } catch {
-                state.problem = (error as? ReplyFileError ?? .unreadable).localizedDescription
+                let failure = error as? ReplyFileError ?? .unreadable(nil)
+                state.report(failure.localizedDescription)
             }
         }
     }
@@ -207,6 +224,7 @@ private func temporaryFile(named name: String) throws -> URL {
 
     extension ReplyAttachmentsShelf {
         func paste(_ data: Data) {
+            state.clearProblems()
             add(temporary: true) {
                 let url = try temporaryFile(named: "pasted-image.png")
                 try data.write(to: url)
@@ -216,6 +234,7 @@ private func temporaryFile(named name: String) throws -> URL {
 
         private func drop(_ providers: [NSItemProvider]) -> Bool {
             guard enabled else { return false }
+            state.clearProblems()
             for provider in providers {
                 if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                     add {
@@ -224,7 +243,7 @@ private func temporaryFile(named name: String) throws -> URL {
                                 guard let data, let url = URL(dataRepresentation: data,
                                                               relativeTo: nil), url.isFileURL
                                 else {
-                                    continuation.resume(throwing: ReplyFileError.unreadable)
+                                    continuation.resume(throwing: ReplyFileError.unreadable(nil))
                                     return
                                 }
                                 continuation.resume(returning: url)
@@ -238,7 +257,7 @@ private func temporaryFile(named name: String) throws -> URL {
                                 for: .image, openInPlace: false
                             ) { url, _, _ in
                                 do {
-                                    guard let url else { throw ReplyFileError.unreadable }
+                                    guard let url else { throw ReplyFileError.unreadable(nil) }
                                     let copy = try temporaryFile(named: url.lastPathComponent)
                                     try FileManager.default.copyItem(at: url, to: copy)
                                     continuation.resume(returning: copy)

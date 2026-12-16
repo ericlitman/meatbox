@@ -2,13 +2,25 @@ import Foundation
 import UniformTypeIdentifiers
 
 public enum ReplyFileError: LocalizedError {
-    case tooLarge, duplicate, unreadable
+    case tooLarge(String, Int64?)
+    case duplicate(String)
+    case unreadable(String?)
 
     public var errorDescription: String? {
         switch self {
-        case .tooLarge: "Choose a file up to 100 MiB."
-        case .duplicate: "This file is already attached."
-        case .unreadable: "Couldn’t read this file. Choose another file."
+        case let .tooLarge(name, size):
+            if let size {
+                let formatted = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+                return "“\(name)” is \(formatted) and wasn’t attached. Choose a file up to 100 MB."
+            }
+            return "“\(name)” wasn’t attached. Choose a file up to 100 MB."
+        case let .duplicate(name):
+            return "“\(name)” is already attached."
+        case let .unreadable(name):
+            if let name, !name.isEmpty {
+                return "Couldn’t read “\(name)”. Choose another file."
+            }
+            return "Couldn’t read this file. Choose another file."
         }
     }
 }
@@ -25,10 +37,12 @@ public extension DraftFileStore {
                 source.stopAccessingSecurityScopedResource()
             }
         }
+        let name = source.lastPathComponent
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values.isRegularFile == true else { throw ReplyFileError.unreadable }
-        guard values.fileSize ?? 0 <= ReplyAttachment.maxBytes
-        else { throw ReplyFileError.tooLarge }
+        guard values.isRegularFile == true else { throw ReplyFileError.unreadable(name) }
+        if let size = values.fileSize, size > ReplyAttachment.maxBytes {
+            throw ReplyFileError.tooLarge(name, Int64(size))
+        }
         let manager = FileManager.default
         let root = folder(id)
         let temp = root.appending(component: UUID().uuidString)
@@ -43,10 +57,10 @@ public extension DraftFileStore {
         try output.synchronize()
         let type = UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
         let file = try ReplyAttachment(digest: ContentDigest(blob.digest),
-                                       filename: source.lastPathComponent,
+                                       filename: name,
                                        mediaType: type ?? "application/octet-stream",
                                        byteSize: Int64(blob.size))
-        guard file.isValid else { throw ReplyFileError.unreadable }
+        guard file.isValid else { throw ReplyFileError.unreadable(name) }
         let target = root.appending(component: String(blob.digest.suffix(64)))
         try account.access { try install(temp, at: target) }
         return file

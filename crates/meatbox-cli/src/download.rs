@@ -1,10 +1,7 @@
 use super::*;
 use meatbox_core::{ContentDigest, ReplyAttachment, TerminalOutcome};
 use sha2::{Digest, Sha256};
-use std::{
-    io::Write,
-    path::{Component, Path},
-};
+use std::{io::Write, path::Path};
 use tempfile::NamedTempFile;
 
 pub fn run(
@@ -19,10 +16,7 @@ pub fn run(
         (None, Some(_)) => PathBuf::from("."),
         _ => return Err(invalid("use --out DIR to download all files")),
     };
-    if destination.to_str().is_none_or(str::is_empty)
-        || destination.components().any(|c| c == Component::ParentDir)
-        || destination.is_symlink()
-    {
+    if destination.to_str().is_none_or(str::is_empty) {
         return Err(invalid("unsafe destination"));
     }
     let detail = requests::get(client, &request_id)?;
@@ -47,7 +41,7 @@ pub fn run(
             return Err("invalid attachment metadata".into());
         }
         let path = if digest.is_none() || destination.is_dir() {
-            if !names.insert(file.filename.to_lowercase()) {
+            if !names.insert(file.filename.as_str()) {
                 return Err(invalid("duplicate filename, download by digest instead"));
             }
             std::fs::create_dir_all(&destination)?;

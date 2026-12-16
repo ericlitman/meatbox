@@ -20,16 +20,18 @@ struct ReplyFileLabel: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if let verified, drafts == nil {
+            if let verified {
                 Button { preview = verified } label: { summary }
                     .buttonStyle(.plain)
                     .quickLookPreview($preview)
-                ShareLink(item: verified) {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+                if drafts == nil {
+                    ShareLink(item: verified) {
+                        Image(systemName: "square.and.arrow.up")
+                            .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+                    }
+                    .buttonStyle(ReaderButton(row: true))
+                    .accessibilityLabel("Share \(file.filename)")
                 }
-                .buttonStyle(ReaderButton(row: true))
-                .accessibilityLabel("Share \(file.filename)")
             } else {
                 summary
                 if failed {
@@ -52,6 +54,12 @@ struct ReplyFileLabel: View {
             }
             .frame(width: Appearance.mark, height: Appearance.mark)
             .clipShape(.rect(cornerRadius: Appearance.radius))
+            .overlay {
+                if thumbnail != nil {
+                    RoundedRectangle(cornerRadius: Appearance.radius)
+                        .strokeBorder(palette.separator, lineWidth: 0.5)
+                }
+            }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: file.filename).lineLimit(1).truncationMode(.middle)

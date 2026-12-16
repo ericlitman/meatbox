@@ -14,7 +14,8 @@ struct BlobContent {
             try Task.checkCancellation()
             count += UInt64(chunk.count)
             if let output {
-                guard count <= ReplyAttachment.maxBytes else { throw ReplyFileError.tooLarge }
+                guard count <= ReplyAttachment.maxBytes
+                else { throw ReplyFileError.tooLarge(file.lastPathComponent, nil) }
                 try output.write(contentsOf: chunk)
             }
             hash.update(data: chunk)
