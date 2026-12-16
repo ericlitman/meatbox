@@ -60,6 +60,8 @@ pub struct RouteRecord {
     pub route: ReturnRoute,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t3_workflow: Option<T3WorkflowRoute>,
 }
 
 impl RouteRecord {
@@ -73,6 +75,21 @@ impl RouteRecord {
         }
         if (self.harness_kind == "t3") != (self.route.transport == Transport::T3Thread) {
             return Err(invalid("harness kind does not match transport"));
+        }
+        if (self.harness_kind == "t3-workflow") != self.t3_workflow.is_some() {
+            return Err(invalid(
+                "T3 workflow route metadata does not match harness kind",
+            ));
+        }
+        if let Some(workflow) = &self.t3_workflow {
+            workflow.validate()?;
+            if self.route.owner_consumer_id != workflow.owner()
+                || self.conversation_id != workflow.conversation()
+                || self.route.verified_conversation_link.is_some()
+                || self.route.transport != Transport::OutboundConsumer
+            {
+                return Err(invalid("invalid T3 workflow route"));
+            }
         }
         if self.harness_kind == "standalone" && self.route.verified_conversation_link.is_some() {
             return Err(invalid("standalone route cannot carry a thread link"));
@@ -130,6 +147,8 @@ pub struct HarnessContext {
     pub branch: Option<String>,
     pub project_hints: Vec<String>,
     pub thread_link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t3_workflow: Option<T3WorkflowRoute>,
     #[serde(skip)]
     pub webhook_url: Option<String>,
 }
@@ -203,6 +222,7 @@ impl HarnessContext {
             conversation_id: self.conversation_id,
             route: self.route,
             webhook_url: self.webhook_url,
+            t3_workflow: self.t3_workflow,
         }
     }
 }
@@ -226,6 +246,9 @@ pub trait HarnessAdapter {
     fn project_hints(&self) -> Vec<String> {
         vec![]
     }
+    fn workflow_route(&self) -> Option<&T3WorkflowRoute> {
+        None
+    }
 
     fn discover(
         &self,
@@ -241,7 +264,10 @@ pub trait HarnessAdapter {
         Ok(HarnessContext {
             harness_kind: self.kind().into(),
             account_scope,
-            conversation_id: conversation
+            conversation_id: self
+                .workflow_route()
+                .map(T3WorkflowRoute::conversation)
+                .or(conversation)
                 .unwrap_or_else(|| route.owner_consumer_id.as_str().parse().unwrap()),
             owner_consumer_id: route.owner_consumer_id.clone(),
             thread_link: route.verified_conversation_link.clone(),
@@ -251,6 +277,7 @@ pub trait HarnessAdapter {
             branch,
             project_hints: self.project_hints(),
             webhook_url: self.webhook_url().map(str::to_owned),
+            t3_workflow: self.workflow_route().cloned(),
         })
     }
 
@@ -261,6 +288,7 @@ pub trait HarnessAdapter {
     ) -> io::Result<()> {
         record.validate()?;
         if record.harness_kind != self.kind()
+            || self.workflow_route() != record.t3_workflow.as_ref()
             || self.resolve_identity()? != record.route.owner_consumer_id
             || self.verify_deep_link() != record.route.verified_conversation_link
         {

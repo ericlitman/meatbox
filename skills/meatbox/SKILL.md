@@ -131,3 +131,27 @@ private webhook URL out of the presentation.
    Meatbox retries until acknowledgement. After a handoff, Meatbox refuses
    acknowledgements from the earlier route. Retain the conversation and event IDs and use the
    new route owner.
+
+## Resume a T3 workflow
+
+Use a workflow route to publish without a T3 thread or webhook.
+
+```sh
+meatbox ask --question 'Ship?' --harness t3-workflow --run-id run-demo \
+  --wait-name decision/release --environment-id env-demo \
+  --thread-url t3-thread://v2/env-demo/lane-demo
+```
+
+For a creation manifest, set
+`"t3Workflow":{"runId":"run-demo","waitName":"decision/release","environmentId":"env-demo"}`.
+Use `--thread-url` or `presentation.threadUrl` for **Talk it through**. Put the returned
+`cardUrl` in `T3.ask`’s `links` to open the Meatbox card.
+
+Run `meatbox listen --owner t3-workflow-<environmentId> --exec <hook>` with the same local
+route state that submitted the request. Meatbox reads the wake’s `t3Workflow` object from
+that state. Follow the wake checks above. Only for a verified `eventKind` of `answer`, use
+`t3 workflow signal` with the saved workflow values as literal arguments. Have the resumed
+workflow read the current answer with `meatbox get`. The listener acknowledges successful hooks.
+
+If T3 already has the decision, run
+`meatbox cancel <id> --base-revision <n> --reason <text> --handled-elsewhere`.

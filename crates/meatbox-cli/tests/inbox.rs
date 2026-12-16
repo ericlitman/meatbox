@@ -2105,3 +2105,180 @@ fn check_rejects_invalid_t3_webhook() {
     assert_eq!(checked["issues"][0]["path"], "/returnRoute/webhookUrl");
     assert_eq!(check("http://127.0.0.1:1/x", 0)["routeReady"], true);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_workflow_submission_delivery_and_closeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    let joined = join(root, &url, &token);
+    let account = joined["accountId"].as_str().unwrap();
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    let link = "t3-thread://v2/env-demo/lane-demo";
+    let workflow = json!({
+        "runId":"run-demo","waitName":"decision/release","environmentId":"env-demo"
+    });
+    let ask = |wait: &str| {
+        let mut cmd = cli(root);
+        cmd.args([
+            "ask",
+            "--question",
+            "Ship?",
+            "--harness",
+            "t3-workflow",
+            "--run-id",
+            "run-demo",
+            "--wait-name",
+            wait,
+            "--environment-id",
+            "env-demo",
+            "--thread-url",
+            link,
+            "--idempotency-key",
+            "run-demo/decision/release",
+        ]);
+        cmd
+    };
+    let first = run(&mut ask("decision/release"), 0);
+    let id = first["requestId"].as_str().unwrap();
+    let request = &first["request"];
+    assert_eq!(first["state"], "open");
+    assert!(first.get("setup").is_none());
+    assert_eq!(request["returnRoute"]["transport"], "outboundConsumer");
+    assert_eq!(
+        request["returnRoute"]["ownerConsumerId"],
+        "t3-workflow-env-demo"
+    );
+    assert_eq!(request["presentation"]["threadUrl"], link);
+    assert_eq!(
+        first["cardUrl"],
+        format!("meatbox://request?account={account}&id={id}")
+    );
+    let retry = run(&mut ask("decision/release"), 0);
+    assert_eq!(retry["requestId"], id);
+    assert_eq!(retry["cardUrl"], first["cardUrl"]);
+    assert_eq!(retry["replayed"], true);
+    let ambient = run(
+        t3_cli(root, "unrelated").args(ask("decision/release").get_args()),
+        0,
+    );
+    assert_eq!(ambient["requestId"], id);
+    assert_eq!(ambient["request"]["returnRoute"], request["returnRoute"]);
+    assert!(ambient.get("setup").is_none());
+    assert_eq!(
+        run(&mut ask("decision/review"), 3)["code"],
+        "idempotency_key_conflict"
+    );
+    for args in [
+        vec!["--owner", "worker"],
+        vec!["--poll"],
+        vec!["--wait"],
+        vec!["--conversation", "other"],
+        vec!["--webhook-url", "https://example.invalid/wake"],
+        vec!["--t3-webhook-url", "https://example.invalid/wake"],
+    ] {
+        assert_eq!(
+            run(ask("decision/release").args(args), 2)["code"],
+            "invalid_args"
+        );
+    }
+
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let wake = call(&[
+        "listen",
+        "--once",
+        "--jsonl",
+        "--owner",
+        "t3-workflow-env-demo",
+    ]);
+    assert_eq!(wake["eventKind"], "answer");
+    assert_eq!(wake["requestId"], id);
+    assert_eq!(wake["t3Workflow"], workflow);
+
+    let mut manifest = json!({"presentation":{"question":"Ship?", "threadUrl":link},
+        "interaction":{"kind":"response"},"t3Workflow":workflow});
+    let file = root.join("workflow.json");
+    fs::write(&file, manifest.to_string()).unwrap();
+    let check = ["check", "--file", "workflow.json"];
+    assert_eq!(
+        run(t3_cli(root, "unrelated").args(check), 0)["routeReady"],
+        true
+    );
+    let second = run(
+        t3_cli(root, "unrelated").args(["ask", "--file", "workflow.json"]),
+        0,
+    );
+    assert_eq!(
+        second["request"]["identity"]["conversationId"],
+        request["identity"]["conversationId"]
+    );
+    assert_eq!(second["request"]["returnRoute"], request["returnRoute"]);
+    assert_eq!(second["request"]["presentation"]["threadUrl"], link);
+    let id = second["requestId"].as_str().unwrap();
+    call(&[
+        "cancel",
+        id,
+        "--base-revision",
+        "1",
+        "--reason",
+        "Answered in T3",
+        "--handled-elsewhere",
+    ]);
+    assert_eq!(
+        call(&["get", id])["request"]["revision"]["state"],
+        "handledElsewhere"
+    );
+
+    let stage = call(&[
+        "ask",
+        "--file",
+        "workflow.json",
+        "--staged",
+        "--harness",
+        "t3-workflow",
+        "--wait-name",
+        "decision/review",
+    ]);
+    assert_eq!(stage["state"], "staged");
+    assert!(stage.get("setup").is_none());
+    assert_ne!(
+        stage["request"]["identity"]["conversationId"],
+        request["identity"]["conversationId"]
+    );
+    let id = stage["requestId"].as_str().unwrap();
+    assert_eq!(call(&["publish", id, "--revision", "1"])["state"], "open");
+    let mut nullable = manifest.clone();
+    nullable["conversationId"] = Value::Null;
+    fs::write(&file, nullable.to_string()).unwrap();
+    assert_eq!(call(&["ask", "--file", "workflow.json"])["state"], "open");
+
+    fs::write(&file, manifest.to_string()).unwrap();
+    let explicit = run(
+        cli(root).args(["ask", "--file", "workflow.json", "--harness", "standalone"]),
+        2,
+    );
+    assert_eq!(explicit["code"], "invalid_args");
+    assert_eq!(
+        explicit["message"],
+        "Manifest t3Workflow requires --harness t3-workflow"
+    );
+    for key in ["conversationId", "standaloneOwnerId"] {
+        let mut conflict = manifest.clone();
+        conflict[key] = json!("other");
+        fs::write(&file, conflict.to_string()).unwrap();
+        assert_eq!(
+            run(cli(root).args(["ask", "--file", "workflow.json"]), 2)["code"],
+            "invalid_args"
+        );
+    }
+    manifest["t3Workflow"]["waitName"] = json!(" ");
+    fs::write(&file, manifest.to_string()).unwrap();
+    let issue = &run(cli(root).args(check), 2)["issues"][0];
+    assert_eq!(issue["code"], "invalid_t3_workflow");
+    assert_eq!(issue["path"], "/t3Workflow");
+    task.abort();
+}

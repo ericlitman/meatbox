@@ -2,7 +2,7 @@ use super::*;
 use meatbox_core::{EventEnvelope, EventPayload};
 use meatbox_harness::{
     AccountEvent, AckEligibility, HarnessAdapter, RouteRecord, StandaloneHarnessAdapter,
-    T3HarnessAdapter, WakeEnvelope,
+    T3HarnessAdapter, T3WorkflowHarnessAdapter, WakeEnvelope,
 };
 use std::{
     process::Command as Process,
@@ -45,7 +45,7 @@ pub enum Command {
 pub struct Listen {
     #[arg(long, help = "Use this conversation ID")]
     conversation: Option<ConversationId>,
-    #[arg(long, help = "Use this standalone consumer ID")]
+    #[arg(long, help = "Use this consumer ID")]
     owner: Option<ConsumerId>,
     #[arg(short, long, help = "Select a project by slug, alias or ID")]
     project: Option<String>,
@@ -73,6 +73,8 @@ fn actor(
         .ok_or_else(|| Failure(5, json!({"code":"unknown_conversation"})))?;
     let adapter: Box<dyn HarnessAdapter> = if record.harness_kind == "t3" {
         Box::new(T3HarnessAdapter::from_env())
+    } else if let Some(workflow) = &record.t3_workflow {
+        Box::new(T3WorkflowHarnessAdapter::new(workflow.clone()))
     } else {
         Box::new(StandaloneHarnessAdapter::new(
             Some(record.route.owner_consumer_id.clone()),

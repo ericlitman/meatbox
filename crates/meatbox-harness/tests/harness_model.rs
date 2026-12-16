@@ -257,6 +257,94 @@ fn never(_: &WakeEnvelope) -> io::Result<()> {
 }
 
 #[test]
+fn t3_workflow_routes_bind_the_wait_to_its_environment() {
+    let route = T3WorkflowRoute {
+        run_id: "run-demo".into(),
+        wait_name: "decision/release".into(),
+        environment_id: "env-demo".into(),
+    };
+    for value in ["", " leading", "trailing ", "bad\nvalue"] {
+        for field in ["runId", "waitName", "environmentId"] {
+            let mut raw = serde_json::json!(route);
+            raw[field] = value.into();
+            let invalid: T3WorkflowRoute = serde_json::from_value(raw).unwrap();
+            assert!(invalid.validate().is_err());
+        }
+    }
+    for environment in ["env demo", "é"] {
+        let mut invalid = route.clone();
+        invalid.environment_id = environment.into();
+        assert!(invalid.validate().is_err());
+    }
+    let adapter = T3WorkflowHarnessAdapter::new(route.clone());
+    assert!(!adapter.detect());
+    let record = adapter.discover(id("acct"), None).unwrap().into_record();
+    record.validate().unwrap();
+    assert_eq!(record.route.owner_consumer_id, id("t3-workflow-env-demo"));
+    assert_eq!(
+        record.conversation_id.as_str(),
+        concat!(
+            "t3-workflow-",
+            "f64844161e5263860b9aa2f8653dc92706024a6b030acd4b677e31be5bc3dbc1"
+        )
+    );
+    let mut other = route.clone();
+    other.wait_name = "decision/review".into();
+    assert_ne!(route.conversation(), other.conversation());
+    let raw = serde_json::json!(record);
+    for (field, value) in [
+        ("t3Workflow", serde_json::Value::Null),
+        ("harnessKind", "standalone".into()),
+        ("conversationId", "other".into()),
+        ("webhookUrl", "https://example.invalid/wake".into()),
+        ("route/ownerConsumerId", "other".into()),
+        (
+            "route/verifiedConversationLink",
+            "t3-thread://v2/env-demo/lane-demo".into(),
+        ),
+        ("route/transport", "pollOnly".into()),
+        ("t3Workflow/runId", "".into()),
+    ] {
+        let mut altered = raw.clone();
+        if let Some((object, key)) = field.split_once('/') {
+            altered[object][key] = value;
+        } else {
+            altered[field] = value;
+        }
+        let invalid: RouteRecord = serde_json::from_value(altered).unwrap();
+        assert!(invalid.validate().is_err(), "{field}");
+    }
+}
+
+#[test]
+fn delivery_adds_workflow_metadata_only_for_a_saved_workflow() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let workflow = serde_json::json!({
+        "environmentId":"env-demo","runId":"run-demo","waitName":"decision/release"
+    });
+    let adapter = T3WorkflowHarnessAdapter::new(serde_json::from_value(workflow.clone()).unwrap());
+    let worker = standalone("worker");
+    for (actor, expected) in [
+        (&worker as &dyn HarnessAdapter, None),
+        (&adapter, Some(&workflow)),
+    ] {
+        let record = actor.discover(id("acct"), None).unwrap().into_record();
+        assert_eq!(serde_json::json!(record).get("t3Workflow"), expected);
+        store.register(&record).unwrap();
+        let saved = store.route(&record.conversation_id).unwrap().unwrap();
+        let fetched = event(&saved, "e1", question("proof"));
+        store
+            .deliver(actor, &saved, &id("proof"), &fetched, None, |wake| {
+                assert_eq!(serde_json::json!(wake).get("t3Workflow"), expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn t3_identity_requires_environment_and_thread() {
     let webhook = "https://example.invalid/wake";
     for environment in [None, Some(""), Some("..")] {

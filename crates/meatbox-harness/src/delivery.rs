@@ -1,4 +1,4 @@
-use crate::invalid;
+use crate::{invalid, T3WorkflowRoute};
 use meatbox_core::{
     AccountId, ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload,
     RequestId,
@@ -15,6 +15,8 @@ pub struct WakeEnvelope {
     pub event_id: EventId,
     pub event_kind: &'static str,
     pub conversation_id: ConversationId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t3_workflow: Option<T3WorkflowRoute>,
     pub next_command: [String; 5],
 }
 
@@ -57,6 +59,7 @@ impl WakeEnvelope {
             event_id: event.event_id.clone(),
             event_kind,
             conversation_id: event.conversation_id.clone(),
+            t3_workflow: None,
             next_command: [
                 "meatbox".into(),
                 "get".into(),
