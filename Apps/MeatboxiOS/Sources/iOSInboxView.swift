@@ -21,7 +21,6 @@ struct IOSInboxView: View {
     @State private var buffer = HitTargetStabilityBuffer()
     @State private var scrolling = false
     @State private var shown: InboxSnapshot?
-    @FocusState private var navigating: Bool
     @State private var returned: RequestId?
     @State private var refreshes = 0
 
@@ -36,7 +35,7 @@ struct IOSInboxView: View {
                     }
                 }
                 .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
-                    app.summaries.update(inputs, in: store)
+                    app.summaries.update(inputs)
                 }
                 .onChange(of: store.cache.unsupported) {
                     if appliesLive {
@@ -205,7 +204,6 @@ extension IOSInboxView {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .focusEffectDisabled(false)
         }
     }
 
@@ -254,8 +252,7 @@ extension IOSInboxView {
             let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
-                summaries: app.summaries, showProject: showProject, selected: returned == row.id,
-                focused: navigating && returned == row.id
+                summaries: app.summaries, showProject: showProject, selected: returned == row.id
             ) { open(row) }
                 .id(row.id)
         }
@@ -283,30 +280,6 @@ extension IOSInboxView {
             }
             .listStyle(.plain)
             .focusable(!buffer.visibleRows.isEmpty)
-            .focusEffectDisabled()
-            .focused($navigating)
-            .onChange(of: navigating) { _, focused in
-                if focused {
-                    if returned == nil {
-                        returned = buffer.visibleRows.first?.id
-                    }
-                    if let returned {
-                        proxy.scrollTo(returned)
-                    }
-                }
-            }
-            .onChange(of: buffer.visibleRows) { old, visible in
-                if visible.isEmpty {
-                    navigating = false
-                }
-                if let returned, !visible.contains(where: { $0.id == returned }) {
-                    let index = old.firstIndex { $0.id == returned } ?? 0
-                    self.returned = visible.prefix(index + 1).last?.id
-                    anchor = self.returned
-                } else if navigating, returned == nil {
-                    returned = visible.first?.id
-                }
-            }
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                 guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
                 else { return .ignored }

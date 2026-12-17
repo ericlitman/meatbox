@@ -9,14 +9,13 @@ struct IOSInboxRowView: View {
     let summaries: InboxRowSummaries
     let showProject: Bool
     let selected: Bool
-    let focused: Bool
     let open: () -> Void
     var body: some View {
         Button(action: open) {
             InboxRowContent(row: row, request: request, files: files, refreshes: refreshes,
-                            summaries: summaries, showProject: showProject, focused: focused)
+                            summaries: summaries, showProject: showProject, focused: false)
         }
-        .buttonStyle(InboxRowButton(selected: selected, focused: focused))
+        .buttonStyle(InboxRowButton(selected: selected, focused: false))
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
     }

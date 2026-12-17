@@ -5,11 +5,9 @@ struct InboxRowButton: ButtonStyle {
     let selected: Bool
     let focused: Bool
     @Environment(\.palette) private var palette
-    @Environment(\.isFocused) private var buttonFocused
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let showsFocusRing = focused || buttonFocused
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let fill = selected ? palette.selection : hovering ? palette.hover : Color.clear
         configuration.label
@@ -17,9 +15,9 @@ struct InboxRowButton: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: Appearance.target, alignment: .leading)
             .background(configuration.isPressed ? palette.hover : fill, in: shape)
             .overlay {
-                if showsFocusRing || selected {
-                    shape.strokeBorder(Color.meatbox.opacity(showsFocusRing ? 1 : 0.65),
-                                       lineWidth: showsFocusRing ? 2 : 1)
+                if focused || selected {
+                    shape.strokeBorder(Color.meatbox.opacity(focused ? 1 : 0.65),
+                                       lineWidth: focused ? 2 : 1)
                         .allowsHitTesting(false)
                 }
             }

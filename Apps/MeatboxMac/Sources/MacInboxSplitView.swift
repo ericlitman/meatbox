@@ -11,6 +11,7 @@ struct MacQueueView: View {
     @State private var moving = false
     @FocusState private var searching: Bool
     @FocusState private var navigating: Bool
+    @FocusState private var focusedRow: RequestId?
     @Environment(\.palette) private var palette
     private var summaries: InboxRowSummaries {
         surface.workspace.summaries
@@ -122,7 +123,7 @@ struct MacQueueView: View {
                         let next = visible.first { $0.id == highlighted.id }
                             ?? visible.prefix(index + 1).last
                         surface.highlight = next
-                        if let id = next?.id, id != highlighted.id {
+                        if let id = next?.id, old.isEmpty || id != highlighted.id {
                             Task { @MainActor in proxy.scrollTo(id) }
                         }
                     } else if navigating {
@@ -143,7 +144,7 @@ struct MacQueueView: View {
             }
         }
         .onChange(of: summaries.inputs(in: store), initial: true) { _, inputs in
-            summaries.update(inputs, in: store)
+            summaries.update(inputs)
         }
         .onChange(of: surface.searching) { _, active in
             let wasSearching = searching
@@ -156,7 +157,7 @@ struct MacQueueView: View {
 
     private func entry(_ row: PendingDecisionSummary, showProject: Bool) -> some View {
         let selected = surface.highlight?.id == row.id
-        let focused = selected && navigating
+        let focused = (selected && navigating) || focusedRow == row.id
         let request = store.shownRequest(for: row, in: shownRequests)
         return Button { open(row) } label: {
             InboxRowContent(
@@ -166,6 +167,7 @@ struct MacQueueView: View {
             )
         }
         .buttonStyle(InboxRowButton(selected: selected, focused: focused))
+        .focused($focusedRow, equals: row.id)
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)

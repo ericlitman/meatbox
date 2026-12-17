@@ -34,8 +34,7 @@ struct InboxSummaryInput: Hashable {
             return
         }
         let question = Self.detail(request.presentation.question, excluding: [title])
-        let summary = request.blinded ? nil :
-            Self.detail(row.summary, excluding: [title, question])
+        let summary = Self.detail(row.summary, excluding: [title, question])
         fallback = summary ?? (request.blinded ? action : question ?? action)
         var extraLines = [question.map { "Question: \($0)" }, summary].compactMap(\.self)
         if !request.blinded {
@@ -147,10 +146,7 @@ final class InboxRowSummaries {
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     func text(for row: PendingDecisionSummary, request: DecisionRequest?) -> String {
-        guard let request, request.identity == row.identity,
-              request.authority.recipientId == row.accountId,
-              request.revision.revision == row.expectedRevision
-        else {
+        guard let request else {
             return row.kind == .permission ? InboxSummaryInput.spendingAction :
                 row.summary ?? InboxSummaryInput.genericAction
         }
@@ -184,7 +180,7 @@ final class InboxRowSummaries {
         return []
     }
 
-    func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
+    func update(_ inputs: [InboxSummaryInput]) {
         #if canImport(FoundationModels)
             guard #available(macOS 26.0, iOS 26.0, *) else { return }
             let previous = worker
@@ -210,9 +206,6 @@ final class InboxRowSummaries {
                         output = input.fallback
                     }
                     guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    guard let row = store.projection[.toAnswer].first(where: { $0.id == input.id }),
-                          let request = try? store.request(for: row),
-                          InboxSummaryInput(row, request: request) == input else { continue }
                     if holding {
                         pending[input] = output
                     } else {
