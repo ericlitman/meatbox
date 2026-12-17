@@ -160,6 +160,7 @@ struct BlindStudyView: View {
                         StudyOption(title: label(engine, index)) {
                             change(engine) { $0.pick(item.id, as: place) }
                         }
+                        .accessibilityLabel("Pick \(label(engine, index))")
                     }
                 }
             } else {

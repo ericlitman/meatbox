@@ -127,8 +127,8 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
         "Feedback · Stopped at set 2", "Set 1 · Sample 2, Sample 1", "Set 2 · No preference",
     ])
     #expect(newer.recoveryLines(saved) == [
-        "Feedback · Stopped at set 2", "Previous set 1 · Ranked in revision 1",
-        "Previous set 2 · No preference",
+        "Feedback · Stopped at set 2", "Previous set · Ranked in revision 1",
+        "Previous set · No preference",
     ])
     let open = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
     #expect(open.recoveryLines(saved) == newer.recoveryLines(saved))

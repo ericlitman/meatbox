@@ -33,7 +33,7 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
         throw ContractError.invalid("permission")
     }
     #expect(review.heroAmount == "$10.00")
-    #expect(review.summary == "One-time authorization to Studio")
+    #expect(review.summary == "One-time spending limit for Studio")
     #expect(review.rows.map(\.label) == [
         "Action", "Vendor", "Payer", "Quantity & cap", "Fees", "Retries", "If declined",
         "Expires", "Project",
@@ -41,7 +41,9 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
     #expect(review.rows.map(\.value) == [
         spec.action, spec.vendor, spec.payer, "8 × \(spec.unit) · $1.25 per \(spec.unit)",
         "Fees included in limits", "No retries", spec.refusalOutcome,
-        review.expiresAt.date.inboxTimestamp, request.presentation.projectDisplay,
+        review.expiresAt.date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()
+            .timeZone()),
+        request.presentation.projectDisplay,
     ])
     let primary = [review.heroAmount, review.summary] + review.rows.flatMap { [$0.label, $0.value] }
     for raw in ["sha256:", "prj_", "req_", "batch_", review.expiresAt.stringValue] {
@@ -49,9 +51,10 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
     }
     let details = review.verificationDetails
     let inputs = spec.immutableInputs.indices.map { "Input \($0 + 1)" }
-    #expect(details.map(\.label) == ["Batch", "Revision", "Executor", "Batch digest"] + inputs)
+    #expect(details.map(\.label) == ["Batch", "Revision", "Executor", "Batch digest", "Project ID",
+                                     "Expires (UTC)"] + inputs)
     let batch = [spec.batchId, String(spec.batchRevision), spec.executorId,
-                 spec.batchDigest.stringValue]
+                 spec.batchDigest.stringValue, "prj_studio", review.expiresAt.stringValue]
     #expect(details.map(\.value) == batch + spec.immutableInputs.map(\.stringValue))
     let invalid = try altered(request, field: "interaction", key: "quantity", value: .number(9))
     #expect(throws: (any Error).self) { try PermissionReviewModel(invalid) }

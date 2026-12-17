@@ -104,7 +104,7 @@ private func rated(_ id: String, _ digest: ContentDigest, _ value: String) throw
     let (request, drafts) = try twoSampleRankings()
     let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
     #expect(drafts.map { newer.recoveryLines($0) } == [
-        ["Previous set 1 · Ranked in revision 1"], ["Previous set 1 · Ranked in revision 1"],
+        ["Previous set · Ranked in revision 1"], ["Previous set · Ranked in revision 1"],
     ])
 }
 

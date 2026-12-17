@@ -13,11 +13,13 @@ public struct PermissionReviewModel: Equatable, Sendable {
     private let spec: PermissionSpec
 
     public var summary: String {
-        "One-time authorization to \(spec.vendor)"
+        "One-time spending limit for \(spec.vendor)"
     }
 
     public var rows: [Row] {
         let cap = spec.perItemCap.map { " · \($0.formatted) per \(spec.unit)" } ?? ""
+        let expiry = expiresAt.date.formatted(.dateTime.month(.abbreviated).day().year().hour()
+            .minute().timeZone())
         return [
             Row(label: "Action", value: spec.action),
             Row(label: "Vendor", value: spec.vendor),
@@ -26,7 +28,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
             Row(label: "Fees", value: spec.feesText),
             Row(label: "Retries", value: spec.retriesText),
             Row(label: "If declined", value: spec.refusalOutcome),
-            Row(label: "Expires", value: expiresAt.date.inboxTimestamp),
+            Row(label: "Expires", value: expiry),
             Row(label: "Project", value: request.presentation.projectDisplay),
         ]
     }
@@ -37,6 +39,8 @@ public struct PermissionReviewModel: Equatable, Sendable {
             Row(label: "Revision", value: String(spec.batchRevision)),
             Row(label: "Executor", value: spec.executorId),
             Row(label: "Batch digest", value: spec.batchDigest.stringValue),
+            Row(label: "Project ID", value: request.identity.projectId.stringValue),
+            Row(label: "Expires (UTC)", value: expiresAt.stringValue),
         ] + spec.immutableInputs.enumerated().map {
             Row(label: "Input \($0.offset + 1)", value: $0.element.stringValue)
         }

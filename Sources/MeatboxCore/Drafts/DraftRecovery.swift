@@ -85,12 +85,11 @@ public extension DecisionRequest {
 
     private func rankLines(_ spec: RankSpec, _ notes: SavedNotes) -> [String] {
         guard current(notes) else {
-            return notes.payloads(BlindStudyEngine.SetEntry.self).enumerated()
-                .compactMap { index, saved in
-                    rankResult(saved.entry) { _ in
-                        "Ranked in revision \(notes.draft.baseRevision)"
-                    }.map { "Previous set \(index + 1) · \($0)" }
-                }
+            return notes.payloads(BlindStudyEngine.SetEntry.self).compactMap { saved in
+                rankResult(saved.entry) { _ in
+                    "Ranked in revision \(notes.draft.baseRevision)"
+                }.map { "Previous set · \($0)" }
+            }
         }
         return spec.sets.enumerated().compactMap { index, set in
             let entry = notes.draft.payload(BlindStudyEngine.SetEntry.self, item: set.id,

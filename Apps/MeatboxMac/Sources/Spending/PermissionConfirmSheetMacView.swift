@@ -21,7 +21,7 @@ struct PermissionConfirmSheetMacView: View {
             VStack(spacing: 0) {
                 ReaderDivider()
                 PermissionActions(secondary: "Cancel", role: .cancel, cancel: { dismiss() },
-                                  primary: "Authorize \(review.heroAmount)", proceed: confirm)
+                                  primary: "Authorize up to \(review.heroAmount)", proceed: confirm)
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
             }
             .background(Color(nsColor: .windowBackgroundColor))
