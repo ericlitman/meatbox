@@ -12,6 +12,7 @@ extension Color {
 
 enum Appearance {
     static let inset: CGFloat = 20
+    static let rowInset: CGFloat = 22
     static let wideInset: CGFloat = 24
     static let target: CGFloat = 28
     static let actionHeight: CGFloat = 36
@@ -33,6 +34,11 @@ enum Appearance {
     static let separator = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ?
             NSColor(white: 1, alpha: 0.12) : NSColor(white: 0, alpha: 0.12)
+    })
+    static let problem = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ?
+            NSColor(srgbRed: 1, green: 107 / 255, blue: 110 / 255, alpha: 1) :
+            NSColor(srgbRed: 196 / 255, green: 30 / 255, blue: 36 / 255, alpha: 1)
     })
     static let hover = Color.primary.opacity(0.06)
     static let selection = Color.meatbox.opacity(0.14)

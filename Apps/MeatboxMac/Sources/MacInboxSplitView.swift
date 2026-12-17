@@ -33,13 +33,14 @@ struct MacQueueView: View {
             filters
             ScrollViewReader { proxy in
                 List {
-                    let showProject = store.filter.project == nil && store.inboxProjects.count > 1
+                    let showProject = store.filter.project == nil &&
+                        Set(buffer.rows.map(\.projectId)).count > 1
                     ForEach(InboxSection.allCases, id: \.self) { section in
                         let items = buffer.rows.filter { $0.section == section }
                         if !items.isEmpty || (section == .reference && !unsupported.isEmpty) {
                             InboxHeading(section: section, rows: items)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, Appearance.inset)
+                                .padding(.horizontal, Appearance.rowInset)
                                 .padding(.top, 20).padding(.bottom, 8)
                                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                             ForEach(items) { row in
@@ -56,7 +57,7 @@ struct MacQueueView: View {
                 }
                 .contentMargins(.horizontal, 0, for: .scrollContent)
                 .listStyle(.plain)
-                .scrollIndicators(surface.detached ? .automatic : .hidden)
+                .scrollIndicators(surface.detached ? .automatic : .never)
                 .scrollContentBackground(.hidden)
                 .focusable()
                 .focusEffectDisabled()
@@ -91,8 +92,9 @@ struct MacQueueView: View {
                 .onChange(of: rows, initial: true) { _, next in
                     buffer.update(next, holding: !buffer.rows.isEmpty && held)
                 }
-                .onChange(of: held) { _, next in
-                    if !next {
+                .onChange(of: held, initial: true) { _, held in
+                    summaries.setHolding(held)
+                    if !held {
                         buffer.applyUpdates()
                     }
                 }
@@ -152,6 +154,19 @@ struct MacQueueView: View {
         .listRowSeparator(.hidden)
     }
 
+    @ViewBuilder private var searchField: some View {
+        let field = TextField("Search", text: $store.filter.search)
+        if surface.detached {
+            field.textFieldStyle(.roundedBorder)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 8)
+            field.textFieldStyle(.plain)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(ReaderPalette.attached.well, in: shape)
+                .overlay { shape.strokeBorder(ReaderPalette.attached.separator) }
+        }
+    }
+
     private var filters: some View {
         VStack(spacing: 4) {
             if store.failure != nil, store.hasCache || !unsupported.isEmpty {
@@ -163,7 +178,7 @@ struct MacQueueView: View {
             }
             if surface.detached || surface.searching || !store.filter.search.isEmpty {
                 HStack(spacing: 4) {
-                    TextField("Search", text: $store.filter.search).textFieldStyle(.roundedBorder)
+                    searchField
                         .focused($searching)
                         .onAppear { searching = surface.searching }
                         .onChange(of: searching) { _, focused in surface.searching = focused }
@@ -180,7 +195,9 @@ struct MacQueueView: View {
                     }
                 }
             }
-            InboxFilterBar(store: store)
+            if !buffer.rows.isEmpty || !unsupported.isEmpty {
+                InboxFilterBar(store: store)
+            }
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
                     buffer.update(rows, holding: false)

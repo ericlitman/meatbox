@@ -1,7 +1,8 @@
 import MeatboxCore
 import SwiftUI
 
-struct MacInboxSplitView: View {
+struct NotchContent: View {
+    static let splitWidth: CGFloat = 1000
     @Bindable var surface: MacSurface
     @Environment(\.colorScheme) private var scheme
     @State private var width: CGFloat = 0
@@ -14,7 +15,7 @@ struct MacInboxSplitView: View {
     }
 
     private var split: Bool {
-        surface.detached && width >= 1000
+        surface.detached && width >= Self.splitWidth
     }
 
     var body: some View {
@@ -131,7 +132,7 @@ struct MacInboxSplitView: View {
     private var navigation: some View {
         HStack(spacing: 8) {
             if surface.detached {
-                if split {
+                if split, case .review = surface.page {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
                 } else if surface.page != .inbox, workspace.store != nil {

@@ -6,7 +6,7 @@ import SwiftUI
 final class NotchPanelController: NSObject, NSWindowDelegate {
     let surface: MacSurface
     let panel = NotchPanel()
-    private let host: NSHostingView<MacInboxSplitView>
+    private let host: NSHostingView<NotchContent>
     private var screen: NSScreen?
     private var previous: NSRunningApplication?
     private var detached: DetachedReviewWindow?
@@ -24,7 +24,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
     init(workspace: MacWorkspace) {
         surface = MacSurface(workspace: workspace)
-        host = NSHostingView(rootView: MacInboxSplitView(surface: surface))
+        host = NSHostingView(rootView: NotchContent(surface: surface))
         super.init()
         host.sizingOptions = []
         host.isHidden = true

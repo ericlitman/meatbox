@@ -117,8 +117,9 @@ struct IOSInboxView: View {
                 default: false
                 }
             }
-            .onChange(of: scrolling) { _, active in
-                if !active {
+            .onChange(of: scrolling, initial: true) { _, scrolling in
+                app.summaries.setHolding(scrolling)
+                if !scrolling {
                     if buffer.rows.isEmpty {
                         applyLive()
                     } else {
@@ -227,6 +228,8 @@ extension IOSInboxView {
                     }
                 } header: {
                     InboxHeading(section: section, rows: rows)
+                        .padding(.horizontal, Appearance.rowInset)
+                        .listRowInsets(EdgeInsets())
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -245,7 +248,7 @@ extension IOSInboxView {
     }
 
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
-        let showProject = store.filter.project == nil && store.inboxProjects.count > 1
+        let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
             let request = shown?.cache.requests[row.id]
                 .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
@@ -318,7 +321,9 @@ extension IOSInboxView {
         .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                InboxFilterBar(store: store).padding(.horizontal, Appearance.inset)
+                if !buffer.rows.isEmpty || !unsupported.isEmpty {
+                    InboxFilterBar(store: store).padding(.horizontal, Appearance.inset)
+                }
                 if showsSyncBanner {
                     SyncBanner(store: store) { Task { await app.refresh() } } repair: {
                         app.repair()

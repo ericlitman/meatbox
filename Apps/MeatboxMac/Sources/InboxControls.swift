@@ -19,15 +19,17 @@ struct InboxFilterBar: View {
             HStack {
                 let project = store.filter.project.map { store.inboxProjects[$0] ?? $0.stringValue }
                 let labels = [store.filter.section?.rawValue, project].compactMap(\.self)
-                Text(labels.joined(separator: " · ")).font(Appearance.metadata)
+                Text("Filtered: \(labels.joined(separator: " · "))").font(Appearance.metadata)
                 Spacer()
                 Button("Clear") {
                     store.filter.section = nil
                     store.filter.project = nil
                 }
+                .buttonStyle(.plain)
+                .font(Appearance.metadata.weight(.semibold))
+                .foregroundStyle(Color.meatbox)
                 .frame(minHeight: Appearance.target)
             }
-            .foregroundStyle(Color.meatbox)
         }
     }
 }

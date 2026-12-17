@@ -12,7 +12,7 @@ struct ReaderPalette {
     var selection = Appearance.selection
     var received = Color.green
     var attention = Color.orange
-    var problem = Color.red
+    var problem = Appearance.problem
 }
 
 extension EnvironmentValues {

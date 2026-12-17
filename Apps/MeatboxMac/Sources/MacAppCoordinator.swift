@@ -319,7 +319,9 @@ extension MacAppCoordinator {
             return nil
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let inbox = surface.page == .inbox || surface.detached && surface.sidebar
+        let inbox = surface.page == .inbox ||
+            (surface.detached && surface.sidebar &&
+                window.contentLayoutRect.width >= NotchContent.splitWidth)
         if inbox, modifiers == .command, event.charactersIgnoringModifiers == "f" {
             surface.searching = true
             return nil

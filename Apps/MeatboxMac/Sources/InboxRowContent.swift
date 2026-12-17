@@ -57,17 +57,13 @@ struct InboxRowContent: View {
         layout {
             artwork.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                    if !size.isAccessibilitySize {
-                        HStack(alignment: .firstTextBaseline) {
-                            title.fixedSize()
-                            Spacer(minLength: 8)
-                            trailing.fixedSize()
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        title
-                        trailing
+                if size.isAccessibilitySize {
+                    title
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title.fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        trailing.fixedSize().layoutPriority(1)
                     }
                 }
                 let summary = decision ? summaries.text(for: row, request: request) : nil
@@ -76,6 +72,9 @@ struct InboxRowContent: View {
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                         .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .accessibilityLabel(Text(verbatim: summary))
+                }
+                if size.isAccessibilitySize {
+                    trailing
                 }
                 if let metadata = metadata(summary: summary) {
                     metadata.foregroundStyle(palette.metadata)
@@ -99,9 +98,6 @@ struct InboxRowContent: View {
 
     private var trailing: some View {
         HStack(spacing: 6) {
-            if !decision, case let .cap(cap) = row.cue {
-                Text("Up to \(cap.formatted)")
-            }
             Text(row.receivedAt.compact(in: .current, relativeTo: .now))
             if focused {
                 Image(systemName: "return").foregroundStyle(Color.meatbox)
@@ -112,15 +108,17 @@ struct InboxRowContent: View {
     }
 
     @ViewBuilder private var artwork: some View {
-        if !decision {
-            Image(systemName: symbol).font(.system(size: 15))
-                .foregroundStyle(palette.metadata).frame(width: 20)
-        } else if let media, let files {
+        if decision, let media, let files {
             RowThumbnail(media: media, files: files, side: side, height: side + 12,
                          fallback: symbol)
                 .id(media.digest).id(refreshes)
-        } else {
-            InboxTile(symbol: symbol, side: side)
+        } else if !size.isAccessibilitySize {
+            if decision {
+                InboxTile(symbol: symbol, side: side)
+            } else {
+                Image(systemName: symbol).font(.system(size: 15))
+                    .foregroundStyle(palette.metadata).frame(width: 20)
+            }
         }
     }
 
@@ -151,21 +149,26 @@ struct InboxRowContent: View {
 
     private func metadata(summary: String?) -> Text? {
         var tokens: [Text] = []
+        if case let .cap(cap) = row.cue {
+            let token = Text("Up to \(cap.formatted)")
+            tokens.append(decision ? token.fontWeight(.semibold).foregroundStyle(palette.text) :
+                token)
+        }
         if let summary {
             switch row.cue {
-            case let .cap(cap):
-                tokens.append(Text("Up to \(cap.formatted)").fontWeight(.semibold)
-                    .foregroundStyle(palette.text))
             case .missingEvidence: tokens.append(Text("Missing evidence"))
             case let .study(count):
-                let rank = row.kind == .rank
-                let text = InboxSummaryInput.studyCountText(count, rank: rank)
-                let blind = InboxSummaryInput.studyCountText(count, rank: rank, blind: true)
+                let unit: InboxSummaryInput.StudyUnit = row.kind == .rank ?
+                    .sets(blind: false) : .items
+                let text = InboxSummaryInput.studyCountText(count, unit: unit)
+                let units: [InboxSummaryInput.StudyUnit] = row.kind == .rank ?
+                    [.sets(blind: false), .sets(blind: true)] : [.items]
+                let variants = units.map { InboxSummaryInput.studyCountText(count, unit: $0) }
                 let spelled = NumberFormatter.localizedString(from: NSNumber(value: count),
                                                               number: .spellOut)
                 let words = summary.lowercased().split { !$0.isLetter && !$0.isNumber }
                     .replacing(spelled.split { !$0.isLetter }, with: [Substring(String(count))])
-                let repeated = [text, blind].contains { words.contains($0.split(separator: " ")) }
+                let repeated = variants.contains { words.contains($0.split(separator: " ")) }
                 if !repeated {
                     tokens.append(Text(verbatim: text))
                 }
@@ -190,7 +193,8 @@ struct InboxRowContent: View {
         }
         if decision {
             if let expiry = row.expiresAt {
-                tokens.append(Text("Expires \(expiry.date.inboxTimestamp)"))
+                let expires = "Expires \(expiry.date.inboxTimestamp)"
+                tokens.append(Text(verbatim: expires.replacing(" ", with: "\u{00A0}")))
             }
             if row.unsynced {
                 tokens.append(Text("Draft on this device"))

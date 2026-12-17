@@ -34,6 +34,7 @@ struct InboxSummaryInput: Hashable {
         let summary = request.blinded ? nil :
             Self.detail(row.summary, cap: cap, excluding: [title, question])
         fallback = summary ?? (request.blinded || cap != nil ? action : question ?? action)
+        var promptAction = action
         var extraLines = [question.map { "Question: \($0)" }, summary].compactMap(\.self)
         if !request.blinded {
             func append(_ label: String, _ values: [String?], excluding: [String?] = []) {
@@ -45,6 +46,7 @@ struct InboxSummaryInput: Hashable {
             switch request.interaction {
             case let .choice(spec): append("Options", spec.choices.map(\.label))
             case let .permission(spec):
+                promptAction = "Approve spending"
                 append("Task", [spec.action])
                 append("Vendor", [spec.vendor])
             case let .buildCheck(spec): append("Checks", spec.checks.map(\.label))
@@ -52,13 +54,12 @@ struct InboxSummaryInput: Hashable {
                 append("Hint", [spec.promptHint], excluding: [title, question])
             case let .artifact(spec):
                 append("Changes", [spec.whatChanged], excluding: [title])
-            case let .subset(spec): append("Note", [spec.sharedBlocksNote])
-            case .rank, .rate, .unknown: break
+            case .subset, .rank, .rate, .unknown: break
             }
             let replies = request.clarifications.compactMap { $0.reply?.text }.map(Self.clean)
             extraLines += replies.filter { !$0.isEmpty }
         }
-        prompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
+        prompt = extraLines.isEmpty ? nil : (["Action: \(promptAction)"] + extraLines)
             .joined(separator: "\n")
     }
 
@@ -79,18 +80,35 @@ struct InboxSummaryInput: Hashable {
         guard !output.isEmpty, !output.lowercased().hasPrefix("summarize "),
               output.caseInsensitiveCompare(title) != .orderedSame else { return fallback }
         if isBuildCheck {
-            let task = /^(?:check|verify|test|review|confirm)\b|\bwhether\b|\?$/.ignoresCase()
-            guard output.contains(task) else { return fallback }
+            let phrasedAsCheck = /^(?:check|verify|test|review|confirm)\b|\bwhether\b|\?$/
+                .ignoresCase()
+            guard output.contains(phrasedAsCheck) else { return fallback }
         }
-        if let cap, Self.repeatsCap(output, cap: cap) {
+        if let cap, Self.mentionsMoney(output) || Self.repeatsCap(output, cap: cap) {
             return fallback
         }
         return output
     }
 
+    private static let currencyCodes = Set(Locale.Currency.isoCurrencies.map(\.identifier))
+
+    private static func mentionsMoney(_ text: String) -> Bool {
+        if text.contains(/\p{Sc}/) {
+            return true
+        }
+        let words = text.split { !$0.isLetter }
+        let units = /dollars?|cents?|euros?|pounds?|yen/.ignoresCase()
+        if words.contains(where: { $0.wholeMatch(of: units) != nil }) {
+            return true
+        }
+        return text.contains(where: \.isNumber) && words.contains {
+            currencyCodes.contains($0.uppercased())
+        }
+    }
+
     private static func repeatsCap(_ text: String, cap: DecimalAmount) -> Bool {
-        text.matches(of: /\d+(?:\.\d+)?/).contains { match in
-            (try? DecimalAmount(String(match.output))) == cap
+        text.matches(of: /\d+(?:,\d+)*(?:\.\d+)?/).contains { match in
+            (try? DecimalAmount(match.output.filter { $0 != "," })) == cap
         }
     }
 
@@ -113,8 +131,16 @@ struct InboxSummaryInput: Hashable {
         return line
     }
 
-    static func studyCountText(_ count: Int, rank: Bool, blind: Bool = false) -> String {
-        let noun = rank ? (blind ? "blind set" : "set") : "item"
+    enum StudyUnit {
+        case items
+        case sets(blind: Bool)
+    }
+
+    static func studyCountText(_ count: Int, unit: StudyUnit) -> String {
+        let noun = switch unit {
+        case .items: "item"
+        case let .sets(blind): blind ? "blind set" : "set"
+        }
         return "\(count) \(count == 1 ? noun : "\(noun)s")"
     }
 
@@ -126,8 +152,8 @@ struct InboxSummaryInput: Hashable {
             return request.reviewsVisually ? "Compare \(count) visual \(options)" :
                 "Choose from \(count) \(options)"
         case let .rank(spec):
-            return "Rank \(studyCountText(spec.sets.count, rank: true, blind: spec.blind))"
-        case let .rate(spec): return "Rate \(studyCountText(spec.items.count, rank: false))"
+            return "Rank \(studyCountText(spec.sets.count, unit: .sets(blind: spec.blind)))"
+        case let .rate(spec): return "Rate \(studyCountText(spec.items.count, unit: .items))"
         case let .buildCheck(spec):
             let count = spec.checks.count
             return "Review \(count) \(count == 1 ? "build check" : "build checks")"
@@ -143,6 +169,8 @@ struct InboxSummaryInput: Hashable {
 @MainActor @Observable
 final class InboxRowSummaries {
     private var results: [InboxSummaryInput: String] = [:]
+    @ObservationIgnored private var holding = false
+    @ObservationIgnored private var pending: [InboxSummaryInput: String] = [:]
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     func text(for row: PendingDecisionSummary, request: DecisionRequest?) -> String {
@@ -157,8 +185,17 @@ final class InboxRowSummaries {
         return results[input] ?? input.fallback
     }
 
+    func setHolding(_ held: Bool) {
+        holding = held
+        if !held, !pending.isEmpty {
+            results.merge(pending) { _, new in new }
+            pending.removeAll()
+        }
+    }
+
     func clear() {
         worker?.cancel()
+        pending.removeAll()
         results.removeAll()
     }
 
@@ -167,8 +204,7 @@ final class InboxRowSummaries {
             if #available(macOS 26.0, iOS 26.0, *), SystemLanguageModel.default.isAvailable {
                 return store.projection[.toAnswer].compactMap { row in
                     guard let request = try? store.request(for: row) else { return nil }
-                    let input = InboxSummaryInput(row, request: request)
-                    return input.prompt == nil ? nil : input
+                    return InboxSummaryInput(row, request: request)
                 }
             }
         #endif
@@ -182,7 +218,7 @@ final class InboxRowSummaries {
             previous?.cancel()
             worker = Task(priority: .utility) {
                 await previous?.value
-                for input in inputs where results[input] == nil {
+                for input in inputs where results[input] == nil && pending[input] == nil {
                     guard let prompt = input.prompt else { continue }
                     guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
                     let session = LanguageModelSession(model: .default, instructions: """
@@ -204,7 +240,11 @@ final class InboxRowSummaries {
                     guard let row = store.projection[.toAnswer].first(where: { $0.id == input.id }),
                           let request = try? store.request(for: row),
                           InboxSummaryInput(row, request: request) == input else { continue }
-                    results[input] = output
+                    if holding {
+                        pending[input] = output
+                    } else {
+                        results[input] = output
+                    }
                 }
             }
         #endif
