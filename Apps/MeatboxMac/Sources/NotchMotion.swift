@@ -28,10 +28,12 @@ struct NotchMotion {
     let start: State
     let target: State
     let hideAtSettle: Bool
+    let bounds: CGRect
     var began = CACurrentMediaTime()
     private let spring: Spring
     private let reduced: Bool
     private let delta: CGSize
+    private let floor: CGSize
     private let duration: TimeInterval
     private let delay: TimeInterval
     private let fade: TimeInterval
@@ -76,6 +78,36 @@ struct NotchMotion {
             spring.settlingDuration(target: 1.0, epsilon: 0.001)
         ) : 0
         duration = max(settling, delay + fade)
+        let reach = CGSize(
+            width: Self.excursion(spring, distance: delta.width,
+                                  velocity: origin.velocity.width, until: duration),
+            height: Self.excursion(spring, distance: delta.height,
+                                   velocity: origin.velocity.height, until: duration)
+        )
+        floor = CGSize(
+            width: min(origin.rect.width, rect.width, origin.rect.width + reach.width),
+            height: min(origin.rect.height, rect.height, origin.rect.height + reach.height)
+        )
+        bounds = geometry.frame(size: CGSize(
+            width: max(origin.rect.width, rect.width, origin.rect.width + reach.width),
+            height: max(origin.rect.height, rect.height, origin.rect.height + reach.height)
+        ))
+    }
+
+    private static func excursion(
+        _ spring: Spring, distance: CGFloat, velocity: CGFloat, until end: TimeInterval
+    ) -> CGFloat {
+        var extreme: CGFloat = 0
+        var time: TimeInterval = 0
+        var moving = velocity != 0
+        while moving, time < end {
+            time += 0.001
+            let value = spring.value(target: distance, initialVelocity: velocity, time: time)
+            extreme = velocity > 0 ? max(extreme, value) : min(extreme, value)
+            let now = spring.velocity(target: distance, initialVelocity: velocity, time: time)
+            moving = now * velocity > 0
+        }
+        return extreme
     }
 
     func sample(at time: TimeInterval) -> State? {
@@ -92,15 +124,8 @@ struct NotchMotion {
             )
             var size = start.rect.size
             size.animatableData += distance
-            let envelope = start.rect.union(target.rect)
-            size.width = min(
-                envelope.width,
-                max(min(start.rect.width, target.rect.width), size.width)
-            )
-            size.height = min(
-                envelope.height,
-                max(min(start.rect.height, target.rect.height), size.height)
-            )
+            size.width = min(bounds.width, max(floor.width, size.width))
+            size.height = min(bounds.height, max(floor.height, size.height))
             state.rect = geometry.frame(size: size)
             let progress = spring.value(
                 target: 1, initialVelocity: start.progressVelocity, time: elapsed

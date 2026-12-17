@@ -65,7 +65,25 @@ struct NotchGeometryTests {
         #expect(lip.interpolated(to: peek, progress: 1, size: narrow).ear == 4)
         let short = CGSize(width: 68, height: 10)
         let clamped = peek.interpolated(to: flat, progress: 0.5, size: short)
-        #expect(clamped.ear == 5 && clamped.topRadius == 5 && clamped.bottomRadius == 5)
+        #expect(clamped.ear == 0 && clamped.topRadius == 5 && clamped.bottomRadius == 5)
+    }
+
+    @Test(arguments: [true, false])
+    func flatAndNotchedEntriesNeverCombine(flatStart: Bool) {
+        let bodies: [NotchGeometry.Body] = [.collapsed, .peek(.status), .inbox, .wide]
+        let size = CGSize(width: 520, height: 600)
+        for origin in bodies {
+            for destination in bodies {
+                let start = NotchShapeState(origin, flat: flatStart)
+                let target = NotchShapeState(destination, flat: !flatStart)
+                for step in 0 ... 20 {
+                    let progress = CGFloat(step) / 20
+                    let shape = start.interpolated(to: target, progress: progress, size: size)
+                    #expect(!(shape.ear > 0 && shape.topRadius > 0))
+                    #expect(shape.flat == !flatStart)
+                }
+            }
+        }
     }
 
     @Test func transitionEnvelopes() {

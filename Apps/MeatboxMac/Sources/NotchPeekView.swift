@@ -15,7 +15,11 @@ struct NotchPeekView: View {
                 requestButton(row, store: store)
                 inboxButton("Inbox \(workspace.count.badge)")
             } else {
-                status
+                Button {
+                    workspace.coordinator?.panel.resume()
+                } label: {
+                    status.contentShape(Rectangle())
+                }
                 inboxButton("Inbox")
             }
         }

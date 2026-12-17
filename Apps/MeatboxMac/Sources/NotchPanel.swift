@@ -91,11 +91,14 @@ final class NotchPanel: NSPanel {
         stopLink()
         self.host = host
         let showing = !isVisible
+        let shape = NotchShapeState(mode, flat: geometry.neck == nil)
+        let anchored = current.rect == geometry.frame(size: current.rect.size)
         if showing {
-            current = NotchMotion.State(rect: rect, shape: .init(mode, flat: geometry.neck == nil),
+            current = NotchMotion.State(rect: rect, shape: shape,
                                         opacity: 0, content: mode == .collapsed ? 0 : 1)
-        } else if current.rect != geometry.frame(size: current.rect.size) {
+        } else if !anchored || current.shape.flat != shape.flat {
             current.rect = geometry.frame(size: current.rect.size)
+            current.shape = shape
             current.velocity = .zero
             current.progressVelocity = 0
         }
@@ -104,7 +107,7 @@ final class NotchPanel: NSPanel {
             reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         )
         motion = transition
-        let bounds = geometry.envelope(from: transition.start.rect, to: rect)
+        let bounds = geometry.envelope(from: transition.bounds, to: rect)
         withoutActions {
             if showing, mode == .collapsed {
                 host?.isHidden = true

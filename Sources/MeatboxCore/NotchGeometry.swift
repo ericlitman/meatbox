@@ -133,6 +133,10 @@ public struct NotchShapeState: Equatable, Sendable {
     public private(set) var topRadius: CGFloat
     public private(set) var shadowOpacity: CGFloat
 
+    public var flat: Bool {
+        topRadius > 0
+    }
+
     public init(_ body: NotchGeometry.Body, flat: Bool) {
         ear = body.ear(flat: flat)
         topRadius = body.topRadius(flat: flat)
@@ -146,10 +150,12 @@ public struct NotchShapeState: Equatable, Sendable {
         func blend(_ key: KeyPath<Self, CGFloat>) -> CGFloat {
             self[keyPath: key] * (1 - unit) + target[keyPath: key] * unit
         }
+        let entry = flat == target.flat ? (ear: blend(\.ear), top: blend(\.topRadius)) :
+            (ear: target.ear, top: target.topRadius)
         var shape = self
-        shape.ear = min(limit, blend(\.ear))
+        shape.ear = min(limit, entry.ear)
         shape.bottomRadius = min(limit, blend(\.bottomRadius))
-        shape.topRadius = min(limit, blend(\.topRadius))
+        shape.topRadius = min(limit, entry.top)
         shape.shadowOpacity = blend(\.shadowOpacity)
         return shape
     }
