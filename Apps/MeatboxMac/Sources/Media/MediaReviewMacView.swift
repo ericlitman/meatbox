@@ -40,7 +40,9 @@ struct ReviewSample: View {
         VStack(alignment: .leading, spacing: 12) {
             if let sample, store != nil {
                 if failed || controller.failure {
-                    Button("Retry loading") { attempt += 1 }
+                    Label("Couldn’t load this clip.", systemImage: "exclamationmark.triangle")
+                    Button("Retry", systemImage: "arrow.clockwise") { attempt += 1 }
+                        .buttonStyle(ReaderButton(tinted: true))
                 } else if let still {
                     still.resizable().scaledToFit()
                 } else if let content {
@@ -356,17 +358,18 @@ struct MediaReviewView: View {
             String?.none
         }
         ForEach(spec.scale, id: \.id) { value in
-            let selected = value.id.sameBytes(selectedId)
-            Button(value.label) { change(spec) { $0.rate(item, value: value) } }
-                .buttonStyle(ReaderButton(selected: selected))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint(value.meaning)
+            StudyOption(title: value.label, selected: value.id.sameBytes(selectedId)) {
+                change(spec) { $0.rate(item, value: value) }
+            }
+            .accessibilityHint(value.meaning)
         }
         if spec.allowNegativeSkip {
-            Button("Skip as negative") { change(spec) { $0.evaluate(item, as: .skippedNegative) } }
+            StudyOption(title: "Skip as negative", selected: verdict == .skippedNegative) {
+                change(spec) { $0.evaluate(item, as: .skippedNegative) }
+            }
         }
         if spec.permittedExceptions.contains("broken") {
-            TextField("What’s broken?", text: $reason)
+            TextField("What’s broken?", text: $reason).draftField()
             Button("Report broken sample") {
                 let reason = reason
                 change(spec) { $0.evaluate(item, as: .broken(reason)) }

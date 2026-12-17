@@ -13,12 +13,20 @@ struct PermissionConfirmSheetiOSView: View {
                 PermissionHeroCard(review: review)
                 PermissionTermsGroup(rows: review.rows)
                 VerificationDetailsDisclosure(review: review)
-                PermissionActions(secondary: "Cancel", role: .cancel, cancel: { dismiss() },
-                                  primary: "Authorize \(review.heroAmount)", proceed: confirm)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Appearance.inset).font(Appearance.body)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                ReaderDivider()
+                PermissionActions(secondary: "Cancel", role: .cancel, cancel: { dismiss() },
+                                  primary: "Authorize \(review.heroAmount)", proceed: confirm)
+                    .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
+            }
+            .background(.bar)
+        }
+        .presentationDragIndicator(.visible)
         .onKeyPress(.return) { .handled }
     }
 }

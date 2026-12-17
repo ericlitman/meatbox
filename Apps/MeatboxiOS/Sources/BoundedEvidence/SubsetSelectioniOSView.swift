@@ -41,9 +41,12 @@ struct SubsetSelectioniOSView: View {
             }
             if let result = calculation {
                 VStack(alignment: .leading, spacing: 8) {
-                    let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
-                    Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
+                    Text("Projected free space").font(Appearance.metadata)
+                        .foregroundStyle(Appearance.detail)
                     Text(verbatim: result.projection).font(Appearance.question)
+                    let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
+                    Text(selected.isEmpty ? "Select an item to estimate gain" :
+                        "\(limit) \(result.gain) \(spec.baseline.unit) gain")
                     Text(result.reachesTarget ? "Target within estimate" : "Below target")
                     if result.isStale {
                         Label("Measurements may have changed", systemImage: "clock")

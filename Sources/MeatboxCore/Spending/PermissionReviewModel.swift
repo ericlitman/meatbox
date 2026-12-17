@@ -13,7 +13,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
     private let spec: PermissionSpec
 
     public var summary: String {
-        "Authorize up to \(heroAmount) to \(spec.vendor)"
+        "One-time authorization to \(spec.vendor)"
     }
 
     public var rows: [Row] {

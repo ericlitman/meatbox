@@ -11,6 +11,16 @@ extension View {
         frame(maxWidth: .infinity, alignment: .leading).padding(16).optionSurface()
     }
 
+    func draftField() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return textFieldStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: Appearance.target, alignment: .leading)
+            .background(Appearance.well, in: shape)
+            .overlay { shape.strokeBorder(Appearance.detail).allowsHitTesting(false) }
+    }
+
     func sectionLabelStyle() -> some View {
         font(.footnote.weight(.semibold)).foregroundStyle(Appearance.detail)
             .accessibilityAddTraits(.isHeader)

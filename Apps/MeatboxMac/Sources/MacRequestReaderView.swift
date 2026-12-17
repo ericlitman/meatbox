@@ -208,7 +208,8 @@ struct MacRequestReaderView: View {
             IdentityHeader(request: request,
                            conversation: showLink ? editor.surface.conversation(request) : nil,
                            draft: editor.store.unsynced.contains(editor.id))
-            if let expiry = request.revision.expiresAt {
+            let permission = InteractionKind(request.interaction) == .permission
+            if let expiry = request.revision.expiresAt, !permission {
                 let verb = expiry.instant <= .now ? "Expired" : "Expires"
                 Label("\(verb) \(expiry.local)", systemImage: "clock").monospacedDigit()
             }

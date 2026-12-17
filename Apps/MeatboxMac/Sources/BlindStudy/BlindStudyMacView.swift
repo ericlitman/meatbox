@@ -43,24 +43,27 @@ struct BlindStudyView: View {
     private func study(_ engine: BlindStudyEngine) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Set", selection: Binding(get: { engine.index }, set: {
-                    position = $0
-                    viewed = nil
-                })) {
-                    ForEach(engine.spec.sets.indices, id: \.self) { index in
-                        Text("Set \(index + 1)").tag(index)
-                    }
-                }.pickerStyle(.menu)
+                HStack {
+                    Picker("Set", selection: Binding(get: { engine.index }, set: {
+                        position = $0
+                        viewed = nil
+                    })) {
+                        ForEach(engine.spec.sets.indices, id: \.self) { index in
+                            Text("Set \(index + 1)").tag(index)
+                        }
+                    }.pickerStyle(.menu).fixedSize()
+                    Spacer()
+                    Button("Next unrated set") {
+                        position = engine.nextUnrated()
+                        viewed = nil
+                    }.buttonStyle(ReaderButton(tinted: true))
+                }
                 variants(engine)
             }
             .insetOptionSurface()
             sample(engine)
             VStack(alignment: .leading, spacing: 8) {
                 ranking(engine).disabled(!writable)
-                Button("Next unrated set") {
-                    position = engine.nextUnrated()
-                    viewed = nil
-                }
             }
             .buttonStyle(ReaderButton()).insetOptionSurface()
             submission(engine).disabled(!writable)
@@ -121,7 +124,7 @@ struct BlindStudyView: View {
 
     private func label(_ engine: BlindStudyEngine, _ index: Int) -> String {
         BlindMetadataSanitizer.label(for: engine.current.variants[index], blind: engine.spec.blind,
-                                     index: index, set: engine.index + 1)
+                                     index: index)
     }
 
     private func variants(_ engine: BlindStudyEngine) -> some View {
@@ -154,7 +157,7 @@ struct BlindStudyView: View {
                 ForEach(engine.current.variants.indices, id: \.self) { index in
                     let item = engine.current.variants[index]
                     if !engine.picks.contains(item.id) {
-                        Button("Pick \(label(engine, index))") {
+                        StudyOption(title: label(engine, index)) {
                             change(engine) { $0.pick(item.id, as: place) }
                         }
                     }
@@ -163,10 +166,10 @@ struct BlindStudyView: View {
                 Text("Cannot rank an incomplete set")
             }
             if engine.spec.allowNoPreference {
-                Button("No preference") { change(engine) { $0.noPreference() } }
+                StudyOption(title: "No preference") { change(engine) { $0.noPreference() } }
             }
             if engine.spec.permittedExceptions.contains("broken") {
-                TextField("What’s broken?", text: $reason)
+                TextField("What’s broken?", text: $reason).draftField()
                 Button("Report broken sample") {
                     let reason = reason
                     change(engine) { $0.broken(reason: reason) }
@@ -179,6 +182,21 @@ struct BlindStudyView: View {
                 change(engine) { $0.undoLastPick(showing: shown, preference) }
             }
         }
+    }
+}
+
+struct StudyOption: View {
+    let title: String
+    var selected = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(ReaderButton(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -222,7 +240,7 @@ struct StudySubmission: View {
                     ))
                 }
                 if stopping || !correcting {
-                    TextField("Feedback", text: $feedback, axis: .vertical)
+                    TextField("Feedback", text: $feedback, axis: .vertical).draftField()
                 }
             }
             action(correcting ? "Update answer" : title, answer)

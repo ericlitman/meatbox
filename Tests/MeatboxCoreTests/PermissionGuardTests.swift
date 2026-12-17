@@ -33,7 +33,7 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
         throw ContractError.invalid("permission")
     }
     #expect(review.heroAmount == "$10.00")
-    #expect(review.summary == "Authorize up to $10.00 to Studio")
+    #expect(review.summary == "One-time authorization to Studio")
     #expect(review.rows.map(\.label) == [
         "Action", "Vendor", "Payer", "Quantity & cap", "Fees", "Retries", "If declined",
         "Expires", "Project",

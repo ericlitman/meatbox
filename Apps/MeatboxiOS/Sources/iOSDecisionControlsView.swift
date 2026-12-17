@@ -69,16 +69,3 @@ struct IOSDecisionControlsView: View {
         return draft.request.evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
     }
 }
-
-extension View {
-    func draftField() -> some View {
-        textFieldStyle(.plain)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(minHeight: 44)
-            .background(
-                Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 12)
-            )
-    }
-}

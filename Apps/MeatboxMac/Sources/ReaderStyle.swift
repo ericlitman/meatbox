@@ -100,7 +100,7 @@ struct StatusPill: View {
         if status.section == .toAnswer {
             return ("exclamationmark.triangle", palette.attention)
         }
-        return status.section == .waiting ? ("clock", palette.metadata)
+        return status.section == .waiting || status == .expired ? ("clock", palette.metadata)
             : ("archivebox", palette.metadata)
     }
 

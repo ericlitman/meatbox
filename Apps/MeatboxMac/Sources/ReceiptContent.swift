@@ -53,7 +53,8 @@ struct ReceiptContent<EvidenceView: View>: View {
                         if detail.status.section == .answeredAndClosed {
                             let time = detail.status == .expired ? request.revision.expiresAt ??
                                 request.revision.updatedAt : request.revision.updatedAt
-                            Text(time.date.inboxTimestamp).font(Appearance.metadata)
+                            let verb = detail.status == .expired ? "Expired" : "Closed"
+                            Text("\(verb) \(time.date.inboxTimestamp)").font(Appearance.metadata)
                                 .monospacedDigit()
                         }
                     }
