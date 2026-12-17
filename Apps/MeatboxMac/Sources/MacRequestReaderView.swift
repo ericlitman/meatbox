@@ -186,7 +186,10 @@ struct MacRequestReaderView: View {
             .padding(.vertical, 16)
             .readerTypography(scheme)
         }
-        .modifier(ReaderScroll(viewport: editor.visual && !hasNotice ? editor.viewport : nil))
+        .modifier(ReaderScroll(
+            viewport: editor.visual ? editor.viewport : nil,
+            restore: !hasNotice
+        ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inFlow, bar.hasContent {
                 VStack(spacing: 0) {
@@ -216,9 +219,6 @@ struct MacRequestReaderView: View {
     @ViewBuilder private var notices: some View {
         if let problem = review.problem {
             Label(problem, systemImage: "exclamationmark.triangle").padding(10)
-        }
-        if review.correcting, editor.pending {
-            Label(InboxStatus.correction.rawValue, systemImage: "clock").padding(10)
         }
         if let conflict {
             NotSentNotice(code: conflict).padding(10)

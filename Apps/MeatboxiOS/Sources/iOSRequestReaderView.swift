@@ -86,7 +86,9 @@ struct IOSRequestReaderView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        let hasNotice = store.cache.conflicts[id] != nil || replaced != nil || draft.issue != nil
+            || (correcting && pending)
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     header
@@ -105,8 +107,10 @@ struct IOSRequestReaderView: View {
                     footer
                 }
             }
-            .modifier(ReaderScroll(viewport: loaded && request.reviewsVisually ? draft.position :
-                    nil))
+            .modifier(ReaderScroll(
+                viewport: loaded && request.reviewsVisually ? draft.position : nil,
+                restore: !hasNotice
+            ))
             .safeAreaPadding(.bottom, inline && showsFooter ? Appearance.inset : 0)
             .onPreferenceChange(NoteFocus.self) { focused in
                 noteFocused = focused

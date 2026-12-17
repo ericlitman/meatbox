@@ -162,6 +162,7 @@ extension AnswerPayload {
 
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
+    var restore = true
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
@@ -175,7 +176,7 @@ struct ReaderScroll: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .scrollPosition($position)
             .onChange(of: viewport != nil, initial: true) {
-                if let saved = viewport?.wrappedValue.scrollAnchor, let offset = Double(saved) {
+                if restore, let offset = viewport?.wrappedValue.scrollAnchor.flatMap(Double.init) {
                     position.scrollTo(y: offset)
                 }
             }

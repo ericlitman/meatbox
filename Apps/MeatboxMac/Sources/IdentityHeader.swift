@@ -175,7 +175,6 @@ struct ProjectLine: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: mark.name).font(Appearance.section)
-                        .lineLimit(size.isAccessibilitySize ? 1 : 2)
                     metadata.font(Appearance.metadata).foregroundStyle(palette.metadata)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

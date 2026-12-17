@@ -36,6 +36,9 @@ struct MacActionBar: View {
                                 cancel: editor.review.cancelCorrection, send: editor.send)
             } else if editor.review.correcting {
                 HStack {
+                    if editor.pending {
+                        Label(InboxStatus.correction.rawValue, systemImage: "clock")
+                    }
                     Spacer()
                     Button("Cancel") { editor.review.cancelCorrection() }
                         .buttonStyle(ReaderButton(link: true))
