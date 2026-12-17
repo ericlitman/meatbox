@@ -61,10 +61,10 @@ struct MacQueueView: View {
                 .listStyle(.plain)
                 .scrollIndicators(.never)
                 .scrollContentBackground(.hidden)
-                .focusable()
+                .focusable(!buffer.visibleRows.isEmpty)
                 .focusEffectDisabled()
                 .focused($navigating)
-                .onAppear { navigating = !surface.detached }
+                .onAppear { navigating = !surface.detached && !rows.isEmpty }
                 .onKeyPress(.return) {
                     guard let row = surface.highlight else { return .ignored }
                     open(row)
@@ -102,6 +102,9 @@ struct MacQueueView: View {
                     }
                 }
                 .onChange(of: buffer.visibleRows) { old, visible in
+                    if visible.isEmpty {
+                        navigating = false
+                    }
                     if let highlighted = surface.highlight {
                         let index = old.firstIndex { $0.id == highlighted.id } ?? surface
                             .anchorIndex
@@ -133,8 +136,9 @@ struct MacQueueView: View {
             summaries.update(inputs, in: store)
         }
         .onChange(of: surface.searching) { _, active in
+            let wasSearching = searching
             searching = active
-            if !active {
+            if !active, wasSearching, !buffer.visibleRows.isEmpty {
                 navigating = true
             }
         }
@@ -171,6 +175,7 @@ struct MacQueueView: View {
                 .foregroundStyle(palette.metadata)
                 .accessibilityHidden(true)
             TextField("Search", text: $store.filter.search).textFieldStyle(.plain)
+                .focused($searching)
             if !store.filter.search.isEmpty {
                 Button("Clear search", systemImage: "xmark.circle.fill") {
                     store.filter.search = ""
@@ -197,7 +202,6 @@ struct MacQueueView: View {
             if surface.detached || surface.searching || !store.filter.search.isEmpty {
                 HStack(spacing: 4) {
                     searchField
-                        .focused($searching)
                         .onAppear { searching = surface.searching }
                         .onChange(of: searching) { _, focused in surface.searching = focused }
                     if surface.detached {

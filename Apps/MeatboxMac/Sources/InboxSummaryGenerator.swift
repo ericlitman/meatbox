@@ -12,7 +12,6 @@ struct InboxSummaryInput: Hashable {
     let account: AccountId
     let id: RequestId
     let revision: UInt32
-    let cap: MoneyAmount?
     let title: String
     let prompt: String?
     let fallback: String
@@ -23,18 +22,21 @@ struct InboxSummaryInput: Hashable {
         id = row.id
         revision = row.expectedRevision
         isBuildCheck = row.kind == .buildCheck
-        cap = if case let .permission(spec) = request.interaction {
-            spec.totalCap
-        } else {
-            nil
-        }
         let action = Self.action(request)
         title = Self.clean(row.title)
+        if case let .permission(spec) = request.interaction {
+            let task = Self.clean(spec.action)
+            let vendor = Self.clean(spec.vendor)
+            let parts = task.localizedCaseInsensitiveContains(vendor) ? [task] : [task, vendor]
+            let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+            fallback = request.blinded || line.isEmpty ? action : line
+            prompt = nil
+            return
+        }
         let question = Self.detail(request.presentation.question, excluding: [title])
         let summary = request.blinded ? nil :
-            Self.detail(row.summary, cap: cap, excluding: [title, question])
-        fallback = summary ?? (request.blinded || cap != nil ? action : question ?? action)
-        var promptAction = action
+            Self.detail(row.summary, excluding: [title, question])
+        fallback = summary ?? (request.blinded ? action : question ?? action)
         var extraLines = [question.map { "Question: \($0)" }, summary].compactMap(\.self)
         if !request.blinded {
             func append(_ label: String, _ values: [String?], excluding: [String?] = []) {
@@ -45,21 +47,17 @@ struct InboxSummaryInput: Hashable {
             }
             switch request.interaction {
             case let .choice(spec): append("Options", spec.choices.map(\.label))
-            case let .permission(spec):
-                promptAction = "Approve spending"
-                append("Task", [spec.action])
-                append("Vendor", [spec.vendor])
             case let .buildCheck(spec): append("Checks", spec.checks.map(\.label))
             case let .response(spec):
                 append("Hint", [spec.promptHint], excluding: [title, question])
             case let .artifact(spec):
                 append("Changes", [spec.whatChanged], excluding: [title])
-            case .subset, .rank, .rate, .unknown: break
+            case .permission, .subset, .rank, .rate, .unknown: break
             }
             let replies = request.clarifications.compactMap { $0.reply?.text }.map(Self.clean)
             extraLines += replies.filter { !$0.isEmpty }
         }
-        prompt = extraLines.isEmpty ? nil : (["Action: \(promptAction)"] + extraLines)
+        prompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
             .joined(separator: "\n")
     }
 
@@ -72,7 +70,7 @@ struct InboxSummaryInput: Hashable {
     }
 
     func summary(from response: String) -> String {
-        var output = Self.clean(response.filter { !"\"“”".contains($0) })
+        var output = Self.clean(response)
         let prefixes = ["summarize the request:", "summarize:", "summary:"]
         if let prefix = prefixes.first(where: { output.lowercased().hasPrefix($0) }) {
             output = Self.clean(String(output.dropFirst(prefix.count)))
@@ -84,80 +82,22 @@ struct InboxSummaryInput: Hashable {
                 .ignoresCase()
             guard output.contains(phrasedAsCheck) else { return fallback }
         }
-        if let cap, Self.mentionsCap(output, cap: cap) {
-            return fallback
-        }
         return output
     }
 
-    private static let currencyCodes = Set(Locale.Currency.isoCurrencies.map(\.identifier))
-    private static let currencyWords: Set<String> = {
-        let english = Locale(identifier: "en_US")
-        var names: Set = ["cent", "cents"]
-        for code in currencyCodes {
-            guard let name = english.localizedString(forCurrencyCode: code) else { continue }
-            if let word = name.lowercased().split(whereSeparator: { !$0.isLetter }).last {
-                names.insert(String(word))
-                names.insert("\(word)s")
-            }
-        }
-        return names
-    }()
-
-    private static func mentionsCap(_ text: String, cap: MoneyAmount) -> Bool {
-        mentionsMoney(text, currency: cap.currency.stringValue) ||
-            repeatsCap(text, cap: cap.amount)
-    }
-
-    private static func mentionsMoney(_ text: String, currency: String) -> Bool {
-        if text.contains(/\p{Sc}/) || text.contains(/\b\d[\d,]*\.\d{2}\b/) {
-            return true
-        }
-        let words = text.split { !$0.isLetter }
-        let commonUnits = /dollars?|cents?|euros?|pounds?|pesos?|yen|rupees?|francs?/.ignoresCase()
-        if words.contains(where: {
-            $0.caseInsensitiveCompare(currency) == .orderedSame ||
-                currencyCodes.contains(String($0)) ||
-                $0.wholeMatch(of: commonUnits) != nil
-        }) {
-            return true
-        }
-        let cappedAmount =
-            /\b(?:up to|cap(?:ped)? at|limit(?:ed)? to|max(?:imum)?(?: of)?|budget(?: of)?)\s+\S*\d/
-                .ignoresCase()
-        if text.contains(cappedAmount) {
-            return true
-        }
-        let numberThenCode = /\b\d[\d,]*(?:\.\d+)?\s*([A-Za-z]{3})\b/
-        if text.matches(of: numberThenCode).contains(where: {
-            currencyCodes.contains($0.output.1.uppercased())
-        }) {
-            return true
-        }
-        return text.contains(where: \.isNumber) && words.contains {
-            currencyWords.contains($0.lowercased())
-        }
-    }
-
-    private static func repeatsCap(_ text: String, cap: DecimalAmount) -> Bool {
-        text.matches(of: /\d+(?:,\d+)*(?:\.\d+)?/).contains { match in
-            (try? DecimalAmount(match.output.filter { $0 != "," })) == cap
-        }
-    }
-
     private static func clean(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet(charactersIn: " \"“”‘’'•-*."))
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .replacing(/^(?:[-•*]\s+)+/, with: "").replacing(/\.+$/, with: "")
+        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”"), ("'", "'"), ("‘", "’")]
+        guard line.count > 1, pairs.contains(where: { line.first == $0.0 && line.last == $0.1 })
+        else { return line }
+        return String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            .replacing(/\.+$/, with: "")
     }
 
-    private static func detail(
-        _ text: String?, cap: MoneyAmount? = nil, excluding duplicates: [String?]
-    ) -> String? {
+    private static func detail(_ text: String?, excluding duplicates: [String?]) -> String? {
         let line = clean(text ?? "")
         guard !line.isEmpty else { return nil }
-        if let cap, mentionsCap(line, cap: cap) {
-            return nil
-        }
         if duplicates.contains(where: { $0?.caseInsensitiveCompare(line) == .orderedSame }) {
             return nil
         }

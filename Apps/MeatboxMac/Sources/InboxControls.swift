@@ -85,6 +85,7 @@ struct InboxMenus: View {
 struct UnsupportedRow: View {
     let envelope: UnsupportedEnvelope
     @State private var inspecting = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         Button { inspecting = true } label: {
@@ -97,6 +98,14 @@ struct UnsupportedRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($focused)
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.meatbox, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .sheet(isPresented: $inspecting) {
             VStack(alignment: .leading, spacing: 16) {
                 ScrollView {

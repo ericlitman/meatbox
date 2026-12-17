@@ -281,7 +281,7 @@ extension IOSInboxView {
                 content
             }
             .listStyle(.plain)
-            .focusable()
+            .focusable(!buffer.visibleRows.isEmpty)
             .focusEffectDisabled()
             .focused($navigating)
             .onChange(of: navigating) { _, focused in
@@ -290,6 +290,9 @@ extension IOSInboxView {
                 }
             }
             .onChange(of: buffer.visibleRows) { old, visible in
+                if visible.isEmpty {
+                    navigating = false
+                }
                 if let returned, !visible.contains(where: { $0.id == returned }) {
                     let index = old.firstIndex { $0.id == returned } ?? 0
                     self.returned = visible.prefix(index + 1).last?.id

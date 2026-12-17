@@ -60,9 +60,7 @@ struct InboxRowContent: View {
                 if size.isAccessibilitySize {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         title
-                        if focused {
-                            returnGlyph
-                        }
+                        returnGlyph
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -103,15 +101,14 @@ struct InboxRowContent: View {
     }
 
     private var returnGlyph: some View {
-        Image(systemName: "return").foregroundStyle(Color.meatbox).accessibilityHidden(true)
+        Image(systemName: "return").foregroundStyle(Color.meatbox).opacity(focused ? 1 : 0)
+            .accessibilityHidden(true)
     }
 
     private var trailing: some View {
         HStack(spacing: 6) {
             receivedText
-            if focused {
-                returnGlyph
-            }
+            returnGlyph
         }
         .monospacedDigit().foregroundStyle(palette.metadata)
     }
@@ -158,32 +155,30 @@ struct InboxRowContent: View {
 
     private func metadata(summary: String?) -> Text? {
         var tokens: [Text] = []
-        if case let .cap(cap) = row.cue {
+        switch row.cue {
+        case let .cap(cap):
             let token = Text("Up to \(cap.formatted)")
             tokens.append(decision ? token.fontWeight(.semibold).foregroundStyle(palette.text) :
                 token)
-        }
-        if let summary {
-            switch row.cue {
-            case .missingEvidence: tokens.append(Text("Missing evidence"))
-            case let .study(count):
-                let unit: InboxSummaryInput.StudyUnit = row.kind == .rank ?
-                    .sets(blind: false) : .items
-                let text = InboxSummaryInput.studyCountText(count, unit: unit)
-                let units: [InboxSummaryInput.StudyUnit] = row.kind == .rank ?
-                    [.sets(blind: false), .sets(blind: true)] : [.items]
-                let variants = units.map { InboxSummaryInput.studyCountText(count, unit: $0) }
-                let spelled = NumberFormatter.localizedString(from: NSNumber(value: count),
-                                                              number: .spellOut)
-                let words = summary.lowercased().split { !$0.isLetter && !$0.isNumber }
-                    .replacing(spelled.split { !$0.isLetter }, with: [Substring(String(count))])
-                let repeated = variants.contains { words.contains($0.split(separator: " ")) }
-                if !repeated {
-                    tokens.append(Text(verbatim: text))
-                }
-            case let .duration(milliseconds): tokens.append(Text(playbackTime(milliseconds)))
-            default: break
+        case .missingEvidence: tokens.append(Text("Missing evidence"))
+        case let .study(count):
+            guard let summary else { break }
+            let unit: InboxSummaryInput.StudyUnit = row.kind == .rank ?
+                .sets(blind: false) : .items
+            let text = InboxSummaryInput.studyCountText(count, unit: unit)
+            let units: [InboxSummaryInput.StudyUnit] = row.kind == .rank ?
+                [.sets(blind: false), .sets(blind: true)] : [.items]
+            let variants = units.map { InboxSummaryInput.studyCountText(count, unit: $0) }
+            let spelled = NumberFormatter.localizedString(from: NSNumber(value: count),
+                                                          number: .spellOut)
+            let words = summary.lowercased().split { !$0.isLetter && !$0.isNumber }
+                .replacing(spelled.split { !$0.isLetter }, with: [Substring(String(count))])
+            let repeated = variants.contains { words.contains($0.split(separator: " ")) }
+            if !repeated {
+                tokens.append(Text(verbatim: text))
             }
+        case let .duration(milliseconds): tokens.append(Text(playbackTime(milliseconds)))
+        case .thumbnail, nil: break
         }
         tokens += context
         if size.isAccessibilitySize {
@@ -203,13 +198,13 @@ struct InboxRowContent: View {
         case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
         default: tokens.append(Text(row.status.rawValue))
         }
+        if row.unsynced {
+            tokens.append(Text("Draft on this device"))
+        }
         if decision {
             if let expiry = row.expiresAt {
                 let expires = "Expires \(expiry.date.inboxTimestamp)"
                 tokens.append(Text(verbatim: expires.replacing(" ", with: "\u{00A0}")))
-            }
-            if row.unsynced {
-                tokens.append(Text("Draft on this device"))
             }
             if row.updated {
                 tokens.append(Text("Updated \(row.updatedAt.date.inboxTimestamp)"))
