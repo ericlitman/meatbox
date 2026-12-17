@@ -1,7 +1,9 @@
 import Foundation
+import os
 
 public final class DraftFileStore: Sendable {
     public let account: AccountDirectory
+    let importing = OSAllocatedUnfairLock(initialState: [UUID: ContentDigest]())
 
     public init(account: AccountDirectory) {
         self.account = account
@@ -87,7 +89,11 @@ public final class DraftFileStore: Sendable {
             var next = record.draft
             try change(&next)
             guard next.matches(base) else { throw InboxError.wrongAccount }
-            if record.draft.synced != next.synced {
+            var unstamped = next
+            unstamped.updatedAt = record.draft.updatedAt
+            if unstamped.synced == record.draft.synced {
+                next = unstamped
+            } else {
                 record.unsynced = true
             }
             record.draft = next

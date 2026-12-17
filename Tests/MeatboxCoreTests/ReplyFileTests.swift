@@ -15,11 +15,21 @@ import Testing
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data(source.lastPathComponent.utf8).write(to: source)
     }
-    let kept = try store.importReplyFile(sources[0], for: id)
-    let gone = try store.importReplyFile(sources[1], for: id)
+    let (kept, keptHold) = try store.importReplyFile(sources[0], for: id)
+    let (gone, goneHold) = try store.importReplyFile(sources[1], for: id)
+    store.pruneReplyFiles(for: id, keeping: [])
+    #expect(try store.replyFile(gone, for: id).lastPathComponent == String(gone.digest
+            .stringValue.suffix(64)))
+    store.releaseReplyFile(keptHold)
+    store.releaseReplyFile(goneHold)
     let preview = try store.replyPreview(kept, for: id)
     #expect(preview.lastPathComponent == "notes.txt")
     #expect(try Data(contentsOf: preview) == Data("notes.txt".utf8))
+    try store.releaseReplyFile(store.importReplyFile(sources[0], for: id).hold)
+    let inode = { (url: URL) in
+        try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int
+    }
+    #expect(try inode(store.replyPreview(kept, for: id)) == inode(store.replyFile(kept, for: id)))
     var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
     draft.replyAttachments = [kept]
     try store.edit(draft)

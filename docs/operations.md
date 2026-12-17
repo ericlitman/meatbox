@@ -13,8 +13,10 @@ It reapplies the idempotent identity and project setup (0001), then checks
 `schema_migrations` before adding inbox and delivery (0002), push devices (0003) and the
 staged upload operation (0004). Do not apply SQL files by hand.
 
-1. Let clients sync active drafts. Keep any unsynced edits on their devices. Pause publishers,
-   listeners and webhook consumers. Record request IDs, revisions and pending event IDs.
+1. Let clients sync active drafts. Keep any unsynced edits on their devices. Reply attachments
+   in an unsent draft stay on the device that added them until the answer is sent, so those
+   drafts show as unsynced. Pause publishers, listeners and webhook consumers. Record request
+   IDs, revisions and pending event IDs.
    From an owner profile, `meatbox get "$id"` shows each request's `deliveryState`. To read a
    pending event, run `meatbox wait "$id" --timeout 5` with the original publisher's credential
    and `--state-dir`, which holds the conversation route. For a T3 Code conversation, run that

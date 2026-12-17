@@ -233,7 +233,12 @@ private struct FailingUpload: DraftTransport {
     #expect(record?.draft.generalNote == "peer")
     #expect(record?.draft.items.first?.viewport == draft.items.first?.viewport)
     #expect(record?.draft.replyAttachments == [file])
-    #expect(try store.edit(#require(record).draft) { $0.replyAttachments = [] }.unsynced == false)
+    let later = try Timestamp("2030-01-01T00:00:00Z")
+    let cleared = try store.edit(#require(record).draft) {
+        $0.replyAttachments = []
+        $0.updatedAt = later
+    }
+    #expect(!cleared.unsynced && cleared.draft.updatedAt == record?.draft.updatedAt)
 }
 
 @Test func staleFieldEditKeepsNewerSyncedFields() throws {

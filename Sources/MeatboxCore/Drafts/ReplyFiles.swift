@@ -30,7 +30,9 @@ public extension DraftFileStore {
         account.drafts(id).appending(path: "reply-files")
     }
 
-    func importReplyFile(_ source: URL, for id: RequestId) throws -> ReplyAttachment {
+    func importReplyFile(
+        _ source: URL, for id: RequestId
+    ) throws -> (file: ReplyAttachment, hold: UUID) {
         let scoped = source.startAccessingSecurityScopedResource()
         defer {
             if scoped {
@@ -62,8 +64,19 @@ public extension DraftFileStore {
                                        byteSize: Int64(blob.size))
         guard file.isValid else { throw ReplyFileError.unreadable(name) }
         let target = root.appending(component: String(blob.digest.suffix(64)))
-        try account.access { try install(temp, at: target) }
-        return file
+        let hold = UUID()
+        importing.withLock { $0[hold] = file.digest }
+        do {
+            try account.access { try install(temp, at: target) }
+        } catch {
+            releaseReplyFile(hold)
+            throw error
+        }
+        return (file, hold)
+    }
+
+    func releaseReplyFile(_ hold: UUID) {
+        importing.withLock { $0[hold] = nil }
     }
 
     func replyFile(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
@@ -83,9 +96,15 @@ public extension DraftFileStore {
             .appending(component: source.lastPathComponent).appending(component: file.exportName)
         try account.access {
             let manager = FileManager.default
-            guard !manager.fileExists(atPath: preview.path) else { return }
+            let ids = [preview, source].map {
+                (try? manager.attributesOfItem(atPath: $0.path))?[.systemFileNumber] as? Int
+            }
+            guard ids[0] == nil || ids[0] != ids[1] else { return }
             try manager.createDirectory(at: preview.deletingLastPathComponent(),
                                         withIntermediateDirectories: true)
+            if ids[0] != nil {
+                try manager.removeItem(at: preview)
+            }
             try manager.linkItem(at: source, to: preview)
         }
         return preview
@@ -121,7 +140,7 @@ public extension DraftFileStore {
             let previews = try AttachmentStore.contents(of: folder(id).appending(path: "previews"))
             let stored = try AttachmentStore.contents(of: folder(id)) + previews
             guard !stored.isEmpty else { return }
-            var keep = extra
+            var keep = extra.union(importing.withLock { Set($0.values) })
             for base in try manager.contentsOfDirectory(atPath: account.drafts(id).path) {
                 guard let revision = UInt32(base),
                       let record = try account.load(LocalDraftRecord.self,

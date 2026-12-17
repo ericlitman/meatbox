@@ -117,7 +117,10 @@ meatbox download <request-id> <digest> [--out <file-or-directory>] [--force]
 
 With one digest the default destination is the current directory. Use `--force` to replace
 existing files. Meatbox verifies SHA-256 and byte size before installing each file. The JSON
-result contains `requestId` and `files`, with the attachment fields, `path` and `verified: true`.
+result contains `requestId`, the answer's `eventId` and `files`, with the attachment fields,
+`path` and `verified: true`. A filename longer than 255 bytes is shortened to fit, keeping its
+extension. Before you apply or acknowledge, check that `eventId` matches the answer event from
+`meatbox get`.
 
 For a grant from flags, `--executor ID`, `--batch-id ID`, `--batch-revision N` and
 `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, are required. Write

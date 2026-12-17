@@ -23,6 +23,7 @@ final class ReplyFileState {
 
     func cancelImports() {
         generation += 1
+        importing = 0
     }
 
     func clearProblems() {
@@ -109,7 +110,6 @@ struct ReplyAttachmentsShelf: View {
         let kept = attachments.filter { $0.digest != file.digest }
         attachments = kept
         state.clearProblems()
-        guard state.importing == 0 else { return }
         Task { [engine, requestId] in await engine.pruneReplyFiles(for: requestId, keeping: kept) }
     }
 
@@ -158,7 +158,11 @@ struct ReplyAttachmentsShelf: View {
         state.importing += 1
         let generation = state.generation
         Task {
-            defer { state.importing -= 1 }
+            defer {
+                if state.generation == generation {
+                    state.importing -= 1
+                }
+            }
             do {
                 let url = try await source()
                 defer {
@@ -166,9 +170,11 @@ struct ReplyAttachmentsShelf: View {
                         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                     }
                 }
-                let file = try await Task.detached { [drafts = engine.drafts, requestId] in
+                let drafts = engine.drafts
+                let (file, hold) = try await Task.detached { [requestId] in
                     try drafts.importReplyFile(url, for: requestId)
                 }.value
+                defer { drafts.releaseReplyFile(hold) }
                 guard state.generation == generation else { return }
                 guard !attachments.contains(where: { $0.digest == file.digest }) else {
                     throw ReplyFileError.duplicate(file.filename)
@@ -225,16 +231,6 @@ private func temporaryCopy(of source: URL) throws -> URL {
         }
     }
 #else
-    extension NSPasteboard {
-        var replyImage: Data? {
-            if let png = data(forType: .png) {
-                return png
-            }
-            guard let tiff = data(forType: .tiff) else { return nil }
-            return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        }
-    }
-
     extension MacEditor {
         var shelf: ReplyAttachmentsShelf {
             ReplyAttachmentsShelf(attachments: field(\.replyAttachments), requestId: id,
@@ -247,6 +243,9 @@ private func temporaryCopy(of source: URL) throws -> URL {
         func paste(_ data: Data) {
             state.clearProblems()
             add(temporary: true) {
+                guard Int64(data.count) <= ReplyAttachment.maxBytes else {
+                    throw ReplyFileError.tooLarge("pasted-image.png", Int64(data.count))
+                }
                 let url = try temporaryFile(named: "pasted-image.png")
                 try data.write(to: url)
                 return url

@@ -2306,8 +2306,8 @@ async fn download_verifies_current_reply_before_replacing_files() {
     let rid = ask["requestId"].as_str().unwrap();
     let hex = hex::encode(sha2::Sha256::digest(b"bytes"));
     let digest = format!("sha256:{hex}");
-    let file =
-        json!({"filename":"reply.txt","digest":digest,"mediaType":"text/plain","byteSize":5});
+    let name = format!("{}{}.txt", "a".repeat(250), "é".repeat(46));
+    let file = json!({"filename":name,"digest":digest,"mediaType":"text/plain","byteSize":5});
     let submission = json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"reply",
         "answer":{"kind":"response","text":"Red","wrapUp":false,"attachments":[file]}});
     fs::write(root.join("answer.json"), submission.to_string()).unwrap();
@@ -2321,7 +2321,9 @@ async fn download_verifies_current_reply_before_replacing_files() {
     assert_eq!(wake["attachments"], json!([file]));
     let all = call(&["download", rid, "--out", "files"]);
     assert_eq!(all["files"][0]["verified"], true);
-    assert_eq!(fs::read(root.join("files/reply.txt")).unwrap(), b"bytes");
+    assert_eq!(all["eventId"], event["eventId"]);
+    let saved = format!("{}.txt", "a".repeat(250));
+    assert_eq!(fs::read(root.join("files").join(saved)).unwrap(), b"bytes");
     let single = ["download", rid, &digest, "--out", "copy.txt"];
     call(&single);
     run(cli(root).args(single), 3);

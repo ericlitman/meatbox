@@ -338,11 +338,15 @@ extension MacAppCoordinator {
     }
 
     private func pasteImage(on surface: MacSurface) -> Bool {
+        let board = NSPasteboard.general
         guard let id = surface.selection, let request = workspace.store?.cache.requests[id],
               [.choice, .response].contains(InteractionKind(request.interaction)),
               let editor = workspace.activeEditor(for: request, surface: surface), editor.writable,
-              NSPasteboard.general.availableType(from: [.string, .fileURL]) == nil,
-              let image = NSPasteboard.general.replyImage else { return false }
+              board.availableType(from: [.string, .fileURL]) == nil,
+              let image = board.data(forType: .png) ?? board.data(forType: .tiff).flatMap({
+                  NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
+              })
+        else { return false }
         editor.shelf.paste(image)
         return true
     }

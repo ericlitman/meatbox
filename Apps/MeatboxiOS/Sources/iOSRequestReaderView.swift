@@ -148,6 +148,7 @@ struct IOSRequestReaderView: View {
             }
         }
         .onChange(of: store.cache.cursor) { reload() }
+        .onChange(of: store.lastRefresh) { reload() }
         .onChange(of: pending) { reload() }
         .onChange(of: store.unsynced.contains(id)) { _, unsynced in
             if !unsynced {

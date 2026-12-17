@@ -42,7 +42,7 @@ pub fn run(
         }
         let path = if digest.is_none() || destination.is_dir() {
             std::fs::create_dir_all(&destination)?;
-            let path = destination.join(&file.filename);
+            let path = destination.join(component(&file.filename));
             if std::fs::metadata(&path).is_ok_and(|m| written.contains(&(m.dev(), m.ino()))) {
                 return Err(invalid("duplicate filename, download by digest instead"));
             }
@@ -61,7 +61,24 @@ pub fn run(
     if digest.is_some() && files.is_empty() {
         return Err(invalid("digest not in current answer"));
     }
-    Ok(json!({"requestId":request_id,"files":files}))
+    Ok(json!({"requestId":request_id,"eventId":record.event_id,"files":files}))
+}
+
+fn component(name: &str) -> String {
+    const MAX: usize = 255;
+    const STEM: usize = 200;
+    if name.len() <= MAX {
+        return name.to_owned();
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() < MAX - STEM => (stem, &name[stem.len()..]),
+        _ => (name, ""),
+    };
+    let mut end = MAX - extension.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
 }
 
 fn save(client: &Client, file: &ReplyAttachment, path: &Path, force: bool) -> Result<()> {
