@@ -70,10 +70,12 @@ public actor SyncEngine {
         }
         if changed {
             try account.access {
-                try account.write(loaded, to: url)
                 if rescoped {
-                    try? FileManager.default.removeItem(at: account.summariesFile)
+                    do {
+                        try FileManager.default.removeItem(at: account.summariesFile)
+                    } catch CocoaError.fileNoSuchFile {}
                 }
+                try account.write(loaded, to: url)
             }
         }
         cache = loaded

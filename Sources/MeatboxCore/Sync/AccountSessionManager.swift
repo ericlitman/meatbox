@@ -8,7 +8,7 @@ extension SHA256.Digest {
     }
 }
 
-public struct CachedSummary: Codable, Sendable {
+public struct CachedSummary: Codable, Equatable, Sendable {
     public let key: Data
     public let text: String
 
@@ -83,23 +83,19 @@ public final class AccountDirectory: Sendable {
         directory.appending(component: "summaries.json")
     }
 
-    public func loadSummaries() -> [Data: String] {
-        guard let entries = try? access({
+    public func loadSummaries() -> [String: CachedSummary] {
+        let entries = (try? access {
             try load([String: CachedSummary].self, at: summariesFile)
-        }) else { return [:] }
-        var result: [Data: String] = [:]
-        for entry in entries.values {
-            guard !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                continue
-            }
-            result[entry.key] = entry.text
+        }) ?? [:]
+        return entries.filter {
+            !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return result
     }
 
-    public func saveSummary(_ entry: CachedSummary, for id: RequestId) {
+    func saveSummary(_ entry: CachedSummary, for id: RequestId) {
         try? access {
             var entries = (try? load([String: CachedSummary].self, at: summariesFile)) ?? [:]
+            guard entries[id.stringValue] != entry else { return }
             entries[id.stringValue] = entry
             try write(entries, to: summariesFile)
         }

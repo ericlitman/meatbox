@@ -14,7 +14,7 @@
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
         public let persistSummaries: Bool
-        public let savedSummaries: [Data: String]
+        public let savedSummaries: [String: CachedSummary]
         private var active = true
         private var deadlineTask: Task<Void, Never>?
 

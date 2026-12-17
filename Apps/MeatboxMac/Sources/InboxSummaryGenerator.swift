@@ -161,6 +161,7 @@ final class InboxRowSummaries {
     private var results: [Data: String] = [:]
     @ObservationIgnored private var holding = false
     @ObservationIgnored private var pending: [Data: String] = [:]
+    @ObservationIgnored private var accepted: [Data: String] = [:]
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     func text(
@@ -174,10 +175,22 @@ final class InboxRowSummaries {
                 row.summary ?? InboxSummaryInput.genericAction
         }
         let input = InboxSummaryInput(row, request: request)
-        if let key = input.cacheKey {
-            return results[key] ?? store.savedSummaries[key] ?? input.fallback
+        guard let key = input.cacheKey else { return input.fallback }
+        return results[key] ?? savedText(key, for: row.id, in: store) ?? input.fallback
+    }
+
+    private func savedText(_ key: Data, for id: RequestId, in store: InboxStore) -> String? {
+        let saved = store.savedSummaries[id.stringValue]
+        return saved?.key == key ? saved?.text : nil
+    }
+
+    private func persist(
+        _ text: String, _ key: Data, for id: RequestId, in store: InboxStore
+    ) async -> Bool {
+        guard store.persistSummaries else { return true }
+        return await store.engine.saveSummary(CachedSummary(key: key, text: text), for: id) {
+            InboxSummaryInput($0, request: $1).cacheKey == key
         }
-        return input.fallback
     }
 
     func setHolding(_ held: Bool) {
@@ -191,6 +204,7 @@ final class InboxRowSummaries {
     func clear() {
         worker?.cancel()
         pending.removeAll()
+        accepted.removeAll()
         results.removeAll()
     }
 
@@ -214,44 +228,55 @@ final class InboxRowSummaries {
             worker = Task(priority: .utility) {
                 await previous?.value
                 for input in inputs {
-                    guard let key = input.cacheKey, let prompt = input.prompt,
-                          results[key] == nil, pending[key] == nil,
-                          store.savedSummaries[key] == nil
-                    else { continue }
                     guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    let session = LanguageModelSession(
-                        model: .default,
-                        instructions: InboxSummaryInput.instructions
-                    )
-                    let accepted: String?
-                    do {
-                        let response = try await session.respond(to: prompt)
-                        accepted = input.acceptedSummary(from: response.content)
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        accepted = nil
+                    guard let key = input.cacheKey, let prompt = input.prompt else { continue }
+                    if let text = accepted[key] ?? savedText(key, for: input.id, in: store) {
+                        _ = await persist(text, key, for: input.id, in: store)
+                        continue
                     }
-                    guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    guard let liveRow = InboxOrdering.project(
-                        store.cache, freshness: store.freshness
-                    )[.toAnswer].first(where: { $0.id == input.id }),
-                        let current = try? store.request(for: liveRow),
-                        InboxSummaryInput(liveRow, request: current).cacheKey == key
-                    else { continue }
-                    if let accepted, store.persistSummaries {
-                        store.engine.drafts.account.saveSummary(
-                            CachedSummary(key: key, text: accepted), for: input.id
-                        )
-                    }
-                    let display = accepted ?? input.fallback
-                    if holding {
-                        pending[key] = display
-                    } else {
-                        results[key] = display
-                    }
+                    guard results[key] == nil, pending[key] == nil else { continue }
+                    await summarize(input, key: key, prompt: prompt, in: store)
                 }
             }
         #endif
     }
+
+    #if canImport(FoundationModels)
+        @available(macOS 26.0, iOS 26.0, *)
+        private func summarize(
+            _ input: InboxSummaryInput, key: Data, prompt: String, in store: InboxStore
+        ) async {
+            let session = LanguageModelSession(
+                model: .default,
+                instructions: InboxSummaryInput.instructions
+            )
+            let acceptedText: String?
+            do {
+                let response = try await session.respond(to: prompt)
+                acceptedText = input.acceptedSummary(from: response.content)
+            } catch is CancellationError {
+                return
+            } catch {
+                acceptedText = nil
+            }
+            guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+            guard let liveRow = InboxOrdering
+                .project(store.cache, freshness: store.freshness)[.toAnswer]
+                .first(where: { $0.id == input.id }),
+                let current = try? store.request(for: liveRow),
+                InboxSummaryInput(liveRow, request: current).cacheKey == key
+            else { return }
+            if let acceptedText {
+                guard await persist(acceptedText, key, for: input.id, in: store),
+                      !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+                accepted[key] = acceptedText
+            }
+            let display = acceptedText ?? input.fallback
+            if holding {
+                pending[key] = display
+            } else {
+                results[key] = display
+            }
+        }
+    #endif
 }
