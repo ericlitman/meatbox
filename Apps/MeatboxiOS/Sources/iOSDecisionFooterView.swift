@@ -5,6 +5,7 @@ struct IOSDecisionFooterView: View {
     let draft: ReaderDraft
     let request: DecisionRequest
     let embeds: Bool
+    let inline: Bool
     let base: EventId?
     @Binding var correcting: Bool
     @Binding var sending: Bool
@@ -13,7 +14,7 @@ struct IOSDecisionFooterView: View {
         let answer = visual ? draft.comparisonAnswer : draft.document.reply(
             for: request, wrapUp: draft.flag("wrapUp").wrappedValue
         )
-        Group {
+        let controls = Group {
             if !embeds || visual {
                 let ready = draft.replyFiles.ready(draft.document, for: request)
                 let enabled = answer != nil && ready
@@ -37,10 +38,14 @@ struct IOSDecisionFooterView: View {
         }
         .disabled(sending)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal)
+        .padding(.horizontal, inline ? Appearance.inset : nil)
         .padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { ReaderDivider() }
+        if inline {
+            controls
+        } else {
+            controls.background(.bar)
+                .overlay(alignment: .top) { ReaderDivider() }
+        }
     }
 
     private func send(_ answer: AnswerPayload) {

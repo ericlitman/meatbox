@@ -255,7 +255,7 @@ struct StudySubmission: View {
                 .onChange(of: answer, initial: true) { offer($1) }
             if !correcting, completion == .allowEarlyStop {
                 action("Stop early with feedback", accepted(partial))
-                    .buttonStyle(ReaderButton())
+                    .buttonStyle(ReaderButton(tinted: true)).optionSurface()
             }
         }
         .insetOptionSurface()

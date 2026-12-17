@@ -18,7 +18,6 @@ final class MacSurface {
     var pinned = false
     var constrained = false
     var measuredHeight: CGFloat?
-    var projectInsets = EdgeInsets()
 
     var searching = false
     var highlight: PendingDecisionSummary?

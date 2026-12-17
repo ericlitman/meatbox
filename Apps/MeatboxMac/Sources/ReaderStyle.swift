@@ -71,7 +71,7 @@ struct ReaderButton: ButtonStyle {
         let label = link || tinted ? tint : palette.text
         configuration.label
             .font(primary || tinted ? Appearance.action : Appearance.section)
-            .foregroundStyle(primary ? ink : enabled ? label : palette.metadata)
+            .foregroundStyle(primary || !enabled ? ink : label)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, row || link || square ? 0 : 12)

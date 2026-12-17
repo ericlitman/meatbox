@@ -20,7 +20,6 @@ struct MacReaderDestination: View {
                 VStack(spacing: 0) {
                     ProjectLine(request: request, draft: draft,
                                 conversation: surface.conversation(request))
-                        .padding(surface.detached ? EdgeInsets() : surface.projectInsets)
                     ReaderDivider()
                     MacBanners(surface: surface)
                     content(request, store: store)
@@ -123,14 +122,15 @@ struct MacRequestReaderView: View {
     var body: some View {
         ScrollViewReader { proxy in
             reader
-                .onChange(of: review.problem, proxy.revealNotices)
-                .onChange(of: conflict, proxy.revealNotices)
-                .onChange(of: review.replaced, proxy.revealNotices)
+                .onChange(of: review.problem, initial: true, proxy.revealNotices)
+                .onChange(of: conflict, initial: true, proxy.revealNotices)
+                .onChange(of: review.replaced, initial: true, proxy.revealNotices)
         }
     }
 
     private var reader: some View {
         let bar = MacActionBar(editor: editor)
+        let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
@@ -186,7 +186,7 @@ struct MacRequestReaderView: View {
             .padding(.vertical, 16)
             .readerTypography(scheme)
         }
-        .modifier(ReaderScroll(viewport: editor.visual ? editor.viewport : nil))
+        .modifier(ReaderScroll(viewport: editor.visual && !hasNotice ? editor.viewport : nil))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inFlow, bar.hasContent {
                 VStack(spacing: 0) {

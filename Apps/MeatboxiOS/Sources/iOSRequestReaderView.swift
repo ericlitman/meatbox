@@ -173,8 +173,8 @@ struct IOSRequestReaderView: View {
     }
 
     private var footer: some View {
-        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, base: base,
-                              correcting: $correcting, sending: $sending)
+        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, inline: inline,
+                              base: base, correcting: $correcting, sending: $sending)
     }
 }
 

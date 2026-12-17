@@ -209,10 +209,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if next == mode, panel.isVisible, geometry == layout, frame == targetFrame {
             return
         }
-        let detail = geometry.frame(for: .detail)
-        surface.projectInsets = next == .wide ? EdgeInsets(
-            top: 0, leading: detail.minX - frame.minX, bottom: 0, trailing: frame.maxX - detail.maxX
-        ) : EdgeInsets()
         targetFrame = frame
         surface.constrained = geometry.constrained
         let prior = mode
