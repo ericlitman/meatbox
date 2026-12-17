@@ -1,19 +1,28 @@
 import AppKit
 import MeatboxCore
-import SwiftUI
 
 final class NotchPanel: NSPanel {
-    let body = NotchBody()
+    let body = NotchBodyView()
     let mark = NSButton()
     private let decoration = NSWindow(contentRect: .zero, styleMask: .borderless,
                                       backing: .buffered, defer: true)
     private let shadow = CALayer()
     private let bridge = CALayer()
-    var animation: Task<Void, Never>?
-    private var velocity = CGSize.zero
+    private weak var host: NSView?
+    private var current = NotchMotion.State(rect: .zero, shape: .init(.collapsed, flat: true))
+    var motion: NotchMotion?
+    var driver: CADisplayLink?
     var visiting = false
     override var canBecomeKey: Bool {
         visiting
+    }
+
+    var bodyScreenRect: CGRect {
+        convertToScreen(body.convert(body.bounds, to: nil))
+    }
+
+    func bodyContains(_ point: CGPoint) -> Bool {
+        body.bodyContains(body.convert(point, from: nil))
     }
 
     init() {
@@ -26,9 +35,11 @@ final class NotchPanel: NSPanel {
         isRestorable = false
         isMovable = false
         animationBehavior = .none
-        contentView = body
+        contentView?.wantsLayer = true
+        contentView?.addSubview(body)
         mark.isBordered = false
-        mark.imagePosition = .noImage
+        mark.imagePosition = .imageOnly
+        mark.imageScaling = .scaleNone
         mark.appearance = NSAppearance(named: .darkAqua)
         mark.focusRingType = .none
         mark.setButtonType(.momentaryChange)
@@ -51,82 +62,126 @@ final class NotchPanel: NSPanel {
         }
     }
 
+    override func orderOut(_ sender: Any?) {
+        stopLink()
+        hideDecoration()
+        super.orderOut(sender)
+    }
+
     func relinquishKey() {
         guard isKeyWindow else { return }
         orderOut(nil)
         orderFrontRegardless()
     }
 
-    func fadeOut(_ host: NSView) {
+    func fadeOut(_ host: NSView, closing: Bool) {
         guard !host.isHidden, let layer = host.layer else { return }
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.1 : 0.08
-        layer.add(fade, forKey: "dismiss")
+        fade.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ?
+            0.1 : (closing ? 0.116 : 0.144)
+        layer.add(fade, forKey: "content")
     }
 
-    func update(_ count: ActionableCountDisplay) {
-        let label: String
-        let symbol: NSImage?
-        switch count {
-        case let .stale(value):
-            symbol = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
-            label = "\(value)"
-        case .live(0):
-            symbol = nil
-            label = "–"
-        default:
-            symbol = NSImage(size: CGSize(width: 6, height: 6), flipped: false) { rect in
-                NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1).setFill()
-                NSBezierPath(ovalIn: rect).fill()
-                return true
+    func animate(to layout: NotchLayout, host: NSView?, from prior: NotchGeometry.Body) {
+        let rect = layout.frame
+        let geometry = layout.geometry
+        let mode = layout.mode
+        stopLink()
+        self.host = host
+        let showing = !isVisible
+        if showing {
+            current = NotchMotion.State(rect: rect, shape: .init(mode, flat: geometry.neck == nil),
+                                        opacity: 0, content: mode == .collapsed ? 0 : 1)
+        } else if current.rect != geometry.frame(size: current.rect.size) {
+            current.rect = geometry.frame(size: current.rect.size)
+            current.velocity = .zero
+        }
+        let transition = NotchMotion(
+            from: current, to: layout, prior: prior,
+            reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
+        motion = transition
+        let bounds = geometry.envelope(from: transition.start.rect, to: rect)
+        withoutActions {
+            if showing, mode == .collapsed {
+                host?.isHidden = true
+            } else if mode != .collapsed {
+                host?.setFrameSize(rect.size)
+                host?.isHidden = false
             }
-            label = count.badge
+            mark.isHidden = false
+            setFrame(bounds.panel, display: false)
+            decoration.setFrame(bounds.decoration, display: false)
+            render(transition.start, geometry: geometry)
+            if showing {
+                orderFrontRegardless()
+            }
+            if decoration.parent == nil {
+                addChildWindow(decoration, ordered: .below)
+            }
         }
-        let title = NSMutableAttributedString()
-        if let symbol {
-            let attachment = NSTextAttachment()
-            attachment.image = symbol
-            attachment.bounds = CGRect(x: 0, y: 5 - symbol.size.height / 2,
-                                       width: symbol.size.width, height: symbol.size.height)
-            title.append(NSAttributedString(attachment: attachment))
-            title.append(NSAttributedString(string: " ", attributes: [.kern: 3]))
-        }
-        title.append(NSAttributedString(string: label, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: count == .live(0) ? NSColor.lightGray : NSColor.white,
-        ]))
-        mark.attributedTitle = title
-        mark.setAccessibilityLabel(count.description)
+        startLink()
     }
 
-    private func draw(_ frame: CGRect, layout: NotchGeometry, mode: NotchGeometry.Body) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        setFrame(frame, display: false)
-        mark.frame = body.bounds
-        let path = body.outline(mode, flat: layout.neck == nil)
+    func draw(_ state: NotchMotion.State, geometry: NotchGeometry) {
+        withoutActions {
+            render(state, geometry: geometry)
+        }
+    }
+
+    func settle(_ transition: NotchMotion) {
+        let target = transition.target
+        let bounds = transition.geometry.envelope(from: target.rect, to: target.rect)
+        withoutActions {
+            if frame != bounds.panel {
+                setFrame(bounds.panel, display: false)
+            }
+            if decoration.frame != bounds.decoration {
+                decoration.setFrame(bounds.decoration, display: false)
+            }
+            render(target, geometry: transition.geometry)
+            host?.isHidden = target.content == 0
+            mark.isHidden = target.content == 1
+            if target.content == 0, transition.geometry.bridge == nil {
+                hideDecoration()
+            }
+        }
+    }
+
+    private func render(_ state: NotchMotion.State, geometry: NotchGeometry) {
+        current = state
+        let rect = state.rect
+        body.frame = convertFromScreen(rect)
+        body.alphaValue = state.opacity
+        let shape = state.shape
+        let path = NotchBodyView.outline(in: body.bounds, ear: shape.ear,
+                                         bottomRadius: shape.bottomRadius,
+                                         topRadius: shape.topRadius)
         body.maskLayer.frame = body.bounds
         body.maskLayer.path = path
-        let open = mode != .collapsed
-        guard open || layout.bridge != nil else {
-            hideDecoration()
-            return
-        }
-        let bounds = frame.insetBy(dx: -36, dy: -18).offsetBy(dx: 0, dy: -18)
-            .union(layout.bridge ?? .null)
-        decoration.setFrame(bounds, display: false)
-        shadow.frame = frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        shadow.frame = decoration.convertFromScreen(rect)
         shadow.shadowPath = path
-        shadow.shadowOpacity = open ? 0.22 : 0
-        bridge.frame = layout.bridge?.offsetBy(dx: -bounds.minX, dy: -bounds.minY) ?? .zero
-        if decoration.parent == nil {
-            addChildWindow(decoration, ordered: .below)
+        shadow.shadowOpacity = Float(shape.shadowOpacity * state.opacity)
+        bridge.frame = geometry.bridge.map { decoration.convertFromScreen($0) } ?? .zero
+        bridge.opacity = Float(state.opacity)
+        mark.frame = body.bounds
+        mark.alphaValue = 1 - state.content
+        if let host, !host.isHidden {
+            host.alphaValue = state.content
+            host.setFrameOrigin(CGPoint(x: (body.bounds.width - host.frame.width) / 2,
+                                        y: body.bounds.height - host.frame.height + state.slide))
         }
     }
 
-    func hideDecoration() {
+    private func withoutActions(_ changes: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        changes()
+        CATransaction.commit()
+    }
+
+    private func hideDecoration() {
         if decoration.parent != nil {
             removeChildWindow(decoration)
             decoration.orderOut(nil)
@@ -134,128 +189,61 @@ final class NotchPanel: NSPanel {
     }
 }
 
-final class NotchBody: NSView {
-    let maskLayer = CAShapeLayer()
-    var hover: ((Bool) -> Void)?
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        layer?.mask = maskLayer
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect,
-                                                              .mouseEnteredAndExited],
-                                       owner: self, userInfo: nil))
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        nil
-    }
-
-    override func mouseEntered(with _: NSEvent) {
-        hover?(true)
-    }
-
-    override func mouseExited(with _: NSEvent) {
-        hover?(false)
-    }
-
-    func outline(_ mode: NotchGeometry.Body, flat: Bool) -> CGPath {
-        let collapsed = mode == .collapsed
-        let radius = flat && collapsed ? 12 : mode.radius
-        let top: CGFloat = flat ? (collapsed ? 12 : 14) : 0
-        let ear = flat ? 0 : min(collapsed ? 6 : 10, bounds.width / 2, bounds.height / 2)
-        let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: top,
-                                           bottomTrailingRadius: top, topTrailingRadius: radius,
-                                           style: .continuous)
-        let base = shape.path(in: bounds.insetBy(dx: ear, dy: 0)).cgPath
-        guard ear > 0 else { return base }
-        let ears = CGMutablePath()
-        for edge in [bounds.minX, bounds.maxX] {
-            let side = edge == 0 ? ear : -ear
-            ears.move(to: CGPoint(x: edge, y: bounds.maxY))
-            ears.addQuadCurve(to: CGPoint(x: edge + side, y: bounds.maxY - ear),
-                              control: CGPoint(x: edge + side, y: bounds.maxY))
-            ears.addLine(to: CGPoint(x: edge + side, y: bounds.maxY))
-            ears.closeSubpath()
-        }
-        return base.union(ears)
-    }
-}
-
 extension NotchPanel {
-    func animate(
-        to frame: CGRect, geometry: NotchGeometry, host: NSView?,
-        from prior: NotchGeometry.Body, mode: NotchGeometry.Body
-    ) {
-        animation?.cancel()
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let start = self.frame.size
-        let delta = CGSize(width: frame.width - start.width, height: frame.height - start.height)
-        let initial = velocity
-        let spring = mode.spring(from: prior)
-        let instant = reduce || !isVisible || prior == mode
-        let duration = instant ? 0 : spring.settlingDuration(target: delta.animatableData,
-                                                             epsilon: 0.001)
-        let collapsed = mode == .collapsed
-        if instant {
-            draw(frame, layout: geometry, mode: mode)
-            align(host, target: frame)
+    func update(_ count: ActionableCountDisplay) {
+        let icon: NSImage?
+        let label: String
+        switch count {
+        case .live(0), .stale(0): return
+        case let .live(value):
+            icon = Self.live
+            label = "\(value)"
+        case let .stale(value):
+            icon = Self.stale
+            label = "\(value)"
+        case .unknownUnavailable:
+            icon = Self.unavailable
+            label = ""
         }
-        let fade = reduce ? 0.1 : (collapsed ? 0.08 : 0.12)
-        if let host {
-            host.alphaValue = collapsed ? 1 : 0
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = fade
-                host.animator().alphaValue = collapsed ? 0 : 1
-            }
+        mark.setAccessibilityLabel(count.description)
+        guard let icon, !label.isEmpty else {
+            mark.image = icon
+            return
         }
-        animation = Task { [self] in
-            let began = CACurrentMediaTime()
-            while !Task.isCancelled {
-                let elapsed = CACurrentMediaTime() - began
-                guard elapsed < duration else { break }
-                let value = spring.value(target: delta.animatableData,
-                                         initialVelocity: initial.animatableData, time: elapsed)
-                velocity.animatableData = spring.velocity(target: delta.animatableData,
-                                                          initialVelocity: initial.animatableData,
-                                                          time: elapsed)
-                var size = start
-                size.animatableData += value
-                draw(geometry.frame(size: size), layout: geometry, mode: mode)
-                align(host, target: frame)
-                try? await Task.sleep(for: .milliseconds(8))
-            }
-            guard !Task.isCancelled else { return }
-            velocity = .zero
-            draw(frame, layout: geometry, mode: mode)
-            align(host, target: frame)
-            if let host {
-                host.isHidden = collapsed
-            }
+        let text = NSAttributedString(string: label, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ])
+        let offset = icon.size.width + 5
+        let size = CGSize(width: ceil(offset + text.size().width), height: 16)
+        mark.image = NSImage(size: size, flipped: false) { rect in
+            icon.draw(at: CGPoint(x: 0, y: rect.midY - icon.size.height / 2),
+                      from: .zero, operation: .sourceOver, fraction: 1)
+            text.draw(at: CGPoint(x: offset, y: rect.midY - text.size().height / 2))
+            return true
         }
     }
 
-    private func align(_ host: NSView?, target: CGRect) {
-        guard let host else { return }
-        let originX = host.frame.width == target.width ? target.minX - frame.minX :
-            (frame.width - host.frame.width) / 2
-        host.setFrameOrigin(CGPoint(x: originX, y: frame.height - host.frame.height))
-    }
-}
+    private static let live = tinted(
+        NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage, side: 15,
+        color: NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
+    )
+    private static let stale = tinted(
+        NSImage(systemSymbolName: "clock", accessibilityDescription: nil), side: 13,
+        color: NSColor(srgbRed: 1, green: 209 / 255, blue: 124 / 255, alpha: 1)
+    )
+    private static let unavailable = tinted(
+        NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: nil), side: 14,
+        color: NSColor(srgbRed: 1, green: 147 / 255, blue: 143 / 255, alpha: 1)
+    )
 
-private extension NotchGeometry.Body {
-    func spring(from prior: Self) -> Spring {
-        if self == .collapsed {
-            return Spring(response: 0.25, dampingRatio: 1)
+    private static func tinted(_ source: NSImage?, side: CGFloat, color: NSColor) -> NSImage? {
+        guard let source else { return nil }
+        return NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
+            source.draw(in: rect)
+            color.setFill()
+            rect.fill(using: .sourceAtop)
+            return true
         }
-        if self == .peek {
-            return Spring(response: 0.28, dampingRatio: 0.90)
-        }
-        if prior == .collapsed || prior == .peek {
-            return Spring(response: 0.38, dampingRatio: 0.86)
-        }
-        return Spring(response: 0.32, dampingRatio: 0.92)
     }
 }

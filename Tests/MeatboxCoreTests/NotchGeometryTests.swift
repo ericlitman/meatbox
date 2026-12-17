@@ -14,8 +14,13 @@ struct NotchGeometryTests {
 
     @Test func cameraAndMenuBar() {
         let layout = geometry(screen)
-        #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 540, width: 212, height: 22))
-        #expect(layout.frame(for: .peek) == CGRect(x: -986, y: 462, width: 372, height: 100))
+        #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 542, width: 212, height: 20))
+        #expect(layout.frame(for: .peek(.row)) == CGRect(x: -1008, y: 476, width: 416, height: 86))
+        #expect(layout.frame(for: .peek(.status)).height == 68)
+        #expect(layout.frame(for: .peek(.rowWithCap)).height == 96)
+        let lip = layout.frame(for: .collapsed)
+        let hover = layout.frame(size: CGSize(width: lip.width + 4, height: lip.height + 2))
+        #expect(hover == CGRect(x: -908, y: 540, width: 216, height: 22))
         #expect(layout.bridge == nil)
         let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
         #expect(lower.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
@@ -37,10 +42,52 @@ struct NotchGeometryTests {
             let layout = NotchGeometry(frame: screen, visible: screen, scale: 2,
                                        inset: height, left: first, right: second)
             #expect(layout.neck == nil)
+            #expect(layout.frame(for: .peek(.row)).size == CGSize(width: 396, height: 86))
             let pill = CGRect(x: -834, y: 570, width: 68, height: 24)
             #expect(layout.frame(for: .collapsed) == pill)
             #expect(layout.frame(for: .wide).maxY == pill.maxY)
         }
+    }
+
+    @Test func shapeProgressIsIndependentOfSize() {
+        let lip = NotchShapeState(.collapsed, flat: false)
+        let peek = NotchShapeState(.peek(.row), flat: false)
+        let size = CGSize(width: 416, height: 86)
+        #expect(lip.interpolated(to: peek, progress: -1, size: size) == lip)
+        #expect(lip.interpolated(to: peek, progress: 2, size: size) == peek)
+        let halfway = lip.interpolated(to: peek, progress: 0.5, size: size)
+        #expect(halfway.ear == 8)
+        #expect(halfway.bottomRadius == 14)
+        #expect(halfway.topRadius == 0)
+        #expect(halfway.shadowOpacity == 0.11)
+        let flat = NotchShapeState(.collapsed, flat: true)
+        #expect(flat.topRadius == 12 && flat.bottomRadius == 12 && flat.ear == 0)
+        let narrow = CGSize(width: 8, height: 14)
+        #expect(lip.interpolated(to: peek, progress: 1, size: narrow).ear == 4)
+        let short = CGSize(width: 68, height: 10)
+        let clamped = peek.interpolated(to: flat, progress: 0.5, size: short)
+        #expect(clamped.ear == 5 && clamped.topRadius == 5 && clamped.bottomRadius == 5)
+    }
+
+    @Test func transitionEnvelopes() {
+        let layout = geometry(screen)
+        let lip = layout.frame(for: .collapsed)
+        let peek = layout.frame(for: .peek(.row))
+        let expansion = layout.envelope(from: lip, to: peek)
+        #expect(expansion.panel == peek)
+        #expect(expansion.decoration == CGRect(x: -1044, y: 440, width: 488, height: 122))
+        let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
+        let wide = lower.frame(for: .wide)
+        let collapse = lower.envelope(from: wide, to: lower.frame(for: .collapsed))
+        #expect(collapse.panel == wide)
+        #expect(collapse.decoration.maxY == lower.bridge?.maxY)
+        #expect(collapse.decoration.minY == wide.minY - 36)
+        #expect(lower.envelope(from: wide, to: wide).panel == wide)
+        let empty = layout.envelope(from: .zero, to: .zero)
+        #expect(empty.panel == .zero && empty.decoration.width == 72)
+        let invalid = CGRect(x: 5, y: 5, width: CGFloat.nan, height: -10)
+        #expect(layout.envelope(from: invalid, to: peek).panel == peek)
+        #expect(layout.envelope(from: .null, to: invalid).panel == .zero)
     }
 
     @Test func sideDockKeepsNeckOnCamera() {

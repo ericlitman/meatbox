@@ -129,7 +129,7 @@ struct MacRequestReaderView: View {
     }
 
     private var reader: some View {
-        let bar = MacActionBar(editor: editor)
+        let bar = MacActionBar(editor: editor, inFlow: inFlow)
         let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {

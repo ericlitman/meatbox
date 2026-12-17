@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MacActionBar: View {
     let editor: MacEditor
+    var inFlow = false
     private var request: DecisionRequest {
         editor.request
     }
@@ -47,7 +48,7 @@ struct MacActionBar: View {
         }
         .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, Appearance.inset)
+        .padding(.horizontal, inFlow ? 0 : Appearance.inset)
         .padding(.vertical, 10)
     }
 }

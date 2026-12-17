@@ -2,7 +2,6 @@ import AppKit
 import MeatboxCore
 import SwiftUI
 @preconcurrency import UserNotifications
-import WebKit
 
 @MainActor
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
@@ -10,7 +9,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     lazy var panel = NotchPanelController(workspace: workspace)
     private lazy var status = StatusItemController(coordinator: self)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
-    private var restored = false
+    private(set) var restored = false
     private(set) var locked = false
     private var monitor: Any?
     private var updates: Task<Void, Never>?
@@ -31,11 +30,12 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             guard let self else { return event }
             return keyDown(event)
         }
-        updateAttention()
+        observeAttention()
         followRoutes()
         updates = Task {
             await workspace.start()
             restored = true
+            updateAttention()
             openQueuedLinks()
             await workspace.refresh()
             if !workspace.preview, workspace.store == nil, !panel.surface.visiting {
@@ -265,14 +265,27 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             Task { await controller.reconnect() }
         }
     }
+}
+
+extension MacAppCoordinator {
+    private func observeAttention() {
+        withObservationTracking {
+            _ = workspace.count
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeAttention() }
+        }
+        updateAttention()
+    }
 
     func updateAttention() {
-        status.update(
-            workspace.count,
-            showCount: UserDefaults.standard.bool(forKey: "hideSurround")
-        )
-        panel.panel.update(workspace.count)
-        panel.position()
+        let count = workspace.count
+        let hidden = UserDefaults.standard.bool(forKey: "hideSurround")
+        let hide = hidden || !restored || (!count.hasPending && count != .unknownUnavailable)
+        status.update(count, showCount: hidden)
+        if !hide {
+            panel.panel.update(count)
+        }
+        panel.position(hideCollapsed: hide)
     }
 
     func resetSurfaces() {
@@ -376,22 +389,5 @@ extension MacAppCoordinator {
             panel.dismiss(keyboard: true)
         }
         return nil
-    }
-}
-
-private extension NSWindow {
-    var webEditing: Bool {
-        var view = firstResponder as? NSView
-        while let current = view {
-            if current is WKWebView {
-                return true
-            }
-            view = current.superview
-        }
-        return false
-    }
-
-    var composing: Bool {
-        (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 }

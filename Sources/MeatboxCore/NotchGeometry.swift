@@ -1,17 +1,31 @@
 import Foundation
 
 public struct NotchGeometry: Equatable, Sendable {
+    public enum PeekStyle: CGFloat, Sendable {
+        case status = 68
+        case row = 86
+        case rowWithCap = 96
+    }
+
     public enum Body: Equatable, Sendable {
-        case collapsed, peek, pairing(details: Bool), inbox, detail, wide
+        case collapsed, peek(PeekStyle), pairing(details: Bool), inbox, detail, wide
 
         public var radius: CGFloat {
             switch self {
-            case .collapsed: 11
+            case .collapsed: 10
             case .peek: 18
             case .pairing: 22
             case .inbox, .detail: 24
             case .wide: 28
             }
+        }
+
+        public func ear(flat: Bool) -> CGFloat {
+            flat ? 0 : (self == .collapsed ? 6 : 10)
+        }
+
+        public func topRadius(flat: Bool) -> CGFloat {
+            flat ? (self == .collapsed ? 12 : 14) : 0
         }
     }
 
@@ -61,8 +75,9 @@ public struct NotchGeometry: Equatable, Sendable {
         let width = neck?.width ?? 0
         let size = switch body {
         case .collapsed:
-            CGSize(width: neck == nil ? 68 : width + 12, height: neck == nil ? 24 : 22)
-        case .peek: CGSize(width: max(width + 48, 372), height: 100)
+            CGSize(width: neck == nil ? 68 : width + 12, height: neck == nil ? 24 : 20)
+        case let .peek(style):
+            CGSize(width: neck == nil ? 396 : max(width + 48, 416), height: style.rawValue)
         case let .pairing(details): CGSize(width: 460, height: details ? 520 : 364)
         case .inbox: CGSize(width: 520, height: 600)
         case .detail: CGSize(width: 620, height: 680)
@@ -88,6 +103,20 @@ public struct NotchGeometry: Equatable, Sendable {
                       width: width, height: height)
     }
 
+    public func envelope(
+        from start: CGRect, to target: CGRect
+    ) -> (panel: CGRect, decoration: CGRect) {
+        func usable(_ rect: CGRect) -> CGRect {
+            guard rect.minX.isFinite, rect.minY.isFinite,
+                  rect.maxX.isFinite, rect.maxY.isFinite else { return .null }
+            return rect.standardized
+        }
+        let union = usable(start).union(usable(target))
+        let panel = union.isNull ? .zero : union
+        let shadow = panel.insetBy(dx: -36, dy: -18).offsetBy(dx: 0, dy: -18)
+        return (panel, shadow.union(bridge ?? .null))
+    }
+
     private func aligned(_ rect: CGRect) -> CGRect {
         func pixel(_ value: CGFloat) -> CGFloat {
             (value * scale).rounded() / scale
@@ -96,5 +125,33 @@ public struct NotchGeometry: Equatable, Sendable {
         let bottom = pixel(rect.minY)
         return CGRect(x: left, y: bottom, width: pixel(rect.maxX) - left,
                       height: pixel(rect.maxY) - bottom)
+    }
+}
+
+public struct NotchShapeState: Equatable, Sendable {
+    public private(set) var ear: CGFloat
+    public private(set) var bottomRadius: CGFloat
+    public private(set) var topRadius: CGFloat
+    public private(set) var shadowOpacity: CGFloat
+
+    public init(_ body: NotchGeometry.Body, flat: Bool) {
+        ear = body.ear(flat: flat)
+        topRadius = body.topRadius(flat: flat)
+        bottomRadius = flat && body == .collapsed ? 12 : body.radius
+        shadowOpacity = body == .collapsed ? 0 : 0.22
+    }
+
+    public func interpolated(to target: Self, progress: CGFloat, size: CGSize) -> Self {
+        let unit = min(1, max(0, progress))
+        let limit = max(0, min(size.width, size.height) / 2)
+        func blend(_ key: KeyPath<Self, CGFloat>) -> CGFloat {
+            self[keyPath: key] * (1 - unit) + target[keyPath: key] * unit
+        }
+        var shape = self
+        shape.ear = min(limit, blend(\.ear))
+        shape.bottomRadius = min(limit, blend(\.bottomRadius))
+        shape.topRadius = min(limit, blend(\.topRadius))
+        shape.shadowOpacity = blend(\.shadowOpacity)
+        return shape
     }
 }
