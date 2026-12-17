@@ -80,8 +80,8 @@ final class MacSurface {
         return inbox
     }
 
-    func measure(_ height: CGFloat, for target: Page) {
-        guard page == target, !detached else { return }
+    func measurePairing(_ height: CGFloat) {
+        guard page == .pairing, !detached else { return }
         measuredHeight = min(680, max(280, ceil(height) + 44))
         workspace.coordinator?.panel.position()
     }
