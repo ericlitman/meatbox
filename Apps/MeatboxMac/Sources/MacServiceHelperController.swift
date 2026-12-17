@@ -14,7 +14,7 @@ final class MacServiceHelperController {
 
     static let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
     private let preview: Bool
-    private let agent: SMAppService?
+    private let agentPlist: String?
     @ObservationIgnored private var input: Pipe?
     private var process: Process?
     private(set) var state = State.stopped
@@ -27,13 +27,22 @@ final class MacServiceHelperController {
         network = !preview && (try? String(contentsOf: Self.bindFile, encoding: .utf8))
             == Self.networkBind
         if !preview, let id = Bundle.main.bundleIdentifier, Self.signed {
-            agent = .agent(plistName: "\(id).service.plist")
-            if agent?.status == .enabled {
+            let plist = "\(id).service.plist"
+            agentPlist = plist
+            if SMAppService.agent(plistName: plist).status == .enabled {
                 state = .background
             }
         } else {
-            agent = nil
+            agentPlist = nil
         }
+    }
+
+    private var agent: SMAppService? {
+        agentPlist.map(SMAppService.agent(plistName:))
+    }
+
+    private nonisolated static func unregisterAgent(_ plist: String) async throws {
+        try await SMAppService.agent(plistName: plist).unregister()
     }
 
     private static var signed: Bool {
@@ -104,7 +113,7 @@ final class MacServiceHelperController {
     }
 
     func reconcile() async {
-        guard let agent, state != .starting else { return }
+        guard let agentPlist, let agent, state != .starting else { return }
         if state == .background, agent.status == .requiresApproval {
             state = .stopped
             await start()
@@ -114,7 +123,7 @@ final class MacServiceHelperController {
         state = .starting
         await endForeground()
         do {
-            try await agent.unregister()
+            try await Self.unregisterAgent(agentPlist)
             try agent.register()
             state = .background
         } catch {
@@ -125,8 +134,9 @@ final class MacServiceHelperController {
     func stop() async {
         UserDefaults.standard.set(true, forKey: "localServiceStopped")
         do {
-            if let agent, agent.status == .enabled || agent.status == .requiresApproval {
-                try await agent.unregister()
+            let registered = agent?.status == .enabled || agent?.status == .requiresApproval
+            if let agentPlist, registered {
+                try await Self.unregisterAgent(agentPlist)
             }
             await endForeground()
             state = .stopped
