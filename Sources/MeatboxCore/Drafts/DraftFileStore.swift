@@ -3,7 +3,9 @@ import os
 
 public final class DraftFileStore: Sendable {
     public let account: AccountDirectory
-    let references = OSAllocatedUnfairLock(initialState: [UUID: Set<ContentDigest>]())
+    let references = OSAllocatedUnfairLock(
+        initialState: [UUID: (RequestId, Set<ContentDigest>)]()
+    )
 
     public init(account: AccountDirectory) {
         self.account = account
@@ -132,10 +134,15 @@ public final class DraftFileStore: Sendable {
             .contains { !$0.draft.replyAttachments.isEmpty }
     }
 
-    func clearReplyAttachments(_ id: RequestId, revision: UInt32) throws {
+    func clearReplyAttachments(
+        _ id: RequestId, revision: UInt32, removing digests: Set<ContentDigest>
+    ) throws {
         guard let record = try load(id, revision: revision),
-              !record.draft.replyAttachments.isEmpty else { return }
-        try update(record.draft) { $0.draft.replyAttachments = [] }
+              record.draft.replyAttachments.contains(where: { digests.contains($0.digest) })
+        else { return }
+        try update(record.draft) {
+            $0.draft.replyAttachments.removeAll { digests.contains($0.digest) }
+        }
     }
 
     func close() {

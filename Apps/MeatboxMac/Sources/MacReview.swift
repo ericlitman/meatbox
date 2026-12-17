@@ -34,7 +34,7 @@ final class MacReview {
         didSet {
             let old = Set(oldValue?.inputs.document.replyAttachments.map(\.digest) ?? [])
             let new = Set(correction?.inputs.document.replyAttachments.map(\.digest) ?? [])
-            drafts.setReplyFileReferences(new, for: referenceToken)
+            drafts.setReplyFileReferences(new, for: id, token: referenceToken)
             let removed = old.subtracting(new)
             if !removed.isEmpty {
                 Task { [store, id] in await store.engine.pruneReplyFiles(removed, for: id) }
@@ -131,7 +131,7 @@ final class MacReview {
     }
 
     deinit {
-        drafts.setReplyFileReferences([], for: referenceToken)
+        drafts.setReplyFileReferences([], for: id, token: referenceToken)
     }
 
     private static func file(_ id: RequestId, revision: UInt32, in directory: URL?) -> URL? {

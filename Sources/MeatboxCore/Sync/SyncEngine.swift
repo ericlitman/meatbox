@@ -176,8 +176,10 @@ extension SyncEngine {
             }
             if case let .answered(record) = receipt.outcome {
                 drafts.promote(record.submission.answer.replyAttachments, for: pending.requestId)
+                let sent = record.submission.answer.replyAttachments.map(\.digest)
                 try? drafts.clearReplyAttachments(pending.requestId,
-                                                  revision: record.submission.baseRevision)
+                                                  revision: record.submission.baseRevision,
+                                                  removing: Set(sent))
             }
             try? settleAskBacks()
             return nil

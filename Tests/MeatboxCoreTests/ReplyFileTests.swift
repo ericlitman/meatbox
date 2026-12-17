@@ -21,12 +21,16 @@ import Testing
     store.pruneReplyFiles(both, for: id, keeping: [])
     #expect(try store.replyFile(gone, for: id).lastPathComponent == String(gone.digest
             .stringValue.suffix(64)))
-    store.setReplyFileReferences([], for: keptHold)
-    store.setReplyFileReferences([], for: goneHold)
+    store.setReplyFileReferences([], for: id, token: keptHold)
+    store.setReplyFileReferences([], for: id, token: goneHold)
     let preview = try store.replyPreview(kept, for: id)
     #expect(preview.lastPathComponent == "notes.txt")
     #expect(try Data(contentsOf: preview) == Data("notes.txt".utf8))
-    try store.setReplyFileReferences([], for: store.importReplyFile(sources[0], for: id).hold)
+    try store.setReplyFileReferences(
+        [],
+        for: id,
+        token: store.importReplyFile(sources[0], for: id).hold
+    )
     let inode = { (url: URL) in
         try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int
     }
@@ -58,14 +62,20 @@ import Testing
         let source = root.appending(component: name)
         try Data(name.utf8).write(to: source)
         let (file, hold) = try store.importReplyFile(source, for: id)
-        store.setReplyFileReferences([], for: hold)
+        store.setReplyFileReferences([], for: id, token: hold)
         return file
     }
     let token = UUID()
-    store.setReplyFileReferences([files[0].digest], for: token)
+    store.setReplyFileReferences([files[0].digest], for: id, token: token)
     store.pruneReplyFiles([files[0].digest], for: id, keeping: [])
     #expect(throws: Never.self) { try store.replyFile(files[0], for: id) }
-    store.setReplyFileReferences([], for: token)
+    let other = try mixedRequests()[1].identity.requestId
+    let (copy, hold) = try store.importReplyFile(root.appending(component: "first.txt"), for: other)
+    store.setReplyFileReferences([], for: other, token: hold)
+    store.pruneReplyFiles([copy.digest], for: other, keeping: [])
+    #expect(throws: (any Error).self) { try store.replyFile(copy, for: other) }
+    #expect(throws: Never.self) { try store.replyFile(files[0], for: id) }
+    store.setReplyFileReferences([], for: id, token: token)
     store.pruneReplyFiles([files[0].digest], for: id, keeping: [])
     #expect(throws: (any Error).self) { try store.replyFile(files[0], for: id) }
     #expect(throws: Never.self) { try store.replyFile(files[1], for: id) }
@@ -85,10 +95,14 @@ import Testing
     let source = root.appending(component: "notes.txt")
     try Data("notes".utf8).write(to: source)
     let (file, hold) = try store.importReplyFile(source, for: id)
-    store.setReplyFileReferences([], for: hold)
+    store.setReplyFileReferences([], for: id, token: hold)
+    let unsent = root.appending(component: "unsent.txt")
+    try Data("unsent".utf8).write(to: unsent)
+    let (kept, keptHold) = try store.importReplyFile(unsent, for: id)
+    store.setReplyFileReferences([], for: id, token: keptHold)
     #expect(try !store.holdsLocalState(id, revision: revision))
     let blank = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
-    let record = try store.edit(blank) { $0.replyAttachments = [file] }
+    let record = try store.edit(blank) { $0.replyAttachments = [file, kept] }
     #expect(!record.unsynced)
     #expect(try store.holdsLocalState(id, revision: revision))
     #expect(try store.holdsLocalState(id, revision: revision + 1))
@@ -96,6 +110,9 @@ import Testing
     try await InboxActionController(engine: engine)
         .answer(.respond("text", attachments: [file]), for: request)
     try await engine.synchronize()
+    #expect(try store.load(id, revision: revision)?.draft.replyAttachments == [kept])
+    #expect(try store.holdsLocalState(id, revision: revision))
+    try store.clearReplyAttachments(id, revision: revision, removing: [kept.digest])
     #expect(try store.load(id, revision: revision)?.draft.replyAttachments == [])
     #expect(try !store.holdsLocalState(id, revision: revision))
     #expect(!FileManager.default.fileExists(atPath: preview.deletingLastPathComponent().path))

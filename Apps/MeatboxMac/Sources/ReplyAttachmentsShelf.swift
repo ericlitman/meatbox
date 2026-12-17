@@ -177,16 +177,22 @@ struct ReplyAttachmentsShelf: View {
                 let (file, hold) = try await Task.detached { [requestId] in
                     try drafts.importReplyFile(url, for: requestId)
                 }.value
-                defer { drafts.setReplyFileReferences([], for: hold) }
+                defer { drafts.setReplyFileReferences([], for: requestId, token: hold) }
                 guard state.generation == generation else {
+                    drafts.setReplyFileReferences([], for: requestId, token: hold)
                     prune(file.digest)
                     return
                 }
                 guard !attachments.contains(where: { $0.digest == file.digest }) else {
                     throw ReplyFileError.duplicate(file.filename)
                 }
-                state.available.insert(file.digest)
                 attachments.append(file)
+                guard attachments.contains(where: { $0.digest == file.digest }) else {
+                    drafts.setReplyFileReferences([], for: requestId, token: hold)
+                    prune(file.digest)
+                    return
+                }
+                state.available.insert(file.digest)
             } catch {
                 guard state.generation == generation else { return }
                 let failure = error as? ReplyFileError ?? .unreadable(nil)

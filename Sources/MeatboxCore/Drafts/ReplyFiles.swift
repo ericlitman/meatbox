@@ -73,18 +73,18 @@ public extension DraftFileStore {
                                        byteSize: Int64(blob.size))
         guard file.isValid else { throw ReplyFileError.unreadable(name) }
         let hold = UUID()
-        setReplyFileReferences([file.digest], for: hold)
+        setReplyFileReferences([file.digest], for: id, token: hold)
         do {
             try account.access { try install(temp, at: localFile(file.digest, for: id)) }
         } catch {
-            setReplyFileReferences([], for: hold)
+            setReplyFileReferences([], for: id, token: hold)
             throw error
         }
         return (file, hold)
     }
 
-    func setReplyFileReferences(_ digests: Set<ContentDigest>, for token: UUID) {
-        references.withLock { $0[token] = digests.isEmpty ? nil : digests }
+    func setReplyFileReferences(_ digests: Set<ContentDigest>, for id: RequestId, token: UUID) {
+        references.withLock { $0[token] = digests.isEmpty ? nil : (id, digests) }
     }
 
     func replyFile(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
@@ -154,7 +154,9 @@ public extension DraftFileStore {
         guard !digests.isEmpty else { return }
         let manager = FileManager.default
         try? account.access {
-            var keep = journal.union(references.withLock { Set($0.values.joined()) })
+            var keep = journal.union(references.withLock {
+                Set($0.values.filter { $0.0 == id }.flatMap(\.1))
+            })
             for base in try manager.contentsOfDirectory(atPath: account.drafts(id).path) {
                 guard let revision = UInt32(base),
                       let record = try account.load(LocalDraftRecord.self,
