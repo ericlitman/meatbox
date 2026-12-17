@@ -15,9 +15,22 @@ struct MacReaderDestination: View {
     var body: some View {
         Group {
             if let request, let store = surface.workspace.store, request.revision.state != .staged {
-                content(request, store: store)
+                let draft = request.revision.state == .open &&
+                    store.unsynced.contains(request.identity.requestId)
+                VStack(spacing: 0) {
+                    ProjectLine(request: request, draft: draft,
+                                conversation: surface.conversation(request))
+                        .padding(surface.detached ? EdgeInsets() : surface.projectInsets)
+                    ReaderDivider()
+                    MacBanners(surface: surface)
+                    content(request, store: store)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
-                ContentUnavailableView("Request unavailable", systemImage: "tray")
+                VStack(spacing: 0) {
+                    MacBanners(surface: surface)
+                    ContentUnavailableView("Request unavailable", systemImage: "tray")
+                }
             }
         }
         .task(id: request?.revision.expiresAt) {
@@ -54,13 +67,7 @@ struct MacReaderDestination: View {
         } else if let active {
             MacRequestReaderView(editor: MacEditor(review: active, surface: surface))
                 .id(ObjectIdentifier(active))
-                .onAppear {
-                    if !active.correcting {
-                        surface.measuredHeight = nil
-                        surface.workspace.coordinator?.panel.position()
-                    }
-                    store.editHere(id, surface: surface.id)
-                }
+                .onAppear { store.editHere(id, surface: surface.id) }
         } else if let failure {
             ContentUnavailableView(failure, systemImage: "exclamationmark.triangle")
             Button("Retry") { self.failure = nil }
@@ -85,7 +92,6 @@ struct MacReaderDestination: View {
 struct MacRequestReaderView: View {
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
-    @State private var asking = false
     private var request: DecisionRequest {
         editor.request
     }
@@ -103,68 +109,67 @@ struct MacRequestReaderView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header
-                    if !ContractCompatibility.checkWriteSupport(request).isEmpty {
-                        Label("Upgrade Meatbox to review this request.", systemImage: "lock")
-                        if case let .unknown(action) = request.interaction {
-                            if let summary = action.summary {
-                                Text(summary)
+        let bar = MacActionBar(editor: editor)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if !ContractCompatibility.checkWriteSupport(request).isEmpty {
+                    Label("Upgrade Meatbox to review this request.", systemImage: "lock")
+                    if case let .unknown(action) = request.interaction {
+                        if let summary = action.summary {
+                            Text(summary)
+                        }
+                    }
+                } else {
+                    if editor.supported, !editor.ownsLease {
+                        HStack {
+                            Label("Read only", systemImage: "lock")
+                            Button("Edit Here") {
+                                editor.store.editHere(editor.id, surface: editor.surface.id)
                             }
                         }
-                    } else {
-                        if editor.supported, !editor.ownsLease {
-                            HStack {
-                                Label("Read only", systemImage: "lock")
-                                Button("Edit Here") {
-                                    editor.store.editHere(editor.id, surface: editor.surface.id)
-                                }
-                            }
-                        }
-                        if !review.correcting {
-                            MacDraftRecovery(editor: editor)
-                        }
-                        ForEach(request.supplementary, id: \.contentKey) { item in
-                            if item.webBrief != nil, let media = workspace.media {
-                                MacBriefEvidence(request: request, item: item, media: media)
-                                    .containerRelativeFrame(.vertical)
-                            } else {
-                                MacEvidenceView(item: item, workspace: workspace,
-                                                blind: request.blinded)
-                            }
-                        }
-                        if editor.embedsSubmission {
-                            embedded
+                    }
+                    if !review.correcting {
+                        MacDraftRecovery(editor: editor)
+                    }
+                    ForEach(request.supplementary, id: \.contentKey) { item in
+                        if item.webBrief != nil, let media = workspace.media {
+                            MacBriefEvidence(request: request, item: item, media: media)
+                                .containerRelativeFrame(.vertical)
                         } else {
-                            choiceEvidence(images: true)
-                            interaction.disabled(!editor.writable)
+                            MacEvidenceView(item: item, workspace: workspace,
+                                            blind: request.blinded)
                         }
-                        clarifications
                     }
-                    if inFlow {
-                        actions
+                    if editor.embedsSubmission {
+                        embedded
+                    } else {
+                        choiceEvidence(images: true)
+                        interaction.disabled(!editor.writable)
                     }
+                    clarifications
                 }
-                .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, Appearance.inset)
-                .padding(.top, 8).padding(.bottom, 16)
-                .readerTypography(scheme)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if review.correcting {
-                        editor.surface.measure(height + (inFlow ? 0 : 52), for: .review(editor.id))
-                    }
+                notices
+                if inFlow, bar.hasContent {
+                    ReaderDivider()
+                    bar
                 }
             }
-            .modifier(ReaderScroll(viewport: editor.visual ? editor.viewport : nil))
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !inFlow {
-                    VStack(spacing: 0) { actions }
-                        .background(editor.surface
-                            .detached ? Color(nsColor: .windowBackgroundColor) : .black)
+            .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Appearance.inset)
+            .padding(.top, 8).padding(.bottom, 16)
+            .readerTypography(scheme)
+        }
+        .modifier(ReaderScroll(viewport: editor.visual ? editor.viewport : nil))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !inFlow, bar.hasContent {
+                VStack(spacing: 0) {
+                    ReaderDivider()
+                    bar
                 }
+                .background(editor.surface
+                    .detached ? Color(nsColor: .windowBackgroundColor) : .black)
             }
         }
         .onChange(of: editor.writable, initial: true) {
@@ -183,7 +188,7 @@ struct MacRequestReaderView: View {
         }
     }
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder private var notices: some View {
         if let problem = review.problem {
             Label(problem, systemImage: "exclamationmark.triangle").padding(10)
         }
@@ -198,16 +203,11 @@ struct MacRequestReaderView: View {
                 do { try review.correct() } catch { review.problem = error.localizedDescription }
             }, replace: review.replaceLatest).padding(10)
         }
-        ReaderDivider()
-        MacActionBar(editor: editor, asking: $asking)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let showLink = editor.embedsSubmission && !editor.visual
-            IdentityHeader(request: request,
-                           conversation: showLink ? editor.surface.conversation(request) : nil,
-                           draft: editor.store.unsynced.contains(editor.id))
+            IdentityHeader(request: request)
             let permission = InteractionKind(request.interaction) == .permission
             if let expiry = request.revision.expiresAt, !permission {
                 let verb = expiry.instant <= .now ? "Expired" : "Expires"

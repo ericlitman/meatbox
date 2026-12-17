@@ -38,6 +38,7 @@ struct ReaderButton: ButtonStyle {
     var row = false
     var link = false
     var tinted = false
+    var square = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -51,6 +52,7 @@ struct ReaderButton: ButtonStyle {
         let fill = selected == true ? palette.selection : hovering && enabled ? palette.hover : rest
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
+            let side = Appearance.actionHeight
             let dark = scheme == .dark || palette.coloredStatus
             let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x8E8E99) :
                 (enabled ? .white : Color(sRGB: 0x59595F))
@@ -58,6 +60,7 @@ struct ReaderButton: ButtonStyle {
             let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : darkDisabled) :
                 (enabled ? Color.meatbox : Color(sRGB: 0xE5E5EA))
         #else
+            let side = Appearance.target
             let ink: Color = enabled ? (scheme == .dark ? .black : .white) :
                 Color(sRGB: scheme == .dark ? 0x98989F : 0x59595F)
             let disabled = scheme == .light ? 0xE5E5EA :
@@ -70,8 +73,9 @@ struct ReaderButton: ButtonStyle {
             .foregroundStyle(primary ? ink : enabled ? label : palette.metadata)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, row || link ? 0 : 12)
-            .padding(.vertical, row ? 0 : 4)
+            .padding(.horizontal, row || link || square ? 0 : 12)
+            .padding(.vertical, row || square ? 0 : 4)
+            .frame(width: square ? side : nil, height: square ? side : nil)
             .frame(minWidth: Appearance.target,
                    minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
             .background(primary ? actionFill : fill, in: shape)

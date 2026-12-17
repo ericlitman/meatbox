@@ -6,11 +6,9 @@ struct ReceiptContent<EvidenceView: View>: View {
     let store: InboxStore
     let transport: HTTPInboxTransport?
     let files: AttachmentStore?
-    let conversation: ConversationLink
     let change: () -> Void
     let replace: (RequestId) -> Void
     @ViewBuilder let evidence: (DecisionRequest, Attachment) -> EvidenceView
-    var measure: (CGFloat) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @State private var revision: DecisionRequest?
     @State private var replacement: RequestId?
@@ -43,7 +41,6 @@ struct ReceiptContent<EvidenceView: View>: View {
                         IdentityHeader(request: original)
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
-                            ProjectLine(request: request)
                             Text("Original options unavailable")
                             Button("Retry") { attempt += 1 }
                         }
@@ -97,11 +94,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             .font(Appearance.body)
             .readerTypography(scheme)
             .textSelection(.enabled)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure($0) }
         }
-        #if os(iOS)
-        .modifier(ProjectTitle(request: request))
-        #endif
         .modifier(ReaderScroll(viewport: nil))
         .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: { wide = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer(detail) }
@@ -204,7 +197,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         let target = replaced && !lookupFailed
             ? replacement.flatMap { store.cache.requests[$0] == nil ? nil : $0 } : nil
         ReceiptFooterBar(
-            request: request, conversation: conversation, canChange: detail.canChange,
+            request: request, canChange: detail.canChange,
             retry: retry, target: target, change: change, attempt: { attempt += 1 },
             replace: replace
         )

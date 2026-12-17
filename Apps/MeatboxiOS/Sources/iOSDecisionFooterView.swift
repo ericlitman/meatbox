@@ -22,7 +22,6 @@ struct IOSDecisionFooterView: View {
                     correcting: correcting
                 )
                 DecisionButtons(
-                    conversation: ConversationLink(request: request),
                     correcting: correcting, enabled: enabled, hint: hint,
                     cancel: { correcting = false },
                     send: {

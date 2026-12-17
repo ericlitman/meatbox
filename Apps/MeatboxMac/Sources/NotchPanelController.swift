@@ -50,6 +50,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    var hostingWindow: NSWindow? {
+        host.window
+    }
+
     var active: Bool {
         surface.visiting && (surface.detached ? detached?.isKeyWindow == true : panel.isKeyWindow)
     }
@@ -199,13 +203,16 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         }
         let geometry = target.notch
         var frame = geometry.frame(for: next)
-        let measured = surface.selection != nil || surface.page == .pairing
-        if measured, !surface.detached, let height = surface.measuredHeight {
+        if surface.page == .pairing, !surface.detached, let height = surface.measuredHeight {
             frame = geometry.frame(size: CGSize(width: frame.width, height: height))
         }
         if next == mode, panel.isVisible, geometry == layout, frame == targetFrame {
             return
         }
+        let detail = geometry.frame(for: .detail)
+        surface.projectInsets = next == .wide ? EdgeInsets(
+            top: 0, leading: detail.minX - frame.minX, bottom: 0, trailing: frame.maxX - detail.maxX
+        ) : EdgeInsets()
         targetFrame = frame
         surface.constrained = geometry.constrained
         let prior = mode

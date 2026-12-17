@@ -81,6 +81,10 @@ struct IOSRequestReaderView: View {
         size.isAccessibilitySize || (keyboard && kind != .choice && kind != .response)
     }
 
+    private var showsFooter: Bool {
+        editable && (!embeds || request.reviewsVisually || correcting)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -97,7 +101,7 @@ struct IOSRequestReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Appearance.inset).padding(.top, 8).padding(.bottom, 16)
                 .readerTypography(scheme)
-                if inline, editable {
+                if inline, showsFooter {
                     footer
                 }
             }
@@ -117,12 +121,11 @@ struct IOSRequestReaderView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !inline, editable {
+            if !inline, showsFooter {
                 footer
             }
         }
-        .modifier(ProjectTitle(request: request))
-        .toolbar { menu }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { menu } }
         .refreshable {
             try? await store.refresh()
             reload()
@@ -177,9 +180,7 @@ struct IOSRequestReaderView: View {
 extension IOSRequestReaderView {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let showLink = kind != .choice && kind != .response || !editable
-            IdentityHeader(request: request,
-                           conversation: showLink ? ConversationLink(request: request) : nil)
+            IdentityHeader(request: request)
             if let expiry = request.revision.expiresAt, kind != .permission {
                 let verb = expired ? "Expired" : "Expires"
                 Label("\(verb) \(expiry.date.inboxTimestamp)", systemImage: "clock")

@@ -210,28 +210,28 @@ struct DecisionContextCard: View {
 }
 
 struct DecisionButtons: View {
-    let conversation: ConversationLink
     let correcting: Bool
     let enabled: Bool
     var hint: String?
     let cancel: () -> Void
     let send: () -> Void
-    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if correcting {
-                Button("Cancel", action: cancel).buttonStyle(ReaderButton(link: true))
-            }
             if !enabled, let hint {
                 Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) :
-                AnyLayout(HStackLayout(spacing: 12))
+            #if os(macOS)
+                let layout = AnyLayout(HStackLayout(spacing: 12))
+            #else
+                let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            #endif
             layout {
-                conversation
+                if correcting {
+                    Button("Cancel", action: cancel).buttonStyle(ReaderButton(link: true))
+                }
                 #if os(macOS)
                     Spacer(minLength: 0)
                 #endif
