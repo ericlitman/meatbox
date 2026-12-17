@@ -11,15 +11,21 @@ extension InboxStore {
     }
 }
 
+extension InboxFilter {
+    func scopeLabel(projects: [ProjectId: String]) -> String? {
+        let name = project.map { projects[$0] ?? $0.stringValue }
+        let labels = [section?.rawValue, name].compactMap(\.self)
+        return labels.isEmpty ? nil : labels.joined(separator: " · ")
+    }
+}
+
 struct InboxFilterBar: View {
     let store: InboxStore
 
     var body: some View {
-        if store.filter.section != nil || store.filter.project != nil {
+        if let scope = store.filter.scopeLabel(projects: store.inboxProjects) {
             HStack {
-                let project = store.filter.project.map { store.inboxProjects[$0] ?? $0.stringValue }
-                let labels = [store.filter.section?.rawValue, project].compactMap(\.self)
-                Text("Filtered: \(labels.joined(separator: " · "))").font(Appearance.metadata)
+                Text("Filtered: \(scope)").font(Appearance.metadata)
                 Spacer()
                 Button("Clear") {
                     store.filter.section = nil
@@ -131,6 +137,10 @@ struct InboxEmpty: View {
         } else if canFilter, store.freshness == .live || store.hasCache {
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
+            } description: {
+                if let scope = store.filter.scopeLabel(projects: store.inboxProjects) {
+                    Text("Filtered to \(scope)")
+                }
             } actions: {
                 Button("Clear filters") { store.filter = InboxFilter() }
             }

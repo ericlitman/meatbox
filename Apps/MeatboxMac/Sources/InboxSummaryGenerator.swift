@@ -91,18 +91,38 @@ struct InboxSummaryInput: Hashable {
     }
 
     private static let currencyCodes = Set(Locale.Currency.isoCurrencies.map(\.identifier))
+    private static let currencyWords: Set<String> = {
+        let english = Locale(identifier: "en_US")
+        var names: Set = ["cent", "cents"]
+        for code in currencyCodes {
+            guard let name = english.localizedString(forCurrencyCode: code) else { continue }
+            if let word = name.lowercased().split(whereSeparator: { !$0.isLetter }).last {
+                names.insert(String(word))
+                names.insert("\(word)s")
+            }
+        }
+        return names
+    }()
 
     private static func mentionsMoney(_ text: String) -> Bool {
-        if text.contains(/\p{Sc}/) {
+        if text.contains(/\p{Sc}/) || text.contains(/\b\d[\d,]*\.\d{2}\b/) {
             return true
         }
         let words = text.split { !$0.isLetter }
-        let units = /dollars?|cents?|euros?|pounds?|yen/.ignoresCase()
-        if words.contains(where: { $0.wholeMatch(of: units) != nil }) {
+        let commonUnits = /dollars?|cents?|euros?|pounds?|pesos?|yen|rupees?|francs?/.ignoresCase()
+        if words.contains(where: {
+            currencyCodes.contains(String($0)) || $0.wholeMatch(of: commonUnits) != nil
+        }) {
+            return true
+        }
+        let cappedAmount =
+            /\b(?:up to|cap(?:ped)? at|limit(?:ed)? to|max(?:imum)?(?: of)?|budget(?: of)?)\s+\S*\d/
+                .ignoresCase()
+        if text.contains(cappedAmount) {
             return true
         }
         return text.contains(where: \.isNumber) && words.contains {
-            currencyCodes.contains($0.uppercased())
+            currencyWords.contains($0.lowercased())
         }
     }
 

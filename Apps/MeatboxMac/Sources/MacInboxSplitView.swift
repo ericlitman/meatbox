@@ -5,6 +5,7 @@ struct MacQueueView: View {
     @Bindable var store: InboxStore
     let surface: MacSurface
     @State private var buffer = HitTargetStabilityBuffer()
+    @State private var shownRequests: [RequestId: DecisionRequest] = [:]
     @State private var hovering = false
     @State private var scrolling = false
     @State private var moving = false
@@ -57,7 +58,7 @@ struct MacQueueView: View {
                 }
                 .contentMargins(.horizontal, 0, for: .scrollContent)
                 .listStyle(.plain)
-                .scrollIndicators(surface.detached ? .automatic : .never)
+                .scrollIndicators(.never)
                 .scrollContentBackground(.hidden)
                 .focusable()
                 .focusEffectDisabled()
@@ -90,12 +91,13 @@ struct MacQueueView: View {
                 .onHover { hovering = $0 }
                 .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
                 .onChange(of: rows, initial: true) { _, next in
-                    buffer.update(next, holding: !buffer.rows.isEmpty && held)
+                    syncBuffer(next, holding: !buffer.rows.isEmpty && held)
                 }
                 .onChange(of: held, initial: true) { _, held in
                     summaries.setHolding(held)
                     if !held {
                         buffer.applyUpdates()
+                        shownRequests = store.cache.requests
                     }
                 }
                 .onChange(of: buffer.visibleRows) { old, visible in
@@ -113,11 +115,10 @@ struct MacQueueView: View {
                         surface.highlight = visible.first
                     }
                 }
-                .onChange(of: surface.workspace.manualRefreshes) { buffer.update(
-                    rows,
-                    holding: false
-                ) }
-                .onChange(of: store.filter) { buffer.update(rows, holding: false) }
+                .onChange(of: surface.workspace.manualRefreshes) {
+                    syncBuffer(rows, holding: false)
+                }
+                .onChange(of: store.filter) { syncBuffer(rows, holding: false) }
                 .overlay {
                     if buffer.rows.isEmpty, unsupported.isEmpty {
                         InboxEmpty(store: store) {
@@ -141,9 +142,11 @@ struct MacQueueView: View {
     private func entry(_ row: PendingDecisionSummary, showProject: Bool) -> some View {
         let selected = surface.highlight?.id == row.id
         let focused = selected && navigating
+        let request = shownRequests[row.id]
+            .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
         return Button { open(row) } label: {
             InboxRowContent(
-                row: row, request: try? store.request(for: row), files: surface.workspace.media,
+                row: row, request: request, files: surface.workspace.media,
                 refreshes: surface.workspace.manualRefreshes, summaries: summaries,
                 showProject: showProject, focused: focused
             )
@@ -154,16 +157,36 @@ struct MacQueueView: View {
         .listRowSeparator(.hidden)
     }
 
+    private func syncBuffer(_ next: [PendingDecisionSummary], holding: Bool) {
+        buffer.update(next, holding: holding)
+        if !holding {
+            shownRequests = store.cache.requests
+        }
+    }
+
     @ViewBuilder private var searchField: some View {
         let field = TextField("Search", text: $store.filter.search)
         if surface.detached {
             field.textFieldStyle(.roundedBorder)
         } else {
             let shape = RoundedRectangle(cornerRadius: 8)
-            field.textFieldStyle(.plain)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(ReaderPalette.attached.well, in: shape)
-                .overlay { shape.strokeBorder(ReaderPalette.attached.separator) }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(ReaderPalette.attached.metadata)
+                    .accessibilityHidden(true)
+                field.textFieldStyle(.plain)
+                if !store.filter.search.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") {
+                        store.filter.search = ""
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(ReaderPalette.attached.metadata)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(ReaderPalette.attached.well, in: shape)
+            .overlay { shape.strokeBorder(ReaderPalette.attached.separator) }
         }
     }
 
@@ -200,7 +223,7 @@ struct MacQueueView: View {
             }
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
-                    buffer.update(rows, holding: false)
+                    syncBuffer(rows, holding: false)
                     surface.stale = false
                 }
             }

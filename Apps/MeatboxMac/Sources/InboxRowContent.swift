@@ -58,7 +58,13 @@ struct InboxRowContent: View {
             artwork.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 if size.isAccessibilitySize {
-                    title
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title
+                        if focused {
+                            Image(systemName: "return").foregroundStyle(Color.meatbox)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         title.fixedSize(horizontal: false, vertical: true)
@@ -72,9 +78,6 @@ struct InboxRowContent: View {
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                         .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .accessibilityLabel(Text(verbatim: summary))
-                }
-                if size.isAccessibilitySize {
-                    trailing
                 }
                 if let metadata = metadata(summary: summary) {
                     metadata.foregroundStyle(palette.metadata)
@@ -177,6 +180,9 @@ struct InboxRowContent: View {
             }
         }
         tokens += context
+        if size.isAccessibilitySize {
+            tokens.append(Text(row.receivedAt.compact(in: .current, relativeTo: .now)))
+        }
         guard let first = tokens.first else { return nil }
         return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()
     }
