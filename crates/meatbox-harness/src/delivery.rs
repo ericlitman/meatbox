@@ -1,7 +1,7 @@
 use crate::{invalid, T3WorkflowRoute};
 use meatbox_core::{
     AccountId, ConversationId, EventAcknowledgement, EventEnvelope, EventId, EventPayload,
-    RequestId,
+    ReplyAttachment, RequestId,
 };
 use serde::Serialize;
 use std::io::{self, Write};
@@ -17,6 +17,8 @@ pub struct WakeEnvelope {
     pub conversation_id: ConversationId,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub t3_workflow: Option<T3WorkflowRoute>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ReplyAttachment>,
     pub next_command: [String; 5],
 }
 
@@ -60,6 +62,10 @@ impl WakeEnvelope {
             event_kind,
             conversation_id: event.conversation_id.clone(),
             t3_workflow: None,
+            attachments: match &event.payload {
+                EventPayload::Answer(a) => a.submission.answer.attachments().to_vec(),
+                _ => Vec::new(),
+            },
             next_command: [
                 "meatbox".into(),
                 "get".into(),

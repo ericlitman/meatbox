@@ -2282,3 +2282,111 @@ async fn t3_workflow_submission_delivery_and_closeout() {
     assert_eq!(issue["path"], "/t3Workflow");
     task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_verifies_current_reply_before_replacing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let server = root.join("server");
+    let (url, token, task) = serve(&server).await;
+    join(root, &url, &token);
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    fs::write(root.join("source.txt"), "bytes").unwrap();
+    let ask = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Color?",
+        "--attach",
+        "source.txt",
+        "--poll",
+    ]);
+    let rid = ask["requestId"].as_str().unwrap();
+    let hex = hex::encode(sha2::Sha256::digest(b"bytes"));
+    let digest = format!("sha256:{hex}");
+    let name = format!("{}{}.txt", "a".repeat(250), "é".repeat(46));
+    let file = json!({"filename":name,"digest":digest,"mediaType":"text/plain","byteSize":5});
+    let submission = json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"reply",
+        "answer":{"kind":"response","text":"Red","wrapUp":false,"attachments":[file]}});
+    fs::write(root.join("answer.json"), submission.to_string()).unwrap();
+    call(&["answer", rid, "--file", "answer.json"]);
+    let event = call(&["wait", rid, "--timeout", "5"]);
+    assert_eq!(
+        event["payload"]["submission"]["answer"]["attachments"][0],
+        file
+    );
+    let wake = call(&["listen", "--once", "--jsonl"]);
+    assert_eq!(wake["attachments"], json!([file]));
+    let all = call(&["download", rid, "--out", "files"]);
+    assert_eq!(all["files"][0]["verified"], true);
+    assert_eq!(all["eventId"], event["eventId"]);
+    let saved = format!("{}.txt", "a".repeat(250));
+    assert_eq!(fs::read(root.join("files").join(saved)).unwrap(), b"bytes");
+    let single = ["download", rid, &digest, "--out", "copy.txt"];
+    call(&single);
+    run(cli(root).args(single), 3);
+    let copy = root.join("copy.txt");
+    fs::write(&copy, "previous").unwrap();
+    run(cli(root).args(single).arg("--force"), 0);
+    assert_eq!(fs::read(&copy).unwrap(), b"bytes");
+    let account = ask["request"]["authority"]["recipientId"].as_str().unwrap();
+    fs::write(
+        server
+            .join("blobs")
+            .join(account)
+            .join(&hex[..2])
+            .join(&hex),
+        "wrong",
+    )
+    .unwrap();
+    run(cli(root).args(single).arg("--force"), 1);
+    assert_eq!(fs::read(&copy).unwrap(), b"bytes");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_all_never_overwrites_a_file_from_the_same_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    fs::write(root.join("upper.pdf"), "upper").unwrap();
+    fs::write(root.join("lower.pdf"), "lower").unwrap();
+    let ask = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Report?",
+        "--attach",
+        "upper.pdf",
+        "--attach",
+        "lower.pdf",
+        "--poll",
+    ]);
+    let rid = ask["requestId"].as_str().unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
+        json!({"filename":name,"digest":digest,"mediaType":"application/pdf","byteSize":5})
+    };
+    let files = [file("Report.pdf", b"upper"), file("report.pdf", b"lower")];
+    let submission = json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"reply",
+        "answer":{"kind":"response","text":"Both","wrapUp":false,"attachments":files}});
+    fs::write(root.join("answer.json"), submission.to_string()).unwrap();
+    call(&["answer", rid, "--file", "answer.json"]);
+    call(&["wait", rid, "--timeout", "5"]);
+    fs::create_dir(root.join("files")).unwrap();
+    fs::write(root.join("files/probe"), "").unwrap();
+    let folds_case = root.join("files/PROBE").exists();
+    let download = ["download", rid, "--out", "files", "--force"];
+    run(cli(root).args(download), if folds_case { 2 } else { 0 });
+    assert_eq!(fs::read(root.join("files/Report.pdf")).unwrap(), b"upper");
+    if !folds_case {
+        assert_eq!(fs::read(root.join("files/report.pdf")).unwrap(), b"lower");
+    }
+    task.abort();
+}

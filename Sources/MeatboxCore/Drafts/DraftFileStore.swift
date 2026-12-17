@@ -1,7 +1,11 @@
 import Foundation
+import os
 
 public final class DraftFileStore: Sendable {
     public let account: AccountDirectory
+    let references = OSAllocatedUnfairLock(
+        initialState: [UUID: (RequestId, Set<ContentDigest>)]()
+    )
 
     public init(account: AccountDirectory) {
         self.account = account
@@ -74,7 +78,8 @@ public final class DraftFileStore: Sendable {
         _ draft: DraftDocument,
         viewport: DraftViewport? = nil
     ) throws -> LocalDraftRecord {
-        try edit(draft, viewport: viewport) { $0 = draft }
+        let dirty = draft.replyAttachments.isEmpty || draft.synced != Self.blank(for: draft).synced
+        return try edit(draft, viewport: viewport, initiallyUnsynced: dirty) { $0 = draft }
     }
 
     @discardableResult
@@ -83,17 +88,60 @@ public final class DraftFileStore: Sendable {
         viewport: DraftViewport? = nil,
         change: (inout DraftDocument) throws -> Void
     ) throws -> LocalDraftRecord {
-        try update(base) { record in
+        let dirty = base.synced != Self.blank(for: base).synced
+        return try edit(base, viewport: viewport, initiallyUnsynced: dirty, change: change)
+    }
+
+    private static func blank(for draft: DraftDocument) -> DraftDocument {
+        DraftDocument(
+            state: DraftState(accountId: draft.accountId, requestId: draft.requestId,
+                              baseRevision: draft.baseRevision, viewedItemId: nil,
+                              selectedChoiceId: nil, items: [], conflictCopies: []),
+            updatedAt: draft.updatedAt
+        )
+    }
+
+    private func edit(
+        _ base: DraftDocument,
+        viewport: DraftViewport?,
+        initiallyUnsynced: Bool,
+        change: (inout DraftDocument) throws -> Void
+    ) throws -> LocalDraftRecord {
+        try update(base, initiallyUnsynced: initiallyUnsynced) { record in
             var next = record.draft
             try change(&next)
             guard next.matches(base) else { throw InboxError.wrongAccount }
-            if record.draft.synced != next.synced {
+            var unstamped = next
+            unstamped.updatedAt = record.draft.updatedAt
+            if unstamped.synced == record.draft.synced {
+                next = unstamped
+            } else {
                 record.unsynced = true
             }
             record.draft = next
             if let viewport {
                 record.viewport = viewport
             }
+        }
+    }
+
+    public func holdsLocalState(_ id: RequestId, revision: UInt32) throws -> Bool {
+        let current = try load(id, revision: revision)
+        if current?.unsynced == true {
+            return true
+        }
+        return try (older(id, than: revision) + (current.map { [$0] } ?? []))
+            .contains { !$0.draft.replyAttachments.isEmpty }
+    }
+
+    func clearReplyAttachments(
+        _ id: RequestId, revision: UInt32, removing digests: Set<ContentDigest>
+    ) throws {
+        guard let record = try load(id, revision: revision),
+              record.draft.replyAttachments.contains(where: { digests.contains($0.digest) })
+        else { return }
+        try update(record.draft) {
+            $0.draft.replyAttachments.removeAll { digests.contains($0.digest) }
         }
     }
 

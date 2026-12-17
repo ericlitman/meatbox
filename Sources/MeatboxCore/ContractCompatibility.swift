@@ -82,6 +82,12 @@ public enum ContractCompatibility {
         if let issue = request.baselineIssue(for: submission.answer) {
             issues.append(issue)
         }
+        let files = submission.answer.replyAttachments
+        if !files.allSatisfy(\.isValid) || Set(files.map(\.digest)).count != files.count {
+            issues.append(ValidationIssue("invalid_attachment", "/answer/attachments",
+                                          "Invalid attachment.",
+                                          "Use distinct files up to 100 MiB."))
+        }
         issues += answerIssues(request, submission.answer)
         return issues
     }

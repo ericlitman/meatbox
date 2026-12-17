@@ -26,7 +26,8 @@ public extension AnswerPayload {
                                      scopes: value.scopes.unordered(),
                                      pins: (value.pins ?? []).unordered(),
                                      candidateNotes: (value.candidateNotes ?? []).unordered(),
-                                     flaggedPairIds: (value.flaggedPairIds ?? []).unordered()))
+                                     flaggedPairIds: (value.flaggedPairIds ?? []).unordered(),
+                                     attachments: value.attachments?.nonEmpty))
         case let .subset(value):
             try .subset(SubsetAnswer(selectedItemIds: value.selectedItemIds.unordered(),
                                      permittedAction: value.permittedAction))
@@ -40,7 +41,10 @@ public extension AnswerPayload {
             try .buildCheck(BuildAnswer(observedBuild: value.observedBuild,
                                         checks: value.checks.map(\.normalized).unordered(),
                                         disposition: value.disposition))
-        case .response, .permission, .unknown: self
+        case let .response(value):
+            .response(ResponseAnswer(text: value.text, wrapUp: value.wrapUp,
+                                     attachments: value.attachments?.nonEmpty))
+        case .permission, .unknown: self
         }
     }
 
@@ -75,6 +79,12 @@ private extension RatingResult {
             try .earlyStop(PartialRatings(feedback: value.feedback,
                                           observations: value.observations.unordered()))
         }
+    }
+}
+
+private extension Array {
+    var nonEmpty: Self? {
+        isEmpty ? nil : self
     }
 }
 

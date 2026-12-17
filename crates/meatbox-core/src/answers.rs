@@ -41,6 +41,17 @@ impl DecisionRequest {
                 "Answer before expiry.",
             );
         }
+        let mut digests = std::collections::HashSet::new();
+        check(
+            &mut issues,
+            s.answer
+                .attachments()
+                .iter()
+                .all(|a| a.valid() && digests.insert(&a.digest)),
+            "invalid_attachment",
+            "/answer/attachments",
+            "Supply distinct files with safe names and types, each at most 100 MiB.",
+        );
         let ok = match (&self.interaction, &s.answer) {
             (I::Choice(c), A::Choice(a)) => {
                 let choice = c

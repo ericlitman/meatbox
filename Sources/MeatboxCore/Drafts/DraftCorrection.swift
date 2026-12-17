@@ -5,10 +5,12 @@ public extension DraftDocument {
         switch (answer, request.interaction) {
         case let (.choice(value), .choice):
             selectedChoiceId = value.selectedChoiceId
+            replyAttachments = value.attachments ?? []
             replyText = value.note ?? value.customResponse
             scopeExtensions = value.scopes
             setVisualDraft(VisualDraft(value))
         case let (.response(value), .response):
+            replyAttachments = value.attachments ?? []
             replyText = value.text
         case let (.subset(value), .subset):
             scopeExtensions = value.selectedItemIds

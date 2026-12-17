@@ -223,11 +223,11 @@ final class VisualReview {
         annotations.canSelect(choice.id) && !(choice.requiresFullCoverage == true && needsCoverage)
     }
 
-    func answer(replyText: String?) -> ChoiceAnswer? {
+    func answer(replyText: String?, files: [ReplyAttachment]) -> ChoiceAnswer? {
         if let choice = annotations.selectedChoice, !canSelect(choice) {
             return nil
         }
-        return annotations.answer(replyText: replyText)
+        return annotations.answer(replyText: replyText, attachments: files)
     }
 
     func image(for frame: VisualFrame) -> VerifiedImage? {

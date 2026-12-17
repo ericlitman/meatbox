@@ -103,6 +103,25 @@ including one read from a file. Either flag accepts an optional title.
 Use `--note-required` to require a nonblank `note` with `selectedChoiceId`. An allowed
 `customResponse` stands alone. Use `meatbox answer <request-id> --choice d --note 'Keep weekends.'`.
 
+Choice and response answers may include an ordered `attachments` array. Each entry contains
+`digest` (`sha256:` plus 64 lowercase hex digits), `filename`, `mediaType` and `byteSize`.
+The limit is 100 MiB per file. Files cannot replace required notes or response text.
+Inspect `outcome.submission.answer.attachments` in `get` or `payload.submission.answer.attachments`
+on an answer event. An answer wake can include `attachments` at the top level. Check the current
+answer before downloading because a correction may have replaced the files.
+
+```sh
+meatbox download <request-id> --out <directory>
+meatbox download <request-id> <digest> [--out <file-or-directory>] [--force]
+```
+
+With one digest the default destination is the current directory. Use `--force` to replace
+existing files. Meatbox verifies SHA-256 and byte size before installing each file. The JSON
+result contains `requestId`, the answer's `eventId` and `files`, with the attachment fields,
+`path` and `verified: true`. A filename longer than 255 bytes is shortened to fit, keeping its
+extension. Before you apply or acknowledge, check that `eventId` matches the answer event from
+`meatbox get`.
+
 For a grant from flags, `--executor ID`, `--batch-id ID`, `--batch-revision N` and
 `--batch-digest sha256:<hex>`, the digest of the executor batch manifest, are required. Write
 each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-at <RFC3339>`

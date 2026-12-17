@@ -3,10 +3,13 @@ import SwiftUI
 
 @MainActor @Observable
 final class ReaderDraft {
+    let replyFiles = ReplyFileState()
     let store: InboxStore
     let request: DecisionRequest
     private let correcting: Bool
     private let surface = UUID()
+    private let drafts: DraftFileStore
+    private let referenceToken = UUID()
     private var viewport = DraftViewport()
     var comparisonAnswer: AnswerPayload?
 
@@ -29,6 +32,7 @@ final class ReaderDraft {
         self.correcting = correcting
         self.store = store
         self.request = request
+        drafts = store.engine.drafts
         document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
         if correcting, case let .answered(record) = request.outcome {
             let answer = record.submission.answer
@@ -36,6 +40,23 @@ final class ReaderDraft {
             if case let .response(value) = answer {
                 flag("wrapUp").wrappedValue = value.wrapUp
             }
+            drafts.setReplyFileReferences(replyDigests, for: request.identity.requestId,
+                                          token: referenceToken)
+        }
+    }
+
+    deinit {
+        drafts.setReplyFileReferences([], for: request.identity.requestId, token: referenceToken)
+    }
+
+    private var replyDigests: Set<ContentDigest> {
+        Set(document.replyAttachments.map(\.digest))
+    }
+
+    private func prune(_ digests: Set<ContentDigest>) {
+        guard !digests.isEmpty else { return }
+        Task { [store, request] in
+            await store.engine.pruneReplyFiles(digests, for: request.identity.requestId)
         }
     }
 
@@ -56,7 +77,12 @@ final class ReaderDraft {
     }
 
     func close() {
-        guard !correcting else { return }
+        guard !correcting else {
+            drafts.setReplyFileReferences([], for: request.identity.requestId,
+                                          token: referenceToken)
+            prune(replyDigests)
+            return
+        }
         store.release(document.requestId, surface: surface)
         let draft = document
         Task {
@@ -68,7 +94,11 @@ final class ReaderDraft {
     func edit(_ change: (inout DraftDocument) throws -> Void) {
         do {
             if correcting {
+                let before = replyDigests
                 try change(&document)
+                drafts.setReplyFileReferences(replyDigests, for: request.identity.requestId,
+                                              token: referenceToken)
+                prune(before.subtracting(replyDigests))
                 return
             }
             let timestamp = Date().ISO8601Format(.init(includingFractionalSeconds: true))

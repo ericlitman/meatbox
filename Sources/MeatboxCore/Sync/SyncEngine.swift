@@ -114,6 +114,12 @@ public actor SyncEngine {
         try commit { $0.snoozed[id] = until }
     }
 
+    public func pruneReplyFiles(_ digests: Set<ContentDigest>, for id: RequestId) {
+        let queued = cache.journal.filter { $0.requestId == id }
+            .flatMap { $0.answer?.replyAttachments ?? [] }
+        drafts.pruneReplyFiles(digests, for: id, keeping: Set(queued.map(\.digest)))
+    }
+
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
         guard !pending.isPermission else { throw InboxError.invalidAction("live confirmation") }
         try commit { next in
@@ -145,10 +151,19 @@ public actor SyncEngine {
             throw error
         }
     }
+}
 
+extension SyncEngine {
     private func submit(_ pending: PendingSubmission) async throws -> (any Error)? {
         try account.access {}
         do {
+            let project = cache.requests[pending.requestId]?.identity.projectId
+            if let http = transport as? HTTPInboxTransport, let project {
+                for file in pending.answer?.replyAttachments ?? [] {
+                    try await http.uploadReply(file, requestId: pending.requestId,
+                                               project: project, from: drafts)
+                }
+            }
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
             try commit { next in
@@ -158,6 +173,13 @@ public actor SyncEngine {
                         AskBackSettlement(question: question, anchors: anchors)
                     )
                 }
+            }
+            if case let .answered(record) = receipt.outcome {
+                drafts.promote(record.submission.answer.replyAttachments, for: pending.requestId)
+                let sent = record.submission.answer.replyAttachments.map(\.digest)
+                try? drafts.clearReplyAttachments(pending.requestId,
+                                                  revision: record.submission.baseRevision,
+                                                  removing: Set(sent))
             }
             try? settleAskBacks()
             return nil
@@ -178,7 +200,9 @@ public actor SyncEngine {
         default: nil
         }
     }
+}
 
+extension SyncEngine {
     public func synchronize() async throws {
         while syncing {
             await withCheckedContinuation { waiters.append($0) }
@@ -336,12 +360,15 @@ extension SyncEngine {
 }
 
 extension PendingSubmission {
-    var screenshots: [ContentDigest] {
-        let answer: AnswerPayload? = switch operation {
+    var answer: AnswerPayload? {
+        switch operation {
         case let .answer(value): value.answer
         case let .correct(value): value.submission.answer
         case .askBack: nil
         }
+    }
+
+    var screenshots: [ContentDigest] {
         guard case let .buildCheck(check)? = answer else { return [] }
         return check.checks.flatMap(\.attachmentIds).compactMap {
             try? ContentDigest($0.stringValue)
@@ -349,14 +376,8 @@ extension PendingSubmission {
     }
 
     var isPermission: Bool {
-        switch operation {
-        case let .answer(value): if case .permission = value.answer {
-                return true
-            }
-        case let .correct(value): if case .permission = value.submission.answer {
-                return true
-            }
-        case .askBack: break
+        if case .permission = answer {
+            return true
         }
         return false
     }

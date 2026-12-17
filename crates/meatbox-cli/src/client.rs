@@ -76,6 +76,14 @@ fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
 }
 
 impl Profile {
+    fn request(&self, method: &str, path: &str) -> ureq::http::request::Builder {
+        Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.public_url))
+            .header("x-meatbox-schema-version", "1")
+            .header("authorization", format!("Bearer {}", self.token))
+    }
+
     fn save(&self, state: &Path) -> Result<String> {
         let (hash, dir) = account_dir(state, &self.account_id)?;
         if let Some(cache) = &self.env_cache {
@@ -388,6 +396,31 @@ impl Client {
         )
     }
 
+    pub fn blob(&self, digest: &meatbox_core::ContentDigest) -> Result<impl Read> {
+        let account = self.account()?;
+        let profile = self.profile()?;
+        let saved = profile.as_ref().unwrap();
+        let path = format!("/v1/blobs/{}", &digest.as_str()[7..]);
+        let request = self
+            .agent
+            .configure_request(saved.request("GET", &path).body(())?)
+            .timeout_recv_body(None)
+            .build();
+        let mut response = self.send(request)?;
+        if !response.status().is_success() {
+            read(&mut response)?;
+        }
+        if response.status() != 200
+            || response
+                .headers()
+                .get("x-meatbox-account-id")
+                .is_none_or(|id| id != account.as_str())
+        {
+            return Err("invalid blob response".into());
+        }
+        Ok(response.into_body().into_reader())
+    }
+
     fn authenticated(
         &self,
         method: &str,
@@ -401,11 +434,7 @@ impl Client {
         }
         let mut profile = self.profile()?;
         let saved = profile.as_mut().unwrap();
-        let mut request = Request::builder()
-            .method(method)
-            .uri(format!("{}{path}", saved.public_url))
-            .header("x-meatbox-schema-version", "1")
-            .header("authorization", format!("Bearer {}", saved.token));
+        let mut request = saved.request(method, path);
         let config = path == "/v1/config";
         if config {
             if let Some(etag) = &saved.etag {

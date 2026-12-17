@@ -13,7 +13,7 @@ public extension DecisionRequest {
         if let question = saved.askBackDraft, !question.isEmpty {
             lines.append("Question · \(question)")
         }
-        return lines + interactionLines(notes)
+        return lines + interactionLines(notes) + saved.replyAttachments.map(\.filename)
     }
 
     private var studies: Bool {

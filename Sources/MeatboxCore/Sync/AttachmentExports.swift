@@ -10,12 +10,23 @@ extension AttachmentStore {
         guard case let .present(media) = attachment.availability else {
             throw InboxError.invalidMedia
         }
+        let name = Self.exportName(label, digest: String(media.digest.stringValue.suffix(64)),
+                                   mediaType: attachment.mediaType)
+        return try await export(media, name: name, progress: progress)
+    }
+
+    public func typedFile(for file: ReplyAttachment) async throws -> URL {
+        try await export(file.media(), name: file.exportName, progress: { _ in })
+    }
+
+    private func export(
+        _ media: PresentMedia, name: String, progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> URL {
         let lease = try await leased(media, progress: progress)
         let blob = lease.url
         let digest = blob.lastPathComponent
         let export = account.directory.appending(path: "exports").appending(component: digest)
-            .appending(component: Self.exportName(label, digest: digest,
-                                                  mediaType: attachment.mediaType))
+            .appending(component: name)
         try withExtendedLifetime(lease) {
             try account.access {
                 let manager = FileManager.default
@@ -74,5 +85,15 @@ extension AttachmentStore {
             guard attributes[.systemFileNumber] as? Int != original else { return sum }
             return sum + UInt128((attributes[.size] as? NSNumber)?.uint64Value ?? 0)
         }
+    }
+}
+
+extension ReplyAttachment {
+    var exportName: String {
+        let name = filename.replacingOccurrences(of: ":", with: "-")
+        guard name.utf8.count > 255 else { return name }
+        return AttachmentStore.exportName((name as NSString).deletingPathExtension,
+                                          digest: String(digest.stringValue.suffix(64)),
+                                          mediaType: mediaType)
     }
 }

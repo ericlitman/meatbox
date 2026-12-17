@@ -208,7 +208,9 @@ public struct VisualAnnotationStore: Sendable {
         candidateNotes.removeAll { image.matches($0) }
     }
 
-    public func answer(replyText: String? = nil) -> ChoiceAnswer? {
+    public func answer(
+        replyText: String? = nil, attachments: [ReplyAttachment] = []
+    ) -> ChoiceAnswer? {
         if let selectedChoiceId, !canSelect(selectedChoiceId) {
             return nil
         }
@@ -218,7 +220,7 @@ public struct VisualAnnotationStore: Sendable {
         let answer = ChoiceAnswer(selectedChoiceId: selectedChoiceId, replyText: replyText,
                                   scopes: scopes, pins: activePins,
                                   candidateNotes: notes,
-                                  flaggedPairIds: flags)
+                                  flaggedPairIds: flags, attachments: attachments)
         return spec.accepts(answer, evidence: evidence) ? answer : nil
     }
 }

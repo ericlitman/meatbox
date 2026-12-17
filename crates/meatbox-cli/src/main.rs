@@ -1,4 +1,5 @@
 mod client;
+mod download;
 mod events;
 mod project;
 mod requests;

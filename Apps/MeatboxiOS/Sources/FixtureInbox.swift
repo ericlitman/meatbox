@@ -4,8 +4,10 @@ import MeatboxCore
 struct FixtureInbox: InboxTransport {
     private struct Entry: Decodable {
         let request: VersionedDecisionRequest
+        let draft: RemoteDraft?
     }
 
+    private let drafts: [RemoteDraft]
     let accountId: AccountId?
     let unsupported: [UnsupportedEnvelope]
     private let requests: [DecisionRequest]
@@ -14,6 +16,7 @@ struct FixtureInbox: InboxTransport {
     init(path: String) throws {
         source = URL(filePath: path)
         let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: source))
+        drafts = entries.compactMap(\.draft)
         requests = entries.compactMap {
             if case let .supported(value) = $0.request {
                 return value
@@ -41,7 +44,7 @@ struct FixtureInbox: InboxTransport {
         try decodeFields([
             "cursor": .number(0), "configVersion": .number(1), "projects": .array([]),
             "requests": JSONValue(encoding: requests), "deliveryStates": .array([]),
-            "drafts": .array([]),
+            "drafts": JSONValue(encoding: drafts),
         ])
     }
 

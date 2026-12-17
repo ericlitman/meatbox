@@ -260,6 +260,8 @@ func buildAnswer(_ request: DecisionRequest) throws -> BuildAnswer {
     #expect(!reply.changesAnswer(.respond("Original")))
     #expect(reply.changesAnswer(.respond("Edited")))
     #expect(reply.changesAnswer(.respond("Original", wrapUp: true)))
+    let empty = ResponseAnswer(text: "Original", wrapUp: false, attachments: [])
+    #expect(try !answered(request(1), .response(empty)).changesAnswer(.respond("Original")))
     #expect(InboxActionController.issues(for: .respond("Edited"), request: reply,
                                          correcting: true).isEmpty)
 }

@@ -234,10 +234,13 @@ struct MacRequestReaderView: View {
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },
                                  viewport: editor.viewport,
                                  replyText: editor.review.document.replyText,
+                                 replyAttachments: editor.review.document.replyAttachments,
                                  offer: offer, order: { editor.review.choiceOrder = $0 })
             }
             choiceEvidence(images: false)
             UnifiedNoteField(text: editor.replyText, spec: spec)
+                .disabled(!editor.writable)
+            editor.shelf
                 .disabled(!editor.writable)
         case .permission: permission
         case let .subset(spec):

@@ -19,6 +19,7 @@ extension IOSRequestReaderView {
                                  draft: draft.document.visualDraft,
                                  save: { visual in draft.edit { $0.setVisualDraft(visual) } },
                                  viewport: draft.position, replyText: draft.document.replyText,
+                                 replyAttachments: draft.document.replyAttachments,
                                  offer: { draft.comparisonAnswer = $0 })
             }
         case .permission: permission

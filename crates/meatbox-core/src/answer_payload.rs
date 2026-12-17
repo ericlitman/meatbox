@@ -4,6 +4,39 @@ use serde_json::Value;
 
 pub type MediaCount = u64;
 
+pub const MAX_REPLY_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyAttachment {
+    pub digest: ContentDigest,
+    pub filename: String,
+    pub media_type: String,
+    pub byte_size: u64,
+}
+
+impl ReplyAttachment {
+    pub fn valid(&self) -> bool {
+        let clean = |s: &str| !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control);
+        clean(&self.filename)
+            && !matches!(self.filename.as_str(), "." | "..")
+            && !self.filename.contains(['/', '\\'])
+            && clean(&self.media_type)
+            && self.byte_size <= MAX_REPLY_ATTACHMENT_BYTES
+    }
+}
+
+impl AnswerPayload {
+    pub fn attachments(&self) -> &[ReplyAttachment] {
+        match self {
+            Self::Choice(a) => a.attachments.as_deref(),
+            Self::Response(a) => a.attachments.as_deref(),
+            _ => None,
+        }
+        .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerSubmission {
@@ -61,6 +94,8 @@ pub struct ChoiceAnswer {
     pub candidate_notes: Option<Vec<CandidateNote>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flagged_pair_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ReplyAttachment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +126,8 @@ pub struct CandidateNote {
 pub struct ResponseAnswer {
     pub text: String,
     pub wrap_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ReplyAttachment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

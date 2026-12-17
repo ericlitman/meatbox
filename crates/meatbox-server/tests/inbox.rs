@@ -3400,3 +3400,59 @@ async fn another_owner_device_submits_a_handed_off_screenshot() {
     assert_eq!(status, 200);
     assert_eq!(&bytes[..], &png[..]);
 }
+
+#[tokio::test]
+async fn reply_files_are_claimed_on_answer_and_correction() {
+    let inbox = Inbox::open().await;
+    let (phone, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let (mac, _) = inbox.granted("owner_device", json!(["manage"])).await;
+    let rid = inbox.owner.create().await;
+    let mut previous = None;
+    for bytes in ["first", "replacement"] {
+        let hex = hex::encode(Sha256::digest(bytes));
+        let file = json!({"digest":format!("sha256:{hex}"),"byteSize":bytes.len(),
+            "filename":"reply.txt","mediaType":"text/plain"});
+        let mut init = json!({"project":"demo","operationKind":"replyAttachment","files":[file]});
+        init["files"][0]["byteSize"] = json!(meatbox_core::MAX_REPLY_ATTACHMENT_BYTES + 1);
+        phone.call("POST", "/uploads/init", init.clone(), 413).await;
+        init["files"][0] = file.clone();
+        let plan = phone.call("POST", "/uploads/init", init, 200).await;
+        let path = format!(
+            "/uploads/{}",
+            plan["uploads"][0]["uploadId"].as_str().unwrap()
+        );
+        assert_eq!(
+            phone
+                .raw("PUT", &path, Body::from(format!("{bytes}!")))
+                .await
+                .0,
+            413
+        );
+        assert_eq!(phone.raw("PUT", &path, Body::from(bytes)).await.0, 204);
+        assert_eq!(blob_bytes(&mac, &hex).await.0, 200);
+        let mut body = submission(&rid);
+        body["idempotencyKey"] = json!(bytes);
+        body["answer"]["attachments"] = json!([file]);
+        let route = if previous.is_some() {
+            "correct"
+        } else {
+            "answer"
+        };
+        let path = format!("/requests/{rid}/{route}");
+        let input = |body: Value| match &previous {
+            None => body,
+            Some(event) => json!({"supersedesEventId":event,"submission":body}),
+        };
+        let mut invalid = body.clone();
+        invalid["answer"]["attachments"][0]["byteSize"] = json!(0);
+        assert_eq!(
+            mac.call("POST", &path, input(invalid), 422).await["code"],
+            "missing_blob"
+        );
+        let receipt = mac.call("POST", &path, input(body), 200).await;
+        previous = Some(receipt["event"]["eventId"].clone());
+        inbox.sql("UPDATE staged_uploads SET expires_at=0").await;
+        inbox.service.gc_expired_uploads().await.unwrap();
+        assert_eq!(&blob_bytes(&mac, &hex).await.1[..], bytes.as_bytes());
+    }
+}
