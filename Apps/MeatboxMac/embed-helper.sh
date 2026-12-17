@@ -12,7 +12,12 @@ for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meat
         install -m 755 "$built" "$helper"
         identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
         if [ -n "$identity" ] && [ "$identity" != - ]; then
-            codesign --force --sign "$identity" "$helper"
+            case "${EXPANDED_CODE_SIGN_IDENTITY_NAME:-}" in
+            "Developer ID Application"*)
+                codesign --force --options runtime --timestamp --sign "$identity" "$helper"
+                ;;
+            *) codesign --force --options runtime --sign "$identity" "$helper" ;;
+            esac
         fi
         cp "$SRCROOT/MeatboxMac/LaunchAgents/Service.plist" "$plist"
         plutil -replace Label -string "$label" "$plist"

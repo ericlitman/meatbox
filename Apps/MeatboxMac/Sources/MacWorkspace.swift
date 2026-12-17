@@ -352,23 +352,22 @@ extension MacWorkspace {
     }
 
     private func discover() async throws {
-        for settle in [Duration.zero, .seconds(2)] {
-            try await Task.sleep(for: settle)
-            discoveredServers = try await ServerDiscovery.discover(saved: accounts,
-                                                                   additionalEndpoints: bonjour)
-            guard !joining, current == nil else { return }
-            let owner = try await enrollment.automatic(discoveredServers, device: "Meatbox for Mac")
-            if let owner {
-                try await activate(owner)
-                return
-            }
-            guard discoveredServers.isEmpty,
-                  !UserDefaults.standard.bool(forKey: "localServiceStopped") else { return }
+        let known = try await ServerDiscovery.discover(saved: accounts)
+        discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                               additionalEndpoints: bonjour)
+        guard !joining, current == nil else { return }
+        let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
+        guard !joining, current == nil else { return }
+        if let owner {
+            try await activate(owner)
+            return
+        }
+        guard known.isEmpty, !UserDefaults.standard.bool(forKey: "localServiceStopped") else {
+            return
         }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
-        if let local {
-            try await activate(local)
-        }
+        guard let local, !joining, current == nil else { return }
+        try await activate(local)
     }
 
     func browse(_ updates: AsyncStream<[URL]>?) async {

@@ -89,6 +89,7 @@ struct IOSSettingsView: View {
                 }.disabled(busy)
             }
         }
+        .onChange(of: app.accountId) { showingCode = false }
         .sheet(isPresented: $showingCode) {
             if let transport = app.sessions.transport {
                 PairingQRCode(transport: transport)

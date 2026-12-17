@@ -46,10 +46,6 @@ final class MacServiceHelperController {
         try await SMAppService.agent(plistName: plist).unregister()
     }
 
-    private nonisolated static func healthy() async -> Bool {
-        await (try? MeatboxRuntime.fetchHealth()) != nil
-    }
-
     private static var signed: Bool {
         var code: SecStaticCode?
         var info: CFDictionary?
@@ -135,13 +131,7 @@ final class MacServiceHelperController {
             return
         }
         let current = generation
-        if state == .background, await !Self.healthy() {
-            if current == generation {
-                state = .stopped
-            }
-            return
-        }
-        guard current == generation, agent.status == .enabled, process != nil else { return }
+        guard agent.status == .enabled, process != nil else { return }
         state = .starting
         await endForeground()
         guard current == generation else { return }

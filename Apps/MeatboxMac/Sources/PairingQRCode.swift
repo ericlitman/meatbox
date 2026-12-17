@@ -3,6 +3,11 @@ import MeatboxCore
 import SwiftUI
 
 struct PairingQRCode: View {
+    private struct OfferKey: Equatable {
+        let account: AccountId?
+        let generation: Int
+    }
+
     let transport: HTTPInboxTransport
     @Environment(\.dismiss) private var dismiss
     @State private var image: CGImage?
@@ -47,7 +52,9 @@ struct PairingQRCode: View {
         #if os(macOS)
             .frame(width: 420)
         #endif
-            .task(id: generation) { await generate() }
+            .task(id: OfferKey(account: transport.accountId, generation: generation)) {
+                await generate()
+            }
     }
 
     private func generate() async {

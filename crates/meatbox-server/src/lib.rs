@@ -208,7 +208,7 @@ impl Service {
             Database::open(
                 dir,
                 public_url,
-                format!("http://{addr}"),
+                endpoint::inferred(addr),
                 bootstrap.into(),
                 webhooks,
                 apns::configured_provider()?,

@@ -362,7 +362,7 @@ fn interrupted_local_install_and_scoped_publisher() {
     };
     let (mut interrupted, _, first) = propose();
     for addr in [&address[..], "127.0.0.1:0"] {
-        assert!(command(&["serve", "--managed", "--bind", addr])
+        assert!(!command(&["serve", "--managed", "--bind", addr])
             .status()
             .unwrap()
             .success());

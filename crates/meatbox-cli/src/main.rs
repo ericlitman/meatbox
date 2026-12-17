@@ -144,11 +144,7 @@ impl Serve {
         let listener = if self.check {
             None
         } else {
-            match tokio::net::TcpListener::bind(bind).await {
-                Ok(listener) => Some(listener),
-                Err(e) if self.managed && e.kind() == io::ErrorKind::AddrInUse => return Ok(()),
-                Err(e) => return Err(e.into()),
-            }
+            Some(tokio::net::TcpListener::bind(bind).await?)
         };
         let addr = match &listener {
             Some(listener) => listener.local_addr()?,
@@ -157,7 +153,7 @@ impl Serve {
         let url = self
             .public_url
             .clone()
-            .unwrap_or_else(|| format!("http://{addr}"));
+            .unwrap_or_else(|| endpoint::inferred(addr));
         let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid --public-url"))?;
         let startup = describe_startup(addr);
         let mut row = json!({"app":meatbox_core::APP_NAME,
@@ -177,12 +173,7 @@ impl Serve {
             Webhooks::PublicOnly
         };
         let service =
-            match Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks)
-                .await
-            {
-                Err(e) if self.managed && meatbox_server::bootstrap::conflict(&e) => return Ok(()),
-                result => result?,
-            };
+            Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks).await?;
         row["endpoint"] = json!(service.public_url());
         let _advertisement = local::Advertisement::start(service.public_url());
         if self.json_startup {

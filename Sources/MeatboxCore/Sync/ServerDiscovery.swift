@@ -36,6 +36,25 @@ public enum ServerDiscovery {
         #endif
     }
 
+    static func pinned(_ record: SyncedEnrollment) async -> ServerAccount? {
+        let account = record.account
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        let directory = AccountDirectory(root: root, accountId: account.id)
+        defer {
+            directory.invalidate {}
+            try? FileManager.default.removeItem(at: root)
+        }
+        let memory = InMemoryCredentialStore()
+        memory.setToken(record.token, for: account.id)
+        guard let client = try? HTTPInboxTransport(
+            endpoint: account.endpoint, account: directory, publicKeyEd25519: account.key,
+            credentials: memory, migrationSeq: record.migrationSeq
+        ) else { return nil }
+        let verified = try? await client.verifyIdentity()
+        await client.stop()
+        return verified
+    }
+
     public static func discover(
         saved: [ServerAccount], additionalEndpoints: [URL] = []
     ) async throws -> [ServerCandidate] {
@@ -57,6 +76,9 @@ public enum ServerDiscovery {
                     await client.stop()
                     return account
                 }
+            }
+            for record in records {
+                group.addTask { await pinned(record) }
             }
             var accounts: [ServerAccount] = []
             for await account in group {
@@ -82,8 +104,7 @@ public enum ServerDiscovery {
                     $0.id == account.id && $0.key != account.key
                 }
                 let record = records.first {
-                    $0.account.id == account.id && $0.account.key == account.key &&
-                        $0.account.endpoint == account.endpoint
+                    $0.account.id == account.id && $0.account.key == account.key
                 }
                 return ServerCandidate(account: account, pinConflict: conflict, enrollment: record)
             }

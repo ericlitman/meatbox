@@ -40,7 +40,7 @@ impl Bootstrap {
         let db = Database::open(
             dir,
             url,
-            format!("http://{addr}"),
+            endpoint::inferred(addr),
             Mode::Local(proposal.clone()),
             Webhooks::PublicOnly,
             Arc::new(push::NoopPushProvider),

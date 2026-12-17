@@ -69,7 +69,7 @@ enum LocalInstallation {
     ) async throws -> ServerAccount {
         let binary = MacServiceHelperController.binary
         await helper.start()
-        for _ in 0 ..< 30 where helper.running {
+        while helper.running {
             if await (try? MeatboxRuntime.fetchHealth()) != nil {
                 let found = try await ServerDiscovery.discover(saved: [])
                 guard let local = found.first(where: { $0.account.id == id && !$0.pinConflict }),
@@ -80,7 +80,6 @@ enum LocalInstallation {
             }
             try await Task.sleep(for: .seconds(1))
         }
-        await helper.reconcile()
         throw PairingProblem.unreachable
     }
 

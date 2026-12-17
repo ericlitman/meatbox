@@ -147,6 +147,7 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped).tint(.meatbox)
         .task { await workspace.checkLocalHealth() }
+        .onChange(of: workspace.current?.id) { owner.clearCode() }
         .sheet(isPresented: $owner.showingCode) {
             if let transport = workspace.transport {
                 PairingQRCode(transport: transport)
