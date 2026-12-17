@@ -77,14 +77,18 @@ struct NotchPeekView: View {
     }
 
     private var status: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             switch workspace.count {
-            case .stale:
-                Image(systemName: "clock").foregroundStyle(palette.attention)
-                connectionStatus
+            case let .stale(count):
+                InboxTile(symbol: "clock", tint: palette.attention).accessibilityHidden(true)
+                statusCopy(title: "\(count) to answer", detail: workspace.connection)
             case .unknownUnavailable:
-                Image(systemName: "questionmark.circle").foregroundStyle(palette.problem)
-                connectionStatus
+                InboxTile(symbol: "questionmark.circle", tint: palette.problem)
+                    .accessibilityHidden(true)
+                statusCopy(title: workspace.store == nil ? "No account connected" :
+                    workspace.count.description,
+                    detail: workspace.store == nil ? "Open Inbox to connect an account" :
+                        workspace.connection)
             case .live:
                 Text("Nothing to answer")
             }
@@ -93,11 +97,11 @@ struct NotchPeekView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var connectionStatus: some View {
+    private func statusCopy(title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(workspace.count.description)
-            Text(workspace.connection).font(Appearance.effect)
-                .foregroundStyle(palette.detail).lineLimit(1)
+            Text(title)
+            Text(detail).font(Appearance.effect)
+                .foregroundStyle(palette.detail).lineLimit(2)
         }
     }
 

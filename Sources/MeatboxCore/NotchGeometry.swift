@@ -18,8 +18,12 @@ public struct NotchGeometry: Equatable, Sendable {
             }
         }
 
+        public static func expandedEar(flat: Bool) -> CGFloat {
+            flat ? 0 : 10
+        }
+
         public func ear(flat: Bool) -> CGFloat {
-            flat ? 0 : (self == .collapsed ? 6 : 10)
+            self == .collapsed ? (flat ? 0 : 6) : Self.expandedEar(flat: flat)
         }
 
         public func topRadius(flat: Bool) -> CGFloat {

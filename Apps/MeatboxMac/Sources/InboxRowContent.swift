@@ -217,11 +217,12 @@ extension PendingDecisionSummary {
 struct InboxTile: View {
     let symbol: String
     var side = Appearance.inboxTile
+    var tint: Color?
     @Environment(\.palette) private var palette
 
     var body: some View {
         Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-            .foregroundStyle(palette.detail)
+            .foregroundStyle(tint ?? palette.detail)
             .frame(width: side, height: side)
             .background(palette.well, in: .rect(cornerRadius: 10, style: .continuous))
     }

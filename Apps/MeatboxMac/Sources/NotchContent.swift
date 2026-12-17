@@ -83,8 +83,9 @@ struct NotchContent: View {
         }
     }
 
-    private var iconPadding: CGFloat {
-        -(Appearance.target - 12) / 2
+    private var glyphOverhang: CGFloat {
+        let glyphWidth: CGFloat = 12
+        return -(Appearance.target - glyphWidth) / 2
     }
 
     private var chrome: some View {
@@ -121,7 +122,7 @@ struct NotchContent: View {
                         icon("Close", "xmark")
                     }.help("Close")
                 }
-                .padding(.trailing, iconPadding)
+                .padding(.trailing, glyphOverhang)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 navigation
@@ -181,7 +182,7 @@ struct NotchContent: View {
                 Button("Close", systemImage: "xmark") { controller?.dismiss() }
                     .labelStyle(.iconOnly)
                     .frame(minWidth: Appearance.target, minHeight: Appearance.target)
-                    .padding(.trailing, iconPadding).help("Close")
+                    .padding(.trailing, glyphOverhang).help("Close")
             }
         }
         .overlay {
