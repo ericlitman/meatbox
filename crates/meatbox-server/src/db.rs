@@ -19,11 +19,14 @@ pub(super) enum Access {
     Write,
 }
 
+pub(super) type Attempts = Mutex<HashMap<IpAddr, Vec<Instant>>>;
+
 pub(super) struct Database {
     pub account: Account,
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
-    pub attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    pub attempts: Attempts,
+    pub pair_request_creations: Attempts,
     pub provider: Arc<dyn push::PushProvider>,
     pub pushes: push::InFlight,
     pub changed: tokio::sync::Notify,
@@ -91,12 +94,15 @@ impl Account {
 impl Database {
     pub fn open(
         dir: PathBuf,
-        url: String,
-        bootstrap: bool,
+        public_url: Option<String>,
+        default_url: String,
+        bootstrap: bootstrap::Mode,
         webhooks: Webhooks,
         provider: Arc<dyn push::PushProvider>,
     ) -> std::result::Result<Service, ServiceError> {
-        let url = endpoint::normalize(&url).ok_or("invalid public URL")?;
+        let public_url = public_url
+            .map(|url| endpoint::normalize(&url).ok_or("invalid public URL"))
+            .transpose()?;
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let lock = OpenOptions::new()
             .create(true)
@@ -104,8 +110,7 @@ impl Database {
             .write(true)
             .mode(0o600)
             .open(dir.join("meatbox.lock"))?;
-        lock.try_lock()
-            .map_err(|e| format!("Cannot lock data directory: {e}"))?;
+        lock.try_lock()?;
         let path = dir.join("meatbox.sqlite3");
         OpenOptions::new()
             .create(true)
@@ -143,6 +148,9 @@ impl Database {
                 "../migrations/0004_staged_upload_operation.sql"
             ))?;
         }
+        tx.execute_batch(include_str!(
+            "../migrations/0005_bootstrap_and_pair_requests.sql"
+        ))?;
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
@@ -155,6 +163,10 @@ impl Database {
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts)", [], |r| {
             r.get::<_, bool>(0)
         })? {
+            let url = match &public_url {
+                Some(url) => url.clone(),
+                None => endpoint::normalize(&default_url).ok_or("invalid default URL")?,
+            };
             let mut seed = [0; 32];
             getrandom::fill(&mut seed).map_err(|_| "key generation failed")?;
             let account_id = id("acct").map_err(|_| "account generation failed")?;
@@ -163,21 +175,29 @@ impl Database {
                         VALUES (?,'Meatbox',?,?)",
                 params![account_id, seed, url],
             )?;
-        }
-        tx.execute(
-            "UPDATE accounts SET public_url=?1,config_version=config_version+1
+            if let bootstrap::Mode::Local(proposal) = &bootstrap {
+                let install = id("install").map_err(|e| e.1)?;
+                tx.execute(
+                    "INSERT INTO pending_bootstrap VALUES (?,?,?,?)",
+                    params![account_id, proposal, install, now()],
+                )?;
+            }
+        } else if let Some(url) = public_url {
+            tx.execute(
+                "UPDATE accounts SET public_url=?1,config_version=config_version+1
                     WHERE public_url<>?1",
-            [&url],
-        )?;
+                [&url],
+            )?;
+        }
         let account = tx.query_row(
-            "SELECT account_id,display_name,signing_key FROM accounts",
+            "SELECT account_id,display_name,signing_key,public_url FROM accounts",
             [],
             |row| {
                 let key = SigningKey::from_bytes(&row.get(2)?);
                 Ok(Account {
                     account_id: row.get(0)?,
                     account_display_name: row.get(1)?,
-                    public_url: url,
+                    public_url: row.get(3)?,
                     public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
                     key,
                     blobs,
@@ -191,7 +211,7 @@ impl Database {
         reader.busy_timeout(Duration::from_secs(5))?;
         reader.execute_batch("PRAGMA foreign_keys=ON")?;
         let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let bootstrap_token = if bootstrap
+        let bootstrap_token = if matches!(bootstrap, bootstrap::Mode::Owner)
             && !tx.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |r| {
                 r.get::<_, bool>(0)
             })? {
@@ -206,6 +226,7 @@ impl Database {
                 writer: Mutex::new(writer),
                 reader: Mutex::new(reader),
                 attempts: Mutex::default(),
+                pair_request_creations: Mutex::default(),
                 provider,
                 pushes: Default::default(),
                 changed: Default::default(),

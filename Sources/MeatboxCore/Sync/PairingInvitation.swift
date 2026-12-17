@@ -2,7 +2,7 @@ import Foundation
 
 public enum PairingProblem: Error, Equatable {
     case invalid, used, expired, agent, changed, address, loopback, unreachable, limited
-    case lost, stillConnected, save
+    case lost, stillConnected, save, denied
 
     public var message: String {
         switch self {
@@ -16,6 +16,7 @@ public enum PairingProblem: Error, Equatable {
             "This link points to this iPhone. Get a link for the server’s network address."
         case .unreachable: "Couldn’t reach the server. Check the address and your connection."
         case .limited: "Too many attempts. Wait a minute and try again."
+        case .denied: "The owner declined this request."
         case .lost: "Connection lost. The code may have been used. Get a fresh link."
         case .stillConnected: "Connection lost. Your saved account still works. Use a fresh link."
         case .save: "Couldn’t save this account. Check device storage and get a fresh link."

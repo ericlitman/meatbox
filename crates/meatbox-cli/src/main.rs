@@ -1,6 +1,7 @@
 mod client;
 mod download;
 mod events;
+mod local;
 mod project;
 mod requests;
 mod routes;
@@ -69,6 +70,8 @@ enum Command {
         after_help = "meatbox serve --check"
     )]
     Serve(Serve),
+    #[command(subcommand)]
+    Local(local::Local),
     #[command(subcommand, about = "Create or inspect a pairing offer")]
     Pair(Pair),
     #[command(
@@ -99,6 +102,8 @@ enum Command {
 
 #[derive(Args)]
 struct Serve {
+    #[arg(long)]
+    managed: bool,
     #[arg(long,default_value=DEFAULT_BIND_ADDR,value_parser=parse_bind_addr)]
     #[arg(help = "Listen on this IP address and port")]
     bind: SocketAddr,
@@ -128,13 +133,20 @@ impl Serve {
         let listener = if self.check {
             None
         } else {
-            Some(tokio::net::TcpListener::bind(self.bind).await?)
+            match tokio::net::TcpListener::bind(self.bind).await {
+                Ok(listener) => Some(listener),
+                Err(e) if self.managed && e.kind() == io::ErrorKind::AddrInUse => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
         };
         let addr = match &listener {
             Some(listener) => listener.local_addr()?,
             None => self.bind,
         };
-        let url = self.public_url.unwrap_or_else(|| format!("http://{addr}"));
+        let url = self
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{addr}"));
         let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid --public-url"))?;
         let startup = describe_startup(addr);
         let mut row = json!({"app":meatbox_core::APP_NAME,
@@ -153,7 +165,20 @@ impl Serve {
         } else {
             Webhooks::PublicOnly
         };
-        let service = Service::open(dir, url, self.bootstrap_owner, webhooks).await?;
+        let advertise = self.public_url.is_some();
+        let service =
+            match Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks)
+                .await
+            {
+                Err(e) if self.managed && meatbox_server::bootstrap::conflict(&e) => return Ok(()),
+                result => result?,
+            };
+        row["endpoint"] = json!(service.public_url());
+        let _advertisement = if advertise {
+            local::Advertisement::start(service.public_url())
+        } else {
+            None
+        };
         if self.json_startup {
             if let Some(token) = &service.bootstrap_token {
                 row["ownerToken"] = json!(token);
@@ -295,6 +320,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Routes(cmd) => cmd.execute(&client)?,
         Command::Submit(cmd) => cmd.execute(&client)?,
         Command::Events(cmd) => return cmd.execute(&client),
+        Command::Local(local) => local.initialize(state)?,
         Command::Serve(settings) => {
             return tokio::runtime::Runtime::new()?.block_on(settings.start(state))
         }

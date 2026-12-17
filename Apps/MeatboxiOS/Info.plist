@@ -3,6 +3,14 @@
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>EnrollmentAccessGroup</key>
+	<string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Find Meatbox servers on your network to pair this device.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_meatbox._tcp</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Meatbox</string>
 	<key>CFBundleExecutable</key>

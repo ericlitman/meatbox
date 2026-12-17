@@ -7,6 +7,9 @@ struct PairingForm: View {
     let server: URL?
     let localAvailable: Bool
     let device: String
+    let servers: [ServerCandidate]
+    let requestApproval: (ServerAccount, @escaping @MainActor @Sendable (String) -> Void)
+    async throws -> Void
     let cancel: (() -> Void)?
     let verify: (PairingOffer) async throws -> Void
     let join: (PairingInvitation, PairingOffer, String, Bool) async throws -> Void
@@ -207,7 +210,7 @@ extension PairingForm {
             }
             if isLink, let endpoint = invitation?.endpoint {
                 Text(endpoint.serverAddress).foregroundStyle(palette.detail)
-            } else if !isLink, !input.isEmpty {
+            } else if !isLink, server == nil || !input.isEmpty {
                 serverField
             }
         }
@@ -215,11 +218,12 @@ extension PairingForm {
         #if os(iOS)
             .textInputAutocapitalization(.never)
         #endif
+        if !isLink, server == nil, attempt == nil {
+            RequestApproval(candidates: servers, address: address, request: requestApproval)
+        }
         DisclosureGroup("Where do I find this?", isExpanded: $help) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Ask the inbox owner for a fresh invitation for each device.")
-                Text("meatbox pair create --kind owner_device --label reviewer --short-code")
-                    .font(.callout.monospaced()).textSelection(.enabled)
+                Text("On a connected device, open Settings and choose Add Device.")
             }.padding(.top, 8)
         }.tint(palette.detail).foregroundStyle(palette.detail)
     }

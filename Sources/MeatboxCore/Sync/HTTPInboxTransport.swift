@@ -45,6 +45,10 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     private let key: Data?
     private var destination: Destination
     public private(set) var configVersion: UInt64?
+    public var migrationSeq: UInt64 {
+        destination.sequence
+    }
+
     public var endpoint: URL {
         destination.url
     }
@@ -63,7 +67,8 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         endpoint: URL,
         account: AccountDirectory,
         publicKeyEd25519: String,
-        credentials: any CredentialStore
+        credentials: any CredentialStore,
+        migrationSeq: UInt64 = 0
     ) throws {
         self.account = account
         self.credentials = credentials
@@ -74,7 +79,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             try account.access { try account.load(Destination.self, at: file) }
         }
         destination = try saved.flatMap { $0.publicKeyEd25519 == publicKeyEd25519 ? $0 : nil }
-            ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: 0,
+            ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: migrationSeq,
                            publicKeyEd25519: publicKeyEd25519)
         session = URLSession(configuration: .ephemeral)
     }
@@ -201,7 +206,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         throw InboxError.rejected(http.statusCode, failure?.code ?? "http_error")
     }
 
-    private func read<T: Decodable>(_ request: URLRequest) async throws -> T {
+    func read<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, _) = try await send(request)
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -211,8 +216,16 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     public func sessionInfo() async throws -> AccountSession {
+        let identity = try await verifyIdentity()
+        guard identity.id == accountId, identity.key == key?.base64URL else {
+            throw InboxError.wrongAccount
+        }
         let result: AccountSession = try await read(request("v1/session"))
-        guard result.accountId == account?.accountId else { throw InboxError.wrongAccount }
+        guard result.accountId == identity.id, result.publicKeyEd25519 == identity.key,
+              result.credentialKind == "owner_device", result.allowAllProjects,
+              result.allowedOperations.contains(where: { $0 == "*" || $0 == "manage" }),
+              token?.hasPrefix("mbx_owner_device_\(result.credentialId).") == true
+        else { throw InboxError.wrongAccount }
         return result
     }
 
@@ -228,26 +241,6 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         guard let tag = http.value(forHTTPHeaderField: "ETag")
         else { throw URLError(.badServerResponse) }
         return (config, tag)
-    }
-
-    public func inspect(_ code: PairingCode) async throws -> PairingOffer {
-        let offer: PairingOffer = try await read(request("v1/pair/inspect", method: "POST",
-                                                         body: JSONEncoder().encode(code.fields),
-                                                         authenticated: false))
-        try offer.validate(at: endpoint)
-        return offer
-    }
-
-    public func exchange(
-        _ code: PairingCode,
-        deviceName: String,
-        deviceId: DeviceId? = nil
-    ) async throws -> PairedAccount {
-        var fields = code.fields
-        fields["deviceName"] = deviceName
-        fields["deviceId"] = deviceId?.stringValue
-        return try await read(request("v1/pair/exchange", method: "POST",
-                                      body: JSONEncoder().encode(fields), authenticated: false))
     }
 
     public func snapshot() async throws -> SyncSnapshot {
@@ -342,11 +335,12 @@ public extension HTTPInboxTransport {
         at endpoint: URL,
         key: String,
         account: AccountDirectory,
-        credentials: any CredentialStore
+        credentials: any CredentialStore,
+        migrationSeq: UInt64 = 0
     ) throws {
         _ = try Data(base64URL: key)
         let destination = try Destination(url: EndpointMigration.normalized(endpoint),
-                                          sequence: 0, publicKeyEd25519: key)
+                                          sequence: migrationSeq, publicKeyEd25519: key)
         try account.access {
             try account.write(destination, to: account.endpointFile(for: token))
             try credentials.setToken(token, for: account.accountId)

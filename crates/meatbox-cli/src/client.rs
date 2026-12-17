@@ -65,7 +65,7 @@ fn acquire(lock: &fs::File, deadline: Option<Instant>) -> Result<()> {
     }
 }
 
-fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
+pub(super) fn account_dir(state: &Path, account_id: &str) -> Result<(String, PathBuf)> {
     let hash = hex::encode(Sha256::digest(account_id));
     let dir = state.join("accounts").join(&hash);
     fs::DirBuilder::new()

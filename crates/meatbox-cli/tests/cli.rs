@@ -124,14 +124,15 @@ fn stdin_eof_shutdown_is_opt_in() {
 
     let (reader, writer) = std::io::pipe().unwrap();
     rustix::io::ioctl_fionbio(&reader, true).unwrap();
-    let (mut nonblocking, url) = serve_on_any_port(dir.path(), reader, &flags);
+    let (mut nonblocking, url) = serve_on_any_port(&dir.path().join("nonblocking"), reader, &flags);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(health(&url), 200);
     assert!(nonblocking.0.try_wait().unwrap().is_none());
     drop(writer);
     nonblocking.expect_clean_exit();
 
-    let (mut standalone, url) = serve_on_any_port(dir.path(), Stdio::null(), &[]);
+    let (mut standalone, url) =
+        serve_on_any_port(&dir.path().join("standalone"), Stdio::null(), &[]);
     assert_eq!(health(&url), 200);
     assert!(standalone.0.try_wait().unwrap().is_none());
 }
@@ -324,4 +325,108 @@ fn pairing_migration_and_shutdown() {
             .len(),
         0
     );
+}
+
+#[test]
+fn interrupted_local_install_and_scoped_publisher() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_meatbox"));
+        cmd.current_dir(state)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .arg("--state-dir")
+            .arg(state)
+            .args(args);
+        cmd
+    };
+    let init = ["local", "initialize", "--bind", &address];
+    let propose = || {
+        let mut child = Server(
+            command(&init)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
+        let data: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(data["status"], "proposal");
+        (child, lines, data)
+    };
+    let (mut interrupted, _, first) = propose();
+    for addr in [&address[..], "127.0.0.1:0"] {
+        assert!(command(&["serve", "--managed", "--bind", addr])
+            .status()
+            .unwrap()
+            .success());
+    }
+    interrupted.0.kill().unwrap();
+    interrupted.0.wait().unwrap();
+    let (mut child, mut lines, proposal) = propose();
+    assert_eq!(first["accountId"], proposal["accountId"]);
+    assert_ne!(first["proposalId"], proposal["proposalId"]);
+    let reply = serde_json::json!({"confirmProposalId":proposal["proposalId"]});
+    writeln!(child.0.stdin.take().unwrap(), "{reply}").unwrap();
+    let receipt: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    child.expect_clean_exit();
+    assert_eq!(receipt["cliProfileWritten"], true);
+    let active = std::fs::read_to_string(state.join("active")).unwrap();
+    let profile = state.join("accounts").join(active).join("profile.json");
+    assert_eq!(
+        profile.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(meatbox(state, &[], &init)["status"], "already_initialized");
+    let mut child = Server(
+        command(&["serve", "--managed", "--json-startup", "--bind", &address])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut row = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut row)
+        .unwrap();
+    assert_eq!(meatbox(state, &[], &init)["status"], "external_listener");
+    let session = meatbox(state, &[], &["session"]);
+    assert_eq!(session["allowAllProjects"], false);
+    assert_eq!(session["allowedOperations"], serde_json::json!(["publish"]));
+    assert_eq!(
+        session["allowedProjectIds"],
+        serde_json::json!([receipt["projectId"]])
+    );
+    assert_eq!(
+        meatbox(state, &[], &["project", "create", "other"])["status"],
+        403
+    );
+    let owner = [
+        ("MEATBOX_URL", proposal["publicUrl"].as_str().unwrap()),
+        ("MEATBOX_TOKEN", proposal["ownerToken"].as_str().unwrap()),
+    ];
+    assert_eq!(
+        meatbox(state, &owner, &["project", "create", "other"])["slug"],
+        "other"
+    );
+    for (project, ok) in [("local", true), ("other", false)] {
+        let result = command(&["ask", "--question", "Choose a color", "-p", project])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if ok {
+            let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(receipt["published"], true);
+        }
+    }
 }

@@ -147,7 +147,14 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped).tint(.meatbox)
         .task { await workspace.checkLocalHealth() }
-        .sheet(isPresented: $owner.showingCode) { PairingQRCode(workspace: workspace) }
+        .sheet(isPresented: $owner.showingCode) {
+            if let transport = workspace.transport {
+                PairingQRCode(transport: transport)
+            }
+        }
+        .sheet(isPresented: Binding(get: {
+            workspace.approval.request != nil && !owner.showingCode
+        }, set: { _ in })) { PairingPrompt(approval: workspace.approval) }
         .alert("Remove this account and its local drafts?", isPresented: $revoking) {
             Button("Remove", role: .destructive) { Task { await workspace.revoke() } }
             Button("Cancel", role: .cancel) {}
@@ -159,7 +166,9 @@ struct MacSettingsView: View {
             Button("Refresh") { Task { await workspace.refreshManually() } }
         }
         Button("Add Account…") { owner.pair() }
-        Button("Show Pairing QR Code…") { owner.showingCode = true }
+        if workspace.transport != nil {
+            Button("Add Device") { owner.showingCode = true }
+        }
     }
 
     @ViewBuilder private var helperControls: some View {
@@ -169,23 +178,17 @@ struct MacSettingsView: View {
             Text("Another service is using port 7420.")
         } else if !helper.available {
             Text("This build doesn’t include the local service.")
-        } else if helper.running {
-            Text(workspace.health == nil ? "Starting…" : "Running")
-            Text("Stop the service to change access. Quitting Meatbox stops it.")
         } else {
-            Text("Stopped")
+            Text(helper.description)
         }
         Picker("Access", selection: $helper.network) {
             Text("This Mac only").tag(false)
             Text("Other devices on my network").tag(true)
         }.disabled(helper.running || occupied)
         if helper.running {
-            Button("Stop") { helper.stop() }
+            Button("Stop") { Task { await helper.stop() } }
         } else if helper.available, !occupied {
-            Button("Start") { helper.start() }
-        }
-        if let problem = helper.problem {
-            Text(problem).foregroundStyle(.red)
+            Button("Start") { Task { await helper.start() } }
         }
         DisclosureGroup("Connection details") {
             if let health = workspace.health {
