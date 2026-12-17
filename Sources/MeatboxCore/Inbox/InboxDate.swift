@@ -1,9 +1,7 @@
 import Foundation
 
 public enum InboxDate {
-    case detail
-
-    public func string(
+    public static func string(
         _ date: Date, now: Date = .now, calendar: Calendar = .current, locale: Locale = .current
     ) -> String {
         let style = Date.FormatStyle(
@@ -21,7 +19,7 @@ public enum InboxDate {
 
 public extension Date {
     var inboxTimestamp: String {
-        InboxDate.detail.string(self)
+        InboxDate.string(self)
     }
 }
 

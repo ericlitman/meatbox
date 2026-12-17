@@ -7,8 +7,8 @@ import Testing
     calendar.timeZone = try #require(TimeZone(secondsFromGMT: -18000))
     let now = try Date("2026-01-02T04:00:00Z", strategy: .iso8601)
     func render(_ stamp: String) throws -> String {
-        try InboxDate.detail.string(Date(stamp, strategy: .iso8601), now: now, calendar: calendar,
-                                    locale: Locale(identifier: "en_US"))
+        try InboxDate.string(Date(stamp, strategy: .iso8601), now: now, calendar: calendar,
+                             locale: Locale(identifier: "en_US"))
             .replacingOccurrences(of: "\u{202F}", with: " ")
     }
     #expect(try render("2026-01-01T13:01:59Z") == "Jan 1 at 8:01 AM")

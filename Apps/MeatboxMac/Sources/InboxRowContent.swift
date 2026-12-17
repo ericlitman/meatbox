@@ -159,11 +159,15 @@ struct InboxRowContent: View {
             case .missingEvidence: tokens.append(Text("Missing evidence"))
             case let .study(count):
                 let rank = row.kind == .rank
-                let unit = rank ? "(?:blind )?sets" : "items"
-                let repeated = summary.range(of: "\\b\(count) \(unit)\\b",
-                                             options: [.regularExpression, .caseInsensitive])
-                if repeated == nil {
-                    tokens.append(Text("\(count) \(rank ? "sets" : "items")"))
+                let text = InboxSummaryInput.studyCountText(count, rank: rank)
+                let blind = InboxSummaryInput.studyCountText(count, rank: rank, blind: true)
+                let spelled = NumberFormatter.localizedString(from: NSNumber(value: count),
+                                                              number: .spellOut)
+                let words = summary.lowercased().split { !$0.isLetter && !$0.isNumber }
+                    .replacing(spelled.split { !$0.isLetter }, with: [Substring(String(count))])
+                let repeated = [text, blind].contains { words.contains($0.split(separator: " ")) }
+                if !repeated {
+                    tokens.append(Text(verbatim: text))
                 }
             case let .duration(milliseconds): tokens.append(Text(playbackTime(milliseconds)))
             default: break
@@ -211,7 +215,8 @@ private struct InboxTile: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Image(systemName: symbol).font(Appearance.subject).foregroundStyle(palette.detail)
+        Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+            .foregroundStyle(palette.detail)
             .frame(width: side, height: side)
             .background(palette.well, in: .rect(cornerRadius: 10, style: .continuous))
     }
