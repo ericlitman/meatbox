@@ -76,7 +76,7 @@ final class MacWorkspace {
                     media = AttachmentStore(fixturesAt: URL(fileURLWithPath: path),
                                             account: directory)
                     let engine = try SyncEngine(account: directory, transport: source)
-                    store = InboxStore(engine: engine)
+                    store = InboxStore(engine: engine, persistSummaries: false)
                 }
             } else {
                 if let data = UserDefaults.standard.data(forKey: "accounts") {

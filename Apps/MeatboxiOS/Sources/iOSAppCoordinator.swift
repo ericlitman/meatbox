@@ -325,8 +325,8 @@ extension IOSAppCoordinator {
         if account.id == accountId {
             cancelForeground()
             path = []
-            await notifications?.disconnect()
             summaries.clear()
+            await notifications?.disconnect()
             notifications = nil
             attachments = nil
         }

@@ -37,7 +37,8 @@ struct FixtureInbox: InboxTransport {
         let root = URL.cachesDirectory.appending(path: "preview")
             .appending(component: source.lastPathComponent)
         let account = AccountDirectory(root: root, accountId: accountId)
-        return try InboxStore(engine: SyncEngine(account: account, transport: self))
+        return try InboxStore(engine: SyncEngine(account: account, transport: self),
+                              persistSummaries: false)
     }
 
     func snapshot() throws -> SyncSnapshot {

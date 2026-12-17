@@ -33,7 +33,7 @@ struct InboxRowContent: View {
     let request: DecisionRequest?
     let files: AttachmentStore?
     let refreshes: Int
-    let summaries: InboxRowSummaries
+    let summary: String?
     let showProject: Bool
     let focused: Bool
     @Environment(\.dynamicTypeSize) private var size
@@ -69,7 +69,6 @@ struct InboxRowContent: View {
                         trailing.fixedSize().layoutPriority(1)
                     }
                 }
-                let summary = decision ? summaries.text(for: row, request: request) : nil
                 if let summary {
                     Text(verbatim: summary)
                         .font(Appearance.effect).foregroundStyle(palette.detail)

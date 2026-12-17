@@ -35,7 +35,7 @@ struct IOSInboxView: View {
                     }
                 }
                 .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
-                    app.summaries.update(inputs)
+                    app.summaries.update(inputs, in: store)
                 }
                 .onChange(of: store.cache.unsupported) {
                     if appliesLive {
@@ -250,9 +250,10 @@ extension IOSInboxView {
         let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
             let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
+            let summary = app.summaries.text(for: row, request: request, in: store)
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
-                summaries: app.summaries, showProject: showProject, selected: returned == row.id
+                summary: summary, showProject: showProject, selected: returned == row.id
             ) { open(row) }
                 .id(row.id)
         }

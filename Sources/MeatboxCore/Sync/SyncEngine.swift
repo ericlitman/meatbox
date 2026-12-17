@@ -62,12 +62,19 @@ public actor SyncEngine {
         let settled = store.settle(loaded.pendingAskBackSettlements)
         loaded.pendingAskBackSettlements.removeAll(where: settled.contains)
         var changed = !settled.isEmpty
+        var rescoped = false
         if let expected = transport.tokenHash, loaded.tokenHash != expected {
             loaded.rescope(to: expected)
             changed = true
+            rescoped = true
         }
         if changed {
-            try account.access { try account.write(loaded, to: url) }
+            try account.access {
+                try account.write(loaded, to: url)
+                if rescoped {
+                    try? FileManager.default.removeItem(at: account.summariesFile)
+                }
+            }
         }
         cache = loaded
         freshness = loaded.cursor == nil ? .unavailable : .stale
@@ -238,6 +245,8 @@ extension SyncEngine {
             try account.access {}
             failure = nil
             freshness = .live
+            let active = Set(InboxOrdering.project(cache, freshness: .live)[.toAnswer].map(\.id))
+            account.pruneSummaries(keeping: active)
         } catch {
             await failed(error)
             throw error
