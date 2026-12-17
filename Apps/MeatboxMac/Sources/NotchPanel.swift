@@ -201,7 +201,7 @@ extension NotchPanel {
         let collapsed = mode == .collapsed
         if instant {
             draw(frame, layout: geometry, mode: mode)
-            align(host)
+            align(host, target: frame)
         }
         let fade = reduce ? 0.1 : (collapsed ? 0.08 : 0.12)
         if let host {
@@ -224,23 +224,24 @@ extension NotchPanel {
                 var size = start
                 size.animatableData += value
                 draw(geometry.frame(size: size), layout: geometry, mode: mode)
-                align(host)
+                align(host, target: frame)
                 try? await Task.sleep(for: .milliseconds(8))
             }
             guard !Task.isCancelled else { return }
             velocity = .zero
             draw(frame, layout: geometry, mode: mode)
-            align(host)
+            align(host, target: frame)
             if let host {
                 host.isHidden = collapsed
             }
         }
     }
 
-    private func align(_ host: NSView?) {
+    private func align(_ host: NSView?, target: CGRect) {
         guard let host else { return }
-        host.setFrameOrigin(CGPoint(x: (frame.width - host.frame.width) / 2,
-                                    y: frame.height - host.frame.height))
+        let originX = host.frame.width == target.width ? target.minX - frame.minX :
+            (frame.width - host.frame.width) / 2
+        host.setFrameOrigin(CGPoint(x: originX, y: frame.height - host.frame.height))
     }
 }
 

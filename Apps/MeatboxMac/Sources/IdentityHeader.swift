@@ -52,8 +52,10 @@ struct ConversationLink: View {
                         }
                     }
                 ), presenting: failed) { url in
-                    Button("Copy conversation link") { copy(url) }
+                    Button("Copy link") { copy(url) }
                     Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("Copy the link to open the conversation manually.")
                 }
             #endif
         }
@@ -68,7 +70,8 @@ struct ConversationLink: View {
                 }
                 let alert = NSAlert()
                 alert.messageText = "Couldn’t open the conversation"
-                alert.addButton(withTitle: "Copy conversation link")
+                alert.informativeText = "Copy the link to open the conversation manually."
+                alert.addButton(withTitle: "Copy link")
                 alert.addButton(withTitle: "Cancel")
                 alert.beginSheetModal(for: window) { response in
                     if response == .alertFirstButtonReturn {
@@ -171,7 +174,8 @@ struct ProjectLine: View {
                     ProjectBadge(mark: mark).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: mark.name).font(Appearance.section).lineLimit(2)
+                    Text(verbatim: mark.name).font(Appearance.section)
+                        .lineLimit(size.isAccessibilitySize ? 1 : 2)
                     metadata.font(Appearance.metadata).foregroundStyle(palette.metadata)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -181,7 +185,8 @@ struct ProjectLine: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, Appearance.inset)
-        .padding(.top, 8).padding(.bottom, 12)
+        .padding(.top, size.isAccessibilitySize ? 6 : 8)
+        .padding(.bottom, size.isAccessibilitySize ? 6 : 12)
     }
 
     @ViewBuilder private var metadata: some View {
@@ -193,6 +198,9 @@ struct ProjectLine: View {
                 HStack(spacing: 8) {
                     timestamp
                     Image(systemName: "icloud.slash").accessibilityLabel("Draft on this device")
+                    #if os(macOS)
+                        .help("Draft on this device")
+                    #endif
                 }.fixedSize()
                 VStack(alignment: .leading, spacing: 2) { timestamp; label }
             }

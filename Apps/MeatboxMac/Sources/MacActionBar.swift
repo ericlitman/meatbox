@@ -45,7 +45,7 @@ struct MacActionBar: View {
         .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, Appearance.inset)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
     }
 }
 

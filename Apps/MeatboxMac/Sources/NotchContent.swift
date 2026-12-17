@@ -142,7 +142,8 @@ struct MacInboxSplitView: View {
             }
         }
         .controlSize(.large)
-        .buttonStyle(.borderless).foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
+        .foregroundStyle(surface.detached ? Appearance.detail : ReaderPalette.attached.detail)
         .padding(.horizontal, Appearance.inset)
         .frame(height: 44)
         .overlay {

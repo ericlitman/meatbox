@@ -218,12 +218,23 @@ struct DecisionButtons: View {
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var size
 
+    @ViewBuilder private var validation: some View {
+        if !enabled, let hint {
+            Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !enabled, let hint {
-                Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            #if os(macOS)
+                let inline = !size.isAccessibilitySize && !correcting
+                if !inline {
+                    validation
+                }
+            #else
+                validation
+            #endif
             let layout = size.isAccessibilitySize ?
                 AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :
                 AnyLayout(HStackLayout(spacing: 12))
@@ -232,6 +243,9 @@ struct DecisionButtons: View {
                     Button("Cancel", action: cancel).buttonStyle(ReaderButton(link: true))
                 }
                 #if os(macOS)
+                    if inline {
+                        validation
+                    }
                     Spacer(minLength: 0)
                 #endif
                 Button(action: send) {

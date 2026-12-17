@@ -201,6 +201,7 @@ struct ReceiptFooterBar: View {
                 }
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
                 .background(.bar)
+                .overlay(alignment: .top) { ReaderDivider() }
             #endif
         }
     }

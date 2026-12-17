@@ -90,7 +90,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             #endif
             .padding(.horizontal, Appearance.inset)
-            .padding(.top, 8).padding(.bottom, 24)
+            .padding(.top, 16).padding(.bottom, 24)
             .font(Appearance.body)
             .readerTypography(scheme)
             .textSelection(.enabled)

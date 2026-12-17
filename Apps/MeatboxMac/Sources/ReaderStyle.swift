@@ -67,7 +67,8 @@ struct ReaderButton: ButtonStyle {
                 (palette.coloredStatus ? 0x1C1C22 : 0x1E1E24)
             let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
-        let label = link || tinted ? Color.meatbox : palette.text
+        let tint = configuration.role == .destructive ? palette.problem : Color.meatbox
+        let label = link || tinted ? tint : palette.text
         configuration.label
             .font(primary || tinted ? Appearance.action : Appearance.section)
             .foregroundStyle(primary ? ink : enabled ? label : palette.metadata)
@@ -169,7 +170,7 @@ struct ReaderScroll: ViewModifier {
         content
             .environment(\.readerHeight, height)
         #if os(macOS)
-            .scrollIndicators(palette.coloredStatus ? .hidden : .automatic)
+            .scrollIndicators(palette.coloredStatus ? .never : .automatic)
         #endif
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .scrollPosition($position)

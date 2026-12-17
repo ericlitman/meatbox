@@ -40,6 +40,7 @@ struct IOSDecisionFooterView: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
+        .overlay(alignment: .top) { ReaderDivider() }
     }
 
     private func send(_ answer: AnswerPayload) {

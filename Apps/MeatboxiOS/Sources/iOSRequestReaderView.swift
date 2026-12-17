@@ -99,7 +99,7 @@ struct IOSRequestReaderView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Appearance.inset).padding(.top, 8).padding(.bottom, 16)
+                .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
                 .readerTypography(scheme)
                 if inline, showsFooter {
                     footer
@@ -107,6 +107,7 @@ struct IOSRequestReaderView: View {
             }
             .modifier(ReaderScroll(viewport: loaded && request.reviewsVisually ? draft.position :
                     nil))
+            .safeAreaPadding(.bottom, inline && showsFooter ? Appearance.inset : 0)
             .onPreferenceChange(NoteFocus.self) { focused in
                 noteFocused = focused
                 if focused {

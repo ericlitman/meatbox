@@ -89,6 +89,14 @@ struct MacReaderDestination: View {
     }
 }
 
+private extension ScrollViewProxy {
+    func revealNotices<Value>(_: Value?, _ value: Value?) {
+        if value != nil {
+            scrollTo("notices", anchor: .top)
+        }
+    }
+}
+
 struct MacRequestReaderView: View {
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
@@ -108,11 +116,29 @@ struct MacRequestReaderView: View {
         editor.surface.constrained && !editor.surface.detached
     }
 
+    private var conflict: String? {
+        editor.store.cache.conflicts[editor.id]
+    }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            reader
+                .onChange(of: review.problem, proxy.revealNotices)
+                .onChange(of: conflict, proxy.revealNotices)
+                .onChange(of: review.replaced, proxy.revealNotices)
+        }
+    }
+
+    private var reader: some View {
         let bar = MacActionBar(editor: editor)
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                Group(subviews: notices) { items in
+                    if !items.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) { items }.id("notices")
+                    }
+                }
                 if !ContractCompatibility.checkWriteSupport(request).isEmpty {
                     Label("Upgrade Meatbox to review this request.", systemImage: "lock")
                     if case let .unknown(action) = request.interaction {
@@ -149,7 +175,6 @@ struct MacRequestReaderView: View {
                     }
                     clarifications
                 }
-                notices
                 if inFlow, bar.hasContent {
                     ReaderDivider()
                     bar
@@ -158,7 +183,7 @@ struct MacRequestReaderView: View {
             .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Appearance.inset)
-            .padding(.top, 8).padding(.bottom, 16)
+            .padding(.vertical, 16)
             .readerTypography(scheme)
         }
         .modifier(ReaderScroll(viewport: editor.visual ? editor.viewport : nil))
@@ -195,10 +220,10 @@ struct MacRequestReaderView: View {
         if review.correcting, editor.pending {
             Label(InboxStatus.correction.rawValue, systemImage: "clock").padding(10)
         }
-        if review.correcting, let conflict = editor.store.cache.conflicts[editor.id] {
+        if let conflict {
             NotSentNotice(code: conflict).padding(10)
         }
-        if review.correcting, let lines = review.replaced {
+        if let lines = review.replaced {
             ReplacedAnswerNotice(lines: lines, reload: {
                 do { try review.correct() } catch { review.problem = error.localizedDescription }
             }, replace: review.replaceLatest).padding(10)
@@ -215,7 +240,9 @@ struct MacRequestReaderView: View {
             }
         }
     }
+}
 
+extension MacRequestReaderView {
     @ViewBuilder private var interaction: some View {
         switch request.interaction {
         case let .choice(spec): MacChoiceView(editor: editor, spec: spec)
@@ -340,9 +367,6 @@ private struct MacDraftRecovery: View {
     let editor: MacEditor
 
     var body: some View {
-        if editor.store.cache.conflicts[editor.id] != nil {
-            Label("Not sent · Review changes", systemImage: "exclamationmark.triangle")
-        }
         let prior = editor.review.previous
         let inputs = editor.review.previousInputs
         if prior != nil || !inputs.isEmpty {
