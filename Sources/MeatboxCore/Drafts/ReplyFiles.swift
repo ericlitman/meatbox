@@ -30,6 +30,15 @@ public extension DraftFileStore {
         account.drafts(id).appending(path: "reply-files")
     }
 
+    private func localFile(_ digest: ContentDigest, for id: RequestId) -> URL {
+        folder(id).appending(component: account.blob(digest).lastPathComponent)
+    }
+
+    private func previewFolder(_ digest: ContentDigest, for id: RequestId) -> URL {
+        folder(id).appending(component: "previews")
+            .appending(component: account.blob(digest).lastPathComponent)
+    }
+
     func importReplyFile(
         _ source: URL, for id: RequestId
     ) throws -> (file: ReplyAttachment, hold: UUID) {
@@ -63,37 +72,32 @@ public extension DraftFileStore {
                                        mediaType: type ?? "application/octet-stream",
                                        byteSize: Int64(blob.size))
         guard file.isValid else { throw ReplyFileError.unreadable(name) }
-        let target = root.appending(component: String(blob.digest.suffix(64)))
         let hold = UUID()
-        importing.withLock { $0[hold] = file.digest }
+        setReplyFileReferences([file.digest], for: hold)
         do {
-            try account.access { try install(temp, at: target) }
+            try account.access { try install(temp, at: localFile(file.digest, for: id)) }
         } catch {
-            releaseReplyFile(hold)
+            setReplyFileReferences([], for: hold)
             throw error
         }
         return (file, hold)
     }
 
-    func releaseReplyFile(_ hold: UUID) {
-        importing.withLock { $0[hold] = nil }
+    func setReplyFileReferences(_ digests: Set<ContentDigest>, for token: UUID) {
+        references.withLock { $0[token] = digests.isEmpty ? nil : digests }
     }
 
     func replyFile(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
-        let media = try file.media()
-        let cached = account.blob(file.digest)
-        let local = folder(id).appending(component: cached.lastPathComponent)
+        let local = localFile(file.digest, for: id)
         let url = try account.access {
-            FileManager.default.fileExists(atPath: local.path) ? local : cached
+            FileManager.default.fileExists(atPath: local.path) ? local : account.blob(file.digest)
         }
-        guard try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
-        return url
+        return try verified(url, file)
     }
 
     func replyPreview(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
-        let source = try replyFile(file, for: id)
-        let preview = folder(id).appending(component: "previews")
-            .appending(component: source.lastPathComponent).appending(component: file.exportName)
+        let source = try verified(localFile(file.digest, for: id), file)
+        let preview = previewFolder(file.digest, for: id).appending(component: file.exportName)
         try account.access {
             let manager = FileManager.default
             let ids = [preview, source].map {
@@ -110,6 +114,13 @@ public extension DraftFileStore {
         return preview
     }
 
+    private func verified(_ url: URL, _ file: ReplyAttachment) throws -> URL {
+        let media = try file.media()
+        guard try account.access({ FileManager.default.fileExists(atPath: url.path) }),
+              try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
+        return url
+    }
+
     private func install(_ source: URL, at target: URL) throws {
         let manager = FileManager.default
         if manager.fileExists(atPath: target.path) {
@@ -123,24 +134,27 @@ public extension DraftFileStore {
         let manager = FileManager.default
         for file in files {
             let cached = account.blob(file.digest)
-            let local = folder(id).appending(component: cached.lastPathComponent)
+            let local = localFile(file.digest, for: id)
+            let preview = previewFolder(file.digest, for: id)
             try? account.access {
+                if manager.fileExists(atPath: preview.path) {
+                    try manager.removeItem(at: preview)
+                }
                 guard manager.fileExists(atPath: local.path) else { return }
                 try manager.createDirectory(at: cached.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
                 try install(local, at: cached)
             }
         }
-        pruneReplyFiles(for: id, keeping: Set(files.map(\.digest)))
     }
 
-    internal func pruneReplyFiles(for id: RequestId, keeping extra: Set<ContentDigest>) {
+    internal func pruneReplyFiles(
+        _ digests: Set<ContentDigest>, for id: RequestId, keeping journal: Set<ContentDigest>
+    ) {
+        guard !digests.isEmpty else { return }
         let manager = FileManager.default
         try? account.access {
-            let previews = try AttachmentStore.contents(of: folder(id).appending(path: "previews"))
-            let stored = try AttachmentStore.contents(of: folder(id)) + previews
-            guard !stored.isEmpty else { return }
-            var keep = extra.union(importing.withLock { Set($0.values) })
+            var keep = journal.union(references.withLock { Set($0.values.joined()) })
             for base in try manager.contentsOfDirectory(atPath: account.drafts(id).path) {
                 guard let revision = UInt32(base),
                       let record = try account.load(LocalDraftRecord.self,
@@ -149,9 +163,10 @@ public extension DraftFileStore {
                 let drafts = [record.draft] + record.conflictBranches.map(\.draft)
                 keep.formUnion(drafts.flatMap(\.replyAttachments).map(\.digest))
             }
-            for url in stored {
-                guard let digest = try? ContentDigest("sha256:" + url.lastPathComponent),
-                      !keep.contains(digest) else { continue }
+            let stale = digests.subtracting(keep).flatMap {
+                [localFile($0, for: id), previewFolder($0, for: id)]
+            }
+            for url in stale where manager.fileExists(atPath: url.path) {
                 try manager.removeItem(at: url)
             }
         }

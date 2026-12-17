@@ -114,10 +114,10 @@ public actor SyncEngine {
         try commit { $0.snoozed[id] = until }
     }
 
-    public func pruneReplyFiles(for id: RequestId, keeping files: [ReplyAttachment]) {
+    public func pruneReplyFiles(_ digests: Set<ContentDigest>, for id: RequestId) {
         let queued = cache.journal.filter { $0.requestId == id }
             .flatMap { $0.answer?.replyAttachments ?? [] }
-        drafts.pruneReplyFiles(for: id, keeping: Set((files + queued).map(\.digest)))
+        drafts.pruneReplyFiles(digests, for: id, keeping: Set(queued.map(\.digest)))
     }
 
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
@@ -176,6 +176,8 @@ extension SyncEngine {
             }
             if case let .answered(record) = receipt.outcome {
                 drafts.promote(record.submission.answer.replyAttachments, for: pending.requestId)
+                try? drafts.clearReplyAttachments(pending.requestId,
+                                                  revision: record.submission.baseRevision)
             }
             try? settleAskBacks()
             return nil

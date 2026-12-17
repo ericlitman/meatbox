@@ -79,7 +79,7 @@
                 throw InboxError.invalidAction("read only")
             }
             let record = try engine.drafts.edit(base, viewport: viewport, change: change)
-            if Self.holdsLocalChanges(record) {
+            if try engine.drafts.holdsLocalState(base.requestId, revision: base.baseRevision) {
                 unsynced.insert(base.requestId)
             } else {
                 unsynced.remove(base.requestId)
@@ -96,14 +96,9 @@
             failure = state.failure
             unsynced = try Set(cache.requests.values.compactMap { request in
                 let id = request.identity.requestId
-                let record = try engine.drafts.load(id, revision: request.revision.revision)
-                return Self.holdsLocalChanges(record) ? id : nil
+                return try engine.drafts.holdsLocalState(id, revision: request.revision.revision)
+                    ? id : nil
             })
-        }
-
-        private static func holdsLocalChanges(_ record: LocalDraftRecord?) -> Bool {
-            guard let record else { return false }
-            return record.unsynced || !record.draft.replyAttachments.isEmpty
         }
 
         public func perform(_ action: (InboxActionController) async throws -> Void) async throws {

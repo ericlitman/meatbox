@@ -26,9 +26,22 @@ final class MacReview {
     let revision: UInt32
     private let snapshot: DecisionRequest
     private let file: URL?
+    private let drafts: DraftFileStore
+    private let referenceToken = UUID()
     let session: DraftSession?
     private var local: Inputs
-    private var correction: Correction?
+    private var correction: Correction? {
+        didSet {
+            let old = Set(oldValue?.inputs.document.replyAttachments.map(\.digest) ?? [])
+            let new = Set(correction?.inputs.document.replyAttachments.map(\.digest) ?? [])
+            drafts.setReplyFileReferences(new, for: referenceToken)
+            let removed = old.subtracting(new)
+            if !removed.isEmpty {
+                Task { [store, id] in await store.engine.pruneReplyFiles(removed, for: id) }
+            }
+        }
+    }
+
     private(set) var conflicts: [DraftBranch] = []
     var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
@@ -90,6 +103,7 @@ final class MacReview {
     init(request: DecisionRequest, store: InboxStore, directory: URL?) throws {
         snapshot = request
         self.store = store
+        drafts = store.engine.drafts
         let revision = request.revision.revision
         let id = request.identity.requestId
         self.id = id
@@ -114,6 +128,10 @@ final class MacReview {
             previous = try? store.engine.drafts.load(id, revision: revision - 1)?.draft
         }
         try reload()
+    }
+
+    deinit {
+        drafts.setReplyFileReferences([], for: referenceToken)
     }
 
     private static func file(_ id: RequestId, revision: UInt32, in directory: URL?) -> URL? {
@@ -169,6 +187,7 @@ final class MacReview {
     }
 
     func cancelCorrection() {
+        guard !busy else { return }
         primary = nil
         correction = nil
         replyFiles.cancelImports()

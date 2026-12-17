@@ -107,10 +107,13 @@ struct ReplyAttachmentsShelf: View {
     }
 
     private func remove(_ file: ReplyAttachment) {
-        let kept = attachments.filter { $0.digest != file.digest }
-        attachments = kept
+        attachments.removeAll { $0.digest == file.digest }
         state.clearProblems()
-        Task { [engine, requestId] in await engine.pruneReplyFiles(for: requestId, keeping: kept) }
+        prune(file.digest)
+    }
+
+    private func prune(_ digest: ContentDigest) {
+        Task { [engine, requestId] in await engine.pruneReplyFiles([digest], for: requestId) }
     }
 
     private func picked(_ result: Result<[URL], Error>) {
@@ -174,8 +177,11 @@ struct ReplyAttachmentsShelf: View {
                 let (file, hold) = try await Task.detached { [requestId] in
                     try drafts.importReplyFile(url, for: requestId)
                 }.value
-                defer { drafts.releaseReplyFile(hold) }
-                guard state.generation == generation else { return }
+                defer { drafts.setReplyFileReferences([], for: hold) }
+                guard state.generation == generation else {
+                    prune(file.digest)
+                    return
+                }
                 guard !attachments.contains(where: { $0.digest == file.digest }) else {
                     throw ReplyFileError.duplicate(file.filename)
                 }
