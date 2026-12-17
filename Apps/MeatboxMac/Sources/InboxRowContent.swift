@@ -61,8 +61,7 @@ struct InboxRowContent: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         title
                         if focused {
-                            Image(systemName: "return").foregroundStyle(Color.meatbox)
-                                .accessibilityHidden(true)
+                            returnGlyph
                         }
                     }
                 } else {
@@ -99,12 +98,19 @@ struct InboxRowContent: View {
             .foregroundStyle(decision ? palette.text : palette.detail)
     }
 
+    private var receivedText: Text {
+        Text(row.receivedAt.compact(in: .current, relativeTo: .now))
+    }
+
+    private var returnGlyph: some View {
+        Image(systemName: "return").foregroundStyle(Color.meatbox).accessibilityHidden(true)
+    }
+
     private var trailing: some View {
         HStack(spacing: 6) {
-            Text(row.receivedAt.compact(in: .current, relativeTo: .now))
+            receivedText
             if focused {
-                Image(systemName: "return").foregroundStyle(Color.meatbox)
-                    .accessibilityHidden(true)
+                returnGlyph
             }
         }
         .monospacedDigit().foregroundStyle(palette.metadata)
@@ -181,7 +187,7 @@ struct InboxRowContent: View {
         }
         tokens += context
         if size.isAccessibilitySize {
-            tokens.append(Text(row.receivedAt.compact(in: .current, relativeTo: .now)))
+            tokens.append(receivedText)
         }
         guard let first = tokens.first else { return nil }
         return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()

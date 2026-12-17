@@ -25,9 +25,9 @@ struct InboxFilterBar: View {
     var body: some View {
         if let scope = store.filter.scopeLabel(projects: store.inboxProjects) {
             HStack {
-                Text("Filtered: \(scope)").font(Appearance.metadata)
+                Text("Showing \(scope)").font(Appearance.metadata)
                 Spacer()
-                Button("Clear") {
+                Button("Clear filters") {
                     store.filter.section = nil
                     store.filter.project = nil
                 }
@@ -135,14 +135,24 @@ struct InboxEmpty: View {
         if store.refreshing, store.failure == nil, store.freshness != .live {
             ProgressView("Loading inbox…")
         } else if canFilter, store.freshness == .live || store.hasCache {
+            let query = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+            let scope = store.filter.scopeLabel(projects: store.inboxProjects)
+            let clearLabel = switch (query.isEmpty, scope == nil) {
+            case (false, false): "Clear search and filters"
+            case (false, true): "Clear search"
+            case (true, _): "Clear filters"
+            }
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
             } description: {
-                if let scope = store.filter.scopeLabel(projects: store.inboxProjects) {
-                    Text("Filtered to \(scope)")
+                switch (query.isEmpty, scope) {
+                case let (false, scope?): Text("“\(query)” in \(scope)")
+                case (false, nil): Text("“\(query)”")
+                case let (true, scope?): Text("Showing \(scope)")
+                case (true, nil): EmptyView()
                 }
             } actions: {
-                Button("Clear filters") { store.filter = InboxFilter() }
+                Button(clearLabel) { store.filter = InboxFilter() }
             }
         } else if store.freshness == .live {
             ContentUnavailableView("You’re caught up", systemImage: "tray")

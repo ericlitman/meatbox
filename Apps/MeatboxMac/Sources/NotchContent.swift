@@ -88,9 +88,13 @@ struct NotchContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 dragHandle
                 HStack(spacing: 6) {
+                    let searchActive = surface.searching ||
+                        workspace.store?.filter.search.isEmpty == false
                     Button { surface.searching = true } label: {
                         icon("Search", "magnifyingglass")
-                    }.help("Search (⌘F)").disabled(workspace.store == nil)
+                    }
+                    .foregroundStyle(searchActive ? Color.meatbox : ReaderPalette.attached.detail)
+                    .help("Search (⌘F)").disabled(workspace.store == nil)
                     if let store = workspace.store {
                         InboxMenus(store: store)
                     }

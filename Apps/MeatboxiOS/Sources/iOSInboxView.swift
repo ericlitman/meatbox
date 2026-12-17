@@ -250,8 +250,7 @@ extension IOSInboxView {
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
         let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
-            let request = shown?.cache.requests[row.id]
-                .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
+            let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
                 summaries: app.summaries, showProject: showProject, selected: returned == row.id,

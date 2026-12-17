@@ -12,7 +12,7 @@ struct InboxSummaryInput: Hashable {
     let account: AccountId
     let id: RequestId
     let revision: UInt32
-    let cap: DecimalAmount?
+    let cap: MoneyAmount?
     let title: String
     let prompt: String?
     let fallback: String
@@ -24,7 +24,7 @@ struct InboxSummaryInput: Hashable {
         revision = row.expectedRevision
         isBuildCheck = row.kind == .buildCheck
         cap = if case let .permission(spec) = request.interaction {
-            spec.totalCap.amount
+            spec.totalCap
         } else {
             nil
         }
@@ -84,7 +84,7 @@ struct InboxSummaryInput: Hashable {
                 .ignoresCase()
             guard output.contains(phrasedAsCheck) else { return fallback }
         }
-        if let cap, Self.mentionsMoney(output) || Self.repeatsCap(output, cap: cap) {
+        if let cap, Self.mentionsCap(output, cap: cap) {
             return fallback
         }
         return output
@@ -104,14 +104,21 @@ struct InboxSummaryInput: Hashable {
         return names
     }()
 
-    private static func mentionsMoney(_ text: String) -> Bool {
+    private static func mentionsCap(_ text: String, cap: MoneyAmount) -> Bool {
+        mentionsMoney(text, currency: cap.currency.stringValue) ||
+            repeatsCap(text, cap: cap.amount)
+    }
+
+    private static func mentionsMoney(_ text: String, currency: String) -> Bool {
         if text.contains(/\p{Sc}/) || text.contains(/\b\d[\d,]*\.\d{2}\b/) {
             return true
         }
         let words = text.split { !$0.isLetter }
         let commonUnits = /dollars?|cents?|euros?|pounds?|pesos?|yen|rupees?|francs?/.ignoresCase()
         if words.contains(where: {
-            currencyCodes.contains(String($0)) || $0.wholeMatch(of: commonUnits) != nil
+            $0.caseInsensitiveCompare(currency) == .orderedSame ||
+                currencyCodes.contains(String($0)) ||
+                $0.wholeMatch(of: commonUnits) != nil
         }) {
             return true
         }
@@ -119,6 +126,12 @@ struct InboxSummaryInput: Hashable {
             /\b(?:up to|cap(?:ped)? at|limit(?:ed)? to|max(?:imum)?(?: of)?|budget(?: of)?)\s+\S*\d/
                 .ignoresCase()
         if text.contains(cappedAmount) {
+            return true
+        }
+        let numberThenCode = /\b\d[\d,]*(?:\.\d+)?\s*([A-Za-z]{3})\b/
+        if text.matches(of: numberThenCode).contains(where: {
+            currencyCodes.contains($0.output.1.uppercased())
+        }) {
             return true
         }
         return text.contains(where: \.isNumber) && words.contains {
@@ -138,11 +151,11 @@ struct InboxSummaryInput: Hashable {
     }
 
     private static func detail(
-        _ text: String?, cap: DecimalAmount? = nil, excluding duplicates: [String?]
+        _ text: String?, cap: MoneyAmount? = nil, excluding duplicates: [String?]
     ) -> String? {
         let line = clean(text ?? "")
         guard !line.isEmpty else { return nil }
-        if let cap, repeatsCap(line, cap: cap) {
+        if let cap, mentionsCap(line, cap: cap) {
             return nil
         }
         if duplicates.contains(where: { $0?.caseInsensitiveCompare(line) == .orderedSame }) {

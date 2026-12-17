@@ -11,6 +11,7 @@ struct MacQueueView: View {
     @State private var moving = false
     @FocusState private var searching: Bool
     @FocusState private var navigating: Bool
+    @Environment(\.palette) private var palette
     private var summaries: InboxRowSummaries {
         surface.workspace.summaries
     }
@@ -142,8 +143,7 @@ struct MacQueueView: View {
     private func entry(_ row: PendingDecisionSummary, showProject: Bool) -> some View {
         let selected = surface.highlight?.id == row.id
         let focused = selected && navigating
-        let request = shownRequests[row.id]
-            .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
+        let request = store.shownRequest(for: row, in: shownRequests)
         return Button { open(row) } label: {
             InboxRowContent(
                 row: row, request: request, files: surface.workspace.media,
@@ -164,30 +164,25 @@ struct MacQueueView: View {
         }
     }
 
-    @ViewBuilder private var searchField: some View {
-        let field = TextField("Search", text: $store.filter.search)
-        if surface.detached {
-            field.textFieldStyle(.roundedBorder)
-        } else {
-            let shape = RoundedRectangle(cornerRadius: 8)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(ReaderPalette.attached.metadata)
-                    .accessibilityHidden(true)
-                field.textFieldStyle(.plain)
-                if !store.filter.search.isEmpty {
-                    Button("Clear search", systemImage: "xmark.circle.fill") {
-                        store.filter.search = ""
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(ReaderPalette.attached.metadata)
+    private var searchField: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(palette.metadata)
+                .accessibilityHidden(true)
+            TextField("Search", text: $store.filter.search).textFieldStyle(.plain)
+            if !store.filter.search.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") {
+                    store.filter.search = ""
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(palette.metadata)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(ReaderPalette.attached.well, in: shape)
-            .overlay { shape.strokeBorder(ReaderPalette.attached.separator) }
         }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(palette.well, in: shape)
+        .overlay { shape.strokeBorder(palette.separator) }
     }
 
     private var filters: some View {
@@ -220,6 +215,7 @@ struct MacQueueView: View {
             }
             if !buffer.rows.isEmpty || !unsupported.isEmpty {
                 InboxFilterBar(store: store)
+                    .padding(.horizontal, 10)
             }
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
