@@ -3,37 +3,84 @@ import SwiftUI
 
 struct ConversationLink: View {
     let request: DecisionRequest
+    #if os(macOS)
+        let window: () -> NSWindow?
+    #else
+        @State private var failed: URL?
+    #endif
     var prepare: () -> Bool = { true }
     var opened: () -> Void = {}
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var size
-    @State private var failed: URL?
 
     var body: some View {
         if let url = InboxActionController.openSource(for: request) {
             let links = ThreadLinkResolver(url)
-            VStack(alignment: .leading, spacing: 4) {
-                Button {
-                    guard prepare() else { return }
-                    failed = nil
-                    open(links.openCandidates[...], copyURL: links.portableCopyURL)
-                } label: {
-                    Label("Talk it through", systemImage: "bubble.left.and.bubble.right")
-                        .lineLimit(size.isAccessibilitySize ? nil : 1)
-                        .frame(minHeight: Appearance.actionHeight - 8)
-                }
-                .buttonStyle(ReaderButton())
-                if failed == links.portableCopyURL {
-                    Button("Copy conversation link") { copy(links.portableCopyURL) }
-                        .buttonStyle(ReaderButton(link: true))
-                }
+            let launch = {
+                guard prepare() else { return }
+                open(links.openCandidates[...], copyURL: links.portableCopyURL)
             }
+            ViewThatFits(in: .horizontal) {
+                if !size.isAccessibilitySize {
+                    Button(action: launch) {
+                        Label("Talk it through", systemImage: "bubble.left.and.bubble.right")
+                            .frame(minHeight: Appearance.actionHeight - 8)
+                    }
+                    .buttonStyle(ReaderButton())
+                    .fixedSize()
+                }
+                Button(action: launch) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                    #if os(iOS)
+                        .resizable().scaledToFit().frame(width: Appearance.target / 2)
+                    #endif
+                }
+                .buttonStyle(ReaderButton(square: true))
+                .accessibilityLabel("Talk it through")
+                #if os(macOS)
+                    .help("Talk it through")
+                #else
+                    .accessibilityShowsLargeContentViewer { Text("Talk it through") }
+                #endif
+            }
+            .layoutPriority(1)
+            #if os(iOS)
+                .alert("Couldn’t open the conversation", isPresented: Binding(
+                    get: { failed != nil }, set: {
+                        if !$0 {
+                            failed = nil
+                        }
+                    }
+                ), presenting: failed) { url in
+                    Button("Copy link") { copy(url) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("Copy the link to open the conversation manually.")
+                }
+            #endif
         }
     }
 
     private func open(_ candidates: ArraySlice<URL>, copyURL: URL) {
         guard let next = candidates.first else {
-            failed = copyURL
+            #if os(macOS)
+                guard let window = window() else {
+                    NSSound.beep()
+                    return
+                }
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t open the conversation"
+                alert.informativeText = "Copy the link to open the conversation manually."
+                alert.addButton(withTitle: "Copy link")
+                alert.addButton(withTitle: "Cancel")
+                alert.beginSheetModal(for: window) { response in
+                    if response == .alertFirstButtonReturn {
+                        copy(copyURL)
+                    }
+                }
+            #else
+                failed = copyURL
+            #endif
             return
         }
         openURL(next) { accepted in
@@ -70,38 +117,13 @@ struct RequestLinks: View {
     }
 }
 
-#if os(iOS)
-    struct ProjectTitle: ViewModifier {
-        let request: DecisionRequest
-        @State private var hidden = false
-
-        func body(content: Content) -> some View {
-            content
-                .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentOffset.y + $0.contentInsets.top > 64
-                } action: { _, value in hidden = value }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        if hidden {
-                            Text(request.presentation.projectDisplay).font(.headline)
-                        }
-                    }
-                }
-        }
-    }
-#endif
-
 struct IdentityHeader: View {
     let request: DecisionRequest
-    var conversation: ConversationLink?
-    var draft = false
     @Environment(\.palette) private var palette
 
     var body: some View {
         let copy = request.presentation
         VStack(alignment: .leading, spacing: 12) {
-            ProjectLine(request: request, draft: draft)
             SourceLinksSection(sources: copy.sources)
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy.question).font(Appearance.question).lineSpacing(2)
@@ -109,7 +131,6 @@ struct IdentityHeader: View {
                 ForEach(request.overview, id: \.self) { line in
                     Text(verbatim: line).font(Appearance.effect).foregroundStyle(palette.detail)
                 }
-                conversation
             }
             if let change = request.revision.changeSummary {
                 Label(change, systemImage: "arrow.triangle.2.circlepath")
@@ -139,26 +160,51 @@ struct IdentityHeader: View {
 
 struct ProjectLine: View {
     let request: DecisionRequest
-    var draft = false
+    let draft: Bool
+    let conversation: ConversationLink
     @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let mark = ProjectMark(id: request.identity.projectId,
                                name: request.presentation.projectDisplay)
-        HStack(spacing: 12) {
-            ProjectBadge(mark: mark).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(mark.name).font(Appearance.section)
-                HStack(spacing: 8) {
-                    Text(request.revision.receivedAt.date.inboxTimestamp)
-                        .font(Appearance.metadata).monospacedDigit()
-                        .foregroundStyle(palette.metadata)
-                    if draft {
-                        Label("Draft on this device", systemImage: "icloud.slash")
-                            .font(Appearance.metadata).foregroundStyle(palette.metadata)
-                    }
+        HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                if !size.isAccessibilitySize {
+                    ProjectBadge(mark: mark).accessibilityHidden(true)
                 }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: mark.name).font(Appearance.section)
+                    metadata.font(Appearance.metadata).foregroundStyle(palette.metadata)
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
+            .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+            conversation
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, Appearance.inset)
+        .padding(.top, size.isAccessibilitySize ? 6 : 8)
+        .padding(.bottom, size.isAccessibilitySize ? 6 : 12)
+    }
+
+    @ViewBuilder private var metadata: some View {
+        let timestamp = Text(request.revision.receivedAt.date.inboxTimestamp).monospacedDigit()
+        if draft {
+            let label = Label("Draft on this device", systemImage: "icloud.slash")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { timestamp; label }.fixedSize()
+                HStack(spacing: 8) {
+                    timestamp
+                    Image(systemName: "icloud.slash").accessibilityLabel("Draft on this device")
+                    #if os(macOS)
+                        .help("Draft on this device")
+                    #endif
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 2) { timestamp; label }
+            }
+        } else {
+            timestamp
         }
     }
 }

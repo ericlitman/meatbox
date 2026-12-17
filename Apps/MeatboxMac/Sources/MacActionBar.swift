@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MacActionBar: View {
     let editor: MacEditor
-    @Binding var asking: Bool
     private var request: DecisionRequest {
         editor.request
     }
@@ -16,8 +15,8 @@ struct MacActionBar: View {
         !editor.embedsSubmission || editor.visual
     }
 
-    private var talks: Bool {
-        ordinary && InboxActionController.openSource(for: request) != nil
+    var hasContent: Bool {
+        editor.store.failure != nil || (editor.writable && ordinary) || editor.review.correcting
     }
 
     var body: some View {
@@ -33,36 +32,23 @@ struct MacActionBar: View {
                     for: request,
                     correcting: editor.review.correcting
                 )
-                DecisionButtons(conversation: editor.surface.conversation(request),
-                                correcting: editor.review.correcting, enabled: enabled, hint: hint,
+                DecisionButtons(correcting: editor.review.correcting, enabled: enabled, hint: hint,
                                 cancel: editor.review.cancelCorrection, send: editor.send)
-            } else if editor.writable {
+            } else if editor.review.correcting {
                 HStack {
-                    Spacer()
-                    if editor.review.correcting {
-                        Button("Cancel") { editor.review.cancelCorrection() }
-                    } else {
-                        Button("Ask back") { asking = true }.buttonStyle(ReaderButton())
-                    }
-                }
-            } else if talks || editor.review.correcting {
-                HStack(spacing: 12) {
-                    if talks {
-                        editor.surface.conversation(request)
+                    if editor.pending {
+                        Label(InboxStatus.correction.rawValue, systemImage: "clock")
                     }
                     Spacer()
-                    if editor.review.correcting {
-                        Button("Cancel") { editor.review.cancelCorrection() }
-                            .buttonStyle(ReaderButton(link: true))
-                    }
+                    Button("Cancel") { editor.review.cancelCorrection() }
+                        .buttonStyle(ReaderButton(link: true))
                 }
             }
         }
         .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, Appearance.inset)
-        .padding(.vertical, 8)
-        .sheet(isPresented: $asking) { AskBackView(editor: editor) }
+        .padding(.vertical, 10)
     }
 }
 
@@ -78,8 +64,7 @@ struct MacRequestMenu: View {
             RequestLinks(request: request)
             let active = workspace.activeEditor(for: request, surface: surface)
             if let editor = active, editor.supported, editor.ownsLease {
-                let ordinary = !editor.embedsSubmission || editor.visual
-                if ordinary, editor.writable, !editor.review.correcting {
+                if editor.writable, !editor.review.correcting {
                     Button("Ask back") { asking = true }
                 }
                 let project = request.identity.projectId

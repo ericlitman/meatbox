@@ -21,18 +21,8 @@ struct MacInboxSplitView: View {
         VStack(spacing: 0) {
             if surface.visiting {
                 chrome
-                if let message = workspace.message {
-                    HStack {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                        Spacer()
-                        Button("Dismiss") { workspace.message = nil }
-                    }.padding(12)
-                }
-                if surface.retrySave {
-                    HStack {
-                        Text("Couldn’t save progress.")
-                        Button("Retry") { _ = surface.save() }
-                    }.padding(12)
+                if surface.selection == nil {
+                    MacBanners(surface: surface)
                 }
             }
             content
@@ -152,7 +142,8 @@ struct MacInboxSplitView: View {
             }
         }
         .controlSize(.large)
-        .buttonStyle(.borderless).foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
+        .foregroundStyle(surface.detached ? Appearance.detail : ReaderPalette.attached.detail)
         .padding(.horizontal, Appearance.inset)
         .frame(height: 44)
         .overlay {
@@ -197,5 +188,26 @@ struct MacInboxSplitView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { controller?.resume() }
+    }
+}
+
+struct MacBanners: View {
+    let surface: MacSurface
+
+    var body: some View {
+        let workspace = surface.workspace
+        if let message = workspace.message {
+            HStack {
+                Label(message, systemImage: "exclamationmark.triangle")
+                Spacer()
+                Button("Dismiss") { workspace.message = nil }
+            }.padding(12)
+        }
+        if surface.retrySave {
+            HStack {
+                Text("Couldn’t save progress.")
+                Button("Retry") { _ = surface.save() }
+            }.padding(12)
+        }
     }
 }

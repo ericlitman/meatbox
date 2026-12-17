@@ -16,9 +16,22 @@ struct IOSReaderDestination: View {
         let correcting = Binding(get: {
             store.cache.keepsCorrection(of: id, from: editing)
         }, set: { editing = $0 ? detail.record?.eventId : nil })
-        Group {
-            if changed == request.identity.requestId, detail.status.editable {
+        let draft = request.revision.state == .open && store.unsynced.contains(id)
+        VStack(spacing: 0) {
+            ProjectLine(request: request, draft: draft,
+                        conversation: ConversationLink(request: request))
+            ReaderDivider()
+            if changed == id, detail.status.editable {
                 RevisionNotice(request: request) { changed = nil }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                RequestLinks(request: request)
+                            } label: {
+                                Label("Request actions", systemImage: "ellipsis.circle")
+                            }.tint(.primary)
+                        }
+                    }
             } else if detail.status.editable || correcting.wrappedValue {
                 IOSRequestReaderView(store: store, request: request, files: app.attachments,
                                      transport: app.sessions.transport, correcting: correcting,
@@ -35,6 +48,7 @@ struct IOSReaderDestination: View {
                 .onAppear { editing = nil }
             }
         }
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: request.revision.expiresAt) {
             now = Date()
             guard let date = request.revision.expiresAt?.date, date > now else { return }
@@ -68,7 +82,7 @@ struct IOSReceiptView: View {
 
     var body: some View {
         ReceiptContent(request: request, store: store, transport: app.sessions.transport,
-                       files: app.attachments, conversation: ConversationLink(request: request),
+                       files: app.attachments,
                        change: change, replace: { app.path.append($0) },
                        evidence: { original, item in
                            if item.webBrief != nil, let files = app.attachments {
@@ -85,7 +99,9 @@ struct IOSReceiptView: View {
                                                  label: item.accessibleDescription)
                            }
                        })
-                       .toolbar { actionsMenu }
+                       .toolbar {
+                           ToolbarItem(placement: .topBarTrailing) { actionsMenu }
+                       }
                        .refreshable { await app.refresh() }
                        .sheet(isPresented: $snoozing) {
                            IOSSnoozeSheet(presented: $snoozing) { snooze(until: $0) }

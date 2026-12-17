@@ -121,12 +121,22 @@ struct DeviceCheckMacView: View {
             send("Update answer", disposition.flatMap { engine.answer($0) })
                 .buttonStyle(ReaderButton(primary: true))
         } else {
-            send("Approve build", engine.answer(.approved)).buttonStyle(ReaderButton(primary: true))
-            send("Request changes", engine.answer(.needsChanges)).buttonStyle(ReaderButton())
-            send("Reject build", engine.answer(.rejected), role: .destructive)
-                .buttonStyle(ReaderButton(tinted: true)).optionSurface()
-            send("Submit as later", engine.answer(.later)).buttonStyle(ReaderButton())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { actions(engine) }
+                VStack(alignment: .leading, spacing: 8) { actions(engine) }
+            }
         }
+    }
+
+    @ViewBuilder private func actions(_ engine: DeviceCheckEngine) -> some View {
+        send("Approve build", engine.answer(.approved))
+            .buttonStyle(ReaderButton(primary: true))
+        send("Request changes", engine.answer(.needsChanges))
+            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
+        send("Reject build", engine.answer(.rejected), role: .destructive)
+            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
+        send("Submit as later", engine.answer(.later))
+            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
     }
 
     private func send(

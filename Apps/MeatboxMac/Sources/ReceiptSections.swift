@@ -174,7 +174,6 @@ struct ReceiptScreenshot: View {
 
 struct ReceiptFooterBar: View {
     let request: DecisionRequest
-    let conversation: ConversationLink
     let canChange: Bool
     let retry: Bool
     let target: RequestId?
@@ -185,32 +184,26 @@ struct ReceiptFooterBar: View {
 
     var body: some View {
         let hasAction = canChange || retry || target != nil
-        let hasConversation = InboxActionController.openSource(for: request) != nil
-        #if os(macOS)
-            HStack(spacing: 12) {
-                conversation
-                Spacer()
-                actions.buttonStyle(SecondaryAction(tinted: true))
-            }
-            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, Appearance.inset).frame(height: 52)
-            .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
-            .overlay(alignment: .top) { ReaderDivider() }
-        #else
-            if hasConversation || hasAction {
+        if hasAction {
+            #if os(macOS)
                 HStack(spacing: 12) {
-                    conversation
-                    if hasAction {
-                        actions.buttonStyle(ReaderButton(selected: true, tinted: true))
-                    } else {
-                        Spacer(minLength: 0)
-                    }
+                    Spacer()
+                    actions.buttonStyle(SecondaryAction(tinted: true))
+                }
+                .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Appearance.inset).frame(height: 52)
+                .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))
+                .overlay(alignment: .top) { ReaderDivider() }
+            #else
+                HStack(spacing: 12) {
+                    actions.buttonStyle(ReaderButton(selected: true, tinted: true))
                 }
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
                 .background(.bar)
-            }
-        #endif
+                .overlay(alignment: .top) { ReaderDivider() }
+            #endif
+        }
     }
 
     @ViewBuilder private var actions: some View {

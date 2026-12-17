@@ -129,11 +129,14 @@ struct DeviceCheckiOSView: View {
             send("Update answer", disposition.flatMap { engine.answer($0) })
                 .buttonStyle(ReaderButton(primary: true))
         } else {
-            send("Approve build", engine.answer(.approved)).buttonStyle(ReaderButton(primary: true))
-            send("Request changes", engine.answer(.needsChanges)).buttonStyle(ReaderButton())
+            send("Approve build", engine.answer(.approved))
+                .buttonStyle(ReaderButton(primary: true))
+            send("Request changes", engine.answer(.needsChanges))
+                .buttonStyle(ReaderButton(tinted: true)).optionSurface()
             send("Reject build", engine.answer(.rejected), role: .destructive)
                 .buttonStyle(ReaderButton(tinted: true)).optionSurface()
-            send("Submit as later", engine.answer(.later)).buttonStyle(ReaderButton())
+            send("Submit as later", engine.answer(.later))
+                .buttonStyle(ReaderButton(tinted: true)).optionSurface()
         }
     }
 
@@ -145,7 +148,7 @@ struct DeviceCheckiOSView: View {
             InboxActionController.issues(for: $0, request: request,
                                          correcting: correcting).isEmpty
         } ?? false
-        return Button(label, role: role) {
+        return Button(role: role) {
             guard writable, let payload, accepted else { return }
             sending = true
             Task {
@@ -157,7 +160,10 @@ struct DeviceCheckiOSView: View {
                     pinned = DeviceCheckActivityController.pinned(request)
                 } catch { message = "Couldn’t submit the check." }
             }
-        }.disabled(!accepted)
+        } label: {
+            Text(verbatim: label).frame(maxWidth: .infinity)
+        }
+        .disabled(!accepted)
     }
 
     private func record(

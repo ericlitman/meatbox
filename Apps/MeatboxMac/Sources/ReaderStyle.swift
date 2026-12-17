@@ -38,6 +38,7 @@ struct ReaderButton: ButtonStyle {
     var row = false
     var link = false
     var tinted = false
+    var square = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -51,6 +52,7 @@ struct ReaderButton: ButtonStyle {
         let fill = selected == true ? palette.selection : hovering && enabled ? palette.hover : rest
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
+            let side = Appearance.actionHeight
             let dark = scheme == .dark || palette.coloredStatus
             let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x8E8E99) :
                 (enabled ? .white : Color(sRGB: 0x59595F))
@@ -58,20 +60,23 @@ struct ReaderButton: ButtonStyle {
             let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : darkDisabled) :
                 (enabled ? Color.meatbox : Color(sRGB: 0xE5E5EA))
         #else
+            let side = Appearance.target
             let ink: Color = enabled ? (scheme == .dark ? .black : .white) :
                 Color(sRGB: scheme == .dark ? 0x98989F : 0x59595F)
             let disabled = scheme == .light ? 0xE5E5EA :
                 (palette.coloredStatus ? 0x1C1C22 : 0x1E1E24)
             let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
-        let label = link || tinted ? Color.meatbox : palette.text
+        let tint = configuration.role == .destructive ? palette.problem : Color.meatbox
+        let label = link || tinted ? tint : palette.text
         configuration.label
             .font(primary || tinted ? Appearance.action : Appearance.section)
-            .foregroundStyle(primary ? ink : enabled ? label : palette.metadata)
+            .foregroundStyle(primary || !enabled ? ink : label)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, row || link ? 0 : 12)
-            .padding(.vertical, row ? 0 : 4)
+            .padding(.horizontal, row || link || square ? 0 : 12)
+            .padding(.vertical, row || square ? 0 : 4)
+            .frame(width: square ? side : nil, height: square ? side : nil)
             .frame(minWidth: Appearance.target,
                    minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
             .background(primary ? actionFill : fill, in: shape)
@@ -157,6 +162,7 @@ extension AnswerPayload {
 
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
+    var restore = true
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
@@ -165,12 +171,12 @@ struct ReaderScroll: ViewModifier {
         content
             .environment(\.readerHeight, height)
         #if os(macOS)
-            .scrollIndicators(palette.coloredStatus ? .hidden : .automatic)
+            .scrollIndicators(palette.coloredStatus ? .never : .automatic)
         #endif
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .scrollPosition($position)
             .onChange(of: viewport != nil, initial: true) {
-                if let saved = viewport?.wrappedValue.scrollAnchor, let offset = Double(saved) {
+                if restore, let offset = viewport?.wrappedValue.scrollAnchor.flatMap(Double.init) {
                     position.scrollTo(y: offset)
                 }
             }
