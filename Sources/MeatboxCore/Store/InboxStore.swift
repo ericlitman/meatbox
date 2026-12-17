@@ -44,13 +44,26 @@
             return request
         }
 
+        public func shownRequest(
+            for row: PendingDecisionSummary, in requests: [RequestId: DecisionRequest]
+        ) -> DecisionRequest? {
+            guard let request = requests[row.id], eligible(request, for: row),
+                  request.revision.revision == row.expectedRevision else { return nil }
+            return request
+        }
+
         public func currentRequest(for row: PendingDecisionSummary) throws -> DecisionRequest {
-            guard active, row.accountId == engine.drafts.account.accountId,
-                  let request = cache.requests[row.id], request.identity == row.identity,
-                  request.authority.recipientId == row.accountId, request.revision.state != .staged,
+            guard let request = cache.requests[row.id], eligible(request, for: row),
                   request.revision.revision >= row.expectedRevision
             else { throw InboxError.invalidAction("Request unavailable") }
             return request
+        }
+
+        private func eligible(_ request: DecisionRequest, for row: PendingDecisionSummary) -> Bool {
+            active && row.accountId == engine.drafts.account.accountId &&
+                request.identity == row.identity &&
+                request.authority.recipientId == row.accountId &&
+                request.revision.state != .staged
         }
 
         public func editHere(_ id: RequestId, surface: UUID) {

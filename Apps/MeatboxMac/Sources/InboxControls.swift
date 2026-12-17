@@ -1,18 +1,55 @@
 import MeatboxCore
 import SwiftUI
 
-struct InboxMenus: View {
-    @Bindable var store: InboxStore
-
-    var body: some View {
-        let projects = Dictionary(
-            store.cache.requests.values.filter { $0.revision.state != .staged }
+extension InboxStore {
+    var inboxProjects: [ProjectId: String] {
+        Dictionary(
+            cache.requests.values.filter { $0.revision.state != .staged }
                 .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
             uniquingKeysWith: { first, _ in first }
         )
+    }
+}
+
+extension InboxFilter {
+    func scopeLabel(projects: [ProjectId: String]) -> String? {
+        let name = project.map { projects[$0] ?? $0.stringValue }
+        let labels = [section?.rawValue, name].compactMap(\.self)
+        return labels.isEmpty ? nil : labels.joined(separator: " · ")
+    }
+}
+
+struct InboxFilterBar: View {
+    let store: InboxStore
+
+    var body: some View {
+        if let scope = store.filter.scopeLabel(projects: store.inboxProjects) {
+            HStack {
+                Text("Showing \(scope)").font(Appearance.metadata)
+                Spacer()
+                Button("Clear filters") {
+                    store.filter.section = nil
+                    store.filter.project = nil
+                }
+                .buttonStyle(.plain)
+                .font(Appearance.metadata.weight(.semibold))
+                .foregroundStyle(Color.meatbox)
+                .frame(minHeight: Appearance.target)
+            }
+        }
+    }
+}
+
+struct InboxMenus: View {
+    @Bindable var store: InboxStore
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let projects = store.inboxProjects
         let keys = projects.keys.sorted { $0.stringValue < $1.stringValue }
         let section = store.filter.section?.rawValue ?? "All"
         let project = store.filter.project.flatMap { projects[$0] } ?? "All projects"
+        let active = store.filter.section != nil || store.filter.project != nil
         Menu {
             Picker("Section", selection: $store.filter.section) {
                 Text("All sections").tag(InboxSection?.none)
@@ -30,19 +67,17 @@ struct InboxMenus: View {
                 }
             }.pickerStyle(.inline)
         } label: {
-            #if os(macOS)
-                Text("\(section) · \(project)").lineLimit(1).font(Appearance.metadata)
-            #else
-                let active = store.filter.section != nil || store.filter.project != nil
-                Label("Filters", systemImage: active ? "line.3.horizontal.decrease.circle.fill" :
-                    "line.3.horizontal.decrease.circle").labelStyle(.iconOnly)
-            #endif
+            Label("Filters", systemImage: active ? "line.3.horizontal.decrease.circle.fill" :
+                "line.3.horizontal.decrease.circle").labelStyle(.iconOnly)
+                .frame(width: Appearance.target, height: Appearance.target)
+                .contentShape(Rectangle())
         }
         .accessibilityValue("\(section) · \(project)")
         #if os(macOS)
-            .menuStyle(.borderlessButton).menuIndicator(.visible)
-            .padding(.horizontal, 6).frame(minHeight: Appearance.target)
-            .background(.quaternary, in: Capsule())
+            .tint(active ? Color.meatbox : palette.detail)
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: Appearance.target, height: Appearance.target)
+            .help("Filters: \(section) · \(project)")
         #endif
     }
 }
@@ -50,6 +85,7 @@ struct InboxMenus: View {
 struct UnsupportedRow: View {
     let envelope: UnsupportedEnvelope
     @State private var inspecting = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         Button { inspecting = true } label: {
@@ -62,6 +98,14 @@ struct UnsupportedRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($focused)
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.meatbox, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .sheet(isPresented: $inspecting) {
             VStack(alignment: .leading, spacing: 16) {
                 ScrollView {
@@ -100,10 +144,24 @@ struct InboxEmpty: View {
         if store.refreshing, store.failure == nil, store.freshness != .live {
             ProgressView("Loading inbox…")
         } else if canFilter, store.freshness == .live || store.hasCache {
+            let query = store.filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+            let scope = store.filter.scopeLabel(projects: store.inboxProjects)
+            let clearLabel = switch (query.isEmpty, scope == nil) {
+            case (false, false): "Clear search and filters"
+            case (false, true): "Clear search"
+            case (true, _): "Clear filters"
+            }
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
+            } description: {
+                switch (query.isEmpty, scope) {
+                case let (false, scope?): Text("“\(query)” in \(scope)")
+                case (false, nil): Text("“\(query)”")
+                case let (true, scope?): Text("Showing \(scope)")
+                case (true, nil): EmptyView()
+                }
             } actions: {
-                Button("Clear filters") { store.filter = InboxFilter() }
+                Button(clearLabel) { store.filter = InboxFilter() }
             }
         } else if store.freshness == .live {
             ContentUnavailableView("You’re caught up", systemImage: "tray")
@@ -134,32 +192,35 @@ private struct SyncAction: View {
     }
 }
 
-struct RowStatus: View {
-    let row: PendingDecisionSummary
+struct InboxHeading: View {
+    let section: InboxSection
+    let rows: [PendingDecisionSummary]
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        if row.updated {
-            Text("Updated \(row.updatedAt.date.inboxTimestamp)").monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if section == .toAnswer {
+                Text(section.rawValue).font(Appearance.subject).foregroundStyle(palette.text)
+                Text(rows.filter(\.counted).count, format: .number)
+                    .font(Appearance.subject).monospacedDigit().foregroundStyle(Color.meatbox)
+            } else {
+                Text(section.rawValue).font(Appearance.metadata).foregroundStyle(palette.metadata)
+            }
         }
-        if row.status != .open, row.status != .reference {
-            StatusPill(status: row.status)
-        }
-        if row.muted {
-            Label("Muted", systemImage: "bell.slash")
-        }
-        if row.snoozed {
-            Label("Snoozed", systemImage: "moon")
-        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct InboxSummary: View {
     let store: InboxStore
+    let rows: [PendingDecisionSummary]
 
     var body: some View {
-        let projection = store.projection
-        let caughtUp = projection.globalActionableCount == .live(0)
-        if caughtUp, !projection.rows.isEmpty, store.filter == InboxFilter() {
+        let caughtUp = store.projection.globalActionableCount == .live(0)
+        let hasDecisions = rows.contains { $0.section == .toAnswer }
+        if caughtUp, !rows.isEmpty, !hasDecisions, store.filter == InboxFilter() {
             Text("Nothing to answer")
                 .font(Appearance.metadata)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,12 +300,6 @@ struct SyncBanner: View {
             SyncAction(failure: store.failure, refresh: refresh, repair: repair)
                 .buttonStyle(.bordered).fixedSize()
         }
-    }
-}
-
-extension InboxSection {
-    func heading(_ rows: [PendingDecisionSummary]) -> String {
-        self == .toAnswer ? "\(rawValue) · \(rows.filter(\.counted).count)" : rawValue
     }
 }
 

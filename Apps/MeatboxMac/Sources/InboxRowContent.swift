@@ -1,68 +1,145 @@
 import MeatboxCore
 import SwiftUI
 
+struct InboxRowButton: ButtonStyle {
+    let selected: Bool
+    let focused: Bool
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let fill = selected ? palette.selection : hovering ? palette.hover : Color.clear
+        configuration.label
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: Appearance.target, alignment: .leading)
+            .background(configuration.isPressed ? palette.hover : fill, in: shape)
+            .overlay {
+                if focused || selected {
+                    shape.strokeBorder(Color.meatbox.opacity(focused ? 1 : 0.65),
+                                       lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(shape)
+            .onHover { hovering = $0 }
+            .padding(.horizontal, 12)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct InboxRowContent: View {
     let row: PendingDecisionSummary
     let request: DecisionRequest?
     let files: AttachmentStore?
     let refreshes: Int
-    @Environment(\.colorScheme) private var scheme
+    let summaries: InboxRowSummaries
+    let showProject: Bool
+    let focused: Bool
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
+    #if os(macOS)
+        private let side: CGFloat = 36
+        private let historyPadding: CGFloat = 8
+    #else
+        private let side: CGFloat = 40
+        private let historyPadding: CGFloat = 10
+    #endif
+
+    private var decision: Bool {
+        row.section == .toAnswer
+    }
 
     var body: some View {
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(
-            alignment: .leading,
-            spacing: 8
-        ))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        let layout = size.isAccessibilitySize ?
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :
+            AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         layout {
-            ProjectBadge(mark: row.project).accessibilityHidden(true)
+            artwork.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(row.project.name).fixedSize()
-                        Spacer(minLength: 8)
-                        received.fixedSize()
+                if size.isAccessibilitySize {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title
+                        returnGlyph
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.project.name)
-                        received
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title.fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        trailing.fixedSize().layoutPriority(1)
                     }
                 }
-                .foregroundStyle(palette.metadata)
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.title).font(Appearance.subject)
-                        if let summary = row.summary {
-                            Text(summary).font(Appearance.effect).foregroundStyle(palette.detail)
-                        }
-                        indicators
-                        RowStatus(row: row).padding(.top, 4)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if let media, let files {
-                        RowThumbnail(media: media, files: files)
-                            .id(media.digest).id(refreshes)
-                    }
-                }.padding(.top, 2)
+                let summary = decision ? summaries.text(for: row, request: request) : nil
+                if let summary {
+                    Text(verbatim: summary)
+                        .font(Appearance.effect).foregroundStyle(palette.detail)
+                        .lineLimit(size.isAccessibilitySize ? nil : 1)
+                        .accessibilityLabel(Text(verbatim: summary))
+                }
+                if let metadata = metadata(summary: summary) {
+                    metadata.foregroundStyle(palette.metadata)
+                }
             }
             .font(Appearance.metadata)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .readerTypography(scheme)
         .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 14)
-        .padding(.horizontal, Appearance.inset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+        .padding(.vertical, decision ? 10 : historyPadding)
+        .padding(.horizontal, 10)
         .accessibilityElement(children: .combine)
     }
 
-    private var received: some View {
-        Text(InboxDate.row.string(row.receivedAt.date))
-            .monospacedDigit()
+    private var title: some View {
+        Text(verbatim: row.title)
+            .font(decision ? Appearance.subject : Appearance.body.weight(.medium))
+            .foregroundStyle(decision ? palette.text : palette.detail)
+    }
+
+    private var receivedText: Text {
+        Text(row.receivedAt.compact(in: .current, relativeTo: .now))
+    }
+
+    private var returnGlyph: some View {
+        Image(systemName: "return").foregroundStyle(Color.meatbox).opacity(focused ? 1 : 0)
+            .accessibilityHidden(true)
+    }
+
+    private var trailing: some View {
+        HStack(spacing: 6) {
+            receivedText
+            returnGlyph
+        }
+        .monospacedDigit().foregroundStyle(palette.metadata)
+    }
+
+    @ViewBuilder private var artwork: some View {
+        if decision, let media, let files {
+            RowThumbnail(media: media, files: files, side: side, height: side + 12,
+                         fallback: symbol)
+                .id(media.digest).id(refreshes)
+        } else if !size.isAccessibilitySize {
+            if decision {
+                InboxTile(symbol: symbol, side: side)
+            } else {
+                Image(systemName: symbol).font(.system(size: 15))
+                    .foregroundStyle(palette.metadata).frame(width: 20)
+            }
+        }
+    }
+
+    private var symbol: String {
+        switch row.kind {
+        case .choice: "list.bullet.circle"
+        case .response: "text.bubble"
+        case .artifact: "doc"
+        case .permission: "creditcard"
+        case .subset: "checklist"
+        case .rank: "arrow.up.arrow.down"
+        case .rate: "star"
+        case .buildCheck: "hammer"
+        case .unknown: "questionmark.circle"
+        }
     }
 
     private var media: PresentMedia? {
@@ -76,21 +153,83 @@ struct InboxRowContent: View {
         return nil
     }
 
-    @ViewBuilder private var indicators: some View {
+    private func metadata(summary: String?) -> Text? {
+        var tokens: [Text] = []
         switch row.cue {
-        case let .cap(cap): Text("Up to \(cap.formatted)").monospacedDigit()
-        case .missingEvidence: Label("Missing evidence", systemImage: "exclamationmark.triangle")
-        case let .study(count): Text("\(count) \(row.kind == .rank ? "sets" : "items")")
-            .monospacedDigit()
-        case let .duration(milliseconds): Text(playbackTime(milliseconds)).monospacedDigit()
-        default: EmptyView()
+        case let .cap(cap):
+            let token = Text("Up to \(cap.formatted)")
+            tokens.append(decision ? token.fontWeight(.semibold).foregroundStyle(palette.text) :
+                token)
+        case .missingEvidence: tokens.append(Text("Missing evidence"))
+        case let .study(count):
+            guard let summary else { break }
+            let unit: InboxSummaryInput.StudyUnit = row.kind == .rank ?
+                .sets(blind: false) : .items
+            let text = InboxSummaryInput.studyCountText(count, unit: unit)
+            let units: [InboxSummaryInput.StudyUnit] = row.kind == .rank ?
+                [.sets(blind: false), .sets(blind: true)] : [.items]
+            let variants = units.map { InboxSummaryInput.studyCountText(count, unit: $0) }
+            let spelled = NumberFormatter.localizedString(from: NSNumber(value: count),
+                                                          number: .spellOut)
+            let words = summary.lowercased().split { !$0.isLetter && !$0.isNumber }
+                .replacing(spelled.split { !$0.isLetter }, with: [Substring(String(count))])
+            let repeated = variants.contains { words.contains($0.split(separator: " ")) }
+            if !repeated {
+                tokens.append(Text(verbatim: text))
+            }
+        case let .duration(milliseconds): tokens.append(Text(playbackTime(milliseconds)))
+        case .thumbnail, nil: break
         }
-        if let expiry = row.expiresAt, row.section == .toAnswer {
-            Label("Expires \(expiry.date.inboxTimestamp)", systemImage: "clock").monospacedDigit()
+        tokens += context
+        if size.isAccessibilitySize {
+            tokens.append(receivedText)
+        }
+        guard let first = tokens.first else { return nil }
+        return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()
+    }
+
+    private var context: [Text] {
+        var tokens: [Text] = []
+        if showProject {
+            tokens.append(Text(verbatim: row.project.name))
+        }
+        switch row.status {
+        case .open, .reference, .received, .agent: break
+        case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
+        default: tokens.append(Text(row.status.rawValue))
         }
         if row.unsynced {
-            Label("Draft on this device", systemImage: "icloud.slash")
+            tokens.append(Text("Draft on this device"))
         }
+        if decision {
+            if let expiry = row.expiresAt {
+                let expires = "Expires \(expiry.date.inboxTimestamp)"
+                tokens.append(Text(verbatim: expires.replacing(" ", with: "\u{00A0}")))
+            }
+            if row.updated {
+                tokens.append(Text("Updated \(row.updatedAt.date.inboxTimestamp)"))
+            }
+            if row.snoozed {
+                tokens.append(Text("Snoozed"))
+            }
+            if row.muted {
+                tokens.append(Text("Muted"))
+            }
+        }
+        return tokens
+    }
+}
+
+private struct InboxTile: View {
+    let symbol: String
+    let side: CGFloat
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+            .foregroundStyle(palette.detail)
+            .frame(width: side, height: side)
+            .background(palette.well, in: .rect(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -99,6 +238,7 @@ struct RowThumbnail: View {
     let files: AttachmentStore
     var side = Appearance.thumbnail
     var height: CGFloat?
+    var fallback: String?
     @Environment(\.displayScale) private var scale
     @State private var image: VerifiedImage?
 
@@ -107,6 +247,8 @@ struct RowThumbnail: View {
             if let image {
                 Image(decorative: image.pixels, scale: scale)
                     .resizable().scaledToFit()
+            } else if let fallback {
+                InboxTile(symbol: fallback, side: side)
             } else {
                 Color.clear
             }

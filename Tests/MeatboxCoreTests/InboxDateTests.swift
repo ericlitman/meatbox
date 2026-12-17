@@ -6,16 +6,26 @@ import Testing
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(secondsFromGMT: -18000))
     let now = try Date("2026-01-02T04:00:00Z", strategy: .iso8601)
-    func render(_ stamp: String, _ kind: InboxDate) throws -> String {
-        try kind.string(Date(stamp, strategy: .iso8601), now: now, calendar: calendar,
-                        locale: Locale(identifier: "en_US"))
+    func render(_ stamp: String) throws -> String {
+        try InboxDate.string(Date(stamp, strategy: .iso8601), now: now, calendar: calendar,
+                             locale: Locale(identifier: "en_US"))
             .replacingOccurrences(of: "\u{202F}", with: " ")
     }
-    #expect(try render("2026-01-01T13:01:59Z", .row) == "Today, 8:01 AM")
-    #expect(try render("2026-01-01T04:01:59Z", .row) == "Yesterday, 11:01 PM")
-    #expect(try render("2025-12-20T13:01:59Z", .row) == "Dec 20, 2025")
-    #expect(try render("2026-01-01T13:01:59Z", .detail) == "Jan 1 at 8:01 AM")
-    #expect(try render("2025-12-20T13:01:59Z", .detail) == "Dec 20, 2025 at 8:01 AM")
+    #expect(try render("2026-01-01T13:01:59Z") == "Jan 1 at 8:01 AM")
+    #expect(try render("2025-12-20T13:01:59Z") == "Dec 20, 2025 at 8:01 AM")
+}
+
+@Test func compactTimestampsUseLocalDayAndYear() throws {
+    let zone = try #require(TimeZone(secondsFromGMT: -18000))
+    let now = try Date("2026-06-12T04:00:00Z", strategy: .iso8601)
+    let today = try Timestamp("2026-06-11T13:01:59Z")
+    let june10 = try Timestamp("2026-06-11T04:01:59Z")
+    let december31 = try Timestamp("2026-01-01T04:01:59Z")
+    let style = Date.FormatStyle(timeZone: zone)
+    let day = style.month(.abbreviated).day()
+    #expect(today.compact(in: zone, relativeTo: now) == today.date.formatted(style.hour().minute()))
+    #expect(june10.compact(in: zone, relativeTo: now) == june10.date.formatted(day))
+    #expect(december31.compact(in: zone, relativeTo: now) == december31.date.formatted(day.year()))
 }
 
 @Test func projectPaletteUsesStableIdentity() throws {

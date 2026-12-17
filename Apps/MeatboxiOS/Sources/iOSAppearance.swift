@@ -11,6 +11,7 @@ extension Color {
 
 enum Appearance {
     static let inset: CGFloat = 16
+    static let rowInset: CGFloat = 22
     static let wideInset: CGFloat = 16
     static let target: CGFloat = 44
     static let actionHeight: CGFloat = 48
@@ -26,6 +27,11 @@ enum Appearance {
     })
     static let well = Color(uiColor: .secondarySystemBackground)
     static let separator = Color(uiColor: .separator)
+    static let problem = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ?
+            UIColor(red: 1, green: 107 / 255, blue: 110 / 255, alpha: 1) :
+            UIColor(red: 196 / 255, green: 30 / 255, blue: 36 / 255, alpha: 1)
+    })
     static let hover = Color(uiColor: .tertiarySystemFill)
     static let selection = Color.meatbox.opacity(0.12)
     static let question = Font.title2.weight(.semibold)

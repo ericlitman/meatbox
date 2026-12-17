@@ -47,7 +47,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                     }
                     if detail.status != detail.delivery, detail.status != .unavailable {
                         StatusPill(status: detail.status)
-                        if detail.status.section == .answeredAndClosed {
+                        if [.cancelled, .expired, .replaced, .handled].contains(detail.status) {
                             let time = detail.status == .expired ? request.revision.expiresAt ??
                                 request.revision.updatedAt : request.revision.updatedAt
                             let verb = detail.status == .expired ? "Expired" : "Closed"

@@ -1,0 +1,218 @@
+import Foundation
+import MeatboxCore
+import Observation
+#if canImport(FoundationModels)
+    import FoundationModels
+#endif
+
+struct InboxSummaryInput: Hashable {
+    static let spendingAction = "Review the spending request"
+    static let genericAction = "Review the request"
+
+    let account: AccountId
+    let id: RequestId
+    let revision: UInt32
+    let title: String
+    let prompt: String?
+    let fallback: String
+    private let isBuildCheck: Bool
+
+    init(_ row: PendingDecisionSummary, request: DecisionRequest) {
+        account = row.accountId
+        id = row.id
+        revision = row.expectedRevision
+        isBuildCheck = row.kind == .buildCheck
+        let action = Self.action(request)
+        title = Self.clean(row.title)
+        if case let .permission(spec) = request.interaction {
+            let task = Self.clean(spec.action)
+            let vendor = Self.clean(spec.vendor)
+            let parts = task.localizedCaseInsensitiveContains(vendor) ? [task] : [task, vendor]
+            let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+            fallback = request.blinded || line.isEmpty ? action : line
+            prompt = nil
+            return
+        }
+        let question = Self.detail(request.presentation.question, excluding: [title])
+        let summary = Self.detail(row.summary, excluding: [title, question])
+        fallback = summary ?? (request.blinded ? action : question ?? action)
+        var extraLines = [question.map { "Question: \($0)" }, summary].compactMap(\.self)
+        if !request.blinded {
+            func append(_ label: String, _ values: [String?], excluding: [String?] = []) {
+                let cleaned = values.compactMap { Self.detail($0, excluding: excluding) }
+                if !cleaned.isEmpty {
+                    extraLines.append("\(label): " + cleaned.joined(separator: ", "))
+                }
+            }
+            switch request.interaction {
+            case let .choice(spec): append("Options", spec.choices.map(\.label))
+            case let .buildCheck(spec): append("Checks", spec.checks.map(\.label))
+            case let .response(spec):
+                append("Hint", [spec.promptHint], excluding: [title, question])
+            case let .artifact(spec):
+                append("Changes", [spec.whatChanged], excluding: [title])
+            case .permission, .subset, .rank, .rate, .unknown: break
+            }
+            let replies = request.clarifications.compactMap { $0.reply?.text }.map(Self.clean)
+            extraLines += replies.filter { !$0.isEmpty }
+        }
+        prompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
+            .joined(separator: "\n")
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(account)
+        hasher.combine(id)
+        hasher.combine(revision)
+        hasher.combine(prompt)
+        hasher.combine(title)
+    }
+
+    func summary(from response: String) -> String {
+        var output = Self.clean(response)
+        let prefixes = ["summarize the request:", "summarize:", "summary:"]
+        if let prefix = prefixes.first(where: { output.lowercased().hasPrefix($0) }) {
+            output = Self.clean(String(output.dropFirst(prefix.count)))
+        }
+        guard !output.isEmpty, !output.lowercased().hasPrefix("summarize "),
+              output.caseInsensitiveCompare(title) != .orderedSame else { return fallback }
+        if isBuildCheck {
+            let phrasedAsCheck = /^(?:check|verify|test|review|confirm)\b|\bwhether\b|\?$/
+                .ignoresCase()
+            guard output.contains(phrasedAsCheck) else { return fallback }
+        }
+        return output
+    }
+
+    private static func clean(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .replacing(/^(?:[-•*]\s+)+/, with: "").replacing(/\.+$/, with: "")
+        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”"), ("'", "'"), ("‘", "’")]
+        guard line.count > 1, pairs.contains(where: { line.first == $0.0 && line.last == $0.1 })
+        else { return line }
+        return String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            .replacing(/\.+$/, with: "")
+    }
+
+    private static func detail(_ text: String?, excluding duplicates: [String?]) -> String? {
+        let line = clean(text ?? "")
+        guard !line.isEmpty else { return nil }
+        if duplicates.contains(where: { $0?.caseInsensitiveCompare(line) == .orderedSame }) {
+            return nil
+        }
+        return line
+    }
+
+    enum StudyUnit {
+        case items
+        case sets(blind: Bool)
+    }
+
+    static func studyCountText(_ count: Int, unit: StudyUnit) -> String {
+        let noun = switch unit {
+        case .items: "item"
+        case let .sets(blind): blind ? "blind set" : "set"
+        }
+        return "\(count) \(count == 1 ? noun : "\(noun)s")"
+    }
+
+    private static func action(_ request: DecisionRequest) -> String {
+        switch request.interaction {
+        case let .choice(spec):
+            let count = spec.choices.count
+            let options = count == 1 ? "option" : "options"
+            return request.reviewsVisually ? "Compare \(count) visual \(options)" :
+                "Choose from \(count) \(options)"
+        case let .rank(spec):
+            return "Rank \(studyCountText(spec.sets.count, unit: .sets(blind: spec.blind)))"
+        case let .rate(spec): return "Rate \(studyCountText(spec.items.count, unit: .items))"
+        case let .buildCheck(spec):
+            let count = spec.checks.count
+            return "Review \(count) \(count == 1 ? "build check" : "build checks")"
+        case .response: return "Write a short reply"
+        case .permission: return spendingAction
+        case .subset: return "Select items to include"
+        case .artifact: return "Review the attachment"
+        case .unknown: return genericAction
+        }
+    }
+}
+
+@MainActor @Observable
+final class InboxRowSummaries {
+    private var results: [InboxSummaryInput: String] = [:]
+    @ObservationIgnored private var holding = false
+    @ObservationIgnored private var pending: [InboxSummaryInput: String] = [:]
+    @ObservationIgnored private var worker: Task<Void, Never>?
+
+    func text(for row: PendingDecisionSummary, request: DecisionRequest?) -> String {
+        guard let request else {
+            return row.kind == .permission ? InboxSummaryInput.spendingAction :
+                row.summary ?? InboxSummaryInput.genericAction
+        }
+        let input = InboxSummaryInput(row, request: request)
+        return results[input] ?? input.fallback
+    }
+
+    func setHolding(_ held: Bool) {
+        holding = held
+        if !held, !pending.isEmpty {
+            results.merge(pending) { _, new in new }
+            pending.removeAll()
+        }
+    }
+
+    func clear() {
+        worker?.cancel()
+        pending.removeAll()
+        results.removeAll()
+    }
+
+    func inputs(in store: InboxStore) -> [InboxSummaryInput] {
+        #if canImport(FoundationModels)
+            if #available(macOS 26.0, iOS 26.0, *), SystemLanguageModel.default.isAvailable {
+                return store.projection[.toAnswer].compactMap { row in
+                    guard let request = try? store.request(for: row) else { return nil }
+                    return InboxSummaryInput(row, request: request)
+                }
+            }
+        #endif
+        return []
+    }
+
+    func update(_ inputs: [InboxSummaryInput]) {
+        #if canImport(FoundationModels)
+            guard #available(macOS 26.0, iOS 26.0, *) else { return }
+            let previous = worker
+            previous?.cancel()
+            worker = Task(priority: .utility) {
+                await previous?.value
+                for input in inputs where results[input] == nil && pending[input] == nil {
+                    guard let prompt = input.prompt else { continue }
+                    guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+                    let session = LanguageModelSession(model: .default, instructions: """
+                    Rewrite the supplied request as one concise plain-English phrase stating what \
+                    to decide or review. Start directly with the action, never with "You are asked \
+                    to", "Summary", or "Summarize". Use only facts from the context, do not answer \
+                    the question, and do not include prices. Return only the phrase.
+                    """)
+                    let output: String
+                    do {
+                        let response = try await session.respond(to: prompt)
+                        output = input.summary(from: response.content)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        output = input.fallback
+                    }
+                    guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+                    if holding {
+                        pending[input] = output
+                    } else {
+                        results[input] = output
+                    }
+                }
+            }
+        #endif
+    }
+}

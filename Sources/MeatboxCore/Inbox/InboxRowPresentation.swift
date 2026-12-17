@@ -46,8 +46,9 @@ public enum InboxStatus: String, Sendable {
         switch self {
         case .open, .update, .conflict: .toAnswer
         case .reference: .reference
-        case .received, .retired, .cancelled, .expired, .replaced, .handled: .answeredAndClosed
-        default: .waiting
+        case .reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
+             .confirmation, .received, .retired, .cancelled, .expired, .replaced,
+             .handled: .answered
         }
     }
 
@@ -204,7 +205,7 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         projectId = request.identity.projectId
         project = ProjectMark(id: projectId, name: copy.projectDisplay)
         title = copy.title?.hasText == true ? copy.title ?? copy.question : copy.question
-        summary = copy.summary == title ? nil : copy.summary
+        summary = request.blinded || copy.summary == title ? nil : copy.summary
         kind = InteractionKind(request.interaction)
         receivedAt = revision.receivedAt
         updatedAt = revision.updatedAt
@@ -262,7 +263,8 @@ public extension Timestamp {
         let formatter = DateFormatter()
         formatter.timeZone = zone
         formatter.setLocalizedDateFormatFromTemplate(
-            calendar.isDate(date, inSameDayAs: now) ? "jm" : "MMMd"
+            calendar.isDate(date, inSameDayAs: now) ? "jm" :
+                calendar.isDate(date, equalTo: now, toGranularity: .year) ? "MMMd" : "yMMMd"
         )
         return formatter.string(from: date)
     }

@@ -88,6 +88,7 @@ final class MacSurface {
     func navigate(_ next: Page) {
         let previous = selection
         if page != next {
+            searching = false
             measuredHeight = nil
         }
         page = next

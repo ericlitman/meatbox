@@ -17,6 +17,7 @@ final class MacWorkspace {
                                                                           credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
+    let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
     private(set) var current: SavedAccount?
@@ -74,10 +75,8 @@ final class MacWorkspace {
                     let directory = AccountDirectory(root: folder, accountId: id)
                     media = AttachmentStore(fixturesAt: URL(fileURLWithPath: path),
                                             account: directory)
-                    store = try InboxStore(engine: SyncEngine(
-                        account: directory,
-                        transport: source
-                    ))
+                    let engine = try SyncEngine(account: directory, transport: source)
+                    store = InboxStore(engine: engine)
                 }
             } else {
                 if let data = UserDefaults.standard.data(forKey: "accounts") {
@@ -311,6 +310,7 @@ extension MacWorkspace {
 
     private func reset() throws {
         try sessions.close()
+        summaries.clear()
         if !joining {
             coordinator?.resetSurfaces()
         }

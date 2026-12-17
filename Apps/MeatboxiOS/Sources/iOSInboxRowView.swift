@@ -6,17 +6,17 @@ struct IOSInboxRowView: View {
     let request: DecisionRequest?
     let files: AttachmentStore?
     let refreshes: Int
-    @Environment(\.dynamicTypeSize) private var size
+    let summaries: InboxRowSummaries
+    let showProject: Bool
+    let selected: Bool
     let open: () -> Void
     var body: some View {
-        let offset = size.isAccessibilitySize ? 0 : Appearance.mark + 12
         Button(action: open) {
-            InboxRowContent(row: row, request: request, files: files, refreshes: refreshes)
+            InboxRowContent(row: row, request: request, files: files, refreshes: refreshes,
+                            summaries: summaries, showProject: showProject, focused: false)
         }
-        .buttonStyle(ReaderButton(row: true))
+        .buttonStyle(InboxRowButton(selected: selected, focused: false))
         .listRowInsets(EdgeInsets())
-        .alignmentGuide(.listRowSeparatorLeading) { _ in
-            Appearance.inset + offset
-        }
+        .listRowSeparator(.hidden)
     }
 }

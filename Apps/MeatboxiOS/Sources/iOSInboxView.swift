@@ -34,6 +34,9 @@ struct IOSInboxView: View {
                         buffer.update(rows, holding: true)
                     }
                 }
+                .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
+                    app.summaries.update(inputs)
+                }
                 .onChange(of: store.cache.unsupported) {
                     if appliesLive {
                         applyLive()
@@ -53,11 +56,11 @@ struct IOSInboxView: View {
                         )
                     }
                     if next.isEmpty {
-                        let oldIndex = buffer.rows.firstIndex { $0.id == old.first } ?? 0
+                        let oldIndex = buffer.visibleRows.firstIndex { $0.id == old.first } ?? 0
                         changed = nil
                         applyLive()
                         returned = buffer.rows.first { $0.id == old.first }?.id ??
-                            buffer.rows.prefix(oldIndex + 1).last?.id
+                            buffer.visibleRows.prefix(oldIndex + 1).last?.id
                         anchor = returned
                     }
                 }
@@ -113,8 +116,9 @@ struct IOSInboxView: View {
                 default: false
                 }
             }
-            .onChange(of: scrolling) { _, active in
-                if !active {
+            .onChange(of: scrolling, initial: true) { _, scrolling in
+                app.summaries.setHolding(scrolling)
+                if !scrolling {
                     if buffer.rows.isEmpty {
                         applyLive()
                     } else {
@@ -184,7 +188,7 @@ extension IOSInboxView {
     }
 
     @ViewBuilder private var notices: some View {
-        InboxSummary(store: store)
+        InboxSummary(store: store, rows: buffer.rows)
         ForEach(pinnedChecks, id: \.identity.requestId) { request in
             Button {
                 app.path = [request.identity.requestId]
@@ -217,13 +221,16 @@ extension IOSInboxView {
                 Section {
                     entries(rows)
                     if section == .reference {
-                        ForEach(envelopes) { UnsupportedRow(envelope: $0.envelope) }
+                        ForEach(envelopes) {
+                            UnsupportedRow(envelope: $0.envelope).listRowSeparator(.hidden)
+                        }
                     }
                 } header: {
-                    Text(section.heading(rows))
-                        .font(Appearance.metadata)
-                        .foregroundStyle(Appearance.detail)
+                    InboxHeading(section: section, rows: rows)
+                        .padding(.horizontal, Appearance.rowInset)
+                        .listRowInsets(EdgeInsets())
                 }
+                .listSectionSeparator(.hidden)
             }
         }
     }
@@ -240,15 +247,14 @@ extension IOSInboxView {
     }
 
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
-        ForEach(rows) { row in
-            let request = shown?.cache.requests[row.id]
-                .flatMap { $0.revision.revision == row.expectedRevision ? $0 : nil }
-            let files = app.attachments
-            IOSInboxRowView(row: row, request: request, files: files, refreshes: refreshes) {
-                open(row)
-            }
-            .id(row.id)
-            .listRowBackground(returned == row.id ? Appearance.selection : Color.clear)
+        let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
+        return ForEach(rows) { row in
+            let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
+            IOSInboxRowView(
+                row: row, request: request, files: app.attachments, refreshes: refreshes,
+                summaries: app.summaries, showProject: showProject, selected: returned == row.id
+            ) { open(row) }
+                .id(row.id)
         }
     }
 }
@@ -267,13 +273,13 @@ extension IOSInboxView {
                 if app.notifications?.needsFirstVisit == true {
                     Text(
                         "Decision notifications are on for this inbox."
-                    )
+                    ).listRowSeparator(.hidden)
                 }
                 notices.listRowSeparator(.hidden)
                 content
             }
             .listStyle(.plain)
-            .focusable()
+            .focusable(!buffer.visibleRows.isEmpty)
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                 guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
                 else { return .ignored }
@@ -295,11 +301,18 @@ extension IOSInboxView {
         }
         .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
         .safeAreaInset(edge: .top, spacing: 0) {
-            if showsSyncBanner {
-                SyncBanner(store: store) { Task { await app.refresh() } } repair: { app.repair() }
+            VStack(spacing: 0) {
+                if !buffer.rows.isEmpty || !unsupported.isEmpty {
+                    InboxFilterBar(store: store).padding(.horizontal, Appearance.inset)
+                }
+                if showsSyncBanner {
+                    SyncBanner(store: store) { Task { await app.refresh() } } repair: {
+                        app.repair()
+                    }
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                    .background(.bar)
+                }
             }
+            .background(.bar)
         }
         .navigationTitle("Inbox")
         .navigationBarTitleDisplayMode(.large)

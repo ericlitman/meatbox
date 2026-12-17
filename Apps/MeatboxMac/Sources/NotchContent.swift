@@ -1,7 +1,8 @@
 import MeatboxCore
 import SwiftUI
 
-struct MacInboxSplitView: View {
+struct NotchContent: View {
+    static let splitWidth: CGFloat = 1000
     @Bindable var surface: MacSurface
     @Environment(\.colorScheme) private var scheme
     @State private var width: CGFloat = 0
@@ -14,7 +15,7 @@ struct MacInboxSplitView: View {
     }
 
     private var split: Bool {
-        surface.detached && width >= 1000
+        surface.detached && width >= Self.splitWidth
     }
 
     var body: some View {
@@ -81,9 +82,61 @@ struct MacInboxSplitView: View {
     }
 
     private var chrome: some View {
+        HStack(spacing: 0) {
+            if !surface.detached, surface.page == .inbox {
+                Text("Inbox").font(Appearance.inbox).foregroundStyle(ReaderPalette.attached.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                dragHandle
+                HStack(spacing: 6) {
+                    let searchActive = surface.searching ||
+                        workspace.store?.filter.search.isEmpty == false
+                    Button { surface.searching = true } label: {
+                        icon("Search", "magnifyingglass")
+                    }
+                    .foregroundStyle(searchActive ? Color.meatbox : ReaderPalette.attached.detail)
+                    .help("Search (⌘F)").disabled(workspace.store == nil)
+                    if let store = workspace.store {
+                        InboxMenus(store: store)
+                    }
+                    Menu {
+                        Button("Refresh", systemImage: "arrow.clockwise") {
+                            Task { await workspace.refreshManually() }
+                        }
+                        Button("Settings", systemImage: "gearshape") {
+                            workspace.coordinator?.settings()
+                        }
+                    } label: {
+                        icon("More", "ellipsis.circle")
+                    }
+                    .tint(ReaderPalette.attached.detail)
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .frame(width: Appearance.target, height: Appearance.target).help("More")
+                    Button { controller?.dismiss() } label: {
+                        icon("Close", "xmark")
+                    }.help("Close")
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                navigation
+            }
+        }
+        .controlSize(.large)
+        .buttonStyle(.borderless)
+        .foregroundStyle(surface.detached ? Appearance.detail : ReaderPalette.attached.detail)
+        .padding(.horizontal, Appearance.inset)
+        .frame(height: 44)
+    }
+
+    private func icon(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol).labelStyle(.iconOnly)
+            .frame(width: Appearance.target, height: Appearance.target)
+            .contentShape(Rectangle())
+    }
+
+    private var navigation: some View {
         HStack(spacing: 8) {
             if surface.detached {
-                if split {
+                if split, case .review = surface.page {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
                 } else if surface.page != .inbox, workspace.store != nil {
@@ -101,21 +154,7 @@ struct MacInboxSplitView: View {
                     .onChange(of: surface.pinned) { _, pinned in controller?.pin(pinned) }
                 Button("Reattach") { controller?.reattach() }
             } else {
-                if surface.page == .inbox, let store = workspace.store {
-                    Text("Inbox").font(Appearance.inbox)
-                        .foregroundStyle(ReaderPalette.attached.text)
-                    Button("Search", systemImage: "magnifyingglass") {
-                        surface.searching.toggle()
-                        if !surface.searching {
-                            store.filter.search = ""
-                        }
-                    }.keyboardShortcut("f").help("Search (⌘F)").labelStyle(.iconOnly)
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await workspace.refreshManually() }
-                    }.help("Refresh (⌘R)").labelStyle(.iconOnly)
-                    Spacer(minLength: 0)
-                    InboxMenus(store: store).frame(maxWidth: 132)
-                } else if surface.page == .pairing {
+                if surface.page == .pairing {
                     if workspace.current != nil, !workspace.joining {
                         Button("Cancel") { workspace.coordinator?.openInbox() }
                     }
@@ -131,34 +170,28 @@ struct MacInboxSplitView: View {
                 }
                 if let id = surface.selection, let request = workspace.store?.cache.requests[id] {
                     MacRequestMenu(surface: surface, request: request)
-                } else if surface.page == .inbox, !workspace.joining {
-                    Button("Settings", systemImage: "gearshape") {
-                        workspace.coordinator?.settings()
-                    }
-                    .labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Settings")
                 }
                 Button("Close", systemImage: "xmark") { controller?.dismiss() }
                     .labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Close")
             }
         }
-        .controlSize(.large)
-        .buttonStyle(.borderless)
-        .foregroundStyle(surface.detached ? Appearance.detail : ReaderPalette.attached.detail)
-        .padding(.horizontal, Appearance.inset)
-        .frame(height: 44)
         .overlay {
-            if !surface.detached, surface.selection != nil || surface.page == .inbox {
-                Capsule().fill(.secondary).frame(width: 32, height: 4)
-                    .frame(width: 44, height: 32).contentShape(Rectangle())
-                    .gesture(DragGesture().onChanged { value in
-                        controller?.drag(value.translation.height)
-                    }.onEnded { value in
-                        controller?.finishDrag(value.translation.height)
-                    })
-                    .help("Drag down to detach")
-                    .accessibilityHidden(true)
+            if !surface.detached, surface.selection != nil {
+                dragHandle
             }
         }
+    }
+
+    private var dragHandle: some View {
+        Capsule().fill(.secondary).frame(width: 32, height: 4)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+            .gesture(DragGesture().onChanged { value in
+                controller?.drag(value.translation.height)
+            }.onEnded { value in
+                controller?.finishDrag(value.translation.height)
+            })
+            .help("Drag down to detach")
+            .accessibilityHidden(true)
     }
 
     private var peek: some View {
