@@ -144,7 +144,7 @@ struct MacQueueView: View {
             }
         }
         .onChange(of: summaries.inputs(in: store), initial: true) { _, inputs in
-            summaries.update(inputs)
+            summaries.update(inputs, in: store)
         }
         .onChange(of: surface.searching) { _, active in
             let wasSearching = searching
@@ -159,10 +159,11 @@ struct MacQueueView: View {
         let selected = surface.highlight?.id == row.id
         let focused = (selected && navigating) || focusedRow == row.id
         let request = store.shownRequest(for: row, in: shownRequests)
+        let summary = summaries.text(for: row, request: request, in: store)
         return Button { open(row) } label: {
             InboxRowContent(
                 row: row, request: request, files: surface.workspace.media,
-                refreshes: surface.workspace.manualRefreshes, summaries: summaries,
+                refreshes: surface.workspace.manualRefreshes, summary: summary,
                 showProject: showProject, focused: focused
             )
         }

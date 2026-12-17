@@ -8,6 +8,16 @@ extension SHA256.Digest {
     }
 }
 
+public struct CachedSummary: Codable, Equatable, Sendable {
+    public let key: Data
+    public let text: String
+
+    public init(key: Data, text: String) {
+        self.key = key
+        self.text = text
+    }
+}
+
 public final class AccountDirectory: Sendable {
     public let accountId: AccountId
     public let directory: URL
@@ -67,6 +77,40 @@ public final class AccountDirectory: Sendable {
 
     func drafts(_ id: RequestId) -> URL {
         directory.appending(path: "drafts").appending(component: Self.slug(id))
+    }
+
+    var summariesFile: URL {
+        directory.appending(component: "summaries.json")
+    }
+
+    public func loadSummaries() -> [String: CachedSummary] {
+        let entries = (try? access {
+            try load([String: CachedSummary].self, at: summariesFile)
+        }) ?? [:]
+        return entries.filter {
+            !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    func saveSummary(_ entry: CachedSummary, for id: RequestId) {
+        try? access {
+            var entries = (try? load([String: CachedSummary].self, at: summariesFile)) ?? [:]
+            guard entries[id.stringValue] != entry else { return }
+            entries[id.stringValue] = entry
+            try write(entries, to: summariesFile)
+        }
+    }
+
+    func pruneSummaries(keeping activeIds: Set<RequestId>) {
+        try? access {
+            guard let existing = try? load([String: CachedSummary].self, at: summariesFile),
+                  !existing.isEmpty else { return }
+            let keep = Set(activeIds.map(\.stringValue))
+            let next = existing.filter { keep.contains($0.key) }
+            if next.count < existing.count {
+                try write(next, to: summariesFile)
+            }
+        }
     }
 
     func access<T>(_ operation: () throws -> T) throws -> T {

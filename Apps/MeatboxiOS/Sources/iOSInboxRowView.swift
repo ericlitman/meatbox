@@ -6,14 +6,14 @@ struct IOSInboxRowView: View {
     let request: DecisionRequest?
     let files: AttachmentStore?
     let refreshes: Int
-    let summaries: InboxRowSummaries
+    let summary: String?
     let showProject: Bool
     let selected: Bool
     let open: () -> Void
     var body: some View {
         Button(action: open) {
             InboxRowContent(row: row, request: request, files: files, refreshes: refreshes,
-                            summaries: summaries, showProject: showProject, focused: false)
+                            summary: summary, showProject: showProject, focused: false)
         }
         .buttonStyle(InboxRowButton(selected: selected, focused: false))
         .listRowInsets(EdgeInsets())

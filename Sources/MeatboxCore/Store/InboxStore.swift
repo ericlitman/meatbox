@@ -13,6 +13,8 @@
         public var filter = InboxFilter()
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
+        public let persistSummaries: Bool
+        public let savedSummaries: [String: CachedSummary]
         private var active = true
         private var deadlineTask: Task<Void, Never>?
 
@@ -27,8 +29,10 @@
             }
         }
 
-        public init(engine: SyncEngine) {
+        public init(engine: SyncEngine, persistSummaries: Bool = true) {
             self.engine = engine
+            self.persistSummaries = persistSummaries
+            savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
         }
 
         public var projection: InboxProjection {

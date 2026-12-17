@@ -255,3 +255,143 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         #expect(filter.includes(envelope) == (section == .reference))
     }
 }
+
+private func inode(of url: URL) throws -> Int? {
+    try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int
+}
+
+@MainActor @Test func summaryCacheStorageRecoveryAndRevocation() throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try AccountId("synthetic")
+    let account = AccountDirectory(root: root, accountId: id)
+    let (reqA, reqB, reqC) = try (RequestId("req-a"), RequestId("req-b"), RequestId("req-c"))
+    let (keyA, keyB, keyC) = (Data([1, 2, 3]), Data([4, 5, 6]), Data([7, 8, 9]))
+    let (one, two) = (CachedSummary(key: keyA, text: "One"), CachedSummary(key: keyB, text: "Two"))
+
+    #expect(account.loadSummaries().isEmpty)
+    account.pruneSummaries(keeping: [])
+    #expect(!FileManager.default.fileExists(atPath: account.summariesFile.path))
+
+    try FileManager.default.createDirectory(at: account.directory,
+                                            withIntermediateDirectories: true)
+    try Data("not-json".utf8).write(to: account.summariesFile, options: .atomic)
+    #expect(account.loadSummaries().isEmpty)
+    account.pruneSummaries(keeping: [reqA])
+
+    account.saveSummary(one, for: reqA)
+    #expect(account.loadSummaries() == [reqA.stringValue: one])
+    let savedNode = try inode(of: account.summariesFile)
+    account.saveSummary(one, for: reqA)
+    #expect(try savedNode != nil && inode(of: account.summariesFile) == savedNode)
+
+    let (first, duplicate) = (CachedSummary(key: keyA, text: "First"),
+                              CachedSummary(key: keyA, text: "Second"))
+    try account.write([
+        reqA.stringValue: first,
+        reqB.stringValue: duplicate,
+        reqC.stringValue: CachedSummary(key: keyC, text: "  \n\t "),
+    ], to: account.summariesFile)
+    #expect(account.loadSummaries() == [reqA.stringValue: first, reqB.stringValue: duplicate])
+
+    try account.write([String: CachedSummary](), to: account.summariesFile)
+    let emptyNode = try inode(of: account.summariesFile)
+    account.pruneSummaries(keeping: [])
+    #expect(try emptyNode != nil && inode(of: account.summariesFile) == emptyNode)
+
+    account.saveSummary(one, for: reqA)
+    account.saveSummary(two, for: reqB)
+    let beforeNoOp = try inode(of: account.summariesFile)
+    account.pruneSummaries(keeping: [reqA, reqB])
+    #expect(try beforeNoOp != nil && inode(of: account.summariesFile) == beforeNoOp)
+    account.pruneSummaries(keeping: [reqA])
+    #expect(account.loadSummaries() == [reqA.stringValue: one])
+
+    try AccountSessionManager(root: root, credentials: InMemoryCredentialStore()).revoke(id)
+    #expect(!FileManager.default.fileExists(atPath: account.directory.path))
+    account.saveSummary(two, for: reqA)
+    #expect(!FileManager.default.fileExists(atPath: account.directory.path))
+    #expect(account.loadSummaries().isEmpty)
+}
+
+@MainActor @Test func summaryCacheSavesOnlyRowsCurrentInTheEngine() async throws {
+    let open = try mixedRequests().filter { $0.revision.state == .open }
+    let (first, second, stale) = try (open[0], open[1], RequestId("stale-request"))
+    let (firstId, secondId) = (first.identity.requestId, second.identity.requestId)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: first.authority.recipientId)
+    let transport = ReplayTransport(snapshot([first, second]), drops: 0, token: "a")
+    let engine = try SyncEngine(account: account, transport: transport)
+    let store = InboxStore(engine: engine)
+    try await store.refresh()
+
+    let one = CachedSummary(key: Data([10, 11]), text: "Summary one")
+    let two = CachedSummary(key: Data([20, 21]), text: "Summary two")
+    let both = [firstId.stringValue: one, secondId.stringValue: two]
+    let any: @Sendable (PendingDecisionSummary, DecisionRequest) -> Bool = { _, _ in true }
+    #expect(await !engine.saveSummary(one, for: firstId) { _, _ in false })
+    #expect(await engine.saveSummary(one, for: firstId, matching: any))
+    #expect(await engine.saveSummary(two, for: secondId, matching: any))
+    #expect(await !engine.saveSummary(one, for: stale, matching: any))
+    account.saveSummary(CachedSummary(key: Data([30, 31]), text: "Stale summary"), for: stale)
+
+    store.filter.search = "unmatched-filter-query"
+    #expect(store.projection[.toAnswer].isEmpty)
+    try await store.refresh()
+    #expect(account.loadSummaries() == both)
+
+    await transport.compact(snapshot([first], cursor: 2), pages: [])
+    try await engine.synchronize()
+    #expect(await !engine.saveSummary(two, for: secondId, matching: any))
+    #expect(account.loadSummaries() == [firstId.stringValue: one])
+    await transport.compact(snapshot([first, second], cursor: 3), pages: [])
+    try await engine.synchronize()
+    #expect(await engine.saveSummary(two, for: secondId, matching: any))
+    #expect(account.loadSummaries() == both)
+    engine.drafts.close()
+    #expect(await !engine.saveSummary(two, for: secondId, matching: any))
+}
+
+@MainActor @Test func summaryCacheRescopeAndPersistenceFlag() async throws {
+    let first = try #require(mixedRequests().first { $0.revision.state == .open })
+    let owner = first.authority.recipientId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: owner)
+    let engine = try SyncEngine(account: account,
+                                transport: ReplayTransport(snapshot([first]), token: "a"))
+    try await engine.synchronize()
+    let one = CachedSummary(key: Data([1]), text: "One")
+    account.saveSummary(one, for: first.identity.requestId)
+    engine.drafts.close()
+
+    let offline = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                 transport: ReplayTransport(snapshot([first]), token: "a"))
+    let offlineStore = InboxStore(engine: offline)
+    #expect(offlineStore.persistSummaries)
+    #expect(offlineStore.savedSummaries == [first.identity.requestId.stringValue: one])
+    let memoryOnly = InboxStore(engine: offline, persistSummaries: false)
+    #expect(!memoryOnly.persistSummaries && memoryOnly.savedSummaries.isEmpty)
+    offline.drafts.close()
+
+    let inbox = account.directory.appending(component: "inbox.json")
+    let scopedHash = try #require(account.load(InboxCache.self, at: inbox)?.tokenHash)
+    let locked = account.summariesFile.appending(component: "locked")
+    try FileManager.default.removeItem(at: account.summariesFile)
+    try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+    try Data().write(to: locked.appending(component: "entry"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+    #expect(throws: (any Error).self) {
+        try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                       transport: ReplayTransport(snapshot([first]), token: "b"))
+    }
+    #expect(try account.load(InboxCache.self, at: inbox)?.tokenHash == scopedHash)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+
+    let rescoped = try SyncEngine(account: AccountDirectory(root: root, accountId: owner),
+                                  transport: ReplayTransport(snapshot([first]), token: "b"))
+    #expect(InboxStore(engine: rescoped).savedSummaries.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: account.summariesFile.path))
+    rescoped.drafts.close()
+}

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MeatboxCore
 import Observation
@@ -5,9 +6,15 @@ import Observation
     import FoundationModels
 #endif
 
-struct InboxSummaryInput: Hashable {
+struct InboxSummaryInput: Equatable {
     static let spendingAction = "Review the spending request"
     static let genericAction = "Review the request"
+    static let instructions = """
+    Rewrite the supplied request as one concise plain-English phrase stating what \
+    to decide or review. Start directly with the action, never with "You are asked \
+    to", "Summary", or "Summarize". Use only facts from the context, do not answer \
+    the question, and do not include prices. Return only the phrase.
+    """
 
     let account: AccountId
     let id: RequestId
@@ -15,6 +22,7 @@ struct InboxSummaryInput: Hashable {
     let title: String
     let prompt: String?
     let fallback: String
+    let cacheKey: Data?
     private let isBuildCheck: Bool
 
     init(_ row: PendingDecisionSummary, request: DecisionRequest) {
@@ -23,7 +31,8 @@ struct InboxSummaryInput: Hashable {
         revision = row.expectedRevision
         isBuildCheck = row.kind == .buildCheck
         let action = Self.action(request)
-        title = Self.clean(row.title)
+        let title = Self.clean(row.title)
+        self.title = title
         if case let .permission(spec) = request.interaction {
             let task = Self.clean(spec.action)
             let vendor = Self.clean(spec.vendor)
@@ -31,6 +40,7 @@ struct InboxSummaryInput: Hashable {
             let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
             fallback = request.blinded || line.isEmpty ? action : line
             prompt = nil
+            cacheKey = nil
             return
         }
         let question = Self.detail(request.presentation.question, excluding: [title])
@@ -56,30 +66,38 @@ struct InboxSummaryInput: Hashable {
             let replies = request.clarifications.compactMap { $0.reply?.text }.map(Self.clean)
             extraLines += replies.filter { !$0.isEmpty }
         }
-        prompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
+        let resolvedPrompt = extraLines.isEmpty ? nil : (["Action: \(action)"] + extraLines)
             .joined(separator: "\n")
+        prompt = resolvedPrompt
+        cacheKey = resolvedPrompt.map { prompt in
+            Self.digest([Self.instructions, row.accountId.stringValue, row.id.stringValue,
+                         String(row.expectedRevision), title, prompt,
+                         row.kind == .buildCheck ? "1" : "0"])
+        }
     }
 
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(account)
-        hasher.combine(id)
-        hasher.combine(revision)
-        hasher.combine(prompt)
-        hasher.combine(title)
+    private static func digest(_ parts: [String]) -> Data {
+        var hasher = SHA256()
+        for part in parts {
+            let bytes = Data(part.utf8)
+            withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hasher.update(bufferPointer: $0) }
+            hasher.update(data: bytes)
+        }
+        return Data(hasher.finalize())
     }
 
-    func summary(from response: String) -> String {
+    func acceptedSummary(from response: String) -> String? {
         var output = Self.clean(response)
         let prefixes = ["summarize the request:", "summarize:", "summary:"]
         if let prefix = prefixes.first(where: { output.lowercased().hasPrefix($0) }) {
             output = Self.clean(String(output.dropFirst(prefix.count)))
         }
         guard !output.isEmpty, !output.lowercased().hasPrefix("summarize "),
-              output.caseInsensitiveCompare(title) != .orderedSame else { return fallback }
+              output.caseInsensitiveCompare(title) != .orderedSame else { return nil }
         if isBuildCheck {
             let phrasedAsCheck = /^(?:check|verify|test|review|confirm)\b|\bwhether\b|\?$/
                 .ignoresCase()
-            guard output.contains(phrasedAsCheck) else { return fallback }
+            guard output.contains(phrasedAsCheck) else { return nil }
         }
         return output
     }
@@ -140,18 +158,39 @@ struct InboxSummaryInput: Hashable {
 
 @MainActor @Observable
 final class InboxRowSummaries {
-    private var results: [InboxSummaryInput: String] = [:]
+    private var results: [Data: String] = [:]
     @ObservationIgnored private var holding = false
-    @ObservationIgnored private var pending: [InboxSummaryInput: String] = [:]
+    @ObservationIgnored private var pending: [Data: String] = [:]
+    @ObservationIgnored private var accepted: [Data: String] = [:]
     @ObservationIgnored private var worker: Task<Void, Never>?
 
-    func text(for row: PendingDecisionSummary, request: DecisionRequest?) -> String {
+    func text(
+        for row: PendingDecisionSummary,
+        request: DecisionRequest?,
+        in store: InboxStore
+    ) -> String? {
+        guard row.section == .toAnswer else { return nil }
         guard let request else {
             return row.kind == .permission ? InboxSummaryInput.spendingAction :
                 row.summary ?? InboxSummaryInput.genericAction
         }
         let input = InboxSummaryInput(row, request: request)
-        return results[input] ?? input.fallback
+        guard let key = input.cacheKey else { return input.fallback }
+        return results[key] ?? savedText(key, for: row.id, in: store) ?? input.fallback
+    }
+
+    private func savedText(_ key: Data, for id: RequestId, in store: InboxStore) -> String? {
+        let saved = store.savedSummaries[id.stringValue]
+        return saved?.key == key ? saved?.text : nil
+    }
+
+    private func persist(
+        _ text: String, _ key: Data, for id: RequestId, in store: InboxStore
+    ) async -> Bool {
+        guard store.persistSummaries else { return true }
+        return await store.engine.saveSummary(CachedSummary(key: key, text: text), for: id) {
+            InboxSummaryInput($0, request: $1).cacheKey == key
+        }
     }
 
     func setHolding(_ held: Bool) {
@@ -165,6 +204,7 @@ final class InboxRowSummaries {
     func clear() {
         worker?.cancel()
         pending.removeAll()
+        accepted.removeAll()
         results.removeAll()
     }
 
@@ -180,39 +220,63 @@ final class InboxRowSummaries {
         return []
     }
 
-    func update(_ inputs: [InboxSummaryInput]) {
+    func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
         #if canImport(FoundationModels)
             guard #available(macOS 26.0, iOS 26.0, *) else { return }
             let previous = worker
             previous?.cancel()
             worker = Task(priority: .utility) {
                 await previous?.value
-                for input in inputs where results[input] == nil && pending[input] == nil {
-                    guard let prompt = input.prompt else { continue }
+                for input in inputs {
                     guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    let session = LanguageModelSession(model: .default, instructions: """
-                    Rewrite the supplied request as one concise plain-English phrase stating what \
-                    to decide or review. Start directly with the action, never with "You are asked \
-                    to", "Summary", or "Summarize". Use only facts from the context, do not answer \
-                    the question, and do not include prices. Return only the phrase.
-                    """)
-                    let output: String
-                    do {
-                        let response = try await session.respond(to: prompt)
-                        output = input.summary(from: response.content)
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        output = input.fallback
+                    guard let key = input.cacheKey, let prompt = input.prompt else { continue }
+                    if let text = accepted[key] ?? savedText(key, for: input.id, in: store) {
+                        _ = await persist(text, key, for: input.id, in: store)
+                        continue
                     }
-                    guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    if holding {
-                        pending[input] = output
-                    } else {
-                        results[input] = output
-                    }
+                    guard results[key] == nil, pending[key] == nil else { continue }
+                    await summarize(input, key: key, prompt: prompt, in: store)
                 }
             }
         #endif
     }
+
+    #if canImport(FoundationModels)
+        @available(macOS 26.0, iOS 26.0, *)
+        private func summarize(
+            _ input: InboxSummaryInput, key: Data, prompt: String, in store: InboxStore
+        ) async {
+            let session = LanguageModelSession(
+                model: .default,
+                instructions: InboxSummaryInput.instructions
+            )
+            let acceptedText: String?
+            do {
+                let response = try await session.respond(to: prompt)
+                acceptedText = input.acceptedSummary(from: response.content)
+            } catch is CancellationError {
+                return
+            } catch {
+                acceptedText = nil
+            }
+            guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+            guard let liveRow = InboxOrdering
+                .project(store.cache, freshness: store.freshness)[.toAnswer]
+                .first(where: { $0.id == input.id }),
+                let current = try? store.request(for: liveRow),
+                InboxSummaryInput(liveRow, request: current).cacheKey == key
+            else { return }
+            if let acceptedText {
+                guard await persist(acceptedText, key, for: input.id, in: store),
+                      !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
+                accepted[key] = acceptedText
+            }
+            let display = acceptedText ?? input.fallback
+            if holding {
+                pending[key] = display
+            } else {
+                results[key] = display
+            }
+        }
+    #endif
 }
