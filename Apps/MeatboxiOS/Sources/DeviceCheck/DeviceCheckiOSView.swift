@@ -50,12 +50,12 @@ struct DeviceCheckiOSView: View {
                     Text("Unresolved checks from build \(build)")
                 }
             }
+            .insetOptionSurface()
             ForEach(spec.checks, id: \.id) { check in
-                section(check, engine)
+                section(check, engine).insetOptionSurface()
                     .disabled(!writable
                         || engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            ReaderDivider()
             VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let message = message ?? session.status {
@@ -79,7 +79,6 @@ struct DeviceCheckiOSView: View {
     private func section(_ check: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
         let (spec, id, build) = (engine.spec, check.id, engine.observedBuild)
         return VStack(alignment: .leading, spacing: 8) {
-            ReaderDivider()
             Text(check.label).font(Appearance.section)
             let status = Binding(get: { engine.result(for: id).status }, set: { status in
                 record(spec) { $0.mark(id, status, on: build) }

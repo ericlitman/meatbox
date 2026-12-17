@@ -67,6 +67,7 @@ struct ReviewSample: View {
                 Text("Sample unavailable")
             }
         }
+        .insetOptionSurface()
         .task(id: SampleLoad(sample: sample, attempt: attempt)) { await load() }
         .onChange(of: controller.state) { _, state in
             guard ready, state.moved, let session,
@@ -302,7 +303,10 @@ struct MediaReviewView: View {
                              title: label(spec, position), store: store, session: session,
                              writable: writable)
                     .id(SampleIdentity(item))
-                ratings(item, engine).disabled(!writable)
+                VStack(alignment: .leading, spacing: 8) {
+                    ratings(item, engine)
+                }
+                .buttonStyle(ReaderButton()).insetOptionSurface().disabled(!writable)
             }
             StudySubmission(
                 request: request, session: session, correcting: correcting,
@@ -346,8 +350,16 @@ struct MediaReviewView: View {
     @ViewBuilder private func ratings(_ item: StudyItem, _ engine: MediaReviewEngine) -> some View {
         let spec = engine.spec
         let verdict = engine.verdict(for: item)
+        let selectedId = if case let .rated(score) = verdict {
+            score.valueId
+        } else {
+            String?.none
+        }
         ForEach(spec.scale, id: \.id) { value in
+            let selected = value.id.sameBytes(selectedId)
             Button(value.label) { change(spec) { $0.rate(item, value: value) } }
+                .buttonStyle(ReaderButton(selected: selected))
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint(value.meaning)
         }
         if spec.allowNegativeSkip {
@@ -362,7 +374,7 @@ struct MediaReviewView: View {
         }
         switch verdict {
         case .unrated: Text("Unrated")
-        case let .rated(score): Text(spec.scale.first { $0.id == score.valueId }?.label ?? "Rated")
+        case .rated: EmptyView()
         case .skippedNegative: Text("Skipped as negative")
         case let .broken(reason): Text("Broken · \(reason)")
         }

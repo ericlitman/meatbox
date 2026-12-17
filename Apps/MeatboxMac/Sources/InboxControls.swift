@@ -24,7 +24,9 @@ struct InboxMenus: View {
             Picker("Project", selection: $store.filter.project) {
                 Text("All projects").tag(ProjectId?.none)
                 ForEach(keys, id: \.self) { key in
-                    Text(projects[key] ?? key.stringValue).tag(Optional(key))
+                    if let name = projects[key] {
+                        Text(name).tag(Optional(key))
+                    }
                 }
             }.pickerStyle(.inline)
         } label: {

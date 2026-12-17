@@ -40,10 +40,7 @@ struct IOSDecisionControlsView: View {
 
     private func response(_ spec: ResponseSpec) -> some View {
         Group {
-            ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
-                Button(step) { draft.replyText.wrappedValue = step }
-                    .frame(minHeight: 44)
-            }
+            SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: draft.replyText)
             UnifiedNoteField(text: draft.replyText, hint: spec.promptHint)
             draft.shelf(files: files)
             if spec.allowWrapUp == true {

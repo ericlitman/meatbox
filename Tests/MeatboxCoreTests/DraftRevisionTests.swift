@@ -124,15 +124,15 @@ private func rated(_ id: String, _ digest: ContentDigest, _ value: String) throw
         rated(removed.id, removed.attachmentDigest, soft),
     ]
     #expect(newer.recoveryLines(saved) == [
-        "Replaced sample 1 · Score · \(clear)", "Replaced sample 2 · Score · \(soft)",
+        "Replaced sample 1 · Score unavailable", "Replaced sample 2 · Score unavailable",
     ])
     let sighted = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
     #expect(sighted.recoveryLines(saved) == [
-        "\(kept.id) · Score · \(clear)", "\(removed.id) · Score · \(soft)",
+        "Item unavailable · Score unavailable", "Item unavailable · Score unavailable",
     ])
     saved.items[0] = try rated(kept.id, kept.attachmentDigest, clear)
     #expect(newer.recoveryLines(saved) == [
-        "Sample 1 · Score · \(clear)", "Replaced sample 1 · Score · \(soft)",
+        "Sample 1 · Score unavailable", "Replaced sample 1 · Score unavailable",
     ])
 }
 
@@ -196,7 +196,7 @@ private func rated(_ id: String, _ digest: ContentDigest, _ value: String) throw
     #expect(try store.older(id, than: 10).map(\.draft.baseRevision) == [3])
 }
 
-@Test func fallbackRateReadsScoreFromMatchingDigest() throws {
+@Test func fallbackRateLabelsOnlyTheMatchingDigest() throws {
     let request = try mixedRequests()[6]
     guard case let .rate(spec) = request.interaction else { throw ContractError.invalid("rate") }
     let (sample, other) = (spec.items[0], spec.items[1])
@@ -208,6 +208,6 @@ private func rated(_ id: String, _ digest: ContentDigest, _ value: String) throw
         rated(sample.id, sample.attachmentDigest, fresh),
     ]
     #expect(newer.recoveryLines(saved) == [
-        "Replaced sample 1 · Score · \(stale)", "Sample 1 · Score · \(fresh)",
+        "Replaced sample 1 · Score unavailable", "Sample 1 · Score unavailable",
     ])
 }

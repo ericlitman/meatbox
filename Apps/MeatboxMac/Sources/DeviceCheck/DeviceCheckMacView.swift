@@ -33,10 +33,10 @@ struct DeviceCheckMacView: View {
                     Text("Unresolved checks from build \(build)")
                 }
             }
+            .insetOptionSurface()
             ForEach(spec.checks, id: \.id) { item in
-                section(item, engine)
+                section(item, engine).insetOptionSurface()
             }
-            ReaderDivider()
             VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let status = session.status {
@@ -59,7 +59,6 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.note(text, for: id, on: build) }
         })
         return VStack(alignment: .leading, spacing: 8) {
-            ReaderDivider()
             Text(item.label).font(Appearance.section)
             Group {
                 Picker("Result", selection: status) {

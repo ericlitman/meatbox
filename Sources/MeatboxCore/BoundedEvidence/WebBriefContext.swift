@@ -1,7 +1,7 @@
 public extension WebBridgeProposal {
     var summary: String {
         switch self {
-        case let .focus(id): "Brief focus · \(id)"
+        case .focus: "Brief focus selected"
         case let .pinLabel(_, _, label): "Suggested pin · \(label)"
         }
     }

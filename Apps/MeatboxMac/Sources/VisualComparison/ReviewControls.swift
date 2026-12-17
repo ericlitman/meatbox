@@ -325,7 +325,7 @@ struct ReviewFooter: View {
         let staleNotes = review.annotations.candidateNotes.filter { review.annotations.isStale($0) }
         ForEach(staleNotes.indices, id: \.self) { index in
             let note = staleNotes[index]
-            Text("Previous image · \(note.candidateId) · \(note.text)")
+            Text("Previous image · Note \(index + 1) · \(note.text)")
         }
         OptionalAddonsSection(scopes: review.annotations.spec.optionalScopes) { scope in
             Binding(get: { review.annotations.includesScope(scope) },

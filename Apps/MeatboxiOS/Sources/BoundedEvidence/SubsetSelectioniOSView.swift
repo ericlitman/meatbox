@@ -14,15 +14,19 @@ struct SubsetSelectioniOSView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Measured \(spec.measurementTime.date.inboxTimestamp)").font(Appearance.metadata)
-                .monospacedDigit()
-            Text("Baseline \(value(spec.baseline)) · Target \(value(spec.target))")
-            if let note = spec.sharedBlocksNote {
-                Text(verbatim: note)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Measured \(spec.measurementTime.date.inboxTimestamp)")
+                    .font(Appearance.metadata)
+                    .monospacedDigit()
+                Text("Baseline \(value(spec.baseline)) · Target \(value(spec.target))")
+                if let note = spec.sharedBlocksNote {
+                    Text(verbatim: note)
+                }
+                ForEach(spec.exclusions ?? [], id: \.self) { exclusion in
+                    Text("Excluded · \(exclusion)")
+                }
             }
-            ForEach(spec.exclusions ?? [], id: \.self) { exclusion in
-                Text("Excluded · \(exclusion)")
-            }
+            .insetOptionSurface()
             ForEach(spec.items, id: \.id) { item in
                 Toggle(isOn: selection(item.id)) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -33,16 +37,19 @@ struct SubsetSelectioniOSView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(!writable)
+                .insetOptionSurface().disabled(!writable)
             }
             if let result = calculation {
-                let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
-                Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
-                Text(verbatim: result.projection).font(Appearance.question)
-                Text(result.reachesTarget ? "Target within estimate" : "Below target")
-                if result.isStale {
-                    Label("Measurements may have changed", systemImage: "clock")
+                VStack(alignment: .leading, spacing: 8) {
+                    let limit = spec.maximumIsUpperBound ? "Up to" : "Estimated"
+                    Text("\(limit) \(result.gain) \(spec.baseline.unit) gain")
+                    Text(verbatim: result.projection).font(Appearance.question)
+                    Text(result.reachesTarget ? "Target within estimate" : "Below target")
+                    if result.isStale {
+                        Label("Measurements may have changed", systemImage: "clock")
+                    }
                 }
+                .insetOptionSurface()
                 let updating = request.revision.state == .answered
                 Button(updating ? "Update answer" : "Recheck selection") {
                     recheck(result.answer)

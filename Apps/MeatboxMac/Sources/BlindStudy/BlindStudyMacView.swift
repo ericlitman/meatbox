@@ -42,24 +42,27 @@ struct BlindStudyView: View {
 
     private func study(_ engine: BlindStudyEngine) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Set", selection: Binding(get: { engine.index }, set: {
-                position = $0
-                viewed = nil
-            })) {
-                ForEach(engine.spec.sets.indices, id: \.self) { index in
-                    let set = engine.spec.sets[index]
-                    let count = "\(index + 1) of \(engine.spec.sets.count)"
-                    Text(engine.spec.blind ? "Set \(count)" : "\(set.id) · \(count)").tag(index)
-                }
-            }.pickerStyle(.menu)
-            variants(engine)
-            sample(engine)
-            ranking(engine).disabled(!writable)
-            Button("Next unrated set") {
-                position = engine.nextUnrated()
-                viewed = nil
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Set", selection: Binding(get: { engine.index }, set: {
+                    position = $0
+                    viewed = nil
+                })) {
+                    ForEach(engine.spec.sets.indices, id: \.self) { index in
+                        Text("Set \(index + 1)").tag(index)
+                    }
+                }.pickerStyle(.menu)
+                variants(engine)
             }
-            Divider()
+            .insetOptionSurface()
+            sample(engine)
+            VStack(alignment: .leading, spacing: 8) {
+                ranking(engine).disabled(!writable)
+                Button("Next unrated set") {
+                    position = engine.nextUnrated()
+                    viewed = nil
+                }
+            }
+            .buttonStyle(ReaderButton()).insetOptionSurface()
             submission(engine).disabled(!writable)
             if let status = session.status {
                 Text(status).foregroundStyle(.red)
@@ -211,22 +214,26 @@ struct StudySubmission: View {
         let stopping = correcting && (early ?? stopped)
         let title = DecisionActionPresenter(request).primary
         let answer = accepted(stopping ? partial : complete)
-        if completion == .allowEarlyStop {
-            if correcting {
-                Toggle("Stop early with feedback", isOn: Binding(
-                    get: { stopping }, set: { early = $0 }
-                ))
+        VStack(alignment: .leading, spacing: 12) {
+            if completion == .allowEarlyStop {
+                if correcting {
+                    Toggle("Stop early with feedback", isOn: Binding(
+                        get: { stopping }, set: { early = $0 }
+                    ))
+                }
+                if stopping || !correcting {
+                    TextField("Feedback", text: $feedback, axis: .vertical)
+                }
             }
-            if stopping || !correcting {
-                TextField("Feedback", text: $feedback, axis: .vertical)
+            action(correcting ? "Update answer" : title, answer)
+                .buttonStyle(ReaderButton(primary: true))
+                .onChange(of: answer, initial: true) { offer($1) }
+            if !correcting, completion == .allowEarlyStop {
+                action("Stop early with feedback", accepted(partial))
+                    .buttonStyle(ReaderButton())
             }
         }
-        action(correcting ? "Update answer" : title, answer)
-            .buttonStyle(ReaderButton(primary: true))
-            .onChange(of: answer, initial: true) { offer($1) }
-        if !correcting, completion == .allowEarlyStop {
-            action("Stop early with feedback", accepted(partial))
-        }
+        .insetOptionSurface()
     }
 
     private func accepted(_ answer: AnswerPayload?) -> AnswerPayload? {

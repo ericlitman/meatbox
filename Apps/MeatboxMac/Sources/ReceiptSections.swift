@@ -7,9 +7,32 @@ extension View {
             .clipShape(.rect(cornerRadius: 12, style: .continuous))
     }
 
+    func insetOptionSurface() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading).padding(16).optionSurface()
+    }
+
     func sectionLabelStyle() -> some View {
         font(.footnote.weight(.semibold)).foregroundStyle(Appearance.detail)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct SuggestedReplies: View {
+    let steps: [String]
+    @Binding var text: String
+
+    var body: some View {
+        if !steps.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(steps, id: \.self) { step in
+                    Button { text = step } label: {
+                        Text(verbatim: step).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(ReaderButton(selected: text == step))
+                }
+            }
+            .padding(4).optionSurface()
+        }
     }
 }
 
