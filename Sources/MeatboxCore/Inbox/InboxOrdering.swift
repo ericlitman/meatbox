@@ -30,9 +30,8 @@ public extension DecisionRequest {
 
 public enum InboxSection: String, Sendable, CaseIterable {
     case toAnswer = "To answer"
-    case waiting = "Waiting"
+    case answered = "Answered"
     case reference = "Reference"
-    case answeredAndClosed = "Answered & closed"
 }
 
 public enum ActionableCountDisplay: Equatable, Sendable {
@@ -144,9 +143,12 @@ public struct HitTargetStabilityBuffer: Sendable {
         }
     }
 
+    public var visibleRows: [PendingDecisionSummary] {
+        InboxSection.allCases.flatMap { section in rows.filter { $0.section == section } }
+    }
+
     public func neighbor(of id: RequestId?, down: Bool) -> PendingDecisionSummary? {
-        let ordered = InboxSection.allCases
-            .flatMap { section in rows.filter { $0.section == section } }
+        let ordered = visibleRows
         guard let index = ordered.firstIndex(where: { $0.id == id }) else {
             return down ? ordered.first : ordered.last
         }

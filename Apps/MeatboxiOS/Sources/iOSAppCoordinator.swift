@@ -12,6 +12,7 @@ struct InboxAccount: Codable, Identifiable {
 @MainActor @Observable
 final class IOSAppCoordinator {
     private let credentials = KeychainCredentialStore(root: .applicationSupportDirectory)
+    let summaries = InboxRowSummaries()
     let sessions: AccountSessionManager
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
         UNUserNotificationCenter.current()
@@ -239,6 +240,7 @@ extension IOSAppCoordinator {
         unsupported = []
         notifications = nil
         attachments = nil
+        summaries.clear()
         try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
         attachments = try sessions.transport.map {
             try AttachmentStore(transport: $0, byteLimit: .max)
@@ -324,6 +326,7 @@ extension IOSAppCoordinator {
             cancelForeground()
             path = []
             await notifications?.disconnect()
+            summaries.clear()
             notifications = nil
             attachments = nil
         }

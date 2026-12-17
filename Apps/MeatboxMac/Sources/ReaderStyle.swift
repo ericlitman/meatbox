@@ -103,20 +103,15 @@ struct StatusPill: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var style: (symbol: String, color: Color) {
-        if let delivery = status.unconfirmedDelivery {
-            return (delivery.symbol, palette.metadata)
+        switch status {
+        case .unknown: ("questionmark.circle", palette.metadata)
+        case .received: ("checkmark.circle", palette.received)
+        case .conflict, .unavailable: ("exclamationmark.triangle", palette.problem)
+        case .open, .update: ("exclamationmark.triangle", palette.attention)
+        case .reply, .agent, .pending, .correction, .question, .confirmation, .expired:
+            ("clock", palette.metadata)
+        case .reference, .retired, .cancelled, .replaced, .handled: ("archivebox", palette.metadata)
         }
-        if status == .received {
-            return ("checkmark.circle", palette.received)
-        }
-        if status == .conflict || status == .unavailable {
-            return ("exclamationmark.triangle", palette.problem)
-        }
-        if status.section == .toAnswer {
-            return ("exclamationmark.triangle", palette.attention)
-        }
-        return status.section == .waiting || status == .expired ? ("clock", palette.metadata)
-            : ("archivebox", palette.metadata)
     }
 
     var body: some View {

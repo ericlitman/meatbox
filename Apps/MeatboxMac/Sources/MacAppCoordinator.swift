@@ -319,6 +319,11 @@ extension MacAppCoordinator {
             return nil
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let inbox = surface.page == .inbox || surface.detached && surface.sidebar
+        if inbox, modifiers == .command, event.charactersIgnoringModifiers == "f" {
+            surface.searching = true
+            return nil
+        }
         let paste = modifiers == .command && event.charactersIgnoringModifiers == "v"
         if paste, !event.isARepeat, !window.composing, pasteImage(on: surface) {
             return nil
@@ -355,7 +360,11 @@ extension MacAppCoordinator {
         if panel.cancelDrag() {
             return nil
         }
-        if let field = event.window?.firstResponder as? NSTextView, field.isEditable {
+        let filtered = workspace.store?.filter.search.isEmpty == false
+        if surface.searching || surface.page == .inbox && filtered {
+            workspace.store?.filter.search = ""
+            surface.searching = false
+        } else if let field = event.window?.firstResponder as? NSTextView, field.isEditable {
             event.window?.makeFirstResponder(nil)
         } else if surface.detached {
             panel.dismiss(keyboard: true)

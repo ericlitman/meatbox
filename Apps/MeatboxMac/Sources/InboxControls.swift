@@ -1,15 +1,42 @@
 import MeatboxCore
 import SwiftUI
 
+extension InboxStore {
+    var inboxProjects: [ProjectId: String] {
+        Dictionary(
+            cache.requests.values.filter { $0.revision.state != .staged }
+                .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+}
+
+struct InboxFilterBar: View {
+    let store: InboxStore
+
+    var body: some View {
+        if store.filter.section != nil || store.filter.project != nil {
+            HStack {
+                let project = store.filter.project.map { store.inboxProjects[$0] ?? $0.stringValue }
+                let labels = [store.filter.section?.rawValue, project].compactMap(\.self)
+                Text(labels.joined(separator: " · ")).font(Appearance.metadata)
+                Spacer()
+                Button("Clear") {
+                    store.filter.section = nil
+                    store.filter.project = nil
+                }
+                .frame(minHeight: Appearance.target)
+            }
+            .foregroundStyle(Color.meatbox)
+        }
+    }
+}
+
 struct InboxMenus: View {
     @Bindable var store: InboxStore
 
     var body: some View {
-        let projects = Dictionary(
-            store.cache.requests.values.filter { $0.revision.state != .staged }
-                .map { ($0.identity.projectId, $0.presentation.projectDisplay) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let projects = store.inboxProjects
         let keys = projects.keys.sorted { $0.stringValue < $1.stringValue }
         let section = store.filter.section?.rawValue ?? "All"
         let project = store.filter.project.flatMap { projects[$0] } ?? "All projects"
@@ -30,19 +57,17 @@ struct InboxMenus: View {
                 }
             }.pickerStyle(.inline)
         } label: {
-            #if os(macOS)
-                Text("\(section) · \(project)").lineLimit(1).font(Appearance.metadata)
-            #else
-                let active = store.filter.section != nil || store.filter.project != nil
-                Label("Filters", systemImage: active ? "line.3.horizontal.decrease.circle.fill" :
-                    "line.3.horizontal.decrease.circle").labelStyle(.iconOnly)
-            #endif
+            let active = store.filter.section != nil || store.filter.project != nil
+            Label("Filters", systemImage: active ? "line.3.horizontal.decrease.circle.fill" :
+                "line.3.horizontal.decrease.circle").labelStyle(.iconOnly)
+                .frame(width: Appearance.target, height: Appearance.target)
+                .contentShape(Rectangle())
         }
         .accessibilityValue("\(section) · \(project)")
         #if os(macOS)
-            .menuStyle(.borderlessButton).menuIndicator(.visible)
-            .padding(.horizontal, 6).frame(minHeight: Appearance.target)
-            .background(.quaternary, in: Capsule())
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: Appearance.target, height: Appearance.target)
+            .help("Filters: \(section) · \(project)")
         #endif
     }
 }
@@ -134,32 +159,35 @@ private struct SyncAction: View {
     }
 }
 
-struct RowStatus: View {
-    let row: PendingDecisionSummary
+struct InboxHeading: View {
+    let section: InboxSection
+    let rows: [PendingDecisionSummary]
+    @Environment(\.palette) private var palette
 
     var body: some View {
-        if row.updated {
-            Text("Updated \(row.updatedAt.date.inboxTimestamp)").monospacedDigit()
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if section == .toAnswer {
+                Text(section.rawValue).font(Appearance.subject).foregroundStyle(palette.text)
+                Text(rows.filter(\.counted).count, format: .number)
+                    .font(Appearance.subject).monospacedDigit().foregroundStyle(Color.meatbox)
+            } else {
+                Text(section.rawValue).font(Appearance.metadata).foregroundStyle(palette.metadata)
+            }
         }
-        if row.status != .open, row.status != .reference {
-            StatusPill(status: row.status)
-        }
-        if row.muted {
-            Label("Muted", systemImage: "bell.slash")
-        }
-        if row.snoozed {
-            Label("Snoozed", systemImage: "moon")
-        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct InboxSummary: View {
     let store: InboxStore
+    let rows: [PendingDecisionSummary]
 
     var body: some View {
-        let projection = store.projection
-        let caughtUp = projection.globalActionableCount == .live(0)
-        if caughtUp, !projection.rows.isEmpty, store.filter == InboxFilter() {
+        let caughtUp = store.projection.globalActionableCount == .live(0)
+        let hasDecisions = rows.contains { $0.section == .toAnswer }
+        if caughtUp, !rows.isEmpty, !hasDecisions, store.filter == InboxFilter() {
             Text("Nothing to answer")
                 .font(Appearance.metadata)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,12 +267,6 @@ struct SyncBanner: View {
             SyncAction(failure: store.failure, refresh: refresh, repair: repair)
                 .buttonStyle(.bordered).fixedSize()
         }
-    }
-}
-
-extension InboxSection {
-    func heading(_ rows: [PendingDecisionSummary]) -> String {
-        self == .toAnswer ? "\(rawValue) · \(rows.filter(\.counted).count)" : rawValue
     }
 }
 

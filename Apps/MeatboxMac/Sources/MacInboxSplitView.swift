@@ -10,7 +10,9 @@ struct MacQueueView: View {
     @State private var moving = false
     @FocusState private var searching: Bool
     @FocusState private var navigating: Bool
-    @Environment(\.palette) private var palette
+    private var summaries: InboxRowSummaries {
+        surface.workspace.summaries
+    }
 
     private var held: Bool {
         hovering || scrolling || moving
@@ -31,44 +33,22 @@ struct MacQueueView: View {
             filters
             ScrollViewReader { proxy in
                 List {
+                    let showProject = store.filter.project == nil && store.inboxProjects.count > 1
                     ForEach(InboxSection.allCases, id: \.self) { section in
                         let items = buffer.rows.filter { $0.section == section }
                         if !items.isEmpty || (section == .reference && !unsupported.isEmpty) {
-                            Group {
-                                Text(section.heading(items)).font(Appearance.metadata)
-                                    .foregroundStyle(palette.metadata)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, Appearance.inset)
-                                    .padding(.top, 20).padding(.bottom, 8)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-                                ForEach(items) { row in
-                                    Button { open(row) } label: {
-                                        InboxRowContent(
-                                            row: row, request: try? store.request(for: row),
-                                            files: surface.workspace.media,
-                                            refreshes: surface.workspace.manualRefreshes
-                                        )
-                                    }
-                                    .buttonStyle(ReaderButton(
-                                        selected: surface.highlight?.id == row.id, row: true
-                                    ))
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
-                                    .overlay(alignment: .bottom) {
-                                        if items.last?.id != row.id {
-                                            ReaderDivider().padding(.horizontal, Appearance.inset)
-                                        }
-                                    }
-                                    .accessibilityAddTraits(surface.highlight?.id == row
-                                        .id ? .isSelected : [])
-                                    .id(row.id)
-                                }
-                                if section == .reference {
-                                    ForEach(unsupported.indices, id: \.self) { index in
-                                        UnsupportedRow(envelope: unsupported[index])
-                                    }
+                            InboxHeading(section: section, rows: items)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, Appearance.inset)
+                                .padding(.top, 20).padding(.bottom, 8)
+                                .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+                            ForEach(items) { row in
+                                entry(row, showProject: showProject).id(row.id)
+                            }
+                            if section == .reference {
+                                ForEach(unsupported.indices, id: \.self) { index in
+                                    UnsupportedRow(envelope: unsupported[index])
+                                        .listRowSeparator(.hidden)
                                 }
                             }
                         }
@@ -79,6 +59,7 @@ struct MacQueueView: View {
                 .scrollIndicators(surface.detached ? .automatic : .hidden)
                 .scrollContentBackground(.hidden)
                 .focusable()
+                .focusEffectDisabled()
                 .focused($navigating)
                 .onAppear { navigating = !surface.detached }
                 .onKeyPress(.return) {
@@ -98,7 +79,9 @@ struct MacQueueView: View {
                     return .handled
                 }
                 .onChange(of: navigating) { _, focused in
-                    if !focused {
+                    if focused, surface.highlight == nil {
+                        surface.highlight = buffer.visibleRows.first
+                    } else if !focused {
                         moving = false
                     }
                 }
@@ -113,14 +96,19 @@ struct MacQueueView: View {
                         buffer.applyUpdates()
                     }
                 }
-                .onChange(of: buffer.rows) {
+                .onChange(of: buffer.visibleRows) { old, visible in
                     if let highlighted = surface.highlight {
-                        let index = surface.anchorIndex
-                        surface.highlight = buffer.rows.first { $0.id == highlighted.id }
-                            ?? buffer.rows.prefix(index + 1).last
-                        if let id = surface.highlight?.id {
-                            proxy.scrollTo(id)
+                        let index = old.firstIndex { $0.id == highlighted.id } ?? surface
+                            .anchorIndex
+                        surface.highlight = visible.first { $0.id == highlighted.id }
+                            ?? visible.prefix(index + 1).last
+                        Task { @MainActor in
+                            if let id = surface.highlight?.id {
+                                proxy.scrollTo(id)
+                            }
                         }
+                    } else if navigating {
+                        surface.highlight = visible.first
                     }
                 }
                 .onChange(of: surface.workspace.manualRefreshes) { buffer.update(
@@ -137,6 +125,31 @@ struct MacQueueView: View {
                 }
             }
         }
+        .onChange(of: summaries.inputs(in: store), initial: true) { _, inputs in
+            summaries.update(inputs, in: store)
+        }
+        .onChange(of: surface.searching) { _, active in
+            searching = active
+            if !active {
+                navigating = true
+            }
+        }
+    }
+
+    private func entry(_ row: PendingDecisionSummary, showProject: Bool) -> some View {
+        let selected = surface.highlight?.id == row.id
+        let focused = selected && navigating
+        return Button { open(row) } label: {
+            InboxRowContent(
+                row: row, request: try? store.request(for: row), files: surface.workspace.media,
+                refreshes: surface.workspace.manualRefreshes, summaries: summaries,
+                showProject: showProject, focused: focused
+            )
+        }
+        .buttonStyle(InboxRowButton(selected: selected, focused: focused))
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     private var filters: some View {
@@ -146,16 +159,28 @@ struct MacQueueView: View {
                     Task { await surface.workspace.refreshManually() }
                 } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
             } else {
-                InboxSummary(store: store)
+                InboxSummary(store: store, rows: buffer.rows)
             }
-            if surface.detached {
-                InboxMenus(store: store)
+            if surface.detached || surface.searching || !store.filter.search.isEmpty {
+                HStack(spacing: 4) {
+                    TextField("Search", text: $store.filter.search).textFieldStyle(.roundedBorder)
+                        .focused($searching)
+                        .onAppear { searching = surface.searching }
+                        .onChange(of: searching) { _, focused in surface.searching = focused }
+                    if surface.detached {
+                        InboxMenus(store: store)
+                        Button {
+                            Task { await surface.workspace.refreshManually() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .frame(width: Appearance.target, height: Appearance.target)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless).accessibilityLabel("Refresh").help("Refresh (⌘R)")
+                    }
+                }
             }
-            if surface.detached || surface.searching {
-                TextField("Search", text: $store.filter.search).textFieldStyle(.roundedBorder)
-                    .focused($searching)
-                    .onAppear { searching = !surface.detached }
-            }
+            InboxFilterBar(store: store)
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
                     buffer.update(rows, holding: false)
@@ -172,7 +197,7 @@ struct MacQueueView: View {
             return
         }
         surface.highlight = row
-        surface.anchorIndex = buffer.rows.firstIndex { $0.id == row.id } ?? 0
+        surface.anchorIndex = buffer.visibleRows.firstIndex { $0.id == row.id } ?? 0
         surface.workspace.coordinator?.panel.visit(.review(row.id))
         if current.revision.revision != row.expectedRevision {
             surface.changed = current.identity.requestId
