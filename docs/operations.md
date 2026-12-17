@@ -157,10 +157,12 @@ an owner against that URL, substituting the new origin.
 meatbox endpoint-migrate https://meatbox.example.com --ttl-seconds 86400
 ```
 
-The server signs the move with the account's Ed25519 key. Until expiry, authenticated
-responses at the old origin carry `X-Meatbox-Endpoint-Moved`. Paired clients verify the
-signature, account, source, sequence and expiry before saving the destination. Restart
-with the new `--public-url` and keep both proxies available while clients reconnect.
+The server signs the move with the account's Ed25519 key. Until expiry, identity and
+authenticated responses at the old origin carry `X-Meatbox-Endpoint-Moved`. Paired clients
+verify the signature, account, source, sequence and expiry before saving the destination.
+Restart with the new `--public-url` right after signing. Apps send credentials only to an
+origin whose signed identity names that origin, so they reconnect after the restart. Keep
+both proxies available while clients reconnect.
 Update `MEATBOX_URL` manually for environment credentials. Check the account ID and public
 key with `meatbox session` at the new origin. Re-pair apps and owner devices that miss the
 move before retiring the old origin.

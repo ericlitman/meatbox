@@ -7,7 +7,8 @@ struct IOSPairingSheet: View {
     var body: some View {
         PairingForm(link: $app.pairingLink, server: app.accounts.first?.endpoint,
                     localAvailable: false, device: UIDevice.current.name,
-                    servers: app.discoveredServers, requestApproval: app.requestApproval,
+                    servers: app.accounts.isEmpty ? app.discoveredServers : [],
+                    requestApproval: app.requestApproval,
                     cancel: app.accountId == nil ? nil : { app.cancelPairing() },
                     verify: app.verify, join: app.join, finish: app.finishPairing,
                     openInbox: { app.pairing = false },
@@ -29,7 +30,7 @@ extension IOSAppCoordinator {
     func browse() async {
         guard demo == nil else { return }
         for await endpoints in ServerDiscovery.bonjour() {
-            do { try await discover(endpoints) } catch { return }
+            do { try await discover(endpoints) } catch is CancellationError { return } catch {}
         }
     }
 }

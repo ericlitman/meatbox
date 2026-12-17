@@ -15,6 +15,7 @@ final class MacWorkspace {
     let approval = PairingApproval()
     @ObservationIgnored private lazy var enrollment = OwnerEnrollment(root: root)
     private(set) var discoveredServers: [ServerCandidate] = []
+    @ObservationIgnored private var bonjour: [URL] = []
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
@@ -351,15 +352,19 @@ extension MacWorkspace {
     }
 
     private func discover() async throws {
-        discoveredServers = try await ServerDiscovery.discover(saved: accounts)
-        guard !joining, current == nil else { return }
-        let owner = try await enrollment.automatic(discoveredServers, device: "Meatbox for Mac")
-        if let owner {
-            try await activate(owner)
-            return
+        for settle in [Duration.zero, .seconds(2)] {
+            try await Task.sleep(for: settle)
+            discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                                   additionalEndpoints: bonjour)
+            guard !joining, current == nil else { return }
+            let owner = try await enrollment.automatic(discoveredServers, device: "Meatbox for Mac")
+            if let owner {
+                try await activate(owner)
+                return
+            }
+            guard discoveredServers.isEmpty,
+                  !UserDefaults.standard.bool(forKey: "localServiceStopped") else { return }
         }
-        guard discoveredServers.isEmpty,
-              !UserDefaults.standard.bool(forKey: "localServiceStopped") else { return }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
         if let local {
             try await activate(local)
@@ -369,10 +374,10 @@ extension MacWorkspace {
     func browse(_ updates: AsyncStream<[URL]>?) async {
         guard let updates else { return }
         for await endpoints in updates {
+            bonjour = endpoints
             do {
-                discoveredServers = try await ServerDiscovery.discover(
-                    saved: accounts, additionalEndpoints: endpoints
-                )
+                discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                                       additionalEndpoints: bonjour)
             } catch { report(error) }
         }
     }
@@ -380,10 +385,13 @@ extension MacWorkspace {
     func requestApproval(
         _ account: ServerAccount, display: @escaping @MainActor @Sendable (String) -> Void
     ) async throws {
-        guard !joining, !switching, !preview, accounts.isEmpty,
+        guard !joining, !switching, !preview, !accounts.contains(where: { $0.id == account.id }),
               account.matches(discoveredServers) else { throw PairingProblem.changed }
         joining = true
-        defer { joining = false }
+        defer {
+            joining = false
+            coordinator?.openQueuedLinks()
+        }
         try await enrollment.requestApproval(account, device: "Meatbox for Mac", display: display)
         try await activate(account)
         coordinator?.openInbox()

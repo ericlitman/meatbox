@@ -42,7 +42,7 @@ final class PairingApproval {
                         let duration = next.expiresAt.date.timeIntervalSinceNow
                         try? await Task.sleep(for: .seconds(max(0, duration)))
                         if !Task.isCancelled {
-                            resume()
+                            dismiss()
                         }
                     }
                     return
@@ -61,9 +61,10 @@ final class PairingApproval {
         problem = nil
     }
 
-    private func resume() {
+    func dismiss() {
         expiration?.cancel()
         request = nil
+        problem = nil
         guard let enrollment, let present else { return }
         start(transport, enrollment: enrollment, present: present)
     }
@@ -72,13 +73,13 @@ final class PairingApproval {
         guard let transport, let request, let account else { return }
         do {
             try await transport.decidePairingRequest(request, account: account, approve: approve)
-            problem = nil
+        } catch InboxError.rejected(404, _) {
         } catch {
             problem = "Couldn’t update this request."
             return
         }
         if self.request?.id == request.id {
-            resume()
+            dismiss()
         }
     }
 }
@@ -100,6 +101,7 @@ struct PairingPrompt: View {
                 }.disabled(deciding)
                 if let problem = approval.problem {
                     Text(problem)
+                    Button("Dismiss") { approval.dismiss() }
                 }
             }
             .padding(24)

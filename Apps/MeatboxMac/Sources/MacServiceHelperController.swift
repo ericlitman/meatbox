@@ -18,6 +18,7 @@ final class MacServiceHelperController {
     @ObservationIgnored private var input: Pipe?
     private var process: Process?
     private(set) var state = State.stopped
+    private var generation = 0
     private static let bindFile = URL.homeDirectory.appending(path: ".meatbox/managed-bind")
     private static let networkBind = "0.0.0.0:7420"
     var network: Bool
@@ -43,6 +44,10 @@ final class MacServiceHelperController {
 
     private nonisolated static func unregisterAgent(_ plist: String) async throws {
         try await SMAppService.agent(plistName: plist).unregister()
+    }
+
+    private nonisolated static func healthy() async -> Bool {
+        await (try? MeatboxRuntime.fetchHealth()) != nil
     }
 
     private static var signed: Bool {
@@ -83,32 +88,42 @@ final class MacServiceHelperController {
     }
 
     func start() async {
-        guard available, !running else { return }
+        guard available, process == nil, state != .starting else { return }
+        generation += 1
+        let current = generation
         state = .starting
         do {
             let bind = network ? Self.networkBind : "127.0.0.1:7420"
             try FileManager.default.createDirectory(at: Self.bindFile.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try bind.write(to: Self.bindFile, atomically: true, encoding: .utf8)
-            if let agent {
-                if agent.status == .notRegistered {
-                    do { try agent.register() } catch {
-                        guard agent.status == .requiresApproval else { throw error }
-                    }
+            if let agentPlist, let agent {
+                if agent.status == .enabled {
+                    try await Self.unregisterAgent(agentPlist)
+                    guard current == generation else { return }
                 }
-                switch agent.status {
-                case .enabled:
-                    state = .background
-                case .requiresApproval:
-                    try foreground("Allow Meatbox in Login Items for background access.")
-                default: throw CocoaError(.executableNotLoadable)
-                }
+                try launch(agent)
             } else {
                 try foreground("Unsigned build.")
             }
             UserDefaults.standard.set(false, forKey: "localServiceStopped")
         } catch {
             state = .failed(error.localizedDescription)
+        }
+    }
+
+    private func launch(_ agent: SMAppService) throws {
+        if agent.status == .notRegistered {
+            do { try agent.register() } catch {
+                guard agent.status == .requiresApproval else { throw error }
+            }
+        }
+        switch agent.status {
+        case .enabled:
+            state = .background
+        case .requiresApproval:
+            try foreground("Allow Meatbox in Login Items for background access.")
+        default: throw CocoaError(.executableNotLoadable)
         }
     }
 
@@ -119,11 +134,20 @@ final class MacServiceHelperController {
             await start()
             return
         }
-        guard agent.status == .enabled, process != nil else { return }
+        let current = generation
+        if state == .background, await !Self.healthy() {
+            if current == generation {
+                state = .stopped
+            }
+            return
+        }
+        guard current == generation, agent.status == .enabled, process != nil else { return }
         state = .starting
         await endForeground()
+        guard current == generation else { return }
         do {
             try await Self.unregisterAgent(agentPlist)
+            guard current == generation else { return }
             try agent.register()
             state = .background
         } catch {
@@ -132,6 +156,7 @@ final class MacServiceHelperController {
     }
 
     func stop() async {
+        generation += 1
         UserDefaults.standard.set(true, forKey: "localServiceStopped")
         do {
             let registered = agent?.status == .enabled || agent?.status == .requiresApproval

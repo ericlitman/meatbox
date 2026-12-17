@@ -160,7 +160,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard request.value(forHTTPHeaderField: "Authorization") != nil else { return http }
-        guard let account, let key, let token else { throw InboxError.wrongAccount }
+        guard let account, key != nil, token != nil else { throw InboxError.wrongAccount }
         guard http.statusCode != 401 else { throw InboxError.rejected(401, "unauthorized") }
         guard http.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == account.accountId
             .stringValue
@@ -170,26 +170,30 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             }
             throw InboxError.wrongAccount
         }
-        try account.access {
-            if let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved") {
-                let move = try EndpointMigration.verify(header, publicKey: key,
-                                                        account: account.accountId,
-                                                        current: (origin.url, origin.sequence),
-                                                        now: Date())
-                guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
-                if move.seq > destination.sequence {
-                    let next = try Destination(url: EndpointMigration.normalized(url),
-                                               sequence: move.seq,
-                                               publicKeyEd25519: destination.publicKeyEd25519)
-                    try account.write(next, to: account.endpointFile(for: token))
-                    destination = next
-                }
-            }
-            if let version = http.value(forHTTPHeaderField: "X-Meatbox-Config-Version") {
-                configVersion = UInt64(version)
-            }
+        if let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved") {
+            try follow(header, from: (origin.url, origin.sequence))
+        }
+        if let version = http.value(forHTTPHeaderField: "X-Meatbox-Config-Version") {
+            configVersion = UInt64(version)
         }
         return http
+    }
+
+    func follow(_ header: String, from origin: (url: URL, sequence: UInt64)) throws {
+        guard let account, let key, let token else { throw InboxError.wrongAccount }
+        try account.access {
+            let move = try EndpointMigration.verify(header, publicKey: key,
+                                                    account: account.accountId,
+                                                    current: origin, now: Date())
+            guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
+            if move.seq > destination.sequence {
+                let next = try Destination(url: EndpointMigration.normalized(url),
+                                           sequence: move.seq,
+                                           publicKeyEd25519: destination.publicKeyEd25519)
+                try account.write(next, to: account.endpointFile(for: token))
+                destination = next
+            }
+        }
     }
 
     func send(

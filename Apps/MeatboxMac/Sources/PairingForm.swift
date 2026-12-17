@@ -218,7 +218,7 @@ extension PairingForm {
         #if os(iOS)
             .textInputAutocapitalization(.never)
         #endif
-        if !isLink, server == nil, attempt == nil {
+        if !isLink, attempt == nil, server == nil || !servers.isEmpty {
             RequestApproval(candidates: servers, address: address, request: requestApproval)
         }
         DisclosureGroup("Where do I find this?", isExpanded: $help) {

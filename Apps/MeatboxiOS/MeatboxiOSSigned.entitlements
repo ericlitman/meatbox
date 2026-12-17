@@ -8,7 +8,5 @@
         <string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
         <string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
     </array>
-    <key>aps-environment</key>
-    <string>development</string>
 </dict>
 </plist>

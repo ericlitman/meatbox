@@ -35,7 +35,9 @@ public struct OwnerEnrollment: Sendable {
         return true
     }
 
-    private func verified(_ record: SyncedEnrollment) async throws -> HTTPInboxTransport {
+    private func verified(
+        _ record: SyncedEnrollment
+    ) async throws -> (client: HTTPInboxTransport, record: SyncedEnrollment) {
         let account = record.account
         let memory = InMemoryCredentialStore()
         memory.setToken(record.token, for: account.id)
@@ -47,9 +49,12 @@ public struct OwnerEnrollment: Sendable {
             publicKeyEd25519: account.key, credentials: memory, migrationSeq: record.migrationSeq
         )
         let session = try await client.sessionInfo()
-        guard session.credentialId == record.credentialId, await client.endpoint == account.endpoint
-        else { throw PairingProblem.changed }
-        return client
+        guard session.credentialId == record.credentialId else { throw PairingProblem.changed }
+        let current = await ServerAccount(id: account.id, name: account.name,
+                                          endpoint: client.endpoint, key: account.key)
+        return await (client, SyncedEnrollment(account: current, credentialId: record.credentialId,
+                                               token: record.token,
+                                               migrationSeq: client.migrationSeq))
     }
 
     public func authorize(
@@ -63,16 +68,16 @@ public struct OwnerEnrollment: Sendable {
         await existing.stop()
         let record = SyncedEnrollment(account: account, credentialId: credentialId,
                                       token: token, migrationSeq: sequence)
-        let client = try await verified(record)
+        let (client, current) = try await verified(record)
         await client.stop()
         try Task.checkCancellation()
         try HTTPInboxTransport.authorize(
-            token, at: account.endpoint, key: account.key,
+            token, at: current.account.endpoint, key: account.key,
             account: directory,
-            credentials: credentials, migrationSeq: sequence
+            credentials: credentials, migrationSeq: current.migrationSeq
         )
         SyncedEnrollmentStore.dismiss(account.id, removed: false)
-        try? SyncedEnrollmentStore.export(record)
+        try? SyncedEnrollmentStore.export(current)
     }
 
     public func finish(_ account: AccountId) {
@@ -88,11 +93,15 @@ public struct OwnerEnrollment: Sendable {
         }
         guard eligible.count == 1, let candidate = eligible.first else { return nil }
         let account = candidate.account
-        if try await resume(account) {
-            return account
+        do {
+            if try await resume(account) {
+                return account
+            }
+        } catch InboxError.rejected(401, _) {
+            finish(account.id)
         }
         guard let record = candidate.enrollment else { return nil }
-        let owner = try await verified(record)
+        let (owner, _) = try await verified(record)
         let issued = try await owner.createOwnerCredential(label: device)
         await owner.stop()
         guard issued.credentialId != record.credentialId else { throw PairingProblem.changed }
@@ -103,9 +112,7 @@ public struct OwnerEnrollment: Sendable {
 
     public func export(_ transport: HTTPInboxTransport) async throws -> ServerAccount {
         let session = try await transport.sessionInfo()
-        let account = await ServerAccount(id: session.accountId, name: session.accountDisplayName,
-                                          endpoint: transport.endpoint,
-                                          key: session.publicKeyEd25519)
+        let account = try await transport.verifyIdentity()
         guard let token = try credentials.token(for: account.id),
               token.hasPrefix("mbx_owner_device_\(session.credentialId).")
         else { throw PairingProblem.changed }

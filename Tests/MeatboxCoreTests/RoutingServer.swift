@@ -23,13 +23,15 @@ extension NWConnection {
             if let length, body.count < Int(length.1) ?? 0 {
                 return self.receiveRequest(pending: bytes, respond: respond)
             }
-            guard request.hasPrefix("POST "), request.contains("/v1/identity ") else {
+            guard let path = request.firstMatch(of: #/^POST (\S*)/v1/identity /#)?.1 else {
                 return respond(bytes)
             }
             guard let fields = try? JSONDecoder().decode([String: String].self, from: body),
-                  let challenge = fields["challenge"] else { return self.cancel() }
+                  let challenge = fields["challenge"],
+                  let host = request.firstMatch(of: /\r\nHost: ([^\r]*)/)?.1
+            else { return self.cancel() }
             let key = serverSigningKey.publicKey.rawRepresentation.base64URL
-            let url = "https://example.invalid"
+            let url = "http://\(host)\(path)"
             let message = ["meatbox-identity-v1", "synthetic", key, url, challenge]
                 .joined(separator: "\n")
             guard let signature = try? serverSigningKey.signature(for: Data(message.utf8)),

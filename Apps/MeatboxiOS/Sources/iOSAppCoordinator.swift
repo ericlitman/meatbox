@@ -360,11 +360,9 @@ extension IOSAppCoordinator {
         discoveredServers = try await ServerDiscovery.discover(saved: accounts,
                                                                additionalEndpoints: endpoints)
         guard !joining, accounts.isEmpty, !pairing, demo == nil else { return }
-        let device = UIDevice.current.name
-        let owner = try await enrollment.automatic(discoveredServers, device: device)
-        if let owner {
-            try await selectDiscovered(owner)
-        }
+        let owner = try await enrollment.automatic(discoveredServers, device: UIDevice.current.name)
+        guard let owner, !joining, accounts.isEmpty, !pairing, demo == nil else { return }
+        try await selectDiscovered(owner)
     }
 
     func requestApproval(
@@ -373,7 +371,10 @@ extension IOSAppCoordinator {
         guard !joining, demo == nil, accounts.isEmpty,
               account.matches(discoveredServers) else { throw PairingProblem.changed }
         joining = true
-        defer { joining = false }
+        defer {
+            joining = false
+            openQueuedLink()
+        }
         try await enrollment.requestApproval(account, device: UIDevice.current.name,
                                              display: display)
         try await selectDiscovered(account)

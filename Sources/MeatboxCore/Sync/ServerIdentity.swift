@@ -23,7 +23,7 @@ struct ServerIdentity: Decodable {
     let challenge: String
     let signature: String
 
-    func verify(_ nonce: String, at endpoint: URL?) throws -> ServerAccount {
+    func verify(_ nonce: String, at endpoint: URL) throws -> ServerAccount {
         let url = try EndpointMigration.normalized(publicUrl)
         let message = ["meatbox-identity-v1", accountId.stringValue, publicKeyEd25519,
                        url.absoluteString, challenge].joined(separator: "\n")
@@ -31,7 +31,7 @@ struct ServerIdentity: Decodable {
             rawRepresentation: Data(base64URL: publicKeyEd25519)
         )
         guard challenge == nonce, try Data(base64URL: nonce).count == 32,
-              publicUrl == url, endpoint == nil || url == endpoint,
+              publicUrl == url, url == endpoint,
               try key.isValidSignature(Data(base64URL: signature), for: Data(message.utf8))
         else { throw PairingProblem.changed }
         return ServerAccount(id: accountId, name: accountDisplayName, endpoint: url,
@@ -55,11 +55,17 @@ public extension HTTPInboxTransport {
         let call = try await request("v1/identity", method: "POST",
                                      body: JSONEncoder().encode(["challenge": nonce]),
                                      authenticated: false)
-        let (data, _) = try await send(call)
-        let identity = try JSONDecoder().decode(ServerIdentity.self, from: data)
-            .verify(nonce, at: account == nil ? origin : nil)
-        guard origin == endpoint, expected.map({ $0.id == identity.id && $0.key == identity.key })
-            ?? true else { throw PairingProblem.changed }
+        let (data, http) = try await send(call)
+        let reply = try JSONDecoder().decode(ServerIdentity.self, from: data)
+        guard origin == endpoint else { throw PairingProblem.changed }
+        let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved")
+        if account != nil, let header, (try? reply.verify(nonce, at: origin)) == nil {
+            try follow(header, from: (origin, migrationSeq))
+            return try await verifyIdentity(expected)
+        }
+        let identity = try reply.verify(nonce, at: origin)
+        guard expected.map({ $0.id == identity.id && $0.key == identity.key }) ?? true
+        else { throw PairingProblem.changed }
         if let account {
             guard identity.id == account.accountId, identity.key == key?.base64URL
             else { throw InboxError.wrongAccount }

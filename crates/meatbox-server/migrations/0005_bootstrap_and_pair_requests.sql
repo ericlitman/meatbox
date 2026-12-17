@@ -1,3 +1,4 @@
+ALTER TABLE accounts ADD COLUMN public_url_explicit INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS pending_bootstrap (
     account_id TEXT PRIMARY KEY REFERENCES accounts,
     proposal_id TEXT NOT NULL,

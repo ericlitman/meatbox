@@ -1,7 +1,6 @@
 use super::*;
 use meatbox_server::bootstrap::{conflict, Bootstrap};
-use std::{io::Write, net::TcpListener, path::Path};
-use tempfile::NamedTempFile;
+use std::{io::Write, net::TcpListener, os::unix::fs::OpenOptionsExt, path::Path};
 
 #[derive(Subcommand)]
 pub enum Local {
@@ -15,19 +14,42 @@ pub enum Local {
     },
 }
 
-fn stage(dir: &Path, data: &[u8]) -> io::Result<NamedTempFile> {
-    let mut file = NamedTempFile::new_in(dir)?;
+fn stage(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
     file.write_all(data)?;
-    file.as_file().sync_all()?;
-    Ok(file)
+    file.sync_all()
 }
 
-fn promote(file: NamedTempFile, path: PathBuf) -> io::Result<bool> {
-    match file.persist_noclobber(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e.error),
+fn promote(staged: &Path, path: &Path) -> io::Result<bool> {
+    match std::fs::hard_link(staged, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Ok(std::fs::read(path)? == std::fs::read(staged)?)
+        }
+        Err(e) => Err(e),
     }
+}
+
+fn finish(dir: &Path, state: &Path) -> io::Result<Option<bool>> {
+    let profile = dir.join("profile.json.pending");
+    let active = dir.join("active.pending");
+    if !profile.exists() {
+        return Ok(None);
+    }
+    let written = promote(&profile, &dir.join("profile.json"))?;
+    if written && active.exists() {
+        promote(&active, &state.join("active"))?;
+    }
+    if active.exists() {
+        std::fs::remove_file(active)?;
+    }
+    std::fs::remove_file(profile)?;
+    Ok(Some(written))
 }
 
 impl Local {
@@ -44,11 +66,16 @@ impl Local {
             Err(e) => return Err(e.into()),
         };
         let dir = data_dir.unwrap_or_else(|| state.join("server"));
-        let (data, pending) = match Bootstrap::prepare(dir, public_url, listener.local_addr()?) {
+        let addr = listener.local_addr()?;
+        let (mut data, pending) = match Bootstrap::prepare(dir, public_url, addr) {
             Err(e) if conflict(&e) => return Ok(external),
             result => result?,
         };
+        let (hash, dir) = client::account_dir(&state, field(&data, "accountId")?)?;
         let Some(pending) = pending else {
+            if let Some(written) = finish(&dir, &state)? {
+                data["cliProfileWritten"] = json!(written);
+            }
             return Ok(data);
         };
         println!("{data}");
@@ -57,18 +84,12 @@ impl Local {
         io::stdin().read_line(&mut line)?;
         let reply = serde_json::from_str(&line)?;
         let confirmation = field(&reply, "confirmProposalId")?;
-        let (hash, dir) = client::account_dir(&state, field(&data, "accountId")?)?;
-        let (mut receipt, (profile, active)) = pending.commit(confirmation, |profile| {
-            Ok((
-                stage(&dir, &serde_json::to_vec(&profile)?)?,
-                stage(&state, hash.as_bytes())?,
-            ))
+        let (mut receipt, ()) = pending.commit(confirmation, |profile| {
+            let profile = serde_json::to_vec(&profile)?;
+            stage(&dir.join("profile.json.pending"), &profile)?;
+            stage(&dir.join("active.pending"), hash.as_bytes())
         })?;
-        let written = promote(profile, dir.join("profile.json"))?;
-        if written {
-            promote(active, state.join("active"))?;
-        }
-        receipt["cliProfileWritten"] = json!(written);
+        receipt["cliProfileWritten"] = json!(finish(&dir, &state)? == Some(true));
         Ok(receipt)
     }
 }
@@ -94,7 +115,7 @@ impl Advertisement {
             }
         };
         let port = url.port_or_known_default()?;
-        if invalid || port == 0 {
+        if invalid || port == 0 || url.scheme() != "https" {
             return None;
         }
         std::process::Command::new("/usr/bin/dns-sd")

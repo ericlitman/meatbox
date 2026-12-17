@@ -8,7 +8,9 @@ struct MacPairingView: View {
     var body: some View {
         PairingForm(link: $workspace.pairingLink, server: workspace.current?.endpoint,
                     localAvailable: workspace.health != nil, device: "Meatbox for Mac",
-                    servers: workspace.discoveredServers,
+                    servers: workspace.discoveredServers.filter { server in
+                        !workspace.accounts.contains { $0.id == server.account.id }
+                    },
                     requestApproval: workspace.requestApproval,
                     cancel: nil,
                     verify: workspace.verify, join: workspace.join, finish: workspace.finishPairing,

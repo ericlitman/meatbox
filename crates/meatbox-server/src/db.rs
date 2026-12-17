@@ -64,24 +64,33 @@ impl Account {
         origin: &endpoint::Origin,
         response: &mut Response,
     ) -> Result<()> {
-        let (version, moved): (i64, Option<String>) = conn.query_row(
-            "SELECT config_version, endpoint_migration_json FROM accounts WHERE account_id=?",
-            [&self.account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
         let headers = response.headers_mut();
         headers.insert(
             "x-meatbox-account-id",
             self.account_id.parse().map_err(|_| INTERNAL)?,
         );
-        headers.insert("x-meatbox-config-version", version.into());
+        headers.insert("x-meatbox-config-version", self.version(conn)?.into());
+        self.add_move(conn, origin, response)
+    }
+
+    pub fn add_move(
+        &self,
+        conn: &Connection,
+        origin: &endpoint::Origin,
+        response: &mut Response,
+    ) -> Result<()> {
+        let moved: Option<String> = conn.query_row(
+            "SELECT endpoint_migration_json FROM accounts WHERE account_id=?",
+            [&self.account_id],
+            |r| r.get(0),
+        )?;
         if let Some(moved) = moved {
             let record: endpoint::Record = serde_json::from_str(&moved)?;
             if record.expires_at > now()
                 && origin.serves(&record.from_endpoint, &self.public_url)
                 && !origin.serves(&record.to_endpoint, &self.public_url)
             {
-                headers.insert(
+                response.headers_mut().insert(
                     "x-meatbox-endpoint-moved",
                     record.header.parse().map_err(|_| INTERNAL)?,
                 );
@@ -148,9 +157,15 @@ impl Database {
                 "../migrations/0004_staged_upload_operation.sql"
             ))?;
         }
-        tx.execute_batch(include_str!(
-            "../migrations/0005_bootstrap_and_pair_requests.sql"
-        ))?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=5)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!(
+                "../migrations/0005_bootstrap_and_pair_requests.sql"
+            ))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
@@ -171,9 +186,9 @@ impl Database {
             getrandom::fill(&mut seed).map_err(|_| "key generation failed")?;
             let account_id = id("acct").map_err(|_| "account generation failed")?;
             tx.execute(
-                "INSERT INTO accounts(account_id,display_name,signing_key,public_url)
-                        VALUES (?,'Meatbox',?,?)",
-                params![account_id, seed, url],
+                "INSERT INTO accounts(account_id,display_name,signing_key,public_url,
+                        public_url_explicit) VALUES (?,'Meatbox',?,?,?)",
+                params![account_id, seed, url, public_url.is_some()],
             )?;
             if let bootstrap::Mode::Local(proposal) = &bootstrap {
                 let install = id("install").map_err(|e| e.1)?;
@@ -182,12 +197,19 @@ impl Database {
                     params![account_id, proposal, install, now()],
                 )?;
             }
-        } else if let Some(url) = public_url {
-            tx.execute(
-                "UPDATE accounts SET public_url=?1,config_version=config_version+1
-                    WHERE public_url<>?1",
-                [&url],
-            )?;
+        } else if !matches!(bootstrap, bootstrap::Mode::Local(_)) {
+            match public_url {
+                Some(url) => tx.execute(
+                    "UPDATE accounts SET public_url=?1,public_url_explicit=1,
+                        config_version=config_version+(public_url<>?1)",
+                    [&url],
+                )?,
+                None => tx.execute(
+                    "UPDATE accounts SET public_url=?1,config_version=config_version+1
+                        WHERE public_url_explicit=0 AND public_url<>?1",
+                    [endpoint::normalize(&default_url).ok_or("invalid default URL")?],
+                )?,
+            };
         }
         let account = tx.query_row(
             "SELECT account_id,display_name,signing_key,public_url FROM accounts",

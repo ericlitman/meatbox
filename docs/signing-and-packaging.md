@@ -49,11 +49,12 @@ The files request the development environment with `com.apple.developer.aps-envi
 on macOS and `aps-environment` on iOS. Check the signed entitlements after export. The
 provisioning profile and distribution method determine which environment the build can use.
 
-For signed builds without push, replace those two lines in the local file.
+For signed builds without push, replace those two lines in the local file. These files keep
+the shared Keychain group that carries owner enrollment between your devices.
 
 ```xcconfig
-MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMac.entitlements
-MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOS.entitlements
+MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacSigned.entitlements
+MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSSigned.entitlements
 ```
 
 ## Configure APNs

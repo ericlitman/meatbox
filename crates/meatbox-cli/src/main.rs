@@ -176,7 +176,6 @@ impl Serve {
         } else {
             Webhooks::PublicOnly
         };
-        let advertise = self.public_url.is_some();
         let service =
             match Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks)
                 .await
@@ -185,11 +184,7 @@ impl Serve {
                 result => result?,
             };
         row["endpoint"] = json!(service.public_url());
-        let _advertisement = if advertise {
-            local::Advertisement::start(service.public_url())
-        } else {
-            None
-        };
+        let _advertisement = local::Advertisement::start(service.public_url());
         if self.json_startup {
             if let Some(token) = &service.bootstrap_token {
                 row["ownerToken"] = json!(token);

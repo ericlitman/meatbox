@@ -58,7 +58,7 @@ async fn bootstrap_recovery_and_public_identity() {
         ),
         (2, 1, 0)
     );
-    let (locked, pending) = prepare(None);
+    let (locked, pending) = prepare(Some("https://other.example".into()));
     assert_eq!(locked["status"], "already_initialized");
     assert!(pending.is_none() && locked.get("ownerToken").is_none());
     let service = Service::listen_at(dir.path().into(), None, addr, true, Webhooks::PublicOnly)

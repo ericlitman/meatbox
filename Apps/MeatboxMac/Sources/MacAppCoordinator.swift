@@ -34,8 +34,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         followRoutes()
         updates = Task {
             let endpoints = workspace.preview ? nil : ServerDiscovery.bonjour()
-            await workspace.start()
             async let _: Void = workspace.browse(endpoints)
+            await workspace.start()
             restored = true
             updateAttention()
             openQueuedLinks()
