@@ -64,7 +64,7 @@ private func detail(
     #expect(text.facts == ["  keep\nthese lines  ", "Wrap up"])
     let artifact = RequestDetailPresentation(requests[2], cache: InboxCache())
     #expect(!artifact.canChange && !artifact.facts.isEmpty)
-    let request = requests[3]
+    let request = try permissionWithOpaqueIds()
     guard case let .permission(spec) = request.interaction else { throw InboxError.invalidMedia }
     let approval = try Approval(batchId: spec.batchId, batchRevision: spec.batchRevision,
                                 batchDigest: spec.batchDigest, totalCap: spec.totalCap,
@@ -73,10 +73,23 @@ private func detail(
     #expect(!grant.canChange)
     #expect(grant.facts.contains("Payer · \(spec.payer)"))
     #expect(grant.facts.contains("Vendor · \(spec.vendor)"))
-    #expect(grant.facts.contains("Maximum retries · \(spec.maxRetries)"))
+    #expect(grant.facts.first == "Authorized once · $10.00")
+    #expect(grant.facts.contains("Action · \(spec.action)"))
+    #expect(grant.facts.contains("\(spec.quantity) × \(spec.unit)"))
+    #expect(grant.facts.contains("Total cap · $10.00"))
+    #expect(grant.facts.contains("Fees included in limits"))
+    #expect(grant.facts.contains("Retries · No retries"))
     let refusal = try detail(request, .permission(PermissionAnswer(decision: .decline)))
     #expect(refusal.facts.first == "Declined")
     #expect(!refusal.canChange)
+    for facts in [grant.facts, refusal.facts] {
+        #expect(facts.contains("Project · \(request.presentation.projectDisplay)"))
+        #expect(facts.contains("Expires \(approval.expiresAt.date.inboxTimestamp)"))
+        let text = facts.joined(separator: "\n")
+        for raw in ["sha256:", "prj_", "req_", "batch_", approval.expiresAt.stringValue] {
+            #expect(!text.contains(raw))
+        }
+    }
     var cache = InboxCache()
     let submission = try #require(grant.record?.submission)
     cache.journal = [PendingSubmission(operation: .answer(submission))]
@@ -104,7 +117,8 @@ private func detail(
     #expect(checked.original?.searchableAnswer.contains("Map loads") == true)
     #expect(checked.facts.contains("Observed build 12.4"))
     let shot = try #require(build.checks.first?.attachmentIds.first)
-    #expect(checked.facts.contains("Screenshot · \(shot.stringValue)"))
+    #expect(checked.facts.contains("Screenshot attached"))
+    #expect(!checked.facts.contains { $0.contains(shot.stringValue) })
 }
 
 @Test func studyReceiptsUseOnlyBlindLabelsAndSubmittedNotes() throws {

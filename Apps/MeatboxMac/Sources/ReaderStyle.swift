@@ -34,7 +34,7 @@ struct ReaderDivider: View {
 
 struct ReaderButton: ButtonStyle {
     var primary = false
-    var selected = false
+    var selected: Bool?
     var row = false
     var link = false
     var tinted = false
@@ -42,10 +42,13 @@ struct ReaderButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let fill = selected ? palette.selection : hovering && enabled ? palette.hover : Color.clear
+        let bordered = selected == nil && !(primary || row || link || tinted)
+        let rest = bordered ? palette.well : Color.clear
+        let fill = selected == true ? palette.selection : hovering && enabled ? palette.hover : rest
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
             let dark = scheme == .dark || palette.coloredStatus
@@ -72,6 +75,13 @@ struct ReaderButton: ButtonStyle {
             .frame(minWidth: Appearance.target,
                    minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
             .background(primary ? actionFill : fill, in: shape)
+            .overlay {
+                if bordered {
+                    shape
+                        .strokeBorder(contrast == .increased ? palette.metadata : palette.separator)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .animation(reduced ? nil : .easeOut(duration: 0.1), value: hovering)
             .onHover { hovering = $0 }
@@ -100,7 +110,7 @@ struct StatusPill: View {
         if status.section == .toAnswer {
             return ("exclamationmark.triangle", palette.attention)
         }
-        return status.section == .waiting ? ("clock", palette.metadata)
+        return status.section == .waiting || status == .expired ? ("clock", palette.metadata)
             : ("archivebox", palette.metadata)
     }
 

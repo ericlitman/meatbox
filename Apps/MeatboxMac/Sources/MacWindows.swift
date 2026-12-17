@@ -148,7 +148,7 @@ extension DecisionRequest {
 
     var wide: Bool {
         switch interaction {
-        case .rank, .rate, .permission, .subset: true
+        case .rank, .rate: true
         default: reviewsVisually || evidence.attachments.contains { $0.webBrief != nil }
         }
     }

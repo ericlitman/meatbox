@@ -5,17 +5,19 @@ import SwiftUI
 
 struct MacIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
+    let attachments: [Attachment]
     let accept: (WebBridgeProposal) -> Void
     let unwind: () -> Void
 
     var body: some View {
-        BriefContent(policy: policy, accept: accept, unwind: unwind)
+        BriefContent(policy: policy, attachments: attachments, accept: accept, unwind: unwind)
             .id(policy)
     }
 }
 
 private struct BriefContent: View {
     let policy: WebBriefPolicy
+    let attachments: [Attachment]
     let accept: (WebBridgeProposal) -> Void
     let unwind: () -> Void
     @State private var pending: WebBridgeProposal?
@@ -26,7 +28,10 @@ private struct BriefContent: View {
             if let pending, case let .pinLabel(attachment, point, label) = pending {
                 ScrollView {
                     VStack(alignment: .leading) {
-                        Text("Suggested pin · \(attachment.stringValue)")
+                        if let item = attachments.first(where: { $0.id == attachment }) {
+                            let name = item.label ?? item.accessibleDescription
+                            Text("Suggested pin · \(name)")
+                        }
                         Text("(\(point.horizontal), \(point.vertical))")
                         Text(verbatim: label)
                         Button("Use pin label") {
@@ -249,9 +254,10 @@ struct MacBriefEvidence: View {
                 Label(context.summary, systemImage: "scope")
             }
             if let policy {
-                MacIsolatedWebBriefView(policy: policy, accept: { context = $0 }, unwind: {
-                    NSApp.keyWindow?.makeFirstResponder(nil)
-                })
+                MacIsolatedWebBriefView(policy: policy, attachments: request.evidence.attachments,
+                                        accept: { context = $0 }, unwind: {
+                                            NSApp.keyWindow?.makeFirstResponder(nil)
+                                        })
             } else if failed {
                 Label("Brief unavailable", systemImage: "exclamationmark.triangle")
             } else {

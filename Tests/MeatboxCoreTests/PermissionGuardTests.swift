@@ -17,20 +17,45 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
                        value: .string(digest.stringValue))
 }
 
+func permissionWithOpaqueIds() throws -> DecisionRequest {
+    let project = try altered(permissionRequest(), field: "identity", key: "projectId",
+                              value: .string("prj_studio"))
+    let request = try altered(project, field: "identity", key: "requestId",
+                              value: .string("req_recording"))
+    return try sealed(altered(request, field: "interaction", key: "batchId",
+                              value: .string("batch_takes")))
+}
+
 @Test func verifiedTermsAndDirection() throws {
-    let request = try permissionRequest()
+    let request = try permissionWithOpaqueIds()
     let review = try PermissionReviewModel(request)
     guard case let .permission(spec) = request.interaction else {
         throw ContractError.invalid("permission")
     }
-    let text = review.terms.joined(separator: "\n")
-    let terms = [spec.payer, spec.vendor, spec.action, spec.unit, "8", "$1.25", "$10.00",
-                 "Fees included", "No retries", review.expiresAt.stringValue, spec.refusalOutcome]
-        + spec.immutableInputs.map(\.stringValue)
-    for term in terms {
-        #expect(text.contains(term))
+    #expect(review.heroAmount == "$10.00")
+    #expect(review.summary == "One-time spending limit for Studio")
+    #expect(review.rows.map(\.label) == [
+        "Action", "Vendor", "Payer", "Quantity & cap", "Fees", "Retries", "If declined",
+        "Expires", "Project",
+    ])
+    #expect(review.rows.map(\.value) == [
+        spec.action, spec.vendor, spec.payer, "8 × \(spec.unit) · $1.25 per \(spec.unit)",
+        "Fees included in limits", "No retries", spec.refusalOutcome,
+        review.expiresAt.date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()
+            .timeZone()),
+        request.presentation.projectDisplay,
+    ])
+    let primary = [review.heroAmount, review.summary] + review.rows.flatMap { [$0.label, $0.value] }
+    for raw in ["sha256:", "prj_", "req_", "batch_", review.expiresAt.stringValue] {
+        #expect(!primary.contains { $0.contains(raw) })
     }
-    #expect(review.authorization == "Authorize up to $10.00 to Studio")
+    let details = review.verificationDetails
+    let inputs = spec.immutableInputs.indices.map { "Input \($0 + 1)" }
+    #expect(details.map(\.label) == ["Batch", "Revision", "Executor", "Batch digest", "Project ID",
+                                     "Expires (UTC)"] + inputs)
+    let batch = [spec.batchId, String(spec.batchRevision), spec.executorId,
+                 spec.batchDigest.stringValue, "prj_studio", review.expiresAt.stringValue]
+    #expect(details.map(\.value) == batch + spec.immutableInputs.map(\.stringValue))
     let invalid = try altered(request, field: "interaction", key: "quantity", value: .number(9))
     #expect(throws: (any Error).self) { try PermissionReviewModel(invalid) }
     let choice = try mixedRequests()[0]
@@ -236,8 +261,10 @@ func sealed(_ request: DecisionRequest) throws -> DecisionRequest {
         throw ContractError.invalid("permission")
     }
     let review = try PermissionReviewModel(shared)
-    #expect(review.terms.contains("Quantity · 2 × \(spec.unit)"))
-    #expect(review.terms.contains("Input 1 · \(spec.immutableInputs[0].stringValue)"))
+    let quantity = try #require(review.rows.first { $0.label == "Quantity & cap" })
+    #expect(quantity.value.hasPrefix("2 × \(spec.unit)"))
+    let input = try #require(review.verificationDetails.first { $0.label == "Input 1" })
+    #expect(input.value == spec.immutableInputs[0].stringValue)
 }
 
 @Test func onlyReviewChangesResetPhase() throws {

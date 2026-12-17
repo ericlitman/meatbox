@@ -23,6 +23,7 @@ struct BlindStudyView: View {
     @State private var viewed: String?
     @State private var reason = ""
     @Environment(\.scenePhase) private var phase
+    @Environment(\.palette) private var palette
 
     var body: some View {
         if let engine {
@@ -42,24 +43,29 @@ struct BlindStudyView: View {
 
     private func study(_ engine: BlindStudyEngine) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Set", selection: Binding(get: { engine.index }, set: {
-                position = $0
-                viewed = nil
-            })) {
-                ForEach(engine.spec.sets.indices, id: \.self) { index in
-                    let set = engine.spec.sets[index]
-                    let count = "\(index + 1) of \(engine.spec.sets.count)"
-                    Text(engine.spec.blind ? "Set \(count)" : "\(set.id) · \(count)").tag(index)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Picker("Set", selection: Binding(get: { engine.index }, set: {
+                        position = $0
+                        viewed = nil
+                    })) {
+                        ForEach(engine.spec.sets.indices, id: \.self) { index in
+                            Text("Set \(index + 1)").tag(index)
+                        }
+                    }.pickerStyle(.menu).fixedSize()
+                    Button("Next unrated set") {
+                        position = engine.nextUnrated()
+                        viewed = nil
+                    }.buttonStyle(ReaderButton(tinted: true))
                 }
-            }.pickerStyle(.menu)
-            variants(engine)
-            sample(engine)
-            ranking(engine).disabled(!writable)
-            Button("Next unrated set") {
-                position = engine.nextUnrated()
-                viewed = nil
+                variants(engine)
             }
-            Divider()
+            .insetOptionSurface()
+            sample(engine)
+            VStack(alignment: .leading, spacing: 8) {
+                ranking(engine).disabled(!writable)
+            }
+            .buttonStyle(ReaderButton()).insetOptionSurface()
             submission(engine).disabled(!writable)
             if let status = session.status {
                 Text(status).foregroundStyle(.red)
@@ -118,7 +124,7 @@ struct BlindStudyView: View {
 
     private func label(_ engine: BlindStudyEngine, _ index: Int) -> String {
         BlindMetadataSanitizer.label(for: engine.current.variants[index], blind: engine.spec.blind,
-                                     index: index, set: engine.index + 1)
+                                     index: index)
     }
 
     private func variants(_ engine: BlindStudyEngine) -> some View {
@@ -151,19 +157,22 @@ struct BlindStudyView: View {
                 ForEach(engine.current.variants.indices, id: \.self) { index in
                     let item = engine.current.variants[index]
                     if !engine.picks.contains(item.id) {
-                        Button("Pick \(label(engine, index))") {
+                        StudyOption(title: label(engine, index)) {
                             change(engine) { $0.pick(item.id, as: place) }
                         }
+                        .accessibilityLabel("Pick \(label(engine, index))")
                     }
                 }
             } else {
                 Text("Cannot rank an incomplete set")
             }
             if engine.spec.allowNoPreference {
-                Button("No preference") { change(engine) { $0.noPreference() } }
+                StudyOption(title: "No preference") { change(engine) { $0.noPreference() } }
             }
             if engine.spec.permittedExceptions.contains("broken") {
-                TextField("What’s broken?", text: $reason)
+                TextField("What’s broken?", text: $reason,
+                          prompt: Text("What’s broken?").foregroundStyle(palette.detail))
+                    .draftField()
                 Button("Report broken sample") {
                     let reason = reason
                     change(engine) { $0.broken(reason: reason) }
@@ -179,6 +188,21 @@ struct BlindStudyView: View {
     }
 }
 
+struct StudyOption: View {
+    let title: String
+    var selected = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(ReaderButton(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct StudySubmission: View {
     let request: DecisionRequest
     let session: DraftSession
@@ -190,6 +214,7 @@ struct StudySubmission: View {
     let offer: (AnswerPayload?) -> Void
     let submit: (AnswerPayload) -> Void
     @State private var early: Bool?
+    @Environment(\.palette) private var palette
 
     private var stopped: Bool {
         guard case let .answered(record) = request.outcome else { return false }
@@ -211,22 +236,29 @@ struct StudySubmission: View {
         let stopping = correcting && (early ?? stopped)
         let title = DecisionActionPresenter(request).primary
         let answer = accepted(stopping ? partial : complete)
-        if completion == .allowEarlyStop {
-            if correcting {
-                Toggle("Stop early with feedback", isOn: Binding(
-                    get: { stopping }, set: { early = $0 }
-                ))
+        VStack(alignment: .leading, spacing: 12) {
+            if completion == .allowEarlyStop {
+                if correcting {
+                    Toggle("Stop early with feedback", isOn: Binding(
+                        get: { stopping }, set: { early = $0 }
+                    ))
+                }
+                if stopping || !correcting {
+                    TextField("Feedback", text: $feedback,
+                              prompt: Text("Feedback").foregroundStyle(palette.detail),
+                              axis: .vertical)
+                        .draftField()
+                }
             }
-            if stopping || !correcting {
-                TextField("Feedback", text: $feedback, axis: .vertical)
+            action(correcting ? "Update answer" : title, answer)
+                .buttonStyle(ReaderButton(primary: true))
+                .onChange(of: answer, initial: true) { offer($1) }
+            if !correcting, completion == .allowEarlyStop {
+                action("Stop early with feedback", accepted(partial))
+                    .buttonStyle(ReaderButton())
             }
         }
-        action(correcting ? "Update answer" : title, answer)
-            .buttonStyle(ReaderButton(primary: true))
-            .onChange(of: answer, initial: true) { offer($1) }
-        if !correcting, completion == .allowEarlyStop {
-            action("Stop early with feedback", accepted(partial))
-        }
+        .insetOptionSurface()
     }
 
     private func accepted(_ answer: AnswerPayload?) -> AnswerPayload? {

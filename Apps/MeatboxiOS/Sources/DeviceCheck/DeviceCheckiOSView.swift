@@ -15,6 +15,7 @@ struct DeviceCheckiOSView: View {
     @State private var sending = false
     @State private var message: String?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.palette) private var palette
 
     private var snapshot: DeviceCheckActivitySnapshot? {
         DeviceCheckActivitySnapshot(request: request, document: session.document)
@@ -27,35 +28,12 @@ struct DeviceCheckiOSView: View {
     }
 
     private func form(_ engine: DeviceCheckEngine) -> some View {
-        let spec = engine.spec
-        let observed = Binding(get: { engine.observedBuild }, set: { build in
-            record(spec) { $0.observe(build) }
-        })
+        let missing = engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
-                if let url = spec.testFlightLink {
-                    Link("Open in TestFlight", destination: url)
-                }
-                if let snapshot, ActivityAuthorizationInfo().areActivitiesEnabled {
-                    Button(pinned ? "Unpin Live Activity" : "Pin Live Activity while testing") {
-                        toggle(snapshot)
-                    }
-                }
-                TextField("Observed build", text: observed)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .disabled(!writable)
-                ForEach(engine.previousLater, id: \.self) { build in
-                    Text("Unresolved checks from build \(build)")
-                }
+            build(engine, missing: missing).insetOptionSurface()
+            ForEach(engine.spec.checks, id: \.id) { check in
+                section(check, engine).insetOptionSurface().disabled(!writable || missing)
             }
-            ForEach(spec.checks, id: \.id) { check in
-                section(check, engine)
-                    .disabled(!writable
-                        || engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            ReaderDivider()
             VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let message = message ?? session.status {
@@ -64,7 +42,7 @@ struct DeviceCheckiOSView: View {
             }
             .disabled(!writable)
         }
-        .textFieldStyle(.roundedBorder).disabled(sending)
+        .disabled(sending)
         .task(id: snapshot) { await reconcile() }
         .onDisappear { Task { await session.flush() } }
         .onChange(of: phase) { _, phase in
@@ -76,10 +54,40 @@ struct DeviceCheckiOSView: View {
         }
     }
 
+    private func build(_ engine: DeviceCheckEngine, missing: Bool) -> some View {
+        let spec = engine.spec
+        let observed = Binding(get: { engine.observedBuild }, set: { build in
+            record(spec) { $0.observe(build) }
+        })
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
+            if let url = spec.testFlightLink {
+                Link("Open in TestFlight", destination: url)
+            }
+            if let snapshot, ActivityAuthorizationInfo().areActivitiesEnabled {
+                Button(pinned ? "Unpin Live Activity" : "Pin Live Activity while testing") {
+                    toggle(snapshot)
+                }
+            }
+            TextField("Observed build", text: observed,
+                      prompt: Text("Observed build").foregroundStyle(palette.detail))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .draftField()
+                .disabled(!writable)
+            if writable, missing {
+                Text("Enter the observed build to record results.")
+                    .font(Appearance.metadata).foregroundStyle(palette.detail)
+            }
+            ForEach(engine.previousLater, id: \.self) { build in
+                Text("Unresolved checks from build \(build)")
+            }
+        }
+    }
+
     private func section(_ check: BuildCheck, _ engine: DeviceCheckEngine) -> some View {
         let (spec, id, build) = (engine.spec, check.id, engine.observedBuild)
         return VStack(alignment: .leading, spacing: 8) {
-            ReaderDivider()
             Text(check.label).font(Appearance.section)
             let status = Binding(get: { engine.result(for: id).status }, set: { status in
                 record(spec) { $0.mark(id, status, on: build) }
@@ -93,7 +101,9 @@ struct DeviceCheckiOSView: View {
                 Text("Fail").tag(CheckStatus.fail)
                 Text("Later").tag(CheckStatus.later)
             }
-            TextField("Note", text: note, axis: .vertical)
+            TextField("Note", text: note,
+                      prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
+                .draftField()
             CheckScreenshotPickerView(spec: spec, check: id,
                                       project: request.identity.projectId, session: session,
                                       store: store, transport: transport, writable: writable)
@@ -117,21 +127,25 @@ struct DeviceCheckiOSView: View {
                 }
             }
             send("Update answer", disposition.flatMap { engine.answer($0) })
+                .buttonStyle(ReaderButton(primary: true))
         } else {
-            send("Approve build", engine.answer(.approved))
-            send("Request changes", engine.answer(.needsChanges))
-            send("Reject build", engine.answer(.rejected))
-            send("Submit as later", engine.answer(.later))
+            send("Approve build", engine.answer(.approved)).buttonStyle(ReaderButton(primary: true))
+            send("Request changes", engine.answer(.needsChanges)).buttonStyle(ReaderButton())
+            send("Reject build", engine.answer(.rejected), role: .destructive)
+                .buttonStyle(ReaderButton(tinted: true)).optionSurface()
+            send("Submit as later", engine.answer(.later)).buttonStyle(ReaderButton())
         }
     }
 
-    private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
+    private func send(
+        _ label: String, _ answer: BuildAnswer?, role: ButtonRole? = nil
+    ) -> some View {
         let payload = answer.map(AnswerPayload.buildCheck)
         let accepted = payload.map {
             InboxActionController.issues(for: $0, request: request,
                                          correcting: correcting).isEmpty
         } ?? false
-        return Button(label) {
+        return Button(label, role: role) {
             guard writable, let payload, accepted else { return }
             sending = true
             Task {
@@ -143,7 +157,7 @@ struct DeviceCheckiOSView: View {
                     pinned = DeviceCheckActivityController.pinned(request)
                 } catch { message = "Couldn’t submit the check." }
             }
-        }.buttonStyle(ReaderButton()).disabled(!accepted)
+        }.disabled(!accepted)
     }
 
     private func record(

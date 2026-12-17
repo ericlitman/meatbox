@@ -40,10 +40,7 @@ struct IOSDecisionControlsView: View {
 
     private func response(_ spec: ResponseSpec) -> some View {
         Group {
-            ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
-                Button(step) { draft.replyText.wrappedValue = step }
-                    .frame(minHeight: 44)
-            }
+            SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: draft.replyText)
             UnifiedNoteField(text: draft.replyText, hint: spec.promptHint)
             draft.shelf(files: files)
             if spec.allowWrapUp == true {
@@ -70,18 +67,5 @@ struct IOSDecisionControlsView: View {
     private func shown(_ id: AttachmentId?) -> Attachment? {
         let blind = draft.request.blinded
         return draft.request.evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
-    }
-}
-
-extension View {
-    func draftField() -> some View {
-        textFieldStyle(.plain)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(minHeight: 44)
-            .background(
-                Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 12)
-            )
     }
 }

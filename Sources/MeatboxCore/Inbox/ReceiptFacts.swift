@@ -59,15 +59,9 @@ private extension ChoiceAnswer {
         }
         for id in flaggedPairIds ?? [] {
             let pair = spec?.comparisonManifest?.pairs.first { $0.id.sameBytes(id) }
-            lines.append("Flagged · \(pair?.name ?? id)")
+            lines.append("Flagged · \(pair?.name ?? "Pair unavailable")")
         }
         return lines
-    }
-}
-
-private extension MoneyAmount {
-    var amountText: String {
-        "\(currency.stringValue) \(amount.stringValue)"
     }
 }
 
@@ -75,37 +69,33 @@ extension PermissionAnswer {
     func unconfirmedLines(_ original: DecisionRequest?) -> [String] {
         let attempt = switch decision {
         case .decline: "Decline not confirmed"
-        case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.amountText)"
+        case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.formatted)"
         }
-        return [attempt] + Self.terms(original, batch: true)
+        return [attempt] + terms(original)
             + ["Confirmation uncertain. Refresh before trying again."]
     }
 
     fileprivate func lines(_ original: DecisionRequest?) -> [String] {
         switch decision {
-        case .decline: ["Declined"] + Self.terms(original, batch: true)
+        case .decline: ["Declined"] + terms(original)
         case let .approve(grant):
-            ["Authorized once · \(grant.totalCap.amountText)",
-             "Batch \(grant.batchId) · Revision \(grant.batchRevision)",
-             "Expires \(grant.expiresAt.date.inboxTimestamp)"] + Self.terms(original, batch: false)
+            ["Authorized once · \(grant.totalCap.formatted)"] + terms(original)
         }
     }
 
-    private static func terms(_ original: DecisionRequest?, batch: Bool) -> [String] {
-        guard case let .permission(spec) = original?.interaction else { return [] }
-        var lines: [String] = []
-        if batch {
-            lines.append("Batch \(spec.batchId) · Revision \(spec.batchRevision)")
-            if let expiry = original?.revision.expiresAt {
-                lines.append("Expires \(expiry.date.inboxTimestamp)")
-            }
+    private func terms(_ original: DecisionRequest?) -> [String] {
+        let expiry = switch decision {
+        case .decline: original?.revision.expiresAt
+        case let .approve(grant): grant.expiresAt
         }
-        lines += [spec.action, "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
-                  "\(spec.quantity) \(spec.unit)", "Total cap · \(spec.totalCap.amountText)",
-                  spec.feesIncluded ? "Fees included" : "Fees excluded",
-                  "Maximum retries · \(spec.maxRetries)"]
+        var lines = expiry.map { ["Expires \($0.date.inboxTimestamp)"] } ?? []
+        guard let original, case let .permission(spec) = original.interaction else { return lines }
+        lines.append("Project · \(original.presentation.projectDisplay)")
+        lines += ["Action · \(spec.action)", "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
+                  spec.quantityText, "Total cap · \(spec.totalCap.formatted)", spec.feesText,
+                  "Retries · \(spec.retriesText)"]
         if let cap = spec.perItemCap {
-            lines.append("Per item · \(cap.amountText)")
+            lines.append("Per item · \(cap.formatted)")
         }
         return lines
     }
@@ -149,7 +139,7 @@ private extension BuildAnswer {
             if let note = check.note {
                 lines.append(note)
             }
-            lines += check.attachmentIds.map { "Screenshot · \($0.stringValue)" }
+            lines += check.attachmentIds.map { _ in "Screenshot attached" }
         }
         return lines
     }

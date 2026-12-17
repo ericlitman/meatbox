@@ -31,7 +31,8 @@ public extension DecisionRequest {
         case let .subset(spec): return scopes.map { id in
                 let item = spec.items.first { $0.id.utf8.elementsEqual(id.utf8) }
                 let paths = current(notes) ? item?.paths ?? [] : []
-                return "Recheck · \(paths.isEmpty ? id : paths.joined(separator: ", "))"
+                let label = paths.isEmpty ? "Item unavailable" : paths.joined(separator: ", ")
+                return "Recheck · \(label)"
             }
         case let .rank(spec): return rankLines(spec, notes)
         case let .rate(spec): return rateLines(spec, notes)
@@ -45,7 +46,8 @@ public extension DecisionRequest {
         var lines: [String] = []
         if let id = visual.map(\.selectedChoiceId) ?? notes.draft.selectedChoiceId {
             let choice = spec.choices.first { $0.id.utf8.elementsEqual(id.utf8) }
-            lines.append("Choice · \((current(notes) ? choice?.label : nil) ?? id)")
+            let label = current(notes) ? choice?.label : nil
+            lines.append("Choice · \(label ?? "Option unavailable")")
         }
         let reply = notes.draft.replyText ?? visual?.customResponse ?? notes["response"]
         if !reply.isEmpty {
@@ -83,14 +85,11 @@ public extension DecisionRequest {
 
     private func rankLines(_ spec: RankSpec, _ notes: SavedNotes) -> [String] {
         guard current(notes) else {
-            return notes.payloads(BlindStudyEngine.SetEntry.self).enumerated()
-                .compactMap { index, saved in
-                    let name = blinded ? String(index + 1) : saved.item.itemId
-                    return rankResult(saved.entry) { picks in
-                        blinded ? "Ranked in revision \(notes.draft.baseRevision)"
-                            : picks.joined(separator: ", ")
-                    }.map { "Previous set \(name) · \($0)" }
-                }
+            return notes.payloads(BlindStudyEngine.SetEntry.self).compactMap { saved in
+                rankResult(saved.entry) { _ in
+                    "Ranked in revision \(notes.draft.baseRevision)"
+                }.map { "Previous set · \($0)" }
+            }
         }
         return spec.sets.enumerated().compactMap { index, set in
             let entry = notes.draft.payload(BlindStudyEngine.SetEntry.self, item: set.id,
@@ -130,7 +129,8 @@ public extension DecisionRequest {
                     return "\(sampleLabel(spec.items[index], index: index)) · \(result)"
                 }
                 replaced += 1
-                return "\(blinded ? "Replaced sample \(replaced)" : saved.item.itemId) · \(result)"
+                let name = blinded ? "Replaced sample \(replaced)" : "Item unavailable"
+                return "\(name) · \(result)"
             }
         }
         return spec.items.enumerated().compactMap { index, item in
@@ -145,7 +145,7 @@ public extension DecisionRequest {
         case let .broken(reason): "Broken · \(reason)"
         case let .rated(score):
             scale.first { $0.id.utf8.elementsEqual(score.valueId.utf8) }?.label
-                ?? "Score · \(score.valueId)"
+                ?? "Score unavailable"
         case .unrated, nil: nil
         }
         let count = review.notes.count
@@ -161,7 +161,7 @@ public extension DecisionRequest {
         let saved = notes.payloads(DeviceCheckEngine.CheckEntry.self)
             .filter { $0.entry.build.utf8.elementsEqual(build.utf8) }
         let checks = current(notes) ? spec.checks.map { ($0.id, $0.label) }
-            : saved.map { ($0.item.itemId, $0.item.itemId) }
+            : saved.map { ($0.item.itemId, "Check unavailable") }
         let engine = DeviceCheckEngine(spec: spec, document: notes.draft)
         return ["Build tested · \(build)"] + checks.compactMap { id, label in
             let result = engine.result(for: id, build: build)

@@ -235,7 +235,7 @@ struct CandidatePicker: View {
                 }
             )) {
                 ForEach(frame.sources, id: \.key) { source in
-                    Text(review.choice(for: source)?.label ?? source.candidateId)
+                    Text(review.choice(for: source)?.label ?? "Option unavailable")
                         .tag(Optional(source.key))
                 }
             }

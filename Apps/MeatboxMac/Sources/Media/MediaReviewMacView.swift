@@ -40,7 +40,9 @@ struct ReviewSample: View {
         VStack(alignment: .leading, spacing: 12) {
             if let sample, store != nil {
                 if failed || controller.failure {
-                    Button("Retry loading") { attempt += 1 }
+                    Label("Couldn’t load this clip.", systemImage: "exclamationmark.triangle")
+                    Button("Retry", systemImage: "arrow.clockwise") { attempt += 1 }
+                        .buttonStyle(ReaderButton(tinted: true))
                 } else if let still {
                     still.resizable().scaledToFit()
                 } else if let content {
@@ -67,6 +69,7 @@ struct ReviewSample: View {
                 Text("Sample unavailable")
             }
         }
+        .insetOptionSurface()
         .task(id: SampleLoad(sample: sample, attempt: attempt)) { await load() }
         .onChange(of: controller.state) { _, state in
             guard ready, state.moved, let session,
@@ -281,6 +284,7 @@ struct MediaReviewView: View {
     @State private var position = 0
     @State private var reason = ""
     @Environment(\.scenePhase) private var phase
+    @Environment(\.palette) private var palette
 
     var body: some View {
         if case let .rate(spec) = request.interaction {
@@ -302,7 +306,10 @@ struct MediaReviewView: View {
                              title: label(spec, position), store: store, session: session,
                              writable: writable)
                     .id(SampleIdentity(item))
-                ratings(item, engine).disabled(!writable)
+                VStack(alignment: .leading, spacing: 8) {
+                    ratings(item, engine)
+                }
+                .buttonStyle(ReaderButton()).insetOptionSurface().disabled(!writable)
             }
             StudySubmission(
                 request: request, session: session, correcting: correcting,
@@ -346,15 +353,26 @@ struct MediaReviewView: View {
     @ViewBuilder private func ratings(_ item: StudyItem, _ engine: MediaReviewEngine) -> some View {
         let spec = engine.spec
         let verdict = engine.verdict(for: item)
+        let selectedId = if case let .rated(score) = verdict {
+            score.valueId
+        } else {
+            String?.none
+        }
         ForEach(spec.scale, id: \.id) { value in
-            Button(value.label) { change(spec) { $0.rate(item, value: value) } }
-                .accessibilityHint(value.meaning)
+            StudyOption(title: value.label, selected: value.id.sameBytes(selectedId)) {
+                change(spec) { $0.rate(item, value: value) }
+            }
+            .accessibilityHint(value.meaning)
         }
         if spec.allowNegativeSkip {
-            Button("Skip as negative") { change(spec) { $0.evaluate(item, as: .skippedNegative) } }
+            StudyOption(title: "Skip as negative", selected: verdict == .skippedNegative) {
+                change(spec) { $0.evaluate(item, as: .skippedNegative) }
+            }
         }
         if spec.permittedExceptions.contains("broken") {
-            TextField("What’s broken?", text: $reason)
+            TextField("What’s broken?", text: $reason,
+                      prompt: Text("What’s broken?").foregroundStyle(palette.detail))
+                .draftField()
             Button("Report broken sample") {
                 let reason = reason
                 change(spec) { $0.evaluate(item, as: .broken(reason)) }
@@ -362,7 +380,7 @@ struct MediaReviewView: View {
         }
         switch verdict {
         case .unrated: Text("Unrated")
-        case let .rated(score): Text(spec.scale.first { $0.id == score.valueId }?.label ?? "Rated")
+        case .rated: EmptyView()
         case .skippedNegative: Text("Skipped as negative")
         case let .broken(reason): Text("Broken · \(reason)")
         }

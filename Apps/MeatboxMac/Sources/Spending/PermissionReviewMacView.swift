@@ -12,11 +12,9 @@ struct PermissionReviewMacView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(context.review.totalCap).font(Appearance.question).monospacedDigit()
-            ForEach(context.review.terms.indices, id: \.self) { index in
-                Text(verbatim: context.review.terms[index])
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            PermissionHeroCard(review: context.review)
+            PermissionTermsGroup(rows: context.review.rows)
+            VerificationDetailsDisclosure(review: context.review)
             if let message = phase.message {
                 Text(verbatim: message)
             }
@@ -24,15 +22,11 @@ struct PermissionReviewMacView: View {
                 Button("Check again") { checkAgain() }
                     .disabled(phase == .checking)
             } else {
-                Group {
-                    Button("Decline", role: .destructive) { submit(nil) }
-                    Button {
-                        session = PermissionReviewSession(reviewing: context)
-                    } label: {
-                        Text("Review spending authorization…")
-                            .fixedSize(horizontal: false, vertical: true)
-                    }.buttonStyle(ReaderButton(primary: true))
-                }
+                PermissionActions(
+                    secondary: "Decline", role: .destructive, cancel: { submit(nil) },
+                    primary: "Review & authorize",
+                    proceed: { session = PermissionReviewSession(reviewing: context) }
+                )
                 .disabled(!phase.acceptsDecision || !context.canSubmit(at: Date()))
             }
         }

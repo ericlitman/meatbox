@@ -25,9 +25,7 @@ struct MacResponseView: View {
 
     var body: some View {
         let text = editor.replyText
-        ForEach(spec.suggestedNextSteps ?? [], id: \.self) { step in
-            Button(step) { text.wrappedValue = step }
-        }
+        SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: text)
         UnifiedNoteField(text: text, hint: spec.promptHint)
         editor.shelf
         if spec.allowWrapUp == true {

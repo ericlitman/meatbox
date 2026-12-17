@@ -9,6 +9,7 @@ struct DeviceCheckMacView: View {
     let correcting: Bool
     @State private var disposition: Disposition?
     let submit: (AnswerPayload) -> Void
+    @Environment(\.palette) private var palette
 
     var body: some View {
         if case let .buildCheck(spec) = request.interaction {
@@ -28,15 +29,21 @@ struct DeviceCheckMacView: View {
                     Button("Open Build") { NSWorkspace.shared.open(link) }
                 }
                 Label("Hand off to iPhone", systemImage: "iphone")
-                TextField("Observed build", text: observed).disabled(!writable)
+                TextField("Observed build", text: observed,
+                          prompt: Text("Observed build").foregroundStyle(palette.detail))
+                    .draftField().disabled(!writable)
+                if writable, engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text("Enter the observed build to record results.")
+                        .font(Appearance.metadata).foregroundStyle(palette.detail)
+                }
                 ForEach(engine.previousLater, id: \.self) { build in
                     Text("Unresolved checks from build \(build)")
                 }
             }
+            .insetOptionSurface()
             ForEach(spec.checks, id: \.id) { item in
-                section(item, engine)
+                section(item, engine).insetOptionSurface()
             }
-            ReaderDivider()
             VStack(alignment: .leading, spacing: 8) {
                 dispositionControls(engine)
                 if let status = session.status {
@@ -45,7 +52,6 @@ struct DeviceCheckMacView: View {
             }
             .disabled(!writable)
         }
-        .textFieldStyle(.roundedBorder)
         .onDisappear { Task { await session.flush() } }
     }
 
@@ -59,7 +65,6 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.note(text, for: id, on: build) }
         })
         return VStack(alignment: .leading, spacing: 8) {
-            ReaderDivider()
             Text(item.label).font(Appearance.section)
             Group {
                 Picker("Result", selection: status) {
@@ -68,7 +73,9 @@ struct DeviceCheckMacView: View {
                     Text("Fail").tag(CheckStatus.fail)
                     Text("Later").tag(CheckStatus.later)
                 }
-                TextField("Note", text: note, axis: .vertical)
+                TextField("Note", text: note,
+                          prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
+                    .draftField()
             }
             .disabled(!writable || build.trimmingCharacters(in: .whitespaces).isEmpty)
             if let screenshot = result.screenshot {
@@ -112,27 +119,31 @@ struct DeviceCheckMacView: View {
                 }
             }
             send("Update answer", disposition.flatMap { engine.answer($0) })
+                .buttonStyle(ReaderButton(primary: true))
         } else {
-            send("Approve build", engine.answer(.approved))
-            send("Request changes", engine.answer(.needsChanges))
-            send("Reject build", engine.answer(.rejected))
-            send("Submit as later", engine.answer(.later))
+            send("Approve build", engine.answer(.approved)).buttonStyle(ReaderButton(primary: true))
+            send("Request changes", engine.answer(.needsChanges)).buttonStyle(ReaderButton())
+            send("Reject build", engine.answer(.rejected), role: .destructive)
+                .buttonStyle(ReaderButton(tinted: true)).optionSurface()
+            send("Submit as later", engine.answer(.later)).buttonStyle(ReaderButton())
         }
     }
 
-    private func send(_ label: String, _ answer: BuildAnswer?) -> some View {
+    private func send(
+        _ label: String, _ answer: BuildAnswer?, role: ButtonRole? = nil
+    ) -> some View {
         let payload = answer.map(AnswerPayload.buildCheck)
         let accepted = payload.map {
             InboxActionController.issues(for: $0, request: request,
                                          correcting: correcting).isEmpty
         } ?? false
-        return Button(label) {
+        return Button(label, role: role) {
             guard writable, let payload, accepted else { return }
             Task {
                 await session.flush()
                 submit(payload)
             }
-        }.buttonStyle(ReaderButton()).disabled(!accepted)
+        }.disabled(!accepted)
     }
 }
 

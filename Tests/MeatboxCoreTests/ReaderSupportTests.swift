@@ -55,7 +55,7 @@ import Testing
     }
 }
 
-@Test func olderRecoveryNamesSavedIdsInsteadOfCurrentLabels() throws {
+@Test func olderRecoveryOmitsIdsAndCurrentLabels() throws {
     let requests = try mixedRequests()
     let (choice, subset, check) = (requests[0], requests[4], requests[7])
     guard case let .choice(choices) = choice.interaction,
@@ -67,10 +67,10 @@ import Testing
     }
     var picked = DraftDocument(request: choice, updatedAt: choice.revision.updatedAt)
     picked.selectedChoiceId = choices.choices[0].id
-    #expect(try newer(choice).recoveryLines(picked) == ["Choice · \(choices.choices[0].id)"])
+    #expect(try newer(choice).recoveryLines(picked) == ["Choice · Option unavailable"])
     var scoped = DraftDocument(request: subset, updatedAt: subset.revision.updatedAt)
     scoped.scopeExtensions = [items.items[0].id]
-    #expect(try newer(subset).recoveryLines(scoped) == ["Recheck · \(items.items[0].id)"])
+    #expect(try newer(subset).recoveryLines(scoped) == ["Recheck · Item unavailable"])
     let id = checks.checks[0].id
     var engine = DeviceCheckEngine(spec: checks, document: blank(check))
     engine.observe("12.4")
@@ -83,7 +83,7 @@ import Testing
         "Build tested · 12.4", "\(checks.checks[0].label) · Fail · Crashes",
     ])
     #expect(try newer(check).recoveryLines(tested) == [
-        "Build tested · 12.4", "\(id) · Fail · Crashes",
+        "Build tested · 12.4", "Check unavailable · Fail · Crashes",
     ])
 }
 
@@ -106,7 +106,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
         "Sample 3 · Broken · Clipped audio",
     ])
     #expect(newer.recoveryLines(saved) == [
-        "Feedback · Too quiet overall", "Sample 1 · Score · \(spec.scale[0].id) · 1 note",
+        "Feedback · Too quiet overall", "Sample 1 · Score unavailable · 1 note",
         "Sample 3 · Broken · Clipped audio",
     ])
 }
@@ -117,7 +117,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
     var engine = try BlindStudyEngine(spec: spec, evidence: request.evidence,
                                       document: blank(request))
-    let (ordered, tied) = (spec.sets[0], spec.sets[1])
+    let ordered = spec.sets[0]
     engine.pick(ordered.variants[1].id, as: 1)
     engine.go(to: 1)
     engine.noPreference()
@@ -127,14 +127,11 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
         "Feedback · Stopped at set 2", "Set 1 · Sample 2, Sample 1", "Set 2 · No preference",
     ])
     #expect(newer.recoveryLines(saved) == [
-        "Feedback · Stopped at set 2", "Previous set 1 · Ranked in revision 1",
-        "Previous set 2 · No preference",
+        "Feedback · Stopped at set 2", "Previous set · Ranked in revision 1",
+        "Previous set · No preference",
     ])
     let open = try altered(newer, field: "interaction", key: "blind", value: .bool(false))
-    #expect(open.recoveryLines(saved) == [
-        "Feedback · Stopped at set 2", "Previous set \(ordered.id) · \(ordered.variants[1].id)",
-        "Previous set \(tied.id) · No preference",
-    ])
+    #expect(open.recoveryLines(saved) == newer.recoveryLines(saved))
 }
 
 @Test func recoveredStoreDraftsKeepEngineProgress() throws {
@@ -163,7 +160,7 @@ private func blank(_ request: DecisionRequest) -> DraftDocument {
     var saved = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
     saved.scopeExtensions = [item.id, "removed"]
     #expect(request.recoveryLines(saved) == [
-        "Recheck · \(item.paths.joined(separator: ", "))", "Recheck · removed",
+        "Recheck · \(item.paths.joined(separator: ", "))", "Recheck · Item unavailable",
     ])
 }
 

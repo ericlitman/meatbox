@@ -105,10 +105,10 @@ final class VisualReview {
                     $0.id == id
                 }?.mediaType.hasPrefix("image/") != false
             }
-            return ids.compactMap { id -> VisualFrame? in
+            return ids.enumerated().compactMap { index, id -> VisualFrame? in
                 guard framed.insert(id).inserted else { return nil }
                 let owners = choices.filter { $0.attachmentIds.contains(id) }.map(\.label)
-                let suffix = ids.count == 1 ? "" : " · \(id.stringValue)"
+                let suffix = ids.count == 1 ? "" : " · Image \(index + 1)"
                 return frame(owners.joined(separator: " / ") + suffix, id: id)
             }
         }

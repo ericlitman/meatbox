@@ -10,9 +10,3 @@ extension Timestamp {
         instant.inboxTimestamp
     }
 }
-
-extension MoneyAmount {
-    var display: String {
-        "\(currency.stringValue) \(amount.stringValue)"
-    }
-}

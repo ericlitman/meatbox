@@ -6,7 +6,6 @@ struct ConversationLink: View {
     var prepare: () -> Bool = { true }
     var opened: () -> Void = {}
     @Environment(\.openURL) private var openURL
-    @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var size
     @State private var failed: URL?
 
@@ -24,11 +23,6 @@ struct ConversationLink: View {
                         .frame(minHeight: Appearance.actionHeight - 8)
                 }
                 .buttonStyle(ReaderButton())
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(palette.separator)
-                        .allowsHitTesting(false)
-                }
                 if failed == links.portableCopyURL {
                     Button("Copy conversation link") { copy(links.portableCopyURL) }
                         .buttonStyle(ReaderButton(link: true))

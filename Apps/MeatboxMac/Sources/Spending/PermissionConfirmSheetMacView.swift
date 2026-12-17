@@ -10,19 +10,21 @@ struct PermissionConfirmSheetMacView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("One-time spending authorization").font(Appearance.question)
-                ForEach(review.terms.indices, id: \.self) { index in
-                    Text(verbatim: review.terms[index])
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button(action: confirm) {
-                    Text(verbatim: review.authorization)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .buttonStyle(ReaderButton(primary: true))
-                Button("Cancel", role: .cancel) { dismiss() }
+                PermissionHeroCard(review: review)
+                PermissionTermsGroup(rows: review.rows)
+                VerificationDetailsDisclosure(review: review)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Appearance.inset).font(Appearance.body)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                ReaderDivider()
+                PermissionActions(secondary: "Cancel", role: .cancel, cancel: { dismiss() },
+                                  primary: "Authorize up to \(review.heroAmount)", proceed: confirm)
+                    .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 360, idealWidth: 500, minHeight: 380, idealHeight: 600)
         .onKeyPress(.return) { .handled }

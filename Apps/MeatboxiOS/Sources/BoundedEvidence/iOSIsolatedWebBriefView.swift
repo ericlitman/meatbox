@@ -4,6 +4,7 @@ import SwiftUI
 
 struct IOSIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
+    let attachments: [Attachment]
     let accept: (WebBridgeProposal) -> Void
     let askBack: (() -> Void)?
     let continueOnMac: () -> Void
@@ -26,7 +27,7 @@ struct IOSIsolatedWebBriefView: View {
                     .padding()
                 }
             } else {
-                BriefContent(policy: policy, accept: accept)
+                BriefContent(policy: policy, attachments: attachments, accept: accept)
                     .id(policy)
             }
         }
@@ -35,6 +36,7 @@ struct IOSIsolatedWebBriefView: View {
 
 private struct BriefContent: View {
     let policy: WebBriefPolicy
+    let attachments: [Attachment]
     let accept: (WebBridgeProposal) -> Void
     @State private var pending: WebBridgeProposal?
     @State private var failed = false
@@ -44,7 +46,10 @@ private struct BriefContent: View {
             if let pending, case let .pinLabel(attachment, point, label) = pending {
                 ScrollView {
                     VStack(alignment: .leading) {
-                        Text("Suggested pin · \(attachment.stringValue)")
+                        if let item = attachments.first(where: { $0.id == attachment }) {
+                            let name = item.label ?? item.accessibleDescription
+                            Text("Suggested pin · \(name)")
+                        }
                         Text("(\(point.horizontal), \(point.vertical))")
                         Text(verbatim: label)
                         Button("Use pin label") {
@@ -244,7 +249,8 @@ struct IOSBriefEvidence: View {
                 Label(handoff, systemImage: "laptopcomputer")
             }
             if let policy {
-                IOSIsolatedWebBriefView(policy: policy, accept: { context = $0 }, askBack: askBack,
+                IOSIsolatedWebBriefView(policy: policy, attachments: request.evidence.attachments,
+                                        accept: { context = $0 }, askBack: askBack,
                                         continueOnMac: continueOnMac)
             } else if tooLarge {
                 Text("Full brief available on Mac").font(Appearance.section)

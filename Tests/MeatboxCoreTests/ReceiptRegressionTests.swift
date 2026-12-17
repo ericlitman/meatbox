@@ -36,7 +36,7 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
 }
 
 @Test func unconfirmedPermissionIsNeverShownAsAuthorized() throws {
-    let request = try mixedRequests()[3]
+    let request = try permissionWithOpaqueIds()
     guard case let .permission(spec) = request.interaction else { throw InboxError.invalidMedia }
     let approval = try Approval(batchId: spec.batchId, batchRevision: spec.batchRevision,
                                 batchDigest: spec.batchDigest, totalCap: spec.totalCap,
@@ -59,10 +59,24 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
         #expect(!detail.localFacts.contains { $0.hasPrefix("Authorized") || $0 == "Declined" })
         #expect(detail.localFacts.last == "Confirmation uncertain. Refresh before trying again.")
         #expect(detail.localFacts.first?.hasPrefix(attempt) == true)
-        #expect(detail.localFacts.contains(spec.action))
+        #expect(detail.localFacts.contains("Action · \(spec.action)"))
+        #expect(detail.localFacts.contains("Project · \(request.presentation.projectDisplay)"))
+        #expect(detail.localFacts.contains("Expires \(approval.expiresAt.date.inboxTimestamp)"))
+        let text = detail.localFacts.joined(separator: "\n")
+        for raw in ["sha256:", "prj_", "req_", "batch_", approval.expiresAt.stringValue] {
+            #expect(!text.contains(raw))
+        }
         #expect(detail.localFacts.contains("Payer · \(spec.payer)"))
         #expect(detail.localFacts.contains("Vendor · \(spec.vendor)"))
     }
+}
+
+@Test func missingComparisonPairsHaveHumanLabels() throws {
+    let request = try mixedRequests()[0]
+    let answer = ChoiceAnswer(selectedChoiceId: "fast", replyText: nil, scopes: [], pins: nil,
+                              candidateNotes: nil, flaggedPairIds: ["pair_missing"])
+    let lines = AnswerPayload.choice(answer).lines(for: request)
+    #expect(lines.last == "Flagged · Pair unavailable")
 }
 
 @Test func byteDistinctScopesAndChoicesAreChanges() throws {

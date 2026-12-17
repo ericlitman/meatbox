@@ -78,7 +78,7 @@ struct InboxRowContent: View {
 
     @ViewBuilder private var indicators: some View {
         switch row.cue {
-        case let .cap(cap): Text("Up to \(cap.display)").monospacedDigit()
+        case let .cap(cap): Text("Up to \(cap.formatted)").monospacedDigit()
         case .missingEvidence: Label("Missing evidence", systemImage: "exclamationmark.triangle")
         case let .study(count): Text("\(count) \(row.kind == .rank ? "sets" : "items")")
             .monospacedDigit()
