@@ -33,6 +33,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         observeAttention()
         followRoutes()
         updates = Task {
+            let endpoints = workspace.preview ? nil : ServerDiscovery.bonjour()
+            async let _: Void = workspace.browse(endpoints)
             await workspace.start()
             restored = true
             updateAttention()
@@ -140,7 +142,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         updates?.cancel()
-        workspace.helper.stop()
+        workspace.approval.stop()
+        workspace.helper.quit()
         workspace.shortcut.stop()
         if let monitor {
             NSEvent.removeMonitor(monitor)
@@ -247,6 +250,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     @objc private func lockChanged(_ notification: Notification) {
         locked = notification.name.rawValue == "com.apple.screenIsLocked"
         if locked {
+            workspace.approval.stop()
             settingsWindow.clearCode()
         }
         panel.visibilityChanged()
@@ -256,10 +260,13 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_: Notification) {
+        workspace.approval.stop()
         panel.visibilityChanged()
     }
 
     func applicationDidBecomeActive(_: Notification) {
+        Task { await workspace.helper.reconcile() }
+        workspace.monitorApprovals()
         panel.visibilityChanged()
         if !workspace.joining, let controller = workspace.notifications {
             Task { await controller.reconnect() }

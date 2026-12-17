@@ -88,16 +88,19 @@ mkdir -m 700 "$restored" &&
 ```
 
 Keep the original instance offline and keep public ingress closed. Stop the reverse proxy
-site, or point it away from Meatbox. A backup restores both every credential and every
-unredeemed pairing offer that existed when it was taken. An unredeemed offer whose expiry
-has not passed can still mint a fresh owner credential after cutover, and any credential
-revoked after the backup authenticates again until you revoke it again.
+site, or point it away from Meatbox. A backup restores every credential, every unredeemed
+pairing offer and every device pairing request that existed when it was taken. An unredeemed
+offer whose expiry has not passed, or an approved pairing request, can still mint a fresh
+owner credential after cutover, and any credential revoked after the backup authenticates
+again until you revoke it again.
 
 Before starting the restored service (after `integrity_check` prints `ok`), invalidate any
-unredeemed pairing offers restored by the backup so none can be exchanged after cutover.
+unredeemed pairing offers and pairing requests restored by the backup so none can be
+exchanged after cutover.
 
 ```sh
-sqlite3 "$restored/meatbox.sqlite3" 'DELETE FROM pairing_offers WHERE used_at IS NULL;'
+sqlite3 "$restored/meatbox.sqlite3" \
+  'DELETE FROM pairing_offers WHERE used_at IS NULL; DELETE FROM pair_requests;'
 ```
 
 Run the isolated verification and revocation pass on a single-user host or inside an
@@ -157,10 +160,12 @@ an owner against that URL, substituting the new origin.
 meatbox endpoint-migrate https://meatbox.example.com --ttl-seconds 86400
 ```
 
-The server signs the move with the account's Ed25519 key. Until expiry, authenticated
-responses at the old origin carry `X-Meatbox-Endpoint-Moved`. Paired clients verify the
-signature, account, source, sequence and expiry before saving the destination. Restart
-with the new `--public-url` and keep both proxies available while clients reconnect.
+The server signs the move with the account's Ed25519 key. Until expiry, identity and
+authenticated responses at the old origin carry `X-Meatbox-Endpoint-Moved`. Paired clients
+verify the signature, account, source, sequence and expiry before saving the destination.
+Restart with the new `--public-url` right after signing. Apps send credentials only to an
+origin whose signed identity names that origin, so they reconnect after the restart. Keep
+both proxies available while clients reconnect.
 Update `MEATBOX_URL` manually for environment credentials. Check the account ID and public
 key with `meatbox session` at the new origin. Re-pair apps and owner devices that miss the
 move before retiring the old origin.

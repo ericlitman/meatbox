@@ -2,12 +2,7 @@ import AppKit
 import MeatboxCore
 import Observation
 
-struct SavedAccount: Codable, Identifiable {
-    let id: AccountId
-    let name: String
-    let endpoint: URL
-    let key: String
-}
+typealias SavedAccount = ServerAccount
 
 @MainActor @Observable
 final class MacWorkspace {
@@ -17,6 +12,10 @@ final class MacWorkspace {
                                                                           credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
+    let approval = PairingApproval()
+    @ObservationIgnored private lazy var enrollment = OwnerEnrollment(root: root)
+    private(set) var discoveredServers: [ServerCandidate] = []
+    @ObservationIgnored private var bonjour: [URL] = []
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
@@ -83,7 +82,18 @@ final class MacWorkspace {
                     accounts = try JSONDecoder().decode([SavedAccount].self, from: data)
                 }
                 if let first = accounts.first {
+                    let defaults = UserDefaults.standard
+                    let managed = defaults.string(forKey: "managedAccount")
+                    let stopped = defaults.bool(forKey: "localServiceStopped")
+                    if managed == first.id.stringValue, !stopped {
+                        await checkLocalHealth()
+                        if health == nil {
+                            await helper.start()
+                        }
+                    }
                     try await activate(first)
+                } else {
+                    try await discover()
                 }
             }
         } catch { message = error.localizedDescription }
@@ -111,6 +121,7 @@ final class MacWorkspace {
         } else {
             await checkLocalHealth()
         }
+        monitorApprovals()
         coordinator?.updateAttention()
     }
 
@@ -181,7 +192,8 @@ extension MacWorkspace {
         let saved = SavedAccount(id: pair.accountId, name: pair.accountDisplayName,
                                  endpoint: invitation.endpoint, key: pair.publicKeyEd25519)
         do {
-            try sessions.authorize(pair.token, for: saved.id, at: saved.endpoint, key: saved.key)
+            try await enrollment.authorize(saved, credentialId: pair.credentialId,
+                                           token: pair.token)
             try NotificationController.recordPairing(account: saved.id, device: .installed(),
                                                      enabled: notifications)
             await pushTransports.removeValue(forKey: saved.id)?.stop()
@@ -239,6 +251,7 @@ extension MacWorkspace {
             try AttachmentStore(transport: $0, byteLimit: .max)
         }
         try save([account] + accounts.filter { $0.id != account.id })
+        enrollment.finish(account.id)
         current = account
         store = sessions.inbox
         media = attachments
@@ -250,6 +263,7 @@ extension MacWorkspace {
                 )
             }
         }
+        monitorApprovals()
         if !joining {
             coordinator?.openQueuedLinks()
             Task { [notifications] in await notifications?.reconnect() }
@@ -290,6 +304,7 @@ extension MacWorkspace {
         try reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()
         try sessions.revoke(current.id)
+        SyncedEnrollmentStore.dismiss(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
             try await activate(next)
@@ -309,6 +324,7 @@ extension MacWorkspace {
     }
 
     private func reset() throws {
+        approval.stop()
         try sessions.close()
         summaries.clear()
         if !joining {
@@ -327,73 +343,57 @@ extension MacWorkspace {
     }
 }
 
-@MainActor @Observable
-final class MacServiceHelperController {
-    private let preview: Bool
-    @ObservationIgnored private var stdinPipe: Pipe?
-    private var process: Process?
-    var available: Bool {
-        let url = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
-        return !preview && FileManager.default.isExecutableFile(atPath: url.path)
-    }
-
-    var running: Bool {
-        process != nil
-    }
-
-    var network = false
-    var problem: String?
-
-    init(preview: Bool) {
-        self.preview = preview
-    }
-
-    deinit {
-        try? stdinPipe?.fileHandleForWriting.close()
-    }
-
-    func start() {
-        guard !preview, !running else { return }
-        let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
-        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            problem = "Embedded meatbox helper is not bundled in this build"; return
-        }
-        let task = Process()
-        task.executableURL = helper
-        task.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420",
-                          "--exit-on-stdin-eof"]
-        let pipe = Pipe()
-        task.standardInput = pipe
-        defer { try? pipe.fileHandleForReading.close() }
-        task.terminationHandler = { [weak self] task in
-            Task { @MainActor in self?.exited(task) }
-        }
-        do {
-            try task.run()
-            stdinPipe = pipe
-            process = task
-            problem = nil
-        } catch {
-            try? pipe.fileHandleForWriting.close()
-            problem = error.localizedDescription
+extension MacWorkspace {
+    func monitorApprovals() {
+        guard NSApp.isActive, coordinator?.locked == false else { return }
+        approval.start(transport, enrollment: enrollment) { [weak self] in
+            self?.coordinator?.settings()
         }
     }
 
-    func stop() {
-        try? stdinPipe?.fileHandleForWriting.close()
-        stdinPipe = nil
-        if process?.isRunning == true {
-            process?.terminate()
+    private func discover() async throws {
+        let known = try await ServerDiscovery.discover(saved: accounts)
+        discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                               additionalEndpoints: bonjour)
+        guard !joining, current == nil else { return }
+        let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
+        guard !joining, current == nil else { return }
+        if let owner {
+            try await activate(owner)
+            return
+        }
+        guard known.isEmpty, !UserDefaults.standard.bool(forKey: "localServiceStopped") else {
+            return
+        }
+        let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
+        guard let local, !joining, current == nil else { return }
+        try await activate(local)
+    }
+
+    func browse(_ updates: AsyncStream<[URL]>?) async {
+        guard let updates else { return }
+        for await endpoints in updates {
+            bonjour = endpoints
+            do {
+                discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                                       additionalEndpoints: bonjour)
+            } catch { report(error) }
         }
     }
 
-    private func exited(_ task: Process) {
-        guard process === task else { return }
-        let unexpected = stdinPipe != nil
-        stop()
-        process = nil
-        if unexpected {
-            problem = "Service stopped. Check the helper and port 7420."
+    func requestApproval(
+        _ account: ServerAccount, display: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws {
+        guard !joining, !switching, !preview, !accounts.contains(where: { $0.id == account.id }),
+              account.matches(discoveredServers) else { throw PairingProblem.changed }
+        joining = true
+        defer {
+            joining = false
+            coordinator?.openQueuedLinks()
         }
+        try await enrollment.requestApproval(account, device: "Meatbox for Mac", display: display)
+        try await activate(account)
+        coordinator?.openInbox()
+        Task { await refresh() }
     }
 }

@@ -1,48 +1,15 @@
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{request::Builder, HeaderMap, Request},
-    Router,
-};
+#[path = "support/pairing.rs"]
+mod pairing;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_dalek::{Signer, SigningKey};
 use meatbox_core::migration::Migration;
 use meatbox_server::{endpoint, Service, Webhooks};
+use pairing::{post, request, send};
 use serde_json::{json, Value};
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Barrier;
-use tower::ServiceExt;
-
-fn request(method: &str, path: &str, token: Option<&str>) -> Builder {
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("x-meatbox-schema-version", "1")
-        .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
-    match token {
-        Some(token) => request.header("authorization", format!("Bearer {token}")),
-        None => request,
-    }
-}
-
-async fn send(router: Router, request: Builder, body: Value) -> (u16, HeaderMap, Value) {
-    let response = router
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    (status, headers, body)
-}
-
-async fn post(router: Router, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
-    let (status, _, body) = send(router, request("POST", path, token), body).await;
-    (status, body)
-}
 
 #[tear_pbt::test]
 fn pairing_single_use(seed: u8) {

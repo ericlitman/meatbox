@@ -2,17 +2,15 @@ import MeatboxCore
 import SwiftUI
 @preconcurrency import UserNotifications
 
-struct InboxAccount: Codable, Identifiable {
-    let id: AccountId
-    let name: String
-    let endpoint: URL
-    let key: String
-}
+typealias InboxAccount = ServerAccount
 
 @MainActor @Observable
 final class IOSAppCoordinator {
     private let credentials = KeychainCredentialStore(root: .applicationSupportDirectory)
     let summaries = InboxRowSummaries()
+    let approval = PairingApproval()
+    let enrollment = OwnerEnrollment(root: .applicationSupportDirectory)
+    private(set) var discoveredServers: [ServerCandidate] = []
     let sessions: AccountSessionManager
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
         UNUserNotificationCenter.current()
@@ -81,6 +79,8 @@ final class IOSAppCoordinator {
                         demo = preview
                     } else if let current = accounts.first {
                         try await activate(current)
+                    } else if url == nil {
+                        try await discover([])
                     }
                 }
                 try Task.checkCancellation()
@@ -155,8 +155,8 @@ extension IOSAppCoordinator {
         let account = InboxAccount(id: paired.accountId, name: paired.accountDisplayName,
                                    endpoint: invitation.endpoint, key: paired.publicKeyEd25519)
         do {
-            try sessions.authorize(paired.token, for: account.id, at: account.endpoint,
-                                   key: account.key)
+            try await enrollment.authorize(account, credentialId: paired.credentialId,
+                                           token: paired.token)
             try NotificationController.recordPairing(account: account.id, device: .installed(),
                                                      enabled: notifications)
             await pushTransports.removeValue(forKey: account.id)?.stop()
@@ -233,6 +233,7 @@ extension IOSAppCoordinator {
     }
 
     private func activate(_ account: InboxAccount) async throws {
+        approval.stop()
         path = []
         confirmation = nil
         await notifications?.leaveAccount()
@@ -251,6 +252,7 @@ extension IOSAppCoordinator {
                 transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
+        monitorApprovals()
         if !joining, let notifications, !notifications.needsFirstVisit {
             Task { await notifications.reconnect() }
         }
@@ -281,6 +283,7 @@ extension IOSAppCoordinator {
 
     func synced(_ store: InboxStore) async {
         guard store === inbox else { return }
+        monitorApprovals()
         await notifications?.reconcile(store.cache, freshness: store.freshness)
         for request in store.cache.requests.values where request.revision.state.isTerminal {
             guard case .buildCheck = request.interaction,
@@ -323,6 +326,7 @@ extension IOSAppCoordinator {
         guard !joining, demo == nil else { return }
         accountEpoch += 1
         if account.id == accountId {
+            approval.stop()
             cancelForeground()
             path = []
             summaries.clear()
@@ -334,6 +338,7 @@ extension IOSAppCoordinator {
             await transport.stop()
         }
         try sessions.revoke(account.id)
+        SyncedEnrollmentStore.dismiss(account.id)
         accounts.removeAll { $0.id == account.id }
         try persist()
         if inbox == nil {
@@ -347,6 +352,44 @@ extension IOSAppCoordinator {
 
     private func persist() throws {
         try UserDefaults.standard.set(JSONEncoder().encode(accounts), forKey: "accounts")
+    }
+}
+
+extension IOSAppCoordinator {
+    func discover(_ endpoints: [URL]) async throws {
+        discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                               additionalEndpoints: endpoints)
+        guard !joining, accounts.isEmpty, !pairing, demo == nil else { return }
+        let owner = try await enrollment.automatic(discoveredServers, device: UIDevice.current.name)
+        guard let owner, !joining, accounts.isEmpty, !pairing, demo == nil else { return }
+        try await selectDiscovered(owner)
+    }
+
+    func requestApproval(
+        _ account: ServerAccount, display: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws {
+        guard !joining, demo == nil, accounts.isEmpty,
+              account.matches(discoveredServers) else { throw PairingProblem.changed }
+        joining = true
+        defer {
+            joining = false
+            openQueuedLink()
+        }
+        try await enrollment.requestApproval(account, device: UIDevice.current.name,
+                                             display: display)
+        try await selectDiscovered(account)
+    }
+
+    private func selectDiscovered(_ account: ServerAccount) async throws {
+        try Task.checkCancellation()
+        accounts = [account]
+        try persist()
+        try await activate(account)
+        enrollment.finish(account.id)
+        pairing = false
+        if !starting {
+            Task { await refresh() }
+        }
     }
 }
 

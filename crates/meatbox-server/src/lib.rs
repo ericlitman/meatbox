@@ -1,10 +1,13 @@
 pub mod apns;
 mod blobs;
+pub mod bootstrap;
 mod credentials;
 mod db;
 pub mod endpoint;
 mod events;
+mod identity;
 mod inbox;
+mod pair_requests;
 mod pairing;
 mod projects;
 pub mod push;
@@ -182,13 +185,46 @@ impl Service {
         provider: Arc<dyn push::PushProvider>,
     ) -> std::result::Result<Self, ServiceError> {
         tokio::task::spawn_blocking(move || {
-            Database::open(dir, public_url, bootstrap, webhooks, provider)
+            Database::open(
+                dir,
+                Some(public_url),
+                String::new(),
+                bootstrap.into(),
+                webhooks,
+                provider,
+            )
         })
         .await?
     }
 
+    pub async fn listen_at(
+        dir: PathBuf,
+        public_url: Option<String>,
+        addr: SocketAddr,
+        bootstrap: bool,
+        webhooks: Webhooks,
+    ) -> std::result::Result<Self, ServiceError> {
+        tokio::task::spawn_blocking(move || {
+            Database::open(
+                dir,
+                public_url,
+                endpoint::inferred(addr),
+                bootstrap.into(),
+                webhooks,
+                apns::configured_provider()?,
+            )
+        })
+        .await?
+    }
+
+    pub fn public_url(&self) -> &str {
+        &self.db.account.public_url
+    }
+
     pub fn router(&self) -> Router {
         Router::new()
+            .merge(pair_requests::routes())
+            .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))
             .route("/v1/config", get(projects::config))

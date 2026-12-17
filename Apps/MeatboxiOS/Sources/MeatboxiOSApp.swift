@@ -59,7 +59,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         launchURL = nil
     }
 
+    func sceneWillResignActive(_: UIScene) {
+        coordinator?.approval.stop()
+    }
+
     func sceneDidBecomeActive(_: UIScene) {
+        coordinator?.monitorApprovals()
         Task { await DeviceCheckActivityController.sweep() }
     }
 }
@@ -80,9 +85,17 @@ private struct InboxRoot: View {
                 }
             }
         }
+        .task(id: app.starting) {
+            if !app.starting {
+                await app.browse()
+            }
+        }
         .sheet(isPresented: $app.settings) {
             NavigationStack { IOSSettingsView(app: app) }
         }
+        .sheet(isPresented: Binding(get: {
+            app.approval.request != nil && !app.settings && !app.pairing
+        }, set: { _ in })) { PairingPrompt(approval: app.approval) }
         .onChange(of: app.notifications?.route, initial: true) {
             Task { await app.followRoutes() }
         }

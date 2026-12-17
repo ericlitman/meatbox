@@ -81,8 +81,8 @@ public extension HTTPInboxTransport {
         _ file: UploadInit.File, project: ProjectId, kind: String
     ) async throws -> URLRequest? {
         let input = UploadInit(operationKind: kind, project: project, files: [file])
-        let start = try request("v1/uploads/init", method: "POST",
-                                body: JSONEncoder().encode(input))
+        let start = try await request("v1/uploads/init", method: "POST",
+                                      body: JSONEncoder().encode(input))
         let reply = try await send(start).0
         let plan = try JSONDecoder().decode(UploadPlan.self, from: reply)
         guard plan.resolvedProjectId == project, plan.uploads.count == 1,
@@ -92,7 +92,7 @@ public extension HTTPInboxTransport {
         case ("alreadyPresent", nil):
             return nil
         case let ("uploadRequired", id?) where id.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil:
-            var upload = try request("v1/uploads/\(id)", method: "PUT")
+            var upload = try await request("v1/uploads/\(id)", method: "PUT")
             upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             return upload
         default:

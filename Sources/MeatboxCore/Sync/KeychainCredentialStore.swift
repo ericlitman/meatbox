@@ -8,14 +8,17 @@
         }
 
         private let root: URL
+        private let pending: Bool
 
-        public init(root: URL) {
+        public init(root: URL, pending: Bool = false) {
+            self.pending = pending
             self.root = root
         }
 
         private func query(_ account: AccountId) -> [String: Any] {
             [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: "Meatbox",
+             kSecAttrService as String: pending ? "Meatbox.PendingOwner" : "Meatbox",
+             kSecAttrSynchronizable as String: false,
              kSecAttrAccount as String: account.stringValue,
              kSecUseDataProtectionKeychain as String: true]
         }
@@ -29,7 +32,12 @@
                 #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                     // Unsigned macOS reads report item-not-found even when writes lack entitlement.
                     status = SecItemUpdate(query(account) as CFDictionary, [:] as CFDictionary)
-                    guard status == errSecMissingEntitlement else { return nil }
+                    guard status == errSecMissingEntitlement else {
+                        if status == errSecInteractionNotAllowed {
+                            throw Failure(status: status)
+                        }
+                        return nil
+                    }
                 #else
                     return nil
                 #endif
@@ -42,7 +50,10 @@
             guard status == errSecSuccess, let bytes = data as? Data else {
                 throw Failure(status: status)
             }
-            return String(data: bytes, encoding: .utf8)
+            guard let token = String(data: bytes, encoding: .utf8) else {
+                throw Failure(status: errSecDecode)
+            }
+            return token
         }
 
         public func setToken(_ token: String?, for account: AccountId) throws {
@@ -76,6 +87,12 @@
         private func fallback(_ status: OSStatus, _ account: AccountId) -> URL? {
             #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                 guard status == errSecMissingEntitlement else { return nil }
+                #if targetEnvironment(simulator)
+                    let group = Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup")
+                    if (group as? String)?.hasSuffix(".com.meatbox.enrollment") == true {
+                        return nil
+                    }
+                #endif
                 #if os(macOS)
                     var code: SecStaticCode?
                     var info: CFDictionary?
@@ -90,7 +107,7 @@
                     else { return nil }
                 #endif
                 return AccountDirectory(root: root, accountId: account).directory
-                    .appending(component: "development-token")
+                    .appending(component: pending ? "pending-owner" : "development-token")
             #else
                 return nil
             #endif

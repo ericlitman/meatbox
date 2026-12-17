@@ -1,6 +1,7 @@
 mod client;
 mod download;
 mod events;
+mod local;
 mod project;
 mod requests;
 mod routes;
@@ -69,6 +70,8 @@ enum Command {
         after_help = "meatbox serve --check"
     )]
     Serve(Serve),
+    #[command(subcommand)]
+    Local(local::Local),
     #[command(subcommand, about = "Create or inspect a pairing offer")]
     Pair(Pair),
     #[command(
@@ -99,9 +102,11 @@ enum Command {
 
 #[derive(Args)]
 struct Serve {
-    #[arg(long,default_value=DEFAULT_BIND_ADDR,value_parser=parse_bind_addr)]
+    #[arg(long)]
+    managed: bool,
+    #[arg(long, value_parser=parse_bind_addr)]
     #[arg(help = "Listen on this IP address and port")]
-    bind: SocketAddr,
+    bind: Option<SocketAddr>,
     #[arg(long, help = "Validate settings and exit without starting the service")]
     check: bool,
     #[arg(long, help = "Stop the service when standard input closes")]
@@ -125,16 +130,30 @@ impl Serve {
                 "--exit-on-stdin-eof requires piped stdin, not a terminal",
             ));
         }
+        let bind = match self.bind {
+            Some(bind) => bind,
+            None if self.managed => match std::fs::read_to_string(state.join("managed-bind")) {
+                Ok(address) => parse_bind_addr(address.trim()).map_err(invalid)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    parse_bind_addr(DEFAULT_BIND_ADDR).map_err(invalid)?
+                }
+                Err(e) => return Err(e.into()),
+            },
+            None => parse_bind_addr(DEFAULT_BIND_ADDR).map_err(invalid)?,
+        };
         let listener = if self.check {
             None
         } else {
-            Some(tokio::net::TcpListener::bind(self.bind).await?)
+            Some(tokio::net::TcpListener::bind(bind).await?)
         };
         let addr = match &listener {
             Some(listener) => listener.local_addr()?,
-            None => self.bind,
+            None => bind,
         };
-        let url = self.public_url.unwrap_or_else(|| format!("http://{addr}"));
+        let url = self
+            .public_url
+            .clone()
+            .unwrap_or_else(|| endpoint::inferred(addr));
         let url = endpoint::normalize(&url).ok_or_else(|| invalid("invalid --public-url"))?;
         let startup = describe_startup(addr);
         let mut row = json!({"app":meatbox_core::APP_NAME,
@@ -153,7 +172,10 @@ impl Serve {
         } else {
             Webhooks::PublicOnly
         };
-        let service = Service::open(dir, url, self.bootstrap_owner, webhooks).await?;
+        let service =
+            Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks).await?;
+        row["endpoint"] = json!(service.public_url());
+        let _advertisement = local::Advertisement::start(service.public_url());
         if self.json_startup {
             if let Some(token) = &service.bootstrap_token {
                 row["ownerToken"] = json!(token);
@@ -295,6 +317,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Routes(cmd) => cmd.execute(&client)?,
         Command::Submit(cmd) => cmd.execute(&client)?,
         Command::Events(cmd) => return cmd.execute(&client),
+        Command::Local(local) => local.initialize(state)?,
         Command::Serve(settings) => {
             return tokio::runtime::Runtime::new()?.block_on(settings.start(state))
         }

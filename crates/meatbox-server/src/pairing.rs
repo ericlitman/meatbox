@@ -18,19 +18,7 @@ async fn limit(
     request: Request,
     next: Next,
 ) -> Result<Response> {
-    let charged = Instant::now();
-    {
-        let mut attempts = db.attempts.lock().map_err(|_| INTERNAL)?;
-        attempts.retain(|_, times| {
-            times.retain(|t| charged.duration_since(*t) < Duration::from_secs(60));
-            !times.is_empty()
-        });
-        let times = attempts.entry(addr.ip()).or_default();
-        if times.len() >= 10 {
-            return Err(Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
-        }
-        times.push(charged);
-    }
+    let charged = charge(&db.attempts, addr)?;
     let response = next.run(request).await;
     if response.status().is_success() {
         if let Some(times) = db
@@ -193,4 +181,21 @@ async fn exchange(State(db): State<App>, Json(proof): Json<Proof>) -> Result<Res
         Ok((Json(data).into_response(), true))
     })
     .await
+}
+
+pub(super) fn charge(map: &db::Attempts, addr: SocketAddr) -> Result<Instant> {
+    let charged = Instant::now();
+    {
+        let mut attempts = map.lock().map_err(|_| INTERNAL)?;
+        attempts.retain(|_, times| {
+            times.retain(|t| charged.duration_since(*t) < Duration::from_secs(60));
+            !times.is_empty()
+        });
+        let times = attempts.entry(addr.ip()).or_default();
+        if times.len() >= 10 {
+            return Err(Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+        }
+        times.push(charged);
+    }
+    Ok(charged)
 }

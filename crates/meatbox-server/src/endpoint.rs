@@ -1,6 +1,7 @@
 use super::*;
 use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use meatbox_core::migration::Migration;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::{Host, Url};
 
 pub fn normalize(endpoint: &str) -> Option<String> {
@@ -15,6 +16,16 @@ pub fn normalize(endpoint: &str) -> Option<String> {
         return None;
     }
     Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+pub fn inferred(mut addr: SocketAddr) -> String {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr.ip() {
+            IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    format!("http://{addr}")
 }
 
 fn valid_move(from: &str, to: &str) -> bool {

@@ -307,7 +307,6 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let server = try UploadServer()
     defer { withExtendedLifetime(server) {} }
-    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 9, count: 32))
     let endpoint = try await server.start()
     let move = try EndpointMigration(
         accountId: AccountId("synthetic"),
@@ -318,9 +317,10 @@ import Testing
         seq: 1
     )
     let body = try Data(JSONValue(encoding: move).canonicalJSON().utf8)
-    let signature = try key.signature(for: Data("meatbox-endpoint-migration-v1\n".utf8) + body)
+    let signature = try serverSigningKey
+        .signature(for: Data("meatbox-endpoint-migration-v1\n".utf8) + body)
     server.moved.withLock { $0 = body.base64URL + "." + signature.base64URL }
-    let client = try UploadClient(endpoint, root: root, key: key.publicKey.rawRepresentation)
+    let client = try UploadClient(endpoint, root: root)
     let result = try await client.upload()
     #expect(result.stringValue == client.digest.stringValue)
     #expect(await client.transport.endpoint.absoluteString == move.toEndpoint)

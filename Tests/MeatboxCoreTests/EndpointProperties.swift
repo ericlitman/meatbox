@@ -179,8 +179,8 @@ final class StubServer: Sendable {
         let received = received
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                received.withLock { $0.append(data ?? Data()) }
+            connection.receiveRequest { data in
+                received.withLock { $0.append(data) }
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
                     connection.cancel()
                 })
@@ -219,7 +219,8 @@ func pairedTransport(
     let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
     credentials.setToken("old-token", for: account.accountId)
     return try HTTPInboxTransport(endpoint: endpoint, account: account,
-                                  publicKeyEd25519: Data(repeating: 9, count: 32).base64URL,
+                                  publicKeyEd25519: serverSigningKey.publicKey.rawRepresentation
+                                      .base64URL,
                                   credentials: credentials)
 }
 

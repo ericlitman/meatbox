@@ -71,7 +71,11 @@ impl Grants {
     }
 
     pub fn issue(self, conn: &Connection, account: &Account) -> Result<(Credential, String)> {
-        self.validate(conn, account)?;
+        let (credential_id, token) = self.propose()?;
+        Ok((self.insert(conn, account, credential_id, &token)?, token))
+    }
+
+    pub fn propose(&self) -> Result<(String, String)> {
         let credential_id = id("cred")?;
         let token = format!(
             "mbx_{}_{}.{}",
@@ -79,7 +83,18 @@ impl Grants {
             credential_id,
             B64.encode(random::<32>()?)
         );
-        let hash = Sha256::digest(&token);
+        Ok((credential_id, token))
+    }
+
+    pub fn insert(
+        self,
+        conn: &Connection,
+        account: &Account,
+        credential_id: String,
+        token: &str,
+    ) -> Result<Credential> {
+        self.validate(conn, account)?;
+        let hash = Sha256::digest(token);
         conn.execute(
             "INSERT INTO credentials(credential_id,account_id,kind,label,secret_hash,
                 allowed_operations_json,allow_all_projects) VALUES (?,?,?,?,?,?,?)",
@@ -99,13 +114,10 @@ impl Grants {
                 params![account.account_id, credential_id, project],
             )?;
         }
-        Ok((
-            Credential {
-                credential_id,
-                grants: self,
-            },
-            token,
-        ))
+        Ok(Credential {
+            credential_id,
+            grants: self,
+        })
     }
 }
 

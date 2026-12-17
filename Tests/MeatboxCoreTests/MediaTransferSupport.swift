@@ -33,12 +33,14 @@ final class UploadServer: Sendable {
         let mode = OSAllocatedUnfairLock(initialState: blob)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            if hang {
-                held.withLock { $0.append(connection) }
-                return
+            connection.receiveRequest { bytes in
+                if hang {
+                    held.withLock { $0.append(connection) }
+                    return
+                }
+                let blobs = Blobs(mode: mode, parked: parked, closed: closed, sent: sent)
+                Self.respond(connection, bytes: bytes, moved: moved, ranges: ranges, blobs: blobs)
             }
-            let blobs = Blobs(mode: mode, parked: parked, closed: closed, sent: sent)
-            Self.read(connection, pending: Data(), moved: moved, ranges: ranges, blobs: blobs)
         }
     }
 
@@ -143,46 +145,35 @@ final class UploadServer: Sendable {
         return header
     }
 
-    private static func read(
+    private static func respond(
         _ connection: NWConnection,
-        pending: Data,
+        bytes: Data,
         moved: OSAllocatedUnfairLock<String>,
         ranges: OSAllocatedUnfairLock<[String]>,
         blobs: Blobs
     ) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-            guard let data else { return }
-            let bytes = pending + data
-            let text = String(data: bytes, encoding: .utf8)
-            let isGet = text?.hasPrefix("GET /v1/blobs/") == true
-            if let request = text, isGet, request.contains("\r\n\r\n") {
-                let header = blob(connection, request, blobs)
-                ranges.withLock { $0.append(header) }
-                return
-            }
-            guard let request = text,
-                  let end = request.range(of: "\r\n\r\n"),
-                  let length = request.lowercased().firstMatch(of: /content-length: (\d+)/),
-                  request[end.upperBound...].utf8.count == Int(length.1)
-            else {
-                return read(connection, pending: bytes, moved: moved, ranges: ranges, blobs: blobs)
-            }
-            let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
-            let payload = Data(request[end.upperBound...].utf8)
-            let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/upl_shot ")
-                && !request.lowercased().contains("content-range")
-                && payload == Data("abcdef".utf8)
-            let header = moved.withLock { $0 }
-            if start, let digest = initDigest(payload) {
-                let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
-                reply(connection, "HTTP/1.1 200 OK" + head, #"{"resolvedProjectId":"p1","uploads":"#
-                    + #"[{"digest":"\#(digest)","expiresAt":"2030-01-01T00:00:00Z","#
-                    + #""status":"uploadRequired","uploadId":"upl_shot"}]}"#)
-            } else if upload {
-                reply(connection, "HTTP/1.1 204 No Content", "")
-            } else {
-                reply(connection, "HTTP/1.1 400 Bad Request", #"{"code":"invalid"}"#)
-            }
+        guard let request = String(data: bytes, encoding: .utf8),
+              let end = request.range(of: "\r\n\r\n") else { return connection.cancel() }
+        if request.hasPrefix("GET /v1/blobs/") {
+            let header = blob(connection, request, blobs)
+            ranges.withLock { $0.append(header) }
+            return
+        }
+        let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
+        let payload = Data(request[end.upperBound...].utf8)
+        let upload = request.hasPrefix("PUT ") && request.contains("/v1/uploads/upl_shot ")
+            && !request.lowercased().contains("content-range")
+            && payload == Data("abcdef".utf8)
+        let header = moved.withLock { $0 }
+        if start, let digest = initDigest(payload) {
+            let head = header.isEmpty ? "" : "\r\nX-Meatbox-Endpoint-Moved: \(header)"
+            reply(connection, "HTTP/1.1 200 OK" + head, #"{"resolvedProjectId":"p1","uploads":"#
+                + #"[{"digest":"\#(digest)","expiresAt":"2030-01-01T00:00:00Z","#
+                + #""status":"uploadRequired","uploadId":"upl_shot"}]}"#)
+        } else if upload {
+            reply(connection, "HTTP/1.1 204 No Content", "")
+        } else {
+            reply(connection, "HTTP/1.1 400 Bad Request", #"{"code":"invalid"}"#)
         }
     }
 
@@ -225,11 +216,12 @@ struct UploadClient {
     let digest: ContentDigest
     let media: PresentMedia
 
-    init(_ endpoint: URL, root: URL, key: Data = Data(repeating: 1, count: 32)) throws {
+    init(_ endpoint: URL, root: URL) throws {
         account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
         credentials.setToken("synthetic", for: account.accountId)
         transport = try HTTPInboxTransport(endpoint: endpoint, account: account,
-                                           publicKeyEd25519: key.base64URL,
+                                           publicKeyEd25519: serverSigningKey.publicKey
+                                               .rawRepresentation.base64URL,
                                            credentials: credentials)
         store = DraftFileStore(account: account)
         media = try store.saveScreenshot(Data("abcdef".utf8))

@@ -7,6 +7,7 @@ struct IOSSettingsView: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var checking = true
+    @State private var showingCode = false
     @State private var health: MeatboxRuntime.LocalHealth?
 
     var body: some View {
@@ -37,6 +38,7 @@ struct IOSSettingsView: View {
                     if let date = app.inbox?.lastRefresh {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
+                    Button("Add Device") { showingCode = true }
                     Button("Refresh") { run { await app.refresh(); await checkHealth() } }
                     DisclosureGroup("Connection details") {
                         if checking {
@@ -87,6 +89,15 @@ struct IOSSettingsView: View {
                 }.disabled(busy)
             }
         }
+        .onChange(of: app.accountId) { showingCode = false }
+        .sheet(isPresented: $showingCode) {
+            if let transport = app.sessions.transport {
+                PairingQRCode(transport: transport)
+            }
+        }
+        .sheet(isPresented: Binding(get: {
+            app.approval.request != nil && !showingCode
+        }, set: { _ in })) { PairingPrompt(approval: app.approval) }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
