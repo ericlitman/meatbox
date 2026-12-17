@@ -36,16 +36,6 @@ public enum ServerDiscovery {
         #endif
     }
 
-    public static func initial(saved: [ServerAccount]) async throws -> [ServerCandidate] {
-        let browser = browser()
-        browser.start(queue: .global())
-        defer { browser.cancel() }
-        let initial = try await discover(saved: saved)
-        let endpoints = addresses(browser.browseResults)
-        guard !endpoints.isEmpty else { return initial }
-        return try await discover(saved: saved, additionalEndpoints: endpoints)
-    }
-
     public static func discover(
         saved: [ServerAccount], additionalEndpoints: [URL] = []
     ) async throws -> [ServerCandidate] {
@@ -54,6 +44,10 @@ public enum ServerDiscovery {
         var endpoints = Set(pins.map(\.endpoint) + additionalEndpoints)
         if let local = URL(string: MeatboxRuntime.defaultEndpoint) {
             endpoints.insert(local)
+        }
+        let hint = try? await URL(string: MeatboxRuntime.fetchHealth().endpoint)
+        if let hint, let advertised = try? EndpointMigration.normalized(hint) {
+            endpoints.insert(advertised)
         }
         let found = await withTaskGroup(of: ServerAccount?.self) { group in
             for url in endpoints {
@@ -95,10 +89,6 @@ public enum ServerDiscovery {
             }
     }
 
-    private static func browser() -> NWBrowser {
-        NWBrowser(for: .bonjourWithTXTRecord(type: "_meatbox._tcp", domain: nil), using: .tcp)
-    }
-
     private static func addresses(_ results: Set<NWBrowser.Result>) -> [URL] {
         results.compactMap { result in
             guard case let .bonjour(record) = result.metadata,
@@ -110,7 +100,8 @@ public enum ServerDiscovery {
     }
 
     public static func bonjour() -> AsyncStream<[URL]> {
-        let browser = browser()
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_meatbox._tcp", domain: nil),
+                                using: .tcp)
         return AsyncStream { stream in
             browser.browseResultsChangedHandler = { results, _ in
                 stream.yield(addresses(results))

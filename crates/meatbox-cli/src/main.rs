@@ -104,9 +104,9 @@ enum Command {
 struct Serve {
     #[arg(long)]
     managed: bool,
-    #[arg(long,default_value=DEFAULT_BIND_ADDR,value_parser=parse_bind_addr)]
+    #[arg(long, value_parser=parse_bind_addr)]
     #[arg(help = "Listen on this IP address and port")]
-    bind: SocketAddr,
+    bind: Option<SocketAddr>,
     #[arg(long, help = "Validate settings and exit without starting the service")]
     check: bool,
     #[arg(long, help = "Stop the service when standard input closes")]
@@ -130,10 +130,21 @@ impl Serve {
                 "--exit-on-stdin-eof requires piped stdin, not a terminal",
             ));
         }
+        let bind = match self.bind {
+            Some(bind) => bind,
+            None if self.managed => match std::fs::read_to_string(state.join("managed-bind")) {
+                Ok(address) => parse_bind_addr(address.trim()).map_err(invalid)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    parse_bind_addr(DEFAULT_BIND_ADDR).map_err(invalid)?
+                }
+                Err(e) => return Err(e.into()),
+            },
+            None => parse_bind_addr(DEFAULT_BIND_ADDR).map_err(invalid)?,
+        };
         let listener = if self.check {
             None
         } else {
-            match tokio::net::TcpListener::bind(self.bind).await {
+            match tokio::net::TcpListener::bind(bind).await {
                 Ok(listener) => Some(listener),
                 Err(e) if self.managed && e.kind() == io::ErrorKind::AddrInUse => return Ok(()),
                 Err(e) => return Err(e.into()),
@@ -141,7 +152,7 @@ impl Serve {
         };
         let addr = match &listener {
             Some(listener) => listener.local_addr()?,
-            None => self.bind,
+            None => bind,
         };
         let url = self
             .public_url

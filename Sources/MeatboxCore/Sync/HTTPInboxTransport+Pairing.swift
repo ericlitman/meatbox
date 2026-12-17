@@ -86,14 +86,18 @@ public extension HTTPInboxTransport {
     func createPairingOffer() async throws -> CreatedPairingOffer {
         _ = try await sessionInfo()
         let grant = OwnerGrant(label: "Meatbox device", includeShortCode: true, ttlSeconds: 300)
-        let call = try request("v1/pair/offers", method: "POST", body: JSONEncoder().encode(grant))
+        let call = try await request(
+            "v1/pair/offers",
+            method: "POST",
+            body: JSONEncoder().encode(grant)
+        )
         let (data, _) = try await send(call, accepting: [201])
         return try JSONDecoder().decode(CreatedPairingOffer.self, from: data)
     }
 
     internal func createOwnerCredential(label: String) async throws -> IssuedOwner {
-        let call = try request("v1/credentials", method: "POST",
-                               body: JSONEncoder().encode(OwnerGrant(label: label)))
+        let call = try await request("v1/credentials", method: "POST",
+                                     body: JSONEncoder().encode(OwnerGrant(label: label)))
         let (data, _) = try await send(call, accepting: [201])
         return try JSONDecoder().decode(IssuedOwner.self, from: data)
     }
@@ -103,8 +107,8 @@ public extension HTTPInboxTransport {
     ) async throws -> CreatedRequest {
         let fields = ["deviceName": device, "proposedCredentialId": credentialId,
                       "proposedTokenHash": tokenHash, "pollSecretHash": pollHash]
-        let call = try request("v1/pair/requests", method: "POST",
-                               body: JSONEncoder().encode(fields), authenticated: false)
+        let call = try await request("v1/pair/requests", method: "POST",
+                                     body: JSONEncoder().encode(fields), authenticated: false)
         let (data, _) = try await send(call, accepting: [201])
         return try JSONDecoder().decode(CreatedRequest.self, from: data)
     }
@@ -113,7 +117,7 @@ public extension HTTPInboxTransport {
         struct List: Decodable {
             let requests: [PairRequest]
         }
-        let call = try request("v1/pair/requests", query: [
+        let call = try await request("v1/pair/requests", query: [
             URLQueryItem(name: "waitSeconds", value: "30"),
         ])
         let (data, _) = try await send(call)
@@ -143,8 +147,8 @@ public extension HTTPInboxTransport {
             let waitSeconds = 30
         }
         let body = try JSONEncoder().encode(Poll(pollSecret: secret, proposedToken: token))
-        let call = try request("v1/pair/requests/\(id)/status", method: "POST", body: body,
-                               authenticated: false)
+        let call = try await request("v1/pair/requests/\(id)/status", method: "POST", body: body,
+                                     authenticated: false)
         let (data, _) = try await send(call)
         return try JSONDecoder().decode([String: String].self, from: data)["status"] ?? ""
     }

@@ -13,7 +13,6 @@ struct MacPairingView: View {
                     cancel: nil,
                     verify: workspace.verify, join: workspace.join, finish: workspace.finishPairing,
                     delivering: { workspace.notifications?.state.delivering == true })
-            .task { await workspace.browse() }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 surface.measurePairing(height)
             }

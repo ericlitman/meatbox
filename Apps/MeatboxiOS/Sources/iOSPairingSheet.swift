@@ -12,7 +12,6 @@ struct IOSPairingSheet: View {
                     verify: app.verify, join: app.join, finish: app.finishPairing,
                     openInbox: { app.pairing = false },
                     delivering: { app.notifications?.state.delivering == true })
-            .task { await app.browse() }
             .toolbar {
                 if app.accountId == nil, !app.accounts.isEmpty, !app.joining {
                     Button("Settings", systemImage: "gearshape") { app.settings = true }
@@ -28,7 +27,7 @@ extension IOSAppCoordinator {
     }
 
     func browse() async {
-        guard accounts.isEmpty, demo == nil else { return }
+        guard demo == nil else { return }
         for await endpoints in ServerDiscovery.bonjour() {
             do { try await discover(endpoints) } catch { return }
         }

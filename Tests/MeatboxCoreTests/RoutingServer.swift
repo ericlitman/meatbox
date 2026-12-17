@@ -1,7 +1,51 @@
+import CryptoKit
 import Foundation
 @testable import MeatboxCore
 import Network
 import Testing
+
+let serverSigningKey = Curve25519.Signing.PrivateKey()
+
+extension NWConnection {
+    func receiveRequest(
+        pending: Data = Data(), respond: @escaping @Sendable (Data) -> Void
+    ) {
+        receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+            guard let data else { return }
+            let bytes = pending + data
+            guard let request = String(data: bytes, encoding: .utf8),
+                  let end = request.range(of: "\r\n\r\n")
+            else {
+                return self.receiveRequest(pending: bytes, respond: respond)
+            }
+            let body = Data(request[end.upperBound...].utf8)
+            let length = request.lowercased().firstMatch(of: /content-length: (\d+)/)
+            if let length, body.count < Int(length.1) ?? 0 {
+                return self.receiveRequest(pending: bytes, respond: respond)
+            }
+            guard request.hasPrefix("POST "), request.contains("/v1/identity ") else {
+                return respond(bytes)
+            }
+            guard let fields = try? JSONDecoder().decode([String: String].self, from: body),
+                  let challenge = fields["challenge"] else { return self.cancel() }
+            let key = serverSigningKey.publicKey.rawRepresentation.base64URL
+            let url = "https://example.invalid"
+            let message = ["meatbox-identity-v1", "synthetic", key, url, challenge]
+                .joined(separator: "\n")
+            guard let signature = try? serverSigningKey.signature(for: Data(message.utf8)),
+                  let identity = try? JSONEncoder().encode([
+                      "accountId": "synthetic", "accountDisplayName": "Synthetic",
+                      "publicKeyEd25519": key, "publicUrl": url, "challenge": challenge,
+                      "signature": signature.base64URL,
+                  ]) else { return self.cancel() }
+            let header = "HTTP/1.1 200 OK\r\nContent-Length: \(identity.count)\r\n"
+                + "Connection: close\r\n\r\n"
+            self.send(content: Data(header.utf8) + identity, completion: .contentProcessed { _ in
+                self.cancel()
+            })
+        }
+    }
+}
 
 final class RoutingServer: Sendable {
     private let listener: NWListener
@@ -12,8 +56,8 @@ final class RoutingServer: Sendable {
         listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                let line = (data.flatMap { String(bytes: $0, encoding: .utf8) } ?? "")
+            connection.receiveRequest { data in
+                let line = (String(data: data, encoding: .utf8) ?? "")
                     .prefix { $0 != "\r" && $0 != "\n" }
                 guard let response = route(String(line)) else {
                     connection.cancel()
@@ -52,7 +96,7 @@ final class RoutingServer: Sendable {
         let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
         let credentials = InMemoryCredentialStore()
         credentials.setToken("token", for: account.accountId)
-        let key = Data(repeating: 9, count: 32).base64URL
+        let key = serverSigningKey.publicKey.rawRepresentation.base64URL
         return try await HTTPInboxTransport(endpoint: start(), account: account,
                                             publicKeyEd25519: key, credentials: credentials)
     }

@@ -10,13 +10,13 @@ public protocol PushInboxTransport: InboxTransport {
 
 extension HTTPInboxTransport: PushInboxTransport {
     public func registerPush(_ registration: PushRegistration) async throws {
-        let call = try request("v1/devices/push", method: "PUT",
-                               body: JSONEncoder().encode(registration))
+        let call = try await request("v1/devices/push", method: "PUT",
+                                     body: JSONEncoder().encode(registration))
         _ = try await send(call, accepting: [204])
     }
 
     public func deletePush(deviceId: DeviceId) async throws {
-        var call = try request("v1/devices/push", method: "DELETE")
+        var call = try await request("v1/devices/push", method: "DELETE")
         var url = call.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         let value = deviceId.stringValue
             .addingPercentEncoding(withAllowedCharacters: .alphanumerics)
@@ -50,7 +50,7 @@ extension HTTPInboxTransport: PushInboxTransport {
             let replacementRequestId: RequestId?
         }
         guard requestId.isPathSegment else { throw URLError(.badURL) }
-        var call = try request("v1/requests")
+        var call = try await request("v1/requests")
         call.url = call.url?.appending(component: requestId.stringValue)
         let (data, _) = try await send(call)
         let detail = try JSONDecoder().decode(Detail.self, from: data)

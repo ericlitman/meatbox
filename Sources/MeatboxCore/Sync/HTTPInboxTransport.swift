@@ -7,7 +7,7 @@ private struct FailureBody: Decodable {
     let winningOutcome: TerminalOutcome?
 }
 
-private struct Destination: Codable {
+private struct Destination: Codable, Equatable {
     let url: URL
     let sequence: UInt64
     let publicKeyEd25519: String?
@@ -42,8 +42,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
 
     private let credentials: (any CredentialStore)?
     private let token: String?
-    private let key: Data?
+    let key: Data?
     private var destination: Destination
+    private var verifiedDestination: Destination?
     public private(set) var configVersion: UInt64?
     public var migrationSeq: UInt64 {
         destination.sequence
@@ -94,7 +95,12 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         body: Data? = nil,
         query: [URLQueryItem] = [],
         authenticated: Bool = true
-    ) throws -> URLRequest {
+    ) async throws -> URLRequest {
+        if authenticated, destination != verifiedDestination {
+            _ = try checkCredential()
+            _ = try await verifyIdentity()
+            verifiedDestination = destination
+        }
         let url = endpoint.appending(path: path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
         request.httpMethod = method
@@ -104,13 +110,18 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if authenticated {
-            guard let account, let credentials, let token,
-                  try account.access({ try credentials.token(for: account.accountId) }) == token
-            else { throw URLError(.userAuthenticationRequired) }
+            let token = try checkCredential()
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("1", forHTTPHeaderField: "X-Meatbox-Schema-Version")
         }
         return request
+    }
+
+    private func checkCredential() throws -> String {
+        guard let account, let credentials, let token,
+              try account.access({ try credentials.token(for: account.accountId) }) == token
+        else { throw URLError(.userAuthenticationRequired) }
+        return token
     }
 
     private func resource(
@@ -119,9 +130,9 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         method: String = "GET",
         body: Data? = nil,
         query: [URLQueryItem] = []
-    ) throws -> URLRequest {
+    ) async throws -> URLRequest {
         guard id.isPathSegment else { throw URLError(.badURL) }
-        var result = try request("v1/requests", method: method, body: body)
+        var result = try await request("v1/requests", method: method, body: body)
         let url = endpoint.appending(path: "v1/requests").appending(component: id.stringValue)
             .appending(component: operation)
         result.url = query.isEmpty ? url : url.appending(queryItems: query)
@@ -132,7 +143,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         struct Detail: Decodable {
             let request: VersionedDecisionRequest
         }
-        var call = try resource(id, "revisions")
+        var call = try await resource(id, "revisions")
         call.url = call.url?.appending(component: String(number))
         let (data, _) = try await send(call)
         guard case let .supported(original) = try JSONDecoder().decode(Detail.self, from: data)
@@ -216,12 +227,8 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     public func sessionInfo() async throws -> AccountSession {
-        let identity = try await verifyIdentity()
-        guard identity.id == accountId, identity.key == key?.base64URL else {
-            throw InboxError.wrongAccount
-        }
         let result: AccountSession = try await read(request("v1/session"))
-        guard result.accountId == identity.id, result.publicKeyEd25519 == identity.key,
+        guard result.accountId == accountId, result.publicKeyEd25519 == key?.base64URL,
               result.credentialKind == "owner_device", result.allowAllProjects,
               result.allowedOperations.contains(where: { $0 == "*" || $0 == "manage" }),
               token?.hasPrefix("mbx_owner_device_\(result.credentialId).") == true
@@ -230,7 +237,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     public func config(etag: String? = nil) async throws -> (config: InboxConfig, etag: String)? {
-        var call = try request("v1/config")
+        var call = try await request("v1/config")
         call.setValue(etag, forHTTPHeaderField: "If-None-Match")
         let (data, http) = try await send(call, accepting: [200, 304])
         if http.statusCode == 304 {
@@ -255,7 +262,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
     }
 
     public func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
-        var call = try resource(
+        var call = try await resource(
             pending.requestId,
             pending.route,
             method: "POST",
@@ -270,7 +277,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         range: ClosedRange<UInt64>? = nil,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
     ) async throws -> URL {
-        var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
+        var call = try await request("v1/blobs/\(digest.stringValue.suffix(64))")
         if let range {
             call.setValue(
                 "bytes=\(range.lowerBound)-\(range.upperBound)",
@@ -295,7 +302,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
 
 extension HTTPInboxTransport {
     func blob(_ digest: ContentDigest, from offset: UInt64) async throws -> BlobBody {
-        var call = try request("v1/blobs/\(digest.stringValue.suffix(64))")
+        var call = try await request("v1/blobs/\(digest.stringValue.suffix(64))")
         if offset > 0 {
             call.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
         }
@@ -377,7 +384,7 @@ public extension HTTPInboxTransport {
         branchId: String,
         expectedVersion: UInt64? = nil
     ) async throws {
-        let call = try resource(id, "drafts", method: "DELETE", query: [
+        let call = try await resource(id, "drafts", method: "DELETE", query: [
             URLQueryItem(name: "baseRevision", value: String(revision)),
             URLQueryItem(name: "branchId", value: branchId),
         ] + (expectedVersion.map {

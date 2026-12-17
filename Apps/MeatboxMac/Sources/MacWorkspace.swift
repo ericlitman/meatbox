@@ -351,7 +351,7 @@ extension MacWorkspace {
     }
 
     private func discover() async throws {
-        discoveredServers = try await ServerDiscovery.initial(saved: accounts)
+        discoveredServers = try await ServerDiscovery.discover(saved: accounts)
         guard !joining, current == nil else { return }
         let owner = try await enrollment.automatic(discoveredServers, device: "Meatbox for Mac")
         if let owner {
@@ -366,15 +366,14 @@ extension MacWorkspace {
         }
     }
 
-    func browse() async {
-        guard !preview, current == nil else { return }
-        for await endpoints in ServerDiscovery.bonjour() {
-            guard current == nil, !joining else { continue }
+    func browse(_ updates: AsyncStream<[URL]>?) async {
+        guard let updates else { return }
+        for await endpoints in updates {
             do {
                 discoveredServers = try await ServerDiscovery.discover(
                     saved: accounts, additionalEndpoints: endpoints
                 )
-            } catch { return }
+            } catch { report(error) }
         }
     }
 

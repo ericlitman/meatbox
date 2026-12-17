@@ -85,6 +85,11 @@ private struct InboxRoot: View {
                 }
             }
         }
+        .task(id: app.starting) {
+            if !app.starting {
+                await app.browse()
+            }
+        }
         .sheet(isPresented: $app.settings) {
             NavigationStack { IOSSettingsView(app: app) }
         }

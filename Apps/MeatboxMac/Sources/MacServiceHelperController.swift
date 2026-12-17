@@ -18,10 +18,14 @@ final class MacServiceHelperController {
     @ObservationIgnored private var input: Pipe?
     private var process: Process?
     private(set) var state = State.stopped
-    var network = false
+    private static let bindFile = URL.homeDirectory.appending(path: ".meatbox/managed-bind")
+    private static let networkBind = "0.0.0.0:7420"
+    var network: Bool
 
     init(preview: Bool) {
         self.preview = preview
+        network = !preview && (try? String(contentsOf: Self.bindFile, encoding: .utf8))
+            == Self.networkBind
         if !preview, let id = Bundle.main.bundleIdentifier, Self.signed {
             agent = .agent(plistName: "\(id).service.plist")
             if agent?.status == .enabled {
@@ -73,7 +77,11 @@ final class MacServiceHelperController {
         guard available, !running else { return }
         state = .starting
         do {
-            if let agent, !network {
+            let bind = network ? Self.networkBind : "127.0.0.1:7420"
+            try FileManager.default.createDirectory(at: Self.bindFile.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try bind.write(to: Self.bindFile, atomically: true, encoding: .utf8)
+            if let agent {
                 if agent.status == .notRegistered {
                     do { try agent.register() } catch {
                         guard agent.status == .requiresApproval else { throw error }
@@ -87,7 +95,7 @@ final class MacServiceHelperController {
                 default: throw CocoaError(.executableNotLoadable)
                 }
             } else {
-                try foreground(network ? "Network access is on." : "Unsigned build.")
+                try foreground("Unsigned build.")
             }
             UserDefaults.standard.set(false, forKey: "localServiceStopped")
         } catch {
@@ -96,7 +104,7 @@ final class MacServiceHelperController {
     }
 
     func reconcile() async {
-        guard let agent, !network, state != .starting else { return }
+        guard let agent, state != .starting else { return }
         if state == .background, agent.status == .requiresApproval {
             state = .stopped
             await start()
@@ -140,8 +148,7 @@ final class MacServiceHelperController {
     private func foreground(_ reason: String) throws {
         let child = Process()
         child.executableURL = Self.binary
-        child.arguments = ["serve", "--bind", network ? "0.0.0.0:7420" : "127.0.0.1:7420",
-                           "--exit-on-stdin-eof"]
+        child.arguments = ["serve", "--managed", "--exit-on-stdin-eof"]
         let pipe = Pipe()
         child.standardInput = pipe
         child.terminationHandler = { [weak self] child in
