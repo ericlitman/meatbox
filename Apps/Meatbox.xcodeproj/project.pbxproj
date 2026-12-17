@@ -73,7 +73,7 @@
 		B00000000000000000000064 = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B0000000000000000000006E;
-			buildPhases = (B00000000000000000000067, B00000000000000000000068, B00000000000000000000144);
+			buildPhases = (B00000000000000000000067, B00000000000000000000068, B00000000000000000000145, B00000000000000000000144);
 			buildRules = ();
 			dependencies = ();
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
@@ -106,6 +106,12 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (B0000000000000000000006A, B00000000000000000000141);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000145 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B00000000000000000000069 = {

@@ -13,6 +13,8 @@ extension Color {
 enum Appearance {
     static let inset: CGFloat = 20
     static let rowInset: CGFloat = 22
+    static let inboxTile: CGFloat = 36
+    static let historyPadding: CGFloat = 8
     static let wideInset: CGFloat = 24
     static let target: CGFloat = 28
     static let actionHeight: CGFloat = 36
@@ -54,6 +56,28 @@ enum Appearance {
 
     static func comparisonHeight(_ available: CGFloat) -> CGFloat {
         ComparisonLayout.wellHeight(available: available - actionHeight - target * 2, phone: false)
+    }
+}
+
+struct ReaderMargins: ViewModifier {
+    @Environment(\.palette) private var palette
+    @State private var scrolls = false
+
+    private var trailing: CGFloat {
+        guard scrolls, !palette.coloredStatus, NSScroller.preferredScrollerStyle == .legacy else {
+            return Appearance.inset
+        }
+        let width = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        return max(0, Appearance.inset - width)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .contentMargins(.leading, Appearance.inset, for: .scrollContent)
+            .contentMargins(.trailing, trailing, for: .scrollContent)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height > geometry.containerSize.height
+            } action: { _, value in scrolls = value }
     }
 }
 

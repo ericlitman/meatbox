@@ -7,20 +7,20 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     let surface: MacSurface
     let panel = NotchPanel()
     private let host: NSHostingView<NotchContent>
-    private var screen: NSScreen?
+    var screen: NSScreen?
     private var previous: NSRunningApplication?
     private var detached: DetachedReviewWindow?
-    private var hoverTask: Task<Void, Never>?
+    var hoverTask: Task<Void, Never>?
     private var pendingVisit: MacSurface.Page?
-    private var mode = NotchGeometry.Body.collapsed
-    private var targetFrame: CGRect?
-    private var layout: NotchGeometry?
+    private var layout: NotchLayout?
+    private(set) var hideCollapsed = true
+    var hoverExpanded = false
     private var outline: NSWindow?
     private var dragging = false
     private var cancelled = false
-    private var global: Any?
-    private var local: Any?
-    private var pointer: Any?
+    var global: Any?
+    var local: Any?
+    var pointer: Any?
 
     init(workspace: MacWorkspace) {
         surface = MacSurface(workspace: workspace)
@@ -32,22 +32,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.mark.target = self
         panel.mark.action = #selector(resume)
         panel.delegate = self
-        panel.body.hover = { [weak self] inside in self?.hover(inside) }
-        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        global = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
-            self?.outsideClick()
-        }
-        pointer = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            guard let self, mode == .collapsed, NSScreen.screens.count > 1,
-                  panel.screen != NSScreen.working else { return }
-            position()
-        }
-        local = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
-            if event.window == nil {
-                self?.outsideClick()
-            }
-            return event
-        }
+        observePointer()
     }
 
     var hostingWindow: NSWindow? {
@@ -74,7 +59,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func outsideClick() {
-        guard panel.visiting, panel.attachedSheet == nil, NSApp.modalWindow == nil,
+        guard panel.visiting || surface.page == .peek, panel.attachedSheet == nil,
+              NSApp.modalWindow == nil,
               !dragging, !surface.workspace.joining else { return }
         dismiss()
     }
@@ -94,7 +80,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             return
         }
         guard detached != nil || display() != nil, surface.save() else { return }
-        hoverTask?.cancel()
+        cancelHover()
         cancelDrag()
         if let detached {
             if case .review = page {
@@ -113,6 +99,9 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             }
         }
         panel.visiting = true
+        if page != surface.page {
+            panel.fadeOut(host, closing: page == .inbox && surface.selection != nil)
+        }
         surface.navigate(page)
         position()
         panel.makeKeyAndOrderFront(nil)
@@ -132,14 +121,14 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     func dismiss(keyboard: Bool = false) {
         guard panel.attachedSheet == nil, detached?.attachedSheet == nil,
               surface.save() else { return }
-        hoverTask?.cancel()
+        cancelHover()
         endDrag()
         if surface.detached {
             returnHost()
         }
         panel.visiting = false
         panel.relinquishKey()
-        panel.fadeOut(host)
+        panel.fadeOut(host, closing: true)
         surface.navigate(.collapsed)
         screen = nil
         position()
@@ -150,7 +139,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func reset() {
-        hoverTask?.cancel()
+        cancelHover()
         pendingVisit = nil
         endDrag()
         if surface.detached {
@@ -164,67 +153,56 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
     }
 
-    private func hover(_ inside: Bool) {
-        hoverTask?.cancel()
-        guard !surface.visiting, !inside ||
-            UserDefaults.standard.object(forKey: "previewOnHover") as? Bool != false else { return }
-        hoverTask = Task {
-            if inside, surface.page == .collapsed, NSEvent.pressedMouseButtons == 0 {
-                try? await Task.sleep(for: .milliseconds(220))
-                guard !Task.isCancelled, NSEvent.pressedMouseButtons == 0,
-                      panel.frame.contains(NSEvent.mouseLocation) else { return }
-                screen = panel.screen
-                surface.navigate(.peek)
-                position()
-            } else if !inside, surface.page != .collapsed {
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled,
-                      !panel.frame.contains(NSEvent.mouseLocation) else { return }
-                dismiss()
-            }
+    func setHideCollapsed(_ hidden: Bool) {
+        hideCollapsed = hidden
+        if hidden, surface.page == .peek {
+            dismiss()
+        } else {
+            position()
         }
     }
 
     func position() {
         guard let target = display() else {
-            panel.animation?.cancel()
-            panel.hideDecoration()
+            cancelHover()
+            layout = nil
             panel.orderOut(nil)
             surface.trackReview(visible: false)
             return
         }
         let next = surface.detached ? .collapsed : surface.body
-        if next == .collapsed, UserDefaults.standard.bool(forKey: "hideSurround") {
-            panel.animation?.cancel()
-            panel.hideDecoration()
-            panel.orderOut(nil)
-            mode = .collapsed
-            return
-        }
         let geometry = target.notch
-        var frame = geometry.frame(for: next)
-        if surface.page == .pairing, !surface.detached, let height = surface.measuredHeight {
-            frame = geometry.frame(size: CGSize(width: frame.width, height: height))
+        surface.constrained = geometry.constrained
+        surface.attachedEar = surface.detached ? 0 :
+            NotchGeometry.Body.expandedEar(flat: geometry.neck == nil)
+        let updated = NotchLayout(mode: next, geometry: geometry,
+                                  frame: targetFrame(for: next, geometry: geometry),
+                                  hideCollapsed: hideCollapsed)
+        if updated.hidden {
+            cancelHover()
+            guard panel.isVisible else { return }
         }
-        if next == mode, panel.isVisible, geometry == layout, frame == targetFrame {
+        let visible = panel.isVisible
+        if visible, updated == layout {
             return
         }
-        targetFrame = frame
-        surface.constrained = geometry.constrained
-        let prior = mode
-        mode = next
-        layout = geometry
-        if !surface.detached, next != .collapsed {
-            host.frame = CGRect(origin: .zero, size: frame.size)
-            host.isHidden = false
-        }
-        panel.mark.isHidden = next != .collapsed
-        panel.animate(to: frame, geometry: geometry, host: surface.detached ? nil : host,
-                      from: prior, mode: next)
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
+        let prior = layout?.mode ?? .collapsed
+        layout = updated
+        panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
+        if !visible {
             visibilityChanged()
         }
+    }
+
+    private func targetFrame(for mode: NotchGeometry.Body, geometry: NotchGeometry) -> CGRect {
+        let frame = geometry.frame(for: mode)
+        if mode == .collapsed, hoverExpanded, !hideCollapsed {
+            return geometry.frame(size: CGSize(width: frame.width + 4, height: frame.height + 2))
+        }
+        if surface.page == .pairing, !surface.detached, let height = surface.measuredHeight {
+            return geometry.frame(size: CGSize(width: frame.width, height: height))
+        }
+        return frame
     }
 
     private func display() -> NSScreen? {
@@ -233,7 +211,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         guard let preferred = pinned ?? NSScreen.working else { return nil }
         let result = preferred.notch.frame(for: .inbox).isEmpty
             ? screens.first { !$0.notch.frame(for: .inbox).isEmpty } : preferred
-        if panel.visiting || surface.body == .peek {
+        if panel.visiting || surface.page == .peek {
             screen = result
         }
         return result

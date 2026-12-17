@@ -38,13 +38,6 @@ struct InboxRowContent: View {
     let focused: Bool
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.palette) private var palette
-    #if os(macOS)
-        private let side: CGFloat = 36
-        private let historyPadding: CGFloat = 8
-    #else
-        private let side: CGFloat = 40
-        private let historyPadding: CGFloat = 10
-    #endif
 
     private var decision: Bool {
         row.section == .toAnswer
@@ -84,7 +77,7 @@ struct InboxRowContent: View {
         }
         .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, decision ? 10 : historyPadding)
+        .padding(.vertical, decision ? 10 : Appearance.historyPadding)
         .padding(.horizontal, 10)
         .accessibilityElement(children: .combine)
     }
@@ -113,43 +106,18 @@ struct InboxRowContent: View {
     }
 
     @ViewBuilder private var artwork: some View {
-        if decision, let media, let files {
-            RowThumbnail(media: media, files: files, side: side, height: side + 12,
-                         fallback: symbol)
+        if decision, let media = row.thumbnailMedia(in: request), let files {
+            RowThumbnail(media: media, files: files, side: Appearance.inboxTile,
+                         height: Appearance.inboxTile + 12, fallback: row.symbolName)
                 .id(media.digest).id(refreshes)
         } else if !size.isAccessibilitySize {
             if decision {
-                InboxTile(symbol: symbol, side: side)
+                InboxTile(symbol: row.symbolName)
             } else {
-                Image(systemName: symbol).font(.system(size: 15))
+                Image(systemName: row.symbolName).font(.system(size: 15))
                     .foregroundStyle(palette.metadata).frame(width: 20)
             }
         }
-    }
-
-    private var symbol: String {
-        switch row.kind {
-        case .choice: "list.bullet.circle"
-        case .response: "text.bubble"
-        case .artifact: "doc"
-        case .permission: "creditcard"
-        case .subset: "checklist"
-        case .rank: "arrow.up.arrow.down"
-        case .rate: "star"
-        case .buildCheck: "hammer"
-        case .unknown: "questionmark.circle"
-        }
-    }
-
-    private var media: PresentMedia? {
-        guard case let .thumbnail(digest) = row.cue, let request, !request.blinded,
-              request.revision.revision == row.expectedRevision else { return nil }
-        for item in request.evidence.attachments where item.mediaType.hasPrefix("image/") {
-            if case let .present(media) = item.availability, media.digest == digest {
-                return media
-            }
-        }
-        return nil
     }
 
     private func metadata(summary: String?) -> Text? {
@@ -219,14 +187,42 @@ struct InboxRowContent: View {
     }
 }
 
-private struct InboxTile: View {
+extension PendingDecisionSummary {
+    var symbolName: String {
+        switch kind {
+        case .choice: "list.bullet.circle"
+        case .response: "text.bubble"
+        case .artifact: "doc"
+        case .permission: "creditcard"
+        case .subset: "checklist"
+        case .rank: "arrow.up.arrow.down"
+        case .rate: "star"
+        case .buildCheck: "hammer"
+        case .unknown: "questionmark.circle"
+        }
+    }
+
+    func thumbnailMedia(in request: DecisionRequest?) -> PresentMedia? {
+        guard case let .thumbnail(digest) = cue, let request, !request.blinded,
+              request.revision.revision == expectedRevision else { return nil }
+        for item in request.evidence.attachments where item.mediaType.hasPrefix("image/") {
+            if case let .present(media) = item.availability, media.digest == digest {
+                return media
+            }
+        }
+        return nil
+    }
+}
+
+struct InboxTile: View {
     let symbol: String
-    let side: CGFloat
+    var side = Appearance.inboxTile
+    var tint: Color?
     @Environment(\.palette) private var palette
 
     var body: some View {
         Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-            .foregroundStyle(palette.detail)
+            .foregroundStyle(tint ?? palette.detail)
             .frame(width: side, height: side)
             .background(palette.well, in: .rect(cornerRadius: 10, style: .continuous))
     }

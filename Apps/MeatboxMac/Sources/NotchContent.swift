@@ -24,6 +24,7 @@ struct NotchContent: View {
                 chrome
                 if surface.selection == nil {
                     MacBanners(surface: surface)
+                        .padding(.horizontal, surface.attachedEar)
                 }
             }
             content
@@ -38,7 +39,6 @@ struct NotchContent: View {
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
         .task(id: workspace.count) {
-            workspace.coordinator?.updateAttention()
             if let store = workspace.store {
                 await workspace.notifications?.reconcile(store.cache, freshness: store.freshness)
             }
@@ -48,9 +48,10 @@ struct NotchContent: View {
     @ViewBuilder private var content: some View {
         switch surface.page {
         case .collapsed: EmptyView()
-        case .peek: peek
+        case .peek: NotchPeekView(surface: surface)
         case .pairing:
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }
+                .padding(.horizontal, surface.attachedEar)
         case .inbox:
             if let store = workspace.store {
                 if let confirmation = workspace.confirmation, store.freshness == .live {
@@ -76,9 +77,15 @@ struct NotchContent: View {
                     Divider()
                 }
                 MacReaderDestination(surface: surface).id(surface.selection)
+                    .padding(.horizontal, surface.attachedEar)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private var glyphOverhang: CGFloat {
+        let glyphWidth: CGFloat = 12
+        return -(Appearance.target - glyphWidth) / 2
     }
 
     private var chrome: some View {
@@ -115,6 +122,7 @@ struct NotchContent: View {
                         icon("Close", "xmark")
                     }.help("Close")
                 }
+                .padding(.trailing, glyphOverhang)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 navigation
@@ -123,7 +131,7 @@ struct NotchContent: View {
         .controlSize(.large)
         .buttonStyle(.borderless)
         .foregroundStyle(surface.detached ? Appearance.detail : ReaderPalette.attached.detail)
-        .padding(.horizontal, Appearance.inset)
+        .padding(.horizontal, Appearance.inset + surface.attachedEar)
         .frame(height: 44)
     }
 
@@ -172,7 +180,9 @@ struct NotchContent: View {
                     MacRequestMenu(surface: surface, request: request)
                 }
                 Button("Close", systemImage: "xmark") { controller?.dismiss() }
-                    .labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Close")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+                    .padding(.trailing, glyphOverhang).help("Close")
             }
         }
         .overlay {
@@ -192,35 +202,6 @@ struct NotchContent: View {
             })
             .help("Drag down to detach")
             .accessibilityHidden(true)
-    }
-
-    private var peek: some View {
-        let row = workspace.store?.freshness == .live ? surface.eligible.first : nil
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(workspace.count.description).foregroundStyle(.secondary)
-                Spacer()
-                Button("Open Inbox") { workspace.coordinator?.openInbox() }
-            }
-            if let row {
-                Button {
-                    guard (try? workspace.store?.request(for: row)) != nil else {
-                        workspace.coordinator?.openInbox()
-                        return
-                    }
-                    controller?.visit(.review(row.id))
-                } label: {
-                    Text(row.title).font(Appearance.inbox).lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }.buttonStyle(.plain)
-            } else {
-                Text(workspace.count == .live(0) ? "Nothing to answer" : workspace.connection)
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture { controller?.resume() }
     }
 }
 

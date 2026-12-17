@@ -1,6 +1,7 @@
 import AppKit
 import MeatboxCore
 import SwiftUI
+import WebKit
 
 @MainActor @Observable
 final class MacSurface {
@@ -17,6 +18,7 @@ final class MacSurface {
     var sidebar = false
     var pinned = false
     var constrained = false
+    var attachedEar: CGFloat = 0
     var measuredHeight: CGFloat?
 
     var searching = false
@@ -47,12 +49,16 @@ final class MacSurface {
     var body: NotchGeometry.Body {
         switch page {
         case .collapsed: .collapsed
-        case .peek: .peek
+        case .peek: .peek(peekRow == nil ? .status : .row)
         case .pairing: .pairing(details: false)
         case .inbox: .inbox
         case let .review(request):
             workspace.store?.cache.requests[request]?.wide == true ? .wide : .detail
         }
+    }
+
+    var peekRow: PendingDecisionSummary? {
+        workspace.store?.freshness == .live ? eligible.first : nil
     }
 
     var eligible: [PendingDecisionSummary] {
@@ -185,5 +191,22 @@ extension NSScreen {
         NotchGeometry(frame: frame, visible: visibleFrame, scale: backingScaleFactor,
                       inset: safeAreaInsets.top, left: auxiliaryTopLeftArea,
                       right: auxiliaryTopRightArea)
+    }
+}
+
+extension NSWindow {
+    var webEditing: Bool {
+        var view = firstResponder as? NSView
+        while let current = view {
+            if current is WKWebView {
+                return true
+            }
+            view = current.superview
+        }
+        return false
+    }
+
+    var composing: Bool {
+        (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
     }
 }

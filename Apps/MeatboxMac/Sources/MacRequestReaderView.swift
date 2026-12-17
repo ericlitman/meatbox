@@ -129,7 +129,7 @@ struct MacRequestReaderView: View {
     }
 
     private var reader: some View {
-        let bar = MacActionBar(editor: editor)
+        let bar = MacActionBar(editor: editor, inFlow: inFlow)
         let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -182,10 +182,10 @@ struct MacRequestReaderView: View {
             }
             .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, Appearance.inset)
             .padding(.vertical, 16)
             .readerTypography(scheme)
         }
+        .modifier(ReaderMargins())
         .modifier(ReaderScroll(
             viewport: editor.visual ? editor.viewport : nil,
             restore: !hasNotice

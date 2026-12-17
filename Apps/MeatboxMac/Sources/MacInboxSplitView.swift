@@ -232,7 +232,7 @@ struct MacQueueView: View {
             }
             if !buffer.rows.isEmpty || !unsupported.isEmpty {
                 InboxFilterBar(store: store)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, surface.attachedEar == 0 ? 10 : 0)
             }
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
@@ -240,7 +240,7 @@ struct MacQueueView: View {
                     surface.stale = false
                 }
             }
-        }.padding(.horizontal, Appearance.inset)
+        }.padding(.horizontal, Appearance.inset + surface.attachedEar)
     }
 
     private func open(_ row: PendingDecisionSummary) {

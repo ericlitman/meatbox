@@ -4,6 +4,10 @@ import MeatboxCore
 import SwiftUI
 
 extension ActionableCountDisplay {
+    var isZero: Bool {
+        self == .live(0) || self == .stale(lastKnown: 0)
+    }
+
     var badge: String {
         switch self {
         case .unknownUnavailable: "?"
@@ -37,7 +41,11 @@ final class StatusItemController {
         menu.addItem(withTitle: "Quit Meatbox", action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
         item.menu = menu
-        item.button?.image = NSImage(systemSymbolName: "tray", accessibilityDescription: "Meatbox")
+        let image = NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage
+        image?.size = NSSize(width: 16, height: 16)
+        image?.isTemplate = true
+        image?.accessibilityDescription = "Meatbox"
+        item.button?.image = image
         item.button?.imagePosition = .imageLeading
     }
 

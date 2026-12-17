@@ -88,13 +88,16 @@ struct ReceiptContent<EvidenceView: View>: View {
             .frame(maxWidth: .infinity)
             #else
             .frame(maxWidth: .infinity, alignment: .leading)
-            #endif
             .padding(.horizontal, Appearance.inset)
+            #endif
             .padding(.top, 16).padding(.bottom, 24)
             .font(Appearance.body)
             .readerTypography(scheme)
             .textSelection(.enabled)
         }
+        #if os(macOS)
+        .modifier(ReaderMargins())
+        #endif
         .modifier(ReaderScroll(viewport: nil))
         .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: { wide = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer(detail) }
