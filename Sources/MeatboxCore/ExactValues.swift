@@ -107,6 +107,11 @@ public struct MoneyAmount: Codable, Equatable, Sendable {
         amount = try container.decode(DecimalAmount.self, forKey: .amount)
         guard amount.unscaled >= 0 else { throw ContractError.invalid("negative money") }
     }
+
+    public var formatted: String {
+        let amount = amount.stringValue
+        return currency.stringValue == "USD" ? "$" + amount : "\(currency.stringValue) \(amount)"
+    }
 }
 
 public struct MeasuredQuantity: Codable, Equatable, Sendable {

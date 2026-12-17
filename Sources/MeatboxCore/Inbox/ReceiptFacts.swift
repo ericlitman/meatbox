@@ -65,17 +65,11 @@ private extension ChoiceAnswer {
     }
 }
 
-private extension MoneyAmount {
-    var amountText: String {
-        "\(currency.stringValue) \(amount.stringValue)"
-    }
-}
-
 extension PermissionAnswer {
     func unconfirmedLines(_ original: DecisionRequest?) -> [String] {
         let attempt = switch decision {
         case .decline: "Decline not confirmed"
-        case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.amountText)"
+        case let .approve(grant): "Authorization not confirmed · \(grant.totalCap.formatted)"
         }
         return [attempt] + terms(original)
             + ["Confirmation uncertain. Refresh before trying again."]
@@ -85,7 +79,7 @@ extension PermissionAnswer {
         switch decision {
         case .decline: ["Declined"] + terms(original)
         case let .approve(grant):
-            ["Authorized once · \(grant.totalCap.amountText)"] + terms(original)
+            ["Authorized once · \(grant.totalCap.formatted)"] + terms(original)
         }
     }
 
@@ -97,12 +91,11 @@ extension PermissionAnswer {
         var lines = expiry.map { ["Expires \($0.date.inboxTimestamp)"] } ?? []
         guard let original, case let .permission(spec) = original.interaction else { return lines }
         lines.append("Project · \(original.presentation.projectDisplay)")
-        lines += [spec.action, "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
-                  "\(spec.quantity) \(spec.unit)", "Total cap · \(spec.totalCap.amountText)",
-                  spec.feesIncluded ? "Fees included" : "Fees excluded",
-                  "Maximum retries · \(spec.maxRetries)"]
+        lines += ["Action · \(spec.action)", "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
+                  spec.quantityText, "Total cap · \(spec.totalCap.formatted)", spec.feesText,
+                  "Retries · \(spec.retriesText)"]
         if let cap = spec.perItemCap {
-            lines.append("Per item · \(cap.amountText)")
+            lines.append("Per item · \(cap.formatted)")
         }
         return lines
     }

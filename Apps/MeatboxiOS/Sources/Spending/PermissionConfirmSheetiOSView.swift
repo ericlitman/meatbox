@@ -24,7 +24,7 @@ struct PermissionConfirmSheetiOSView: View {
                                   primary: "Authorize \(review.heroAmount)", proceed: confirm)
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
             }
-            .background(.bar)
+            .background(Color(uiColor: .systemBackground))
         }
         .presentationDragIndicator(.visible)
         .onKeyPress(.return) { .handled }

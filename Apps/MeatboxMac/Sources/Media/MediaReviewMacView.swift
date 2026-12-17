@@ -284,6 +284,7 @@ struct MediaReviewView: View {
     @State private var position = 0
     @State private var reason = ""
     @Environment(\.scenePhase) private var phase
+    @Environment(\.palette) private var palette
 
     var body: some View {
         if case let .rate(spec) = request.interaction {
@@ -369,7 +370,9 @@ struct MediaReviewView: View {
             }
         }
         if spec.permittedExceptions.contains("broken") {
-            TextField("What’s broken?", text: $reason).draftField()
+            TextField("What’s broken?", text: $reason,
+                      prompt: Text("What’s broken?").foregroundStyle(palette.detail))
+                .draftField()
             Button("Report broken sample") {
                 let reason = reason
                 change(spec) { $0.evaluate(item, as: .broken(reason)) }

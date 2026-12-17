@@ -190,8 +190,9 @@ extension ReviewBody {
                     Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
                         inspect(index)
                     }
-                    .labelStyle(.iconOnly).buttonStyle(ReaderButton()).help("Inspect image")
-                    .background(.regularMaterial, in: Circle()).padding(8)
+                    .labelStyle(.iconOnly).buttonStyle(ReaderButton(row: true))
+                    .help("Inspect image")
+                    .background(.regularMaterial, in: Circle()).clipShape(.circle).padding(8)
                 }
             CandidatePicker(review: review, frame: lead)
             if selected != nil {

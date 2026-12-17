@@ -180,6 +180,11 @@ extension IOSRequestReaderView {
             let showLink = kind != .choice && kind != .response || !editable
             IdentityHeader(request: request,
                            conversation: showLink ? ConversationLink(request: request) : nil)
+            if let expiry = request.revision.expiresAt, kind != .permission {
+                let verb = expired ? "Expired" : "Expires"
+                Label("\(verb) \(expiry.date.inboxTimestamp)", systemImage: "clock")
+                    .monospacedDigit()
+            }
             ForEach(request.clarifications.indices, id: \.self) { index in
                 let clarification = request.clarifications[index]
                 Text(clarification.question.text).font(.headline)

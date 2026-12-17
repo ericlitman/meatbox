@@ -24,7 +24,7 @@ struct PermissionConfirmSheetMacView: View {
                                   primary: "Authorize \(review.heroAmount)", proceed: confirm)
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 12)
             }
-            .background(.bar)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 360, idealWidth: 500, minHeight: 380, idealHeight: 600)
         .onKeyPress(.return) { .handled }

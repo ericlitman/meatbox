@@ -17,17 +17,14 @@ public struct PermissionReviewModel: Equatable, Sendable {
     }
 
     public var rows: [Row] {
-        let quantity = "\(spec.quantity) × \(spec.unit)"
-        let cap = spec.perItemCap.map { " · \(Self.price($0)) per \(spec.unit)" } ?? ""
-        let fees = spec.feesIncluded ? "Fees included in limits" : "No additional fees authorized"
-        let retries = spec.maxRetries == 0 ? "No retries" : "\(spec.maxRetries) per item"
+        let cap = spec.perItemCap.map { " · \($0.formatted) per \(spec.unit)" } ?? ""
         return [
             Row(label: "Action", value: spec.action),
             Row(label: "Vendor", value: spec.vendor),
             Row(label: "Payer", value: spec.payer),
-            Row(label: "Quantity & cap", value: quantity + cap),
-            Row(label: "Fees", value: fees),
-            Row(label: "Retries", value: retries),
+            Row(label: "Quantity & cap", value: spec.quantityText + cap),
+            Row(label: "Fees", value: spec.feesText),
+            Row(label: "Retries", value: spec.retriesText),
             Row(label: "If declined", value: spec.refusalOutcome),
             Row(label: "Expires", value: expiresAt.date.inboxTimestamp),
             Row(label: "Project", value: request.presentation.projectDisplay),
@@ -55,7 +52,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
         self.request = request
         expiresAt = expiry
         self.spec = spec
-        heroAmount = Self.price(spec.totalCap)
+        heroAmount = spec.totalCap.formatted
     }
 
     static func batchDigest(
@@ -70,11 +67,19 @@ public struct PermissionReviewModel: Equatable, Sendable {
         let bytes = try Data(JSONValue.object(manifest).canonicalJSON().utf8)
         return try ContentDigest("sha256:" + SHA256.hash(data: bytes).hex)
     }
+}
 
-    private static func price(_ value: MoneyAmount) -> String {
-        let currency = value.currency.stringValue
-        let amount = value.amount.stringValue
-        return currency == "USD" ? "$" + amount : currency + " " + amount
+extension PermissionSpec {
+    var quantityText: String {
+        "\(quantity) × \(unit)"
+    }
+
+    var feesText: String {
+        feesIncluded ? "Fees included in limits" : "No additional fees authorized"
+    }
+
+    var retriesText: String {
+        maxRetries == 0 ? "No retries" : "\(maxRetries) per item"
     }
 }
 

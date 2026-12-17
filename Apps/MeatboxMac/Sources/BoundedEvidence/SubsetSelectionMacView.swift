@@ -37,6 +37,7 @@ struct SubsetSelectionMacView: View {
                         Text("Recovery · \(item.recovery)")
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch).insetOptionSurface().disabled(!writable)
             }

@@ -23,6 +23,7 @@ struct BlindStudyView: View {
     @State private var viewed: String?
     @State private var reason = ""
     @Environment(\.scenePhase) private var phase
+    @Environment(\.palette) private var palette
 
     var body: some View {
         if let engine {
@@ -43,7 +44,7 @@ struct BlindStudyView: View {
     private func study(_ engine: BlindStudyEngine) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
+                HStack(spacing: 12) {
                     Picker("Set", selection: Binding(get: { engine.index }, set: {
                         position = $0
                         viewed = nil
@@ -52,7 +53,6 @@ struct BlindStudyView: View {
                             Text("Set \(index + 1)").tag(index)
                         }
                     }.pickerStyle(.menu).fixedSize()
-                    Spacer()
                     Button("Next unrated set") {
                         position = engine.nextUnrated()
                         viewed = nil
@@ -169,7 +169,9 @@ struct BlindStudyView: View {
                 StudyOption(title: "No preference") { change(engine) { $0.noPreference() } }
             }
             if engine.spec.permittedExceptions.contains("broken") {
-                TextField("What’s broken?", text: $reason).draftField()
+                TextField("What’s broken?", text: $reason,
+                          prompt: Text("What’s broken?").foregroundStyle(palette.detail))
+                    .draftField()
                 Button("Report broken sample") {
                     let reason = reason
                     change(engine) { $0.broken(reason: reason) }
@@ -211,6 +213,7 @@ struct StudySubmission: View {
     let offer: (AnswerPayload?) -> Void
     let submit: (AnswerPayload) -> Void
     @State private var early: Bool?
+    @Environment(\.palette) private var palette
 
     private var stopped: Bool {
         guard case let .answered(record) = request.outcome else { return false }
@@ -240,7 +243,10 @@ struct StudySubmission: View {
                     ))
                 }
                 if stopping || !correcting {
-                    TextField("Feedback", text: $feedback, axis: .vertical).draftField()
+                    TextField("Feedback", text: $feedback,
+                              prompt: Text("Feedback").foregroundStyle(palette.detail),
+                              axis: .vertical)
+                        .draftField()
                 }
             }
             action(correcting ? "Update answer" : title, answer)
