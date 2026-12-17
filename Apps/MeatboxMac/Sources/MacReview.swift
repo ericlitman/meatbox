@@ -158,6 +158,7 @@ final class MacReview {
     func correct() throws {
         guard case let .answered(record) = request.outcome else { return }
         primary = nil
+        replyFiles.cancelImports()
         correction = try Correction(inputs: recorded(record), eventId: record.eventId,
                                     session: DraftSession(correcting: request))
     }
@@ -170,6 +171,7 @@ final class MacReview {
     func cancelCorrection() {
         primary = nil
         correction = nil
+        replyFiles.cancelImports()
     }
 
     func save(_ next: MacSelections) throws {

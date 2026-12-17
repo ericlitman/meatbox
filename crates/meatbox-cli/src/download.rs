@@ -1,7 +1,7 @@
 use super::*;
 use meatbox_core::{ContentDigest, ReplyAttachment, TerminalOutcome};
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::Path};
+use std::{io::Write, os::unix::fs::MetadataExt, path::Path};
 use tempfile::NamedTempFile;
 
 pub fn run(
@@ -32,7 +32,7 @@ pub fn run(
         return Err("request mismatch".into());
     }
     let mut files = Vec::new();
-    let mut names = std::collections::HashSet::new();
+    let mut written = std::collections::HashSet::new();
     for file in record.submission.answer.attachments() {
         if digest.as_ref().is_some_and(|d| d != &file.digest) {
             continue;
@@ -41,15 +41,18 @@ pub fn run(
             return Err("invalid attachment metadata".into());
         }
         let path = if digest.is_none() || destination.is_dir() {
-            if !names.insert(file.filename.as_str()) {
+            std::fs::create_dir_all(&destination)?;
+            let path = destination.join(&file.filename);
+            if std::fs::metadata(&path).is_ok_and(|m| written.contains(&(m.dev(), m.ino()))) {
                 return Err(invalid("duplicate filename, download by digest instead"));
             }
-            std::fs::create_dir_all(&destination)?;
-            destination.join(&file.filename)
+            path
         } else {
             destination.clone()
         };
         save(client, file, &path, force)?;
+        let saved = std::fs::metadata(&path)?;
+        written.insert((saved.dev(), saved.ino()));
         let mut result = json!(file);
         result["path"] = json!(path);
         result["verified"] = json!(true);

@@ -125,10 +125,12 @@ public struct DraftDocument: Codable, Equatable, Sendable {
 
     public mutating func restore(_ saved: Self) {
         let kept = saved.askBackDraft?.isBlank == false ? saved : self
+        let files = replyAttachments
         self = saved
         clearAskBack()
         askBackDraft = kept.askBackDraft
         items += kept.items.filter(Self.isAskBackAnchors)
+        replyAttachments = files
     }
 
     var askBackAnchorIds: [AttachmentId] {
@@ -146,18 +148,18 @@ public struct DraftDocument: Codable, Equatable, Sendable {
 
     var synced: Self {
         var copy = self
-        copy.items = items.map { $0.viewing(nil) }
+        copy.items = items.filter { !Self.isReplyFiles($0) }.map { $0.viewing(nil) }
         return copy
     }
 
-    func keepingViewports(of local: Self) -> Self {
-        var copy = self
-        copy.items = items.map { item in
+    func keepingLocalState(of local: Self) -> Self {
+        var copy = synced
+        copy.items = copy.items.map { item in
             item.viewing(local.items.first {
                 $0.itemId.utf8.elementsEqual(item.itemId.utf8)
                     && $0.attachmentDigest == item.attachmentDigest
             }?.viewport)
-        }
+        } + local.items.filter(Self.isReplyFiles)
         return copy
     }
 }
@@ -254,7 +256,7 @@ public struct LocalDraftRecord: Codable, Equatable, Sendable {
         conflictBranches = remote.conflictBranches
         if !unsynced || draft == sent || draft.synced == remote.draft {
             if draft.synced != remote.draft {
-                draft = remote.draft.keepingViewports(of: draft)
+                draft = remote.draft.keepingLocalState(of: draft)
             }
             unsynced = false
             draftVersion = remote.draftVersion

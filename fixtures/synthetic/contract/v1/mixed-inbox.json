@@ -210,6 +210,17 @@
             }
           ]
         }
+      },
+      {
+        "requestId": "reply",
+        "baseRevision": 1,
+        "idempotencyKey": "no-files",
+        "answer": {
+          "kind": "response",
+          "text": "Add a legend.",
+          "wrapUp": false,
+          "attachments": []
+        }
       }
     ]
   },

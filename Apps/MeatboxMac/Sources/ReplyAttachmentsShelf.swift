@@ -19,6 +19,11 @@ final class ReplyFileState {
 
     var importing = 0
     var available = Set<ContentDigest>()
+    private(set) var generation = 0
+
+    func cancelImports() {
+        generation += 1
+    }
 
     func clearProblems() {
         problems = []
@@ -42,7 +47,7 @@ final class ReplyFileState {
 struct ReplyAttachmentsShelf: View {
     @Binding var attachments: [ReplyAttachment]
     let requestId: RequestId
-    let drafts: DraftFileStore
+    let engine: SyncEngine
     let files: AttachmentStore?
     let state: ReplyFileState
     @Environment(\.palette) private var palette
@@ -65,12 +70,9 @@ struct ReplyAttachmentsShelf: View {
             }
             ForEach(attachments, id: \.digest) { file in
                 HStack(spacing: 8) {
-                    ReplyFileLabel(file: file, files: files, drafts: drafts, requestId: requestId,
-                                   state: state)
-                    Button {
-                        attachments.removeAll { $0.digest == file.digest }
-                        state.clearProblems()
-                    } label: {
+                    ReplyFileLabel(file: file, files: files, drafts: engine.drafts,
+                                   requestId: requestId, state: state)
+                    Button { remove(file) } label: {
                         Image(systemName: "xmark.circle").foregroundStyle(palette.detail)
                     }
                     .buttonStyle(ReaderButton(row: true))
@@ -88,6 +90,7 @@ struct ReplyAttachmentsShelf: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onDisappear(perform: state.cancelImports)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data],
                       allowsMultipleSelection: true, onCompletion: picked)
         #if os(macOS)
@@ -100,6 +103,14 @@ struct ReplyAttachmentsShelf: View {
                 }
             }
         #endif
+    }
+
+    private func remove(_ file: ReplyAttachment) {
+        let kept = attachments.filter { $0.digest != file.digest }
+        attachments = kept
+        state.clearProblems()
+        guard state.importing == 0 else { return }
+        Task { [engine, requestId] in await engine.pruneReplyFiles(for: requestId, keeping: kept) }
     }
 
     private func picked(_ result: Result<[URL], Error>) {
@@ -145,6 +156,7 @@ struct ReplyAttachmentsShelf: View {
 
     func add(temporary: Bool = false, source: @escaping @MainActor () async throws -> URL) {
         state.importing += 1
+        let generation = state.generation
         Task {
             defer { state.importing -= 1 }
             do {
@@ -154,15 +166,17 @@ struct ReplyAttachmentsShelf: View {
                         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                     }
                 }
-                let file = try await Task.detached { [drafts, requestId] in
+                let file = try await Task.detached { [drafts = engine.drafts, requestId] in
                     try drafts.importReplyFile(url, for: requestId)
                 }.value
+                guard state.generation == generation else { return }
                 guard !attachments.contains(where: { $0.digest == file.digest }) else {
                     throw ReplyFileError.duplicate(file.filename)
                 }
                 state.available.insert(file.digest)
                 attachments.append(file)
             } catch {
+                guard state.generation == generation else { return }
                 let failure = error as? ReplyFileError ?? .unreadable(nil)
                 state.report(failure.localizedDescription)
             }
@@ -176,6 +190,16 @@ private func temporaryFile(named name: String) throws -> URL {
     return folder.appending(component: name)
 }
 
+private func temporaryCopy(of source: URL) throws -> URL {
+    let size = try Int64(source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    guard size <= ReplyAttachment.maxBytes else {
+        throw ReplyFileError.tooLarge(source.lastPathComponent, size)
+    }
+    let url = try temporaryFile(named: source.lastPathComponent)
+    try FileManager.default.copyItem(at: source, to: url)
+    return url
+}
+
 #if os(iOS)
     private struct PickedFile: Transferable {
         let url: URL
@@ -186,10 +210,7 @@ private func temporaryFile(named name: String) throws -> URL {
         }
 
         private static func copy(_ received: ReceivedTransferredFile) throws -> Self {
-            let source = received.file
-            let url = try temporaryFile(named: source.lastPathComponent)
-            try FileManager.default.copyItem(at: source, to: url)
-            return Self(url: url)
+            try Self(url: temporaryCopy(of: received.file))
         }
     }
 
@@ -198,7 +219,7 @@ private func temporaryFile(named name: String) throws -> URL {
             ReplyAttachmentsShelf(
                 attachments: Binding(get: { self.document.replyAttachments },
                                      set: { files in self.edit { $0.replyAttachments = files } }),
-                requestId: document.requestId, drafts: store.engine.drafts,
+                requestId: document.requestId, engine: store.engine,
                 files: files, state: replyFiles
             )
         }
@@ -217,7 +238,7 @@ private func temporaryFile(named name: String) throws -> URL {
     extension MacEditor {
         var shelf: ReplyAttachmentsShelf {
             ReplyAttachmentsShelf(attachments: field(\.replyAttachments), requestId: id,
-                                  drafts: store.engine.drafts, files: surface.workspace.media,
+                                  engine: store.engine, files: surface.workspace.media,
                                   state: review.replyFiles)
         }
     }
@@ -237,37 +258,47 @@ private func temporaryFile(named name: String) throws -> URL {
             state.clearProblems()
             for provider in providers {
                 if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                    add {
-                        try await withCheckedThrowingContinuation { continuation in
-                            _ = provider.loadDataRepresentation(for: .fileURL) { data, _ in
+                    add { finish in
+                        _ = provider.loadDataRepresentation(for: .fileURL) { data, _ in
+                            finish(Result {
                                 guard let data, let url = URL(dataRepresentation: data,
                                                               relativeTo: nil), url.isFileURL
-                                else {
-                                    continuation.resume(throwing: ReplyFileError.unreadable(nil))
-                                    return
-                                }
-                                continuation.resume(returning: url)
-                            }
+                                else { throw ReplyFileError.unreadable(nil) }
+                                return url
+                            })
                         }
                     }
                 } else {
-                    add(temporary: true) {
-                        try await withCheckedThrowingContinuation { continuation in
-                            _ = provider.loadFileRepresentation(
-                                for: .image, openInPlace: false
-                            ) { url, _, _ in
-                                do {
-                                    guard let url else { throw ReplyFileError.unreadable(nil) }
-                                    let copy = try temporaryFile(named: url.lastPathComponent)
-                                    try FileManager.default.copyItem(at: url, to: copy)
-                                    continuation.resume(returning: copy)
-                                } catch { continuation.resume(throwing: error) }
-                            }
+                    add(temporary: true) { finish in
+                        _ = provider.loadFileRepresentation(
+                            for: .image, openInPlace: false
+                        ) { url, _, _ in
+                            finish(Result {
+                                guard let url else { throw ReplyFileError.unreadable(nil) }
+                                return try temporaryCopy(of: url)
+                            })
                         }
                     }
                 }
             }
             return true
+        }
+
+        private func add(
+            temporary: Bool = false,
+            loading start: (@escaping @Sendable (Result<URL, any Error>) -> Void) -> Void
+        ) {
+            let (loaded, sink) = AsyncThrowingStream<URL, any Error>.makeStream()
+            start { result in
+                sink.yield(with: result)
+                sink.finish()
+            }
+            add(temporary: temporary) {
+                for try await url in loaded {
+                    return url
+                }
+                throw ReplyFileError.unreadable(nil)
+            }
         }
     }
 #endif

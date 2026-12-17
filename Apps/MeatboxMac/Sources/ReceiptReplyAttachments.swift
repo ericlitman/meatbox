@@ -99,7 +99,7 @@ struct ReplyFileLabel: View {
         do {
             let url: URL
             if let drafts, let requestId, let local = try? await Task.detached(operation: {
-                try drafts.replyFile(file, for: requestId)
+                try drafts.replyPreview(file, for: requestId)
             }).value {
                 url = local
             } else if let files {

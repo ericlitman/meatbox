@@ -401,7 +401,12 @@ impl Client {
         let profile = self.profile()?;
         let saved = profile.as_ref().unwrap();
         let path = format!("/v1/blobs/{}", &digest.as_str()[7..]);
-        let mut response = self.send(saved.request("GET", &path).body(())?)?;
+        let request = self
+            .agent
+            .configure_request(saved.request("GET", &path).body(())?)
+            .timeout_recv_body(None)
+            .build();
+        let mut response = self.send(request)?;
         if !response.status().is_success() {
             read(&mut response)?;
         }

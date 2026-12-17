@@ -16,9 +16,7 @@ extension AttachmentStore {
     }
 
     public func typedFile(for file: ReplyAttachment) async throws -> URL {
-        let media = try file.media()
-        let name = file.filename.replacingOccurrences(of: ":", with: "-")
-        return try await export(media, name: name, progress: { _ in })
+        try await export(file.media(), name: file.exportName, progress: { _ in })
     }
 
     private func export(
@@ -87,5 +85,15 @@ extension AttachmentStore {
             guard attributes[.systemFileNumber] as? Int != original else { return sum }
             return sum + UInt128((attributes[.size] as? NSNumber)?.uint64Value ?? 0)
         }
+    }
+}
+
+extension ReplyAttachment {
+    var exportName: String {
+        let name = filename.replacingOccurrences(of: ":", with: "-")
+        guard name.utf8.count > 255 else { return name }
+        return AttachmentStore.exportName((name as NSString).deletingPathExtension,
+                                          digest: String(digest.stringValue.suffix(64)),
+                                          mediaType: mediaType)
     }
 }

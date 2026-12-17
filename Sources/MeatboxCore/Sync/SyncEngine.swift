@@ -114,6 +114,12 @@ public actor SyncEngine {
         try commit { $0.snoozed[id] = until }
     }
 
+    public func pruneReplyFiles(for id: RequestId, keeping files: [ReplyAttachment]) {
+        let queued = cache.journal.filter { $0.requestId == id }
+            .flatMap { $0.answer?.replyAttachments ?? [] }
+        drafts.pruneReplyFiles(for: id, keeping: Set((files + queued).map(\.digest)))
+    }
+
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
         guard !pending.isPermission else { throw InboxError.invalidAction("live confirmation") }
         try commit { next in

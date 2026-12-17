@@ -2343,3 +2343,48 @@ async fn download_verifies_current_reply_before_replacing_files() {
     assert_eq!(fs::read(&copy).unwrap(), b"bytes");
     task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_all_never_overwrites_a_file_from_the_same_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    fs::write(root.join("upper.pdf"), "upper").unwrap();
+    fs::write(root.join("lower.pdf"), "lower").unwrap();
+    let ask = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Report?",
+        "--attach",
+        "upper.pdf",
+        "--attach",
+        "lower.pdf",
+        "--poll",
+    ]);
+    let rid = ask["requestId"].as_str().unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
+        json!({"filename":name,"digest":digest,"mediaType":"application/pdf","byteSize":5})
+    };
+    let files = [file("Report.pdf", b"upper"), file("report.pdf", b"lower")];
+    let submission = json!({"requestId":rid,"baseRevision":1,"idempotencyKey":"reply",
+        "answer":{"kind":"response","text":"Both","wrapUp":false,"attachments":files}});
+    fs::write(root.join("answer.json"), submission.to_string()).unwrap();
+    call(&["answer", rid, "--file", "answer.json"]);
+    call(&["wait", rid, "--timeout", "5"]);
+    fs::create_dir(root.join("files")).unwrap();
+    fs::write(root.join("files/probe"), "").unwrap();
+    let folds_case = root.join("files/PROBE").exists();
+    let download = ["download", rid, "--out", "files", "--force"];
+    run(cli(root).args(download), if folds_case { 2 } else { 0 });
+    assert_eq!(fs::read(root.join("files/Report.pdf")).unwrap(), b"upper");
+    if !folds_case {
+        assert_eq!(fs::read(root.join("files/report.pdf")).unwrap(), b"lower");
+    }
+    task.abort();
+}

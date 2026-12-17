@@ -77,6 +77,20 @@ public extension DraftFileStore {
         return url
     }
 
+    func replyPreview(_ file: ReplyAttachment, for id: RequestId) throws -> URL {
+        let source = try replyFile(file, for: id)
+        let preview = folder(id).appending(component: "previews")
+            .appending(component: source.lastPathComponent).appending(component: file.exportName)
+        try account.access {
+            let manager = FileManager.default
+            guard !manager.fileExists(atPath: preview.path) else { return }
+            try manager.createDirectory(at: preview.deletingLastPathComponent(),
+                                        withIntermediateDirectories: true)
+            try manager.linkItem(at: source, to: preview)
+        }
+        return preview
+    }
+
     private func install(_ source: URL, at target: URL) throws {
         let manager = FileManager.default
         if manager.fileExists(atPath: target.path) {
@@ -98,10 +112,16 @@ public extension DraftFileStore {
                 try install(local, at: cached)
             }
         }
+        pruneReplyFiles(for: id, keeping: Set(files.map(\.digest)))
+    }
+
+    internal func pruneReplyFiles(for id: RequestId, keeping extra: Set<ContentDigest>) {
+        let manager = FileManager.default
         try? account.access {
-            let stored = try AttachmentStore.contents(of: folder(id))
+            let previews = try AttachmentStore.contents(of: folder(id).appending(path: "previews"))
+            let stored = try AttachmentStore.contents(of: folder(id)) + previews
             guard !stored.isEmpty else { return }
-            var keep = Set(files.map(\.digest))
+            var keep = extra
             for base in try manager.contentsOfDirectory(atPath: account.drafts(id).path) {
                 guard let revision = UInt32(base),
                       let record = try account.load(LocalDraftRecord.self,

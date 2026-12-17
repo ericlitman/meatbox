@@ -204,7 +204,7 @@ private struct FailingUpload: DraftTransport {
     #expect(record?.conflictBranches == [branch])
 }
 
-@Test func peerEditKeepsItemViewport() throws {
+@Test func peerEditKeepsLocalDraftState() throws {
     let request = try mixedRequests()[0]
     let id = request.identity.requestId
     let root = testDirectory()
@@ -215,6 +215,14 @@ private struct FailingUpload: DraftTransport {
     draft.items = try [ItemDraft(itemId: "review", attachmentDigest: request.revision.contentDigest,
                                  note: nil, pins: [], viewport: NormalizedPoint(x: 0.5, y: 0.25),
                                  playheadMs: nil, ratingDraft: nil)]
+    let file = try ReplyAttachment(
+        digest: ContentDigest("sha256:" + String(repeating: "a", count: 64)),
+        filename: "chart.png",
+        mediaType: "image/png",
+        byteSize: 1
+    )
+    draft.replyAttachments = [file]
+    #expect(draft.synced.replyAttachments.isEmpty)
     try store.edit(draft)
     try store.receive(RemoteDraft(draftVersion: 1, draft: draft.synced, conflictBranches: []),
                       sent: draft)
@@ -224,6 +232,8 @@ private struct FailingUpload: DraftTransport {
     let record = try store.load(id, revision: 1)
     #expect(record?.draft.generalNote == "peer")
     #expect(record?.draft.items.first?.viewport == draft.items.first?.viewport)
+    #expect(record?.draft.replyAttachments == [file])
+    #expect(try store.edit(#require(record).draft) { $0.replyAttachments = [] }.unsynced == false)
 }
 
 @Test func staleFieldEditKeepsNewerSyncedFields() throws {
