@@ -205,6 +205,7 @@ extension IOSInboxView {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             .buttonStyle(.bordered)
+            .focusEffectDisabled(false)
         }
     }
 
@@ -285,8 +286,13 @@ extension IOSInboxView {
             .focusEffectDisabled()
             .focused($navigating)
             .onChange(of: navigating) { _, focused in
-                if focused, returned == nil {
-                    returned = buffer.visibleRows.first?.id
+                if focused {
+                    if returned == nil {
+                        returned = buffer.visibleRows.first?.id
+                    }
+                    if let returned {
+                        proxy.scrollTo(returned)
+                    }
                 }
             }
             .onChange(of: buffer.visibleRows) { old, visible in

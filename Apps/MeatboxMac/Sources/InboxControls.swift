@@ -162,6 +162,7 @@ struct InboxEmpty: View {
                 }
             } actions: {
                 Button(clearLabel) { store.filter = InboxFilter() }
+                    .focusEffectDisabled(false)
             }
         } else if store.freshness == .live {
             ContentUnavailableView("You’re caught up", systemImage: "tray")
@@ -173,6 +174,7 @@ struct InboxEmpty: View {
             } actions: {
                 SyncAction(failure: store.failure, refresh: refresh, repair: repair)
                     .buttonStyle(.bordered)
+                    .focusEffectDisabled(false)
             }
         }
     }

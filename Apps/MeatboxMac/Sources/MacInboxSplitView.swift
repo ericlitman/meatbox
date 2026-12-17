@@ -82,9 +82,14 @@ struct MacQueueView: View {
                     return .handled
                 }
                 .onChange(of: navigating) { _, focused in
-                    if focused, surface.highlight == nil {
-                        surface.highlight = buffer.visibleRows.first
-                    } else if !focused {
+                    if focused {
+                        if surface.highlight == nil {
+                            surface.highlight = buffer.visibleRows.first
+                        }
+                        if let id = surface.highlight?.id {
+                            proxy.scrollTo(id)
+                        }
+                    } else {
                         moving = false
                     }
                 }
@@ -104,16 +109,21 @@ struct MacQueueView: View {
                 .onChange(of: buffer.visibleRows) { old, visible in
                     if visible.isEmpty {
                         navigating = false
+                    } else if old.isEmpty, !surface.detached, !searching {
+                        Task { @MainActor in
+                            if !buffer.visibleRows.isEmpty, !surface.detached, !searching {
+                                navigating = true
+                            }
+                        }
                     }
                     if let highlighted = surface.highlight {
                         let index = old.firstIndex { $0.id == highlighted.id } ?? surface
                             .anchorIndex
-                        surface.highlight = visible.first { $0.id == highlighted.id }
+                        let next = visible.first { $0.id == highlighted.id }
                             ?? visible.prefix(index + 1).last
-                        Task { @MainActor in
-                            if let id = surface.highlight?.id {
-                                proxy.scrollTo(id)
-                            }
+                        surface.highlight = next
+                        if let id = next?.id, id != highlighted.id {
+                            Task { @MainActor in proxy.scrollTo(id) }
                         }
                     } else if navigating {
                         surface.highlight = visible.first
