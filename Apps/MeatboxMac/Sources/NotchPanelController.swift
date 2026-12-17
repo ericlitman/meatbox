@@ -153,14 +153,16 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
     }
 
-    func position(hideCollapsed: Bool? = nil) {
-        if let hideCollapsed {
-            self.hideCollapsed = hideCollapsed
-            if hideCollapsed, surface.page == .peek {
-                dismiss()
-                return
-            }
+    func setHideCollapsed(_ hidden: Bool) {
+        hideCollapsed = hidden
+        if hidden, surface.page == .peek {
+            dismiss()
+        } else {
+            position()
         }
+    }
+
+    func position() {
         guard let target = display() else {
             cancelHover()
             layout = nil
@@ -169,17 +171,17 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             return
         }
         let next = surface.detached ? .collapsed : surface.body
-        let hide = next == .collapsed && self.hideCollapsed
         let geometry = target.notch
         surface.constrained = geometry.constrained
-        surface.attachedEar = surface.detached || geometry.neck == nil ? 0 : 10
-        if hide {
+        surface.attachedEar = surface.detached ? 0 :
+            NotchGeometry.Body.inbox.ear(flat: geometry.neck == nil)
+        let updated = NotchLayout(mode: next, geometry: geometry,
+                                  frame: targetFrame(for: next, geometry: geometry),
+                                  hideCollapsed: hideCollapsed)
+        if updated.hidden {
             cancelHover()
             guard panel.isVisible else { return }
         }
-        let frame = targetFrame(for: next, geometry: geometry)
-        let updated = NotchLayout(mode: next, geometry: geometry, frame: frame,
-                                  hoverExpanded: hoverExpanded, hideCollapsed: self.hideCollapsed)
         let visible = panel.isVisible
         if visible, updated == layout {
             return
@@ -194,7 +196,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
     private func targetFrame(for mode: NotchGeometry.Body, geometry: NotchGeometry) -> CGRect {
         let frame = geometry.frame(for: mode)
-        if mode == .collapsed, hoverExpanded {
+        if mode == .collapsed, hoverExpanded, !hideCollapsed {
             return geometry.frame(size: CGSize(width: frame.width + 4, height: frame.height + 2))
         }
         if surface.page == .pairing, !surface.detached, let height = surface.measuredHeight {

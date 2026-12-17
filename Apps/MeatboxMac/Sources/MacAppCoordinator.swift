@@ -9,7 +9,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     lazy var panel = NotchPanelController(workspace: workspace)
     private lazy var status = StatusItemController(coordinator: self)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
-    private(set) var restored = false
+    private var restored = false
     private(set) var locked = false
     private var monitor: Any?
     private var updates: Task<Void, Never>?
@@ -279,13 +279,13 @@ extension MacAppCoordinator {
 
     func updateAttention() {
         let count = workspace.count
-        let hidden = UserDefaults.standard.bool(forKey: "hideSurround")
-        let hide = hidden || !restored || (!count.hasPending && count != .unknownUnavailable)
-        status.update(count, showCount: hidden)
+        let hideSurround = UserDefaults.standard.bool(forKey: "hideSurround")
+        let hide = hideSurround || !restored || count.isZero
+        status.update(count, showCount: hideSurround)
         if !hide {
             panel.panel.update(count)
         }
-        panel.position(hideCollapsed: hide)
+        panel.setHideCollapsed(hide)
     }
 
     func resetSurfaces() {

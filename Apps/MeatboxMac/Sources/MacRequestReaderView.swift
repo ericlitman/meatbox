@@ -182,10 +182,10 @@ struct MacRequestReaderView: View {
             }
             .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, Appearance.inset)
             .padding(.vertical, 16)
             .readerTypography(scheme)
         }
+        .modifier(ReaderMargins())
         .modifier(ReaderScroll(
             viewport: editor.visual ? editor.viewport : nil,
             restore: !hasNotice

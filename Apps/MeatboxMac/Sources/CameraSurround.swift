@@ -4,11 +4,8 @@ import MeatboxCore
 import SwiftUI
 
 extension ActionableCountDisplay {
-    var hasPending: Bool {
-        switch self {
-        case .unknownUnavailable: false
-        case let .live(value), let .stale(value): value > 0
-        }
+    var isZero: Bool {
+        self == .live(0) || self == .stale(lastKnown: 0)
     }
 
     var badge: String {

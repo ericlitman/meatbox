@@ -12,6 +12,8 @@ extension Color {
 enum Appearance {
     static let inset: CGFloat = 16
     static let rowInset: CGFloat = 22
+    static let inboxTile: CGFloat = 40
+    static let historyPadding: CGFloat = 10
     static let wideInset: CGFloat = 16
     static let target: CGFloat = 44
     static let actionHeight: CGFloat = 48

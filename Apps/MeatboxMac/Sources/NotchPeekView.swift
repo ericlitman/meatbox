@@ -63,6 +63,7 @@ struct NotchPeekView: View {
                     ) {
                         Text(verbatim: summary)
                             .font(Appearance.effect).foregroundStyle(palette.detail)
+                            .lineLimit(2)
                     }
                     if case let .cap(cap) = row.cue {
                         Text("Up to \(cap.formatted)").font(Appearance.metadata.weight(.semibold))
@@ -80,10 +81,10 @@ struct NotchPeekView: View {
             switch workspace.count {
             case .stale:
                 Image(systemName: "clock").foregroundStyle(palette.attention)
-                Text(workspace.count.description)
+                connectionStatus
             case .unknownUnavailable:
                 Image(systemName: "questionmark.circle").foregroundStyle(palette.problem)
-                Text(workspace.count.description)
+                connectionStatus
             case .live:
                 Text("Nothing to answer")
             }
@@ -92,44 +93,23 @@ struct NotchPeekView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var connectionStatus: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(workspace.count.description)
+            Text(workspace.connection).font(Appearance.effect)
+                .foregroundStyle(palette.detail).lineLimit(1)
+        }
+    }
+
     @ViewBuilder private func artwork(
         _ row: PendingDecisionSummary, request: DecisionRequest?
     ) -> some View {
-        if let media = row.thumbnail(in: request), let files = workspace.media {
-            RowThumbnail(media: media, files: files, side: 36, height: 48, fallback: row.symbol)
+        if let media = row.thumbnailMedia(in: request), let files = workspace.media {
+            RowThumbnail(media: media, files: files, side: Appearance.inboxTile,
+                         height: Appearance.inboxTile + 12, fallback: row.symbolName)
                 .id(media.digest).id(workspace.manualRefreshes)
         } else {
-            Image(systemName: row.symbol).font(.system(size: 16, weight: .medium))
-                .foregroundStyle(palette.detail)
-                .frame(width: 36, height: 36)
-                .background(palette.well, in: .rect(cornerRadius: 10, style: .continuous))
-        }
-    }
-}
-
-private extension PendingDecisionSummary {
-    func thumbnail(in request: DecisionRequest?) -> PresentMedia? {
-        guard case let .thumbnail(digest) = cue, let request, !request.blinded,
-              request.revision.revision == expectedRevision else { return nil }
-        for item in request.evidence.attachments where item.mediaType.hasPrefix("image/") {
-            if case let .present(media) = item.availability, media.digest == digest {
-                return media
-            }
-        }
-        return nil
-    }
-
-    var symbol: String {
-        switch kind {
-        case .choice: "list.bullet.circle"
-        case .response: "text.bubble"
-        case .artifact: "doc"
-        case .permission: "creditcard"
-        case .subset: "checklist"
-        case .rank: "arrow.up.arrow.down"
-        case .rate: "star"
-        case .buildCheck: "hammer"
-        case .unknown: "questionmark.circle"
+            InboxTile(symbol: row.symbolName)
         }
     }
 }

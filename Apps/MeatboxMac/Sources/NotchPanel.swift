@@ -78,8 +78,9 @@ final class NotchPanel: NSPanel {
         guard !host.isHidden, let layer = host.layer else { return }
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ?
-            0.1 : (closing ? 0.116 : 0.144)
+        fade.duration = NotchMotion.fadeDuration(
+            closing: closing, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
         layer.add(fade, forKey: "content")
     }
 
@@ -96,6 +97,7 @@ final class NotchPanel: NSPanel {
         } else if current.rect != geometry.frame(size: current.rect.size) {
             current.rect = geometry.frame(size: current.rect.size)
             current.velocity = .zero
+            current.progressVelocity = 0
         }
         let transition = NotchMotion(
             from: current, to: layout, prior: prior,
@@ -191,10 +193,10 @@ final class NotchPanel: NSPanel {
 
 extension NotchPanel {
     func update(_ count: ActionableCountDisplay) {
+        mark.setAccessibilityLabel(count.description)
         let icon: NSImage?
         let label: String
         switch count {
-        case .live(0), .stale(0): return
         case let .live(value):
             icon = Self.live
             label = "\(value)"
@@ -202,19 +204,19 @@ extension NotchPanel {
             icon = Self.stale
             label = "\(value)"
         case .unknownUnavailable:
-            icon = Self.unavailable
-            label = ""
+            mark.image = Self.unavailable
+            mark.attributedTitle = NSAttributedString()
+            return
         }
-        mark.setAccessibilityLabel(count.description)
-        guard let icon, !label.isEmpty else {
-            mark.image = icon
+        guard let icon else {
+            mark.image = nil
             return
         }
         let text = NSAttributedString(string: label, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
             .foregroundColor: NSColor.white,
         ])
-        let offset = icon.size.width + 5
+        let offset = icon.size.width + 4
         let size = CGSize(width: ceil(offset + text.size().width), height: 16)
         mark.image = NSImage(size: size, flipped: false) { rect in
             icon.draw(at: CGPoint(x: 0, y: rect.midY - icon.size.height / 2),
@@ -225,7 +227,7 @@ extension NotchPanel {
     }
 
     private static let live = tinted(
-        NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage, side: 15,
+        NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage, side: 16,
         color: NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
     )
     private static let stale = tinted(

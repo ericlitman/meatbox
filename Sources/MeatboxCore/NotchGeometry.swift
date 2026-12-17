@@ -1,10 +1,8 @@
 import Foundation
 
 public struct NotchGeometry: Equatable, Sendable {
-    public enum PeekStyle: CGFloat, Sendable {
-        case status = 68
-        case row = 86
-        case rowWithCap = 96
+    public enum PeekStyle: Equatable, Sendable {
+        case status, row
     }
 
     public enum Body: Equatable, Sendable {
@@ -77,7 +75,10 @@ public struct NotchGeometry: Equatable, Sendable {
         case .collapsed:
             CGSize(width: neck == nil ? 68 : width + 12, height: neck == nil ? 24 : 20)
         case let .peek(style):
-            CGSize(width: neck == nil ? 396 : max(width + 48, 416), height: style.rawValue)
+            CGSize(
+                width: neck == nil ? 396 : max(width + 48, 416),
+                height: style == .status ? 86 : 96
+            )
         case let .pairing(details): CGSize(width: 460, height: details ? 520 : 364)
         case .inbox: CGSize(width: 520, height: 600)
         case .detail: CGSize(width: 620, height: 680)
@@ -106,13 +107,7 @@ public struct NotchGeometry: Equatable, Sendable {
     public func envelope(
         from start: CGRect, to target: CGRect
     ) -> (panel: CGRect, decoration: CGRect) {
-        func usable(_ rect: CGRect) -> CGRect {
-            guard rect.minX.isFinite, rect.minY.isFinite,
-                  rect.maxX.isFinite, rect.maxY.isFinite else { return .null }
-            return rect.standardized
-        }
-        let union = usable(start).union(usable(target))
-        let panel = union.isNull ? .zero : union
+        let panel = start.union(target)
         let shadow = panel.insetBy(dx: -36, dy: -18).offsetBy(dx: 0, dy: -18)
         return (panel, shadow.union(bridge ?? .null))
     }

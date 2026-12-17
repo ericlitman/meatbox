@@ -83,6 +83,10 @@ struct NotchContent: View {
         }
     }
 
+    private var iconPadding: CGFloat {
+        -(Appearance.target - 12) / 2
+    }
+
     private var chrome: some View {
         HStack(spacing: 0) {
             if !surface.detached, surface.page == .inbox {
@@ -117,6 +121,7 @@ struct NotchContent: View {
                         icon("Close", "xmark")
                     }.help("Close")
                 }
+                .padding(.trailing, iconPadding)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 navigation
@@ -174,7 +179,9 @@ struct NotchContent: View {
                     MacRequestMenu(surface: surface, request: request)
                 }
                 Button("Close", systemImage: "xmark") { controller?.dismiss() }
-                    .labelStyle(.iconOnly).frame(minWidth: 28, minHeight: 28).help("Close")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+                    .padding(.trailing, iconPadding).help("Close")
             }
         }
         .overlay {

@@ -6,7 +6,6 @@ struct NotchLayout: Equatable {
     let mode: NotchGeometry.Body
     let geometry: NotchGeometry
     let frame: CGRect
-    let hoverExpanded: Bool
     let hideCollapsed: Bool
 
     var hidden: Bool {
@@ -19,6 +18,7 @@ struct NotchMotion {
         var rect: CGRect
         var shape: NotchShapeState
         var velocity = CGSize.zero
+        var progressVelocity: CGFloat = 0
         var opacity: CGFloat = 1
         var content: CGFloat = 0
         var slide: CGFloat = 0
@@ -36,6 +36,10 @@ struct NotchMotion {
     private let delay: TimeInterval
     private let fade: TimeInterval
 
+    static func fadeDuration(closing: Bool, reduced: Bool) -> TimeInterval {
+        reduced ? 0.1 : (closing ? 0.116 : 0.144)
+    }
+
     init(
         from current: State, to layout: NotchLayout, prior: NotchGeometry.Body, reduced: Bool
     ) {
@@ -52,6 +56,8 @@ struct NotchMotion {
         if reduced {
             origin.rect = rect
             origin.shape = shape
+            origin.velocity = .zero
+            origin.progressVelocity = 0
             origin.slide = 0
         } else if !closing, current.content == 0 {
             origin.slide = 6
@@ -63,9 +69,12 @@ struct NotchMotion {
             height: rect.height - origin.rect.height
         )
         delay = reduced ? 0 : (closing ? 0.012 : 0.026)
-        fade = reduced ? 0.1 : (closing ? 0.116 : 0.144)
+        fade = Self.fadeDuration(closing: closing, reduced: reduced)
         let moving = !reduced && (origin.rect != rect || origin.shape != shape)
-        let settling = moving ? spring.settlingDuration(target: 1.0, epsilon: 0.001) : 0
+        let settling = moving ? max(
+            spring.settlingDuration(target: delta.animatableData, epsilon: 0.001),
+            spring.settlingDuration(target: 1.0, epsilon: 0.001)
+        ) : 0
         duration = max(settling, delay + fade)
     }
 
@@ -93,9 +102,14 @@ struct NotchMotion {
                 max(min(start.rect.height, target.rect.height), size.height)
             )
             state.rect = geometry.frame(size: size)
+            let progress = spring.value(
+                target: 1, initialVelocity: start.progressVelocity, time: elapsed
+            )
+            state.progressVelocity = spring.velocity(
+                target: 1, initialVelocity: start.progressVelocity, time: elapsed
+            )
             state.shape = start.shape.interpolated(
-                to: target.shape, progress: spring.value(target: CGFloat(1), time: elapsed),
-                size: state.rect.size
+                to: target.shape, progress: progress, size: state.rect.size
             )
         }
         let fraction = min(1, max(0, (elapsed - delay) / fade))

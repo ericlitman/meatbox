@@ -49,16 +49,7 @@ final class MacSurface {
     var body: NotchGeometry.Body {
         switch page {
         case .collapsed: .collapsed
-        case .peek:
-            if let row = peekRow {
-                if case .cap = row.cue {
-                    .peek(.rowWithCap)
-                } else {
-                    .peek(.row)
-                }
-            } else {
-                .peek(.status)
-            }
+        case .peek: .peek(peekRow == nil ? .status : .row)
         case .pairing: .pairing(details: false)
         case .inbox: .inbox
         case let .review(request):
