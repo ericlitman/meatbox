@@ -34,12 +34,14 @@ struct InboxFilterBar: View {
 
 struct InboxMenus: View {
     @Bindable var store: InboxStore
+    @Environment(\.palette) private var palette
 
     var body: some View {
         let projects = store.inboxProjects
         let keys = projects.keys.sorted { $0.stringValue < $1.stringValue }
         let section = store.filter.section?.rawValue ?? "All"
         let project = store.filter.project.flatMap { projects[$0] } ?? "All projects"
+        let active = store.filter.section != nil || store.filter.project != nil
         Menu {
             Picker("Section", selection: $store.filter.section) {
                 Text("All sections").tag(InboxSection?.none)
@@ -57,7 +59,6 @@ struct InboxMenus: View {
                 }
             }.pickerStyle(.inline)
         } label: {
-            let active = store.filter.section != nil || store.filter.project != nil
             Label("Filters", systemImage: active ? "line.3.horizontal.decrease.circle.fill" :
                 "line.3.horizontal.decrease.circle").labelStyle(.iconOnly)
                 .frame(width: Appearance.target, height: Appearance.target)
@@ -65,6 +66,7 @@ struct InboxMenus: View {
         }
         .accessibilityValue("\(section) · \(project)")
         #if os(macOS)
+            .tint(active ? Color.meatbox : palette.detail)
             .menuStyle(.borderlessButton).menuIndicator(.hidden)
             .frame(width: Appearance.target, height: Appearance.target)
             .help("Filters: \(section) · \(project)")

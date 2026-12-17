@@ -103,6 +103,7 @@ struct MacInboxSplitView: View {
                     } label: {
                         icon("More", "ellipsis.circle")
                     }
+                    .tint(ReaderPalette.attached.detail)
                     .menuStyle(.borderlessButton).menuIndicator(.hidden)
                     .frame(width: Appearance.target, height: Appearance.target).help("More")
                     Button { controller?.dismiss() } label: {

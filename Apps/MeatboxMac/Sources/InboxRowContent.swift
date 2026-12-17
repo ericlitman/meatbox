@@ -70,14 +70,14 @@ struct InboxRowContent: View {
                         trailing
                     }
                 }
-                if decision {
-                    let summary = summaries.text(for: row, request: request)
+                let summary = decision ? summaries.text(for: row, request: request) : nil
+                if let summary {
                     Text(verbatim: summary)
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                         .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .accessibilityLabel(Text(verbatim: summary))
                 }
-                if let metadata {
+                if let metadata = metadata(summary: summary) {
                     metadata.foregroundStyle(palette.metadata)
                 }
             }
@@ -149,20 +149,33 @@ struct InboxRowContent: View {
         return nil
     }
 
-    private var metadata: Text? {
+    private func metadata(summary: String?) -> Text? {
         var tokens: [Text] = []
-        if decision {
+        if let summary {
             switch row.cue {
             case let .cap(cap):
                 tokens.append(Text("Up to \(cap.formatted)").fontWeight(.semibold)
                     .foregroundStyle(palette.text))
             case .missingEvidence: tokens.append(Text("Missing evidence"))
             case let .study(count):
-                tokens.append(Text("\(count) \(row.kind == .rank ? "sets" : "items")"))
+                let rank = row.kind == .rank
+                let unit = rank ? "(?:blind )?sets" : "items"
+                let repeated = summary.range(of: "\\b\(count) \(unit)\\b",
+                                             options: [.regularExpression, .caseInsensitive])
+                if repeated == nil {
+                    tokens.append(Text("\(count) \(rank ? "sets" : "items")"))
+                }
             case let .duration(milliseconds): tokens.append(Text(playbackTime(milliseconds)))
             default: break
             }
         }
+        tokens += context
+        guard let first = tokens.first else { return nil }
+        return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()
+    }
+
+    private var context: [Text] {
+        var tokens: [Text] = []
         if showProject {
             tokens.append(Text(verbatim: row.project.name))
         }
@@ -188,8 +201,7 @@ struct InboxRowContent: View {
                 tokens.append(Text("Muted"))
             }
         }
-        guard let first = tokens.first else { return nil }
-        return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()
+        return tokens
     }
 }
 
