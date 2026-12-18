@@ -19,8 +19,6 @@ final class MacWorkspace {
     @ObservationIgnored lazy var enrollment = OwnerEnrollment(root: root)
     var discoveredServers: [ServerCandidate] = []
     @ObservationIgnored var bonjour: [URL] = []
-    @ObservationIgnored var discoveryGeneration = 0
-    @ObservationIgnored var chooserRefresh: Task<Void, Never>?
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []

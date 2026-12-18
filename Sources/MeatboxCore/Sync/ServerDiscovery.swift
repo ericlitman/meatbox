@@ -152,8 +152,9 @@ public enum ServerDiscovery {
                   body: body, choosingSetupServer: choosingSetupServer, preview: preview
               )
         else { return }
-        var update: Task<Void, Never>?
-        for await endpoints in stream() {
+        let updates = stream()
+        var update: Task<Void, Never>? = Task { await onUpdate([]) }
+        for await endpoints in updates {
             guard !Task.isCancelled else { break }
             update?.cancel()
             update = Task { await onUpdate(endpoints) }

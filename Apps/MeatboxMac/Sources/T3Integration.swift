@@ -40,17 +40,8 @@ final class MacT3Integration {
     var publisherStatus: [String: String] = [:]
     var manualCommands: [String: String] = [:]
     private(set) var discovered: [URL] = []
-    private var discoveries = 0
-    @discardableResult func discover() async -> [URL] {
-        guard !Task.isCancelled else { return discovered }
-        discoveries += 1
-        let discovery = discoveries
-        let urls = await endpoints()
-        guard !Task.isCancelled else { return discovered }
-        if discovery == discoveries {
-            discovered = urls
-        }
-        return urls
+    func discover() async {
+        discovered = await endpoints()
     }
 
     private func endpoints() async -> [URL] {

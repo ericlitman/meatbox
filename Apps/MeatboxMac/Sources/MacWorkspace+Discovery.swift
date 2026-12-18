@@ -1,6 +1,5 @@
 import Foundation
 import MeatboxCore
-import os
 
 extension MacWorkspace {
     func verifyOwner() async {
@@ -11,21 +10,24 @@ extension MacWorkspace {
     }
 
     func discover() async throws {
-        let endpoints = await t3Integration.discover()
+        await t3Integration.discover()
         let known = try await ServerDiscovery.discover(
-            saved: accounts, additionalEndpoints: endpoints
+            saved: accounts, additionalEndpoints: t3Integration.discovered
         )
-        if discoveryGeneration == 0 {
+        let scanning = !bonjour.isEmpty
+        if !scanning {
             show(known)
         }
-        guard !joining, current == nil else { return }
+        async let chooser: Void = scanning ? refreshServers() : ()
+        guard !joining, current == nil else { return try await chooser }
         let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
-        guard !joining, current == nil else { return }
+        guard !joining, current == nil else { return try await chooser }
         if let owner {
             try await activate(owner, setupOwned: true)
         } else if known.isEmpty {
             try await installLocal(automatic: true)
         }
+        try await chooser
     }
 
     func installLocal(automatic: Bool = false) async throws {
@@ -46,6 +48,15 @@ extension MacWorkspace {
         try await activate(local, setupOwned: true)
     }
 
+    private func refreshServers() async throws {
+        let endpoints = bonjour + t3Integration.discovered
+        let candidates = try await ServerDiscovery.discover(saved: accounts,
+                                                            additionalEndpoints: endpoints)
+        try Task.checkCancellation()
+        guard endpoints == bonjour + t3Integration.discovered else { return }
+        show(candidates)
+    }
+
     private func show(_ candidates: [ServerCandidate]) {
         discoveredServers = candidates
         if candidates.contains(where: \.pinConflict) {
@@ -53,72 +64,28 @@ extension MacWorkspace {
         }
     }
 
-    func runServerDiscovery(body: NotchGeometry.Body, choosingSetupServer: Bool) async {
+    func browse(body: NotchGeometry.Body, choosingSetupServer: Bool) async {
         guard !Task.isCancelled, ServerDiscovery.shouldBrowseBonjour(
             body: body, choosingSetupServer: choosingSetupServer, preview: preview
         ) else { return }
-        let reopening = discoveryGeneration > 0
-        discoveryGeneration += 1
-        let generation = discoveryGeneration
         bonjour = []
-        if reopening, !joining {
-            discoveredServers = []
-        }
-        chooserRefresh?.cancel()
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        await withTaskCancellationHandler {
-            async let initial: Void = refreshOnEntry(generation: generation, cancelled: cancelled)
-            await ServerDiscovery.browseBonjour(
-                body: body, choosingSetupServer: choosingSetupServer, preview: preview
-            ) { endpoints in
-                await self.applyBonjour(endpoints, generation: generation, cancelled: cancelled)
-            }
-            await initial
-            if publishing(generation, cancelled) {
-                await chooserRefresh?.value
-            }
-        } onCancel: {
-            cancelled.withLock { $0 = true }
-            Task { @MainActor [weak self] in
-                guard let self, discoveryGeneration == generation else { return }
-                chooserRefresh?.cancel()
-            }
+        await ServerDiscovery.browseBonjour(
+            body: body, choosingSetupServer: choosingSetupServer, preview: preview
+        ) { endpoints in
+            await self.apply(endpoints)
         }
     }
 
-    private func publishing(_ generation: Int, _ cancelled: OSAllocatedUnfairLock<Bool>) -> Bool {
-        !Task.isCancelled && !cancelled.withLock { $0 } && discoveryGeneration == generation
-    }
-
-    private func refreshOnEntry(generation: Int, cancelled: OSAllocatedUnfairLock<Bool>) async {
-        await t3Integration.discover()
-        refreshChooser(generation: generation, cancelled: cancelled)
-    }
-
-    private func applyBonjour(
-        _ endpoints: [URL], generation: Int, cancelled: OSAllocatedUnfairLock<Bool>
-    ) {
-        guard publishing(generation, cancelled) else { return }
+    private func apply(_ endpoints: [URL]) async {
+        guard !Task.isCancelled else { return }
         bonjour = endpoints
-        refreshChooser(generation: generation, cancelled: cancelled)
-    }
-
-    private func refreshChooser(generation: Int, cancelled: OSAllocatedUnfairLock<Bool>) {
-        guard publishing(generation, cancelled) else { return }
-        chooserRefresh?.cancel()
-        chooserRefresh = Task {
-            let endpoints = bonjour + t3Integration.discovered
-            do {
-                let candidates = try await ServerDiscovery.discover(
-                    saved: accounts, additionalEndpoints: endpoints
-                )
-                guard publishing(generation, cancelled),
-                      endpoints == bonjour + t3Integration.discovered else { return }
-                show(candidates)
-            } catch {
-                guard publishing(generation, cancelled) else { return }
-                report(error)
-            }
+        do {
+            try await refreshServers()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            report(error)
         }
     }
 

@@ -18,6 +18,7 @@ private final class BrowseProbe: Sendable {
     }
 
     let state = OSAllocatedUnfairLock(initialState: State())
+    private let browser = OSAllocatedUnfairLock<AsyncStream<[URL]>.Continuation?>(initialState: nil)
     let updated: AsyncStream<Void>
     let terminated: AsyncStream<Void>
     private let signalUpdate: AsyncStream<Void>.Continuation
@@ -28,9 +29,7 @@ private final class BrowseProbe: Sendable {
         (terminated, signalTermination) = AsyncStream<Void>.makeStream()
     }
 
-    func start(
-        body: NotchGeometry.Body, choosing: Bool, yielding endpoints: [URL]
-    ) -> Task<Void, Never> {
+    func start(body: NotchGeometry.Body, choosing: Bool) -> Task<Void, Never> {
         Task {
             await ServerDiscovery.browseBonjour(
                 body: body, choosingSetupServer: choosing, preview: false,
@@ -41,7 +40,7 @@ private final class BrowseProbe: Sendable {
                             self.state.withLock { $0.terminations += 1 }
                             self.signalTermination.yield()
                         }
-                        continuation.yield(endpoints)
+                        self.browser.withLock { $0 = continuation }
                     }
                 },
                 onUpdate: { received in
@@ -50,6 +49,10 @@ private final class BrowseProbe: Sendable {
                 }
             )
         }
+    }
+
+    func browse(_ endpoints: [URL]) {
+        browser.withLock { $0 }?.yield(endpoints)
     }
 }
 
@@ -113,24 +116,28 @@ private final class BrowseProbe: Sendable {
     let firstURL = try #require(URL(string: "https://first.example.invalid"))
     let secondURL = try #require(URL(string: "https://second.example.invalid"))
 
-    let first = probe.start(body: .setup, choosing: true, yielding: [firstURL])
+    let first = probe.start(body: .setup, choosing: true)
+    _ = await updates.next()
+    probe.browse([firstURL])
     _ = await updates.next()
     let afterFirst = probe.state.withLock { $0 }
     #expect(afterFirst.starts == 1)
     #expect(afterFirst.terminations == 0)
-    #expect(afterFirst.received == [[firstURL]])
+    #expect(afterFirst.received == [[], [firstURL]])
 
     first.cancel()
     _ = await terminations.next()
     await first.value
     #expect(probe.state.withLock { $0.terminations } == 1)
 
-    let second = probe.start(body: .pairing(details: false), choosing: false, yielding: [secondURL])
+    let second = probe.start(body: .pairing(details: false), choosing: false)
+    _ = await updates.next()
+    probe.browse([secondURL])
     _ = await updates.next()
     let afterSecond = probe.state.withLock { $0 }
     #expect(afterSecond.starts == 2)
     #expect(afterSecond.terminations == 1)
-    #expect(afterSecond.received == [[firstURL], [secondURL]])
+    #expect(afterSecond.received == [[], [firstURL], [], [secondURL]])
 
     second.cancel()
     _ = await terminations.next()
@@ -157,7 +164,8 @@ func bonjourBrowseStopsWhileUpdateIsSuspended() async throws {
                     continuation.yield([url])
                 }
             },
-            onUpdate: { _ in
+            onUpdate: { endpoints in
+                guard !endpoints.isEmpty else { return }
                 await withCheckedContinuation { continuation in
                     release.withLock { $0 = continuation }
                     signalSuspended.yield()

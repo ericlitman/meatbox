@@ -55,9 +55,7 @@ struct NotchContent: View {
         }
         .task(id: browsingBonjour) {
             guard browsingBonjour else { return }
-            await workspace.runServerDiscovery(
-                body: surface.body, choosingSetupServer: choosingSetupServer
-            )
+            await workspace.browse(body: surface.body, choosingSetupServer: choosingSetupServer)
         }
     }
 
