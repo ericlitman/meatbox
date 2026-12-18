@@ -277,7 +277,8 @@ pub(super) async fn bind(
                 .environment_id
                 .as_ref()
                 .is_some_and(|s| s.trim().is_empty())
-            || (source.kind == BindingKind::T3Project) != source.environment_id.is_some()
+            || source.kind != BindingKind::GitCommonDir
+                && (source.kind == BindingKind::T3Project) != source.environment_id.is_some()
             || source
                 .subtree_rel_path
                 .as_ref()

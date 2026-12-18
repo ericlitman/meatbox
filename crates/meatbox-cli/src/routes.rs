@@ -211,7 +211,7 @@ impl Routing {
         let mut t3 = if workflow.is_some() {
             T3HarnessAdapter::default()
         } else {
-            T3HarnessAdapter::from_env()
+            client.t3.clone()
         };
         let use_t3 = self.harness.as_deref().map_or_else(
             || t3.detect() && self.owner.is_none() && !self.poll && !self.wait,
@@ -405,7 +405,7 @@ impl Command {
                 webhook_url,
             } => {
                 let ctx = if harness == "t3" {
-                    let mut t3 = T3HarnessAdapter::from_env();
+                    let mut t3 = client.t3.clone();
                     t3.webhook_url = webhook_url.or(t3.webhook_url);
                     if t3.resolve_identity()? != to_owner {
                         return Err(invalid("T3 owner must match this thread"));
@@ -425,7 +425,7 @@ impl Command {
                 publish: id,
                 revision,
             }) => {
-                let mut t3 = T3HarnessAdapter::from_env();
+                let mut t3 = client.t3.clone();
                 t3.webhook_url = webhook_url.or(t3.webhook_url);
                 let transfer = handoff.is_some();
                 let mut cid = conversation.or(handoff);
@@ -494,8 +494,7 @@ impl Command {
                         .route(&cid)?
                         .ok_or_else(|| invalid("Unknown conversation"))?;
                     if record.harness_kind == "t3"
-                        && T3HarnessAdapter::from_env().verify_deep_link()
-                            != record.route.verified_conversation_link
+                        && client.t3.verify_deep_link() != record.route.verified_conversation_link
                     {
                         return Err(invalid(
                             "Run publish --webhook-url in the T3 thread that owns this \

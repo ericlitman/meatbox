@@ -255,6 +255,7 @@ fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 }
 
 pub struct Client {
+    pub t3: meatbox_harness::T3HarnessAdapter,
     pub state: PathBuf,
     expected_account: Option<AccountId>,
     deadline: std::sync::Mutex<Option<Instant>>,
@@ -263,9 +264,14 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(state: PathBuf, expected_account: Option<AccountId>) -> Self {
+    pub fn new(
+        state: PathBuf,
+        expected_account: Option<AccountId>,
+        t3: meatbox_harness::T3HarnessAdapter,
+    ) -> Self {
         Self {
             state,
+            t3,
             expected_account,
             deadline: Default::default(),
             profile: Default::default(),

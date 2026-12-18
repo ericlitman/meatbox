@@ -6,14 +6,15 @@ typealias SavedAccount = ServerAccount
 
 @MainActor @Observable
 final class MacWorkspace {
-    private let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
+    let root = URL.applicationSupportDirectory.appending(path: "Meatbox")
     @ObservationIgnored private lazy var credentials = KeychainCredentialStore(root: root)
     @ObservationIgnored private lazy var sessions = AccountSessionManager(root: root,
                                                                           credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
+    let t3Integration = MacT3Integration()
     let approval = PairingApproval()
-    @ObservationIgnored private lazy var enrollment = OwnerEnrollment(root: root)
+    @ObservationIgnored lazy var enrollment = OwnerEnrollment(root: root)
     private(set) var discoveredServers: [ServerCandidate] = []
     @ObservationIgnored private var bonjour: [URL] = []
     let summaries = InboxRowSummaries()
@@ -253,6 +254,7 @@ extension MacWorkspace {
         try save([account] + accounts.filter { $0.id != account.id })
         enrollment.finish(account.id)
         current = account
+        Task { await updateT3(.refresh) }
         store = sessions.inbox
         media = attachments
         notifications = try sessions.transport.flatMap { transport in
@@ -300,6 +302,7 @@ extension MacWorkspace {
 
     private func revokeCurrent() async throws {
         guard let current, !switching, !joining else { return }
+        await updateT3(.uninstall)
         await notifications?.disconnect()
         try reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()
@@ -344,17 +347,14 @@ extension MacWorkspace {
 }
 
 extension MacWorkspace {
-    func monitorApprovals() {
-        guard NSApp.isActive, coordinator?.locked == false else { return }
-        approval.start(transport, enrollment: enrollment) { [weak self] in
-            self?.coordinator?.settings()
-        }
-    }
-
     private func discover() async throws {
-        let known = try await ServerDiscovery.discover(saved: accounts)
-        discoveredServers = try await ServerDiscovery.discover(saved: accounts,
-                                                               additionalEndpoints: bonjour)
+        await t3Integration.discover()
+        let known = try await ServerDiscovery.discover(
+            saved: accounts, additionalEndpoints: t3Integration.discovered
+        )
+        discoveredServers = try await ServerDiscovery.discover(
+            saved: accounts, additionalEndpoints: bonjour + t3Integration.discovered
+        )
         guard !joining, current == nil else { return }
         let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
         guard !joining, current == nil else { return }
@@ -375,8 +375,9 @@ extension MacWorkspace {
         for await endpoints in updates {
             bonjour = endpoints
             do {
-                discoveredServers = try await ServerDiscovery.discover(saved: accounts,
-                                                                       additionalEndpoints: bonjour)
+                discoveredServers = try await ServerDiscovery.discover(
+                    saved: accounts, additionalEndpoints: bonjour + t3Integration.discovered
+                )
             } catch { report(error) }
         }
     }

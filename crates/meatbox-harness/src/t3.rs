@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{env, fs, io, path::PathBuf};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct T3HarnessAdapter {
     pub t3_thread_id: Option<String>,
     pub t3_project_id: Option<String>,
@@ -107,17 +107,41 @@ impl T3HarnessAdapter {
         }
     }
 
+    pub fn home() -> Option<PathBuf> {
+        match env::var_os("T3CODE_HOME").filter(|s| !s.is_empty()) {
+            Some(home) => Some(env::current_dir().ok()?.join(home)),
+            None => Some(PathBuf::from(env::var_os("HOME")?).join(".t3")),
+        }
+    }
+
+    pub fn installation() -> Option<PathBuf> {
+        Some(PathBuf::from(env::var_os("HOME")?).join(".local/share/meatbox/installation.json"))
+    }
+
+    pub fn home_environment() -> Option<String> {
+        let value = fs::read_to_string(Self::home()?.join("userdata/environment-id")).ok()?;
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.into())
+    }
+
     pub fn from_env() -> Self {
         let non_empty = |key: &str| env::var(key).ok().filter(|v| !v.trim().is_empty());
         Self {
             t3_thread_id: non_empty("T3CODE_THREAD_ID"),
             t3_project_id: non_empty("T3CODE_PROJECT_ID"),
-            t3_environment_id: non_empty("T3CODE_ENVIRONMENT_ID").or_else(|| {
-                let home = PathBuf::from(env::var_os("T3CODE_HOME")?);
-                let value = fs::read_to_string(home.join("userdata/environment-id")).ok()?;
-                let trimmed = value.trim();
-                (!trimmed.is_empty()).then(|| trimmed.into())
-            }),
+            t3_environment_id: non_empty("T3CODE_ENVIRONMENT_ID")
+                .or_else(Self::home_environment)
+                .or_else(|| {
+                    let home = Self::home()?;
+                    let data =
+                        serde_json::from_slice::<Value>(&fs::read(Self::installation()?).ok()?)
+                            .ok()?;
+                    (data["t3Home"].as_str().map(PathBuf::from)? == home)
+                        .then(|| data["environmentId"].as_str())
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                }),
             webhook_url: non_empty("MEATBOX_T3_WEBHOOK_URL")
                 .or_else(|| non_empty("T3CODE_WEBHOOK_URL")),
         }
@@ -176,6 +200,9 @@ impl HarnessAdapter for T3HarnessAdapter {
         self.webhook_url.as_deref()
     }
 
+    fn environment_id(&self) -> Option<String> {
+        self.t3_environment_id.clone()
+    }
     fn project_hints(&self) -> Vec<String> {
         self.t3_project_id.iter().cloned().collect()
     }

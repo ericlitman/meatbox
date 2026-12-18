@@ -269,24 +269,34 @@ struct Lease {
 
 async fn ack(auth: Auth, Path(eid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        let event = authorize(conn, account, caller, &eid, false)?;
-        let receipt: EventAcknowledgement =
-            meatbox_core::decode_write(&input).map_err(Error::validation)?;
-        let mut envelope: EventEnvelope = serde_json::from_value(event)?;
-        envelope
-            .acknowledge(&receipt)
-            .map_err(|issue| Error(StatusCode::FORBIDDEN, issue.code, json!({"issues":[issue]})))?;
-        if conn.execute(
-            "UPDATE delivery_events SET delivery='acknowledged',lease_until=NULL,lease_id=NULL
-            WHERE event_id=? AND delivery IN ('saved','transportAccepted')",
-            [&eid],
-        )? != 0
-        {
-            delta(conn, &eid)?
-        }
-        Ok(Json(get_event(conn, &eid)?).into_response())
+        Ok(Json(acknowledge(conn, account, caller, &eid, input)?).into_response())
     })
     .await
+}
+
+pub(super) fn acknowledge(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    eid: &str,
+    input: Value,
+) -> Result<Value> {
+    let event = authorize(conn, account, caller, eid, false)?;
+    let receipt: EventAcknowledgement =
+        meatbox_core::decode_write(&input).map_err(Error::validation)?;
+    let mut envelope: EventEnvelope = serde_json::from_value(event)?;
+    envelope
+        .acknowledge(&receipt)
+        .map_err(|issue| Error(StatusCode::FORBIDDEN, issue.code, json!({"issues":[issue]})))?;
+    if conn.execute(
+        "UPDATE delivery_events SET delivery='acknowledged',lease_until=NULL,lease_id=NULL
+            WHERE event_id=? AND delivery IN ('saved','transportAccepted')",
+        [eid],
+    )? != 0
+    {
+        delta(conn, eid)?
+    }
+    get_event(conn, eid)
 }
 
 async fn renew(auth: Auth, Path(eid): Path<String>, Json(lease): Json<Lease>) -> Result<Response> {
@@ -367,7 +377,12 @@ fn covers(
     }
 }
 
-pub(super) fn consumer_active(conn: &Connection, account: &Account, cid: &str) -> Result<()> {
+pub(super) fn consumer_active(
+    conn: &Connection,
+    account: &Account,
+    cid: &str,
+    new_project: Option<&str>,
+) -> Result<()> {
     let credential: Option<String> = conn
         .query_row(
             "SELECT credential_id FROM conversation_routes WHERE account_id=? AND
@@ -377,7 +392,7 @@ pub(super) fn consumer_active(conn: &Connection, account: &Account, cid: &str) -
         )
         .optional()?;
     credential.map_or(Ok(()), |credential| {
-        covers(conn, account, &credential, cid, None)
+        covers(conn, account, &credential, cid, new_project)
     })
 }
 

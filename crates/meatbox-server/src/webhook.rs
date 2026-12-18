@@ -149,6 +149,11 @@ fn select(
             AND (a.allow_all_projects OR EXISTS(SELECT 1 FROM
             credential_project_grants g
             WHERE g.credential_id=a.credential_id AND g.project_id=e.project_id))
+            AND NOT EXISTS(SELECT 1 FROM t3_installation_requests q
+            WHERE q.request_id=e.request_id AND q.t3_project_id IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM t3_installation_projects p
+            WHERE p.installation_id=q.installation_id AND p.t3_project_id=q.t3_project_id
+            AND p.project_id=e.project_id))
             AND (?3 IS NULL OR (e.event_id=?3 AND route_version=?4 AND webhook_url=?5))
             AND NOT EXISTS(SELECT 1 FROM json_each(?6) f
             WHERE f.value->>0=e.event_id AND f.value->>1=c.route_version)

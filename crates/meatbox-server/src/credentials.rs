@@ -126,6 +126,18 @@ pub(super) fn authenticate(
     account: &Account,
     headers: &HeaderMap,
 ) -> Result<Credential> {
+    let caller = verify(conn, account, headers)?;
+    if t3_installations::identity(conn, &caller)?.is_some() {
+        return Err(FORBIDDEN);
+    }
+    Ok(caller)
+}
+
+pub(super) fn verify(
+    conn: &Connection,
+    account: &Account,
+    headers: &HeaderMap,
+) -> Result<Credential> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())

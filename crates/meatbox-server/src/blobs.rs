@@ -257,15 +257,7 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     file.sync_all().await?;
     auth.run(move |conn, account, caller| {
         pending(conn, account, caller, &upload, now())?;
-        let path = account.blob(&hex);
-        let shard = path.parent().ok_or(INTERNAL)?;
-        private_dir(shard)?;
-        fs::rename(&part.0, &path)?;
-        sync_dirs(shard, account.blobs.parent().ok_or(INTERNAL)?)?;
-        conn.execute(
-            "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
-            params![account.account_id, hex, size as i64],
-        )?;
+        part.install(conn, account, &hex, size)?;
         conn.execute(
             "UPDATE staged_uploads SET status='uploaded' WHERE upload_id=?",
             [upload],
@@ -276,6 +268,22 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
 }
 
 struct PartFile(PathBuf);
+
+impl PartFile {
+    fn install(self, conn: &Connection, account: &Account, hex: &str, size: u64) -> Result<()> {
+        let path = account.blob(hex);
+        let shard = path.parent().ok_or(INTERNAL)?;
+        private_dir(shard)?;
+        fs::rename(&self.0, &path)?;
+        sync_dirs(shard, account.blobs.parent().ok_or(INTERNAL)?)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO blobs VALUES (?,?,?)",
+            params![account.account_id, hex, size as i64],
+        )?;
+        Ok(())
+    }
+}
+
 impl Drop for PartFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -659,4 +667,129 @@ async fn download(auth: Auth, Path(hex): Path<String>) -> Result<Response> {
             .map_err(|_| INTERNAL)
     })
     .await
+}
+
+pub(super) struct Inline {
+    hex: String,
+    size: u64,
+    part: Option<PartFile>,
+}
+
+pub(super) fn normalize(
+    account: &Account,
+    manifest: &mut Value,
+    stage: bool,
+) -> Result<Vec<Inline>> {
+    use std::io::Write;
+    let mut files = Vec::new();
+    let Some(items) = manifest
+        .get_mut("evidence")
+        .and_then(|v| v.get_mut("attachments"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(files);
+    };
+    for item in items {
+        let obj = item.as_object_mut().ok_or(INVALID)?;
+        let bytes = match (
+            obj.remove("contentText"),
+            obj.remove("contentBase64"),
+            obj.get("availability"),
+        ) {
+            (Some(Value::String(s)), None, None) => s.into_bytes(),
+            (None, Some(Value::String(s)), None) => base64::engine::general_purpose::STANDARD
+                .decode(s)
+                .map_err(|_| INVALID)?,
+            (None, None, Some(availability)) => {
+                if obj
+                    .get("digest")
+                    .is_some_and(|v| v != &availability["digest"])
+                    || obj
+                        .get("byteSize")
+                        .is_some_and(|v| v != &availability["byteSize"])
+                {
+                    return Err(INVALID);
+                }
+                obj.remove("digest");
+                obj.remove("byteSize");
+                continue;
+            }
+            _ => return Err(INVALID),
+        };
+        let hex = hex::encode(Sha256::digest(&bytes));
+        let digest = format!("sha256:{hex}");
+        let size = bytes.len() as u64;
+        if obj.remove("digest").is_some_and(|v| v != digest)
+            || obj.remove("byteSize").is_some_and(|v| v != size)
+        {
+            return Err(Error::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "digest_mismatch",
+            ));
+        }
+        item["availability"] = json!({"kind":"present","digest":digest,"byteSize":size});
+        let part = if stage {
+            let path = account.part("inline")?;
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            let part = PartFile(path);
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            Some(part)
+        } else {
+            None
+        };
+        files.push(Inline { hex, size, part });
+    }
+    Ok(files)
+}
+
+pub(super) fn verify_inline(
+    conn: &Connection,
+    account: &Account,
+    request: &DecisionRequest,
+    files: Vec<Inline>,
+    check: bool,
+) -> Result<()> {
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: request.identity.project_id.as_str(),
+        credential: request.authority.publisher_id.as_str(),
+        owner_uploads: false,
+    };
+    for attachment in &request.evidence.attachments {
+        if let Availability::Present(media) = &attachment.availability {
+            let hex = &media.digest.as_str()[7..];
+            if !files
+                .iter()
+                .any(|f| f.hex == hex && f.size == media.byte_size)
+                && claimant.attachable_size(conn, hex)? != Some(media.byte_size as i64)
+            {
+                return Err(missing_blob());
+            }
+        }
+    }
+    if !check {
+        for file in files {
+            file.part
+                .ok_or(INTERNAL)?
+                .install(conn, account, &file.hex, file.size)?;
+            conn.execute(
+                "INSERT INTO staged_uploads VALUES (?,?,?,?,?,?,'uploaded',?,'publish')",
+                params![
+                    id("upl")?,
+                    claimant.account,
+                    claimant.project,
+                    claimant.credential,
+                    file.hex,
+                    file.size as i64,
+                    now() + UPLOAD_IDLE_SECONDS
+                ],
+            )?;
+        }
+    }
+    Ok(())
 }

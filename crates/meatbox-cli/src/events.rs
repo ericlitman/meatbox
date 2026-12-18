@@ -2,7 +2,7 @@ use super::*;
 use meatbox_core::{EventEnvelope, EventPayload};
 use meatbox_harness::{
     AccountEvent, AckEligibility, HarnessAdapter, RouteRecord, StandaloneHarnessAdapter,
-    T3HarnessAdapter, T3WorkflowHarnessAdapter, WakeEnvelope,
+    T3WorkflowHarnessAdapter, WakeEnvelope,
 };
 use std::{
     process::Command as Process,
@@ -65,6 +65,7 @@ pub struct Listen {
 }
 
 fn actor(
+    client: &Client,
     store: &AccountStore,
     event: &EventEnvelope,
 ) -> Result<(RouteRecord, Box<dyn HarnessAdapter>)> {
@@ -72,7 +73,7 @@ fn actor(
         .route(&event.conversation_id)?
         .ok_or_else(|| Failure(5, json!({"code":"unknown_conversation"})))?;
     let adapter: Box<dyn HarnessAdapter> = if record.harness_kind == "t3" {
-        Box::new(T3HarnessAdapter::from_env())
+        Box::new(client.t3.clone())
     } else if let Some(workflow) = &record.t3_workflow {
         Box::new(T3WorkflowHarnessAdapter::new(workflow.clone()))
     } else {
@@ -149,7 +150,7 @@ fn poll(client: &Client, id: &RequestId, deadline: Option<Instant>, ack: bool) -
             if identity["conversationId"] != json!(event.conversation_id) {
                 return Err("conversation mismatch".into());
             }
-            actor(&store, &event)?;
+            actor(client, &store, &event)?;
             WakeEnvelope::new(&client.account()?, id, &event, None)?;
             return if ack {
                 change(client, &event, "ack", acknowledgement(&event))
@@ -172,7 +173,7 @@ impl Listen {
         lease: &Value,
     ) -> Result<()> {
         let event = &fetched.event;
-        let (record, adapter) = actor(store, event)?;
+        let (record, adapter) = actor(client, store, event)?;
         let request = request_of(event)?;
         let receipt = thread::scope(|scope| -> Result<_> {
             let (done, rx) = mpsc::channel::<()>();
@@ -271,7 +272,7 @@ impl Command {
             Self::Ack { event_id } => {
                 let raw = client.get(&format!("/v1/events/{}", segment(event_id.as_str())))?;
                 let event: EventEnvelope = serde_json::from_value(raw)?;
-                actor(&client.store()?, &event)?;
+                actor(client, &client.store()?, &event)?;
                 change(client, &event, "ack", acknowledgement(&event))?
             }
         };

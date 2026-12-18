@@ -32,7 +32,7 @@ pub enum Project {
         project: String,
         #[command(flatten)]
         binding: Binding,
-        #[arg(long, requires = "t3_project")]
+        #[arg(long)]
         #[arg(help = "T3 environment containing the project")]
         environment_id: Option<String>,
         #[arg(long, help = "Restrict the binding to this repository-relative path")]
@@ -188,9 +188,13 @@ pub fn select(
     ] {
         if let Some(value) = value {
             sources.push(Source {
+                environment_id: if kind == BindingKind::GitCommonDir {
+                    ctx.environment_id.clone()
+                } else {
+                    None
+                },
                 kind,
                 value,
-                environment_id: None,
                 subtree_rel_path: subtree.clone(),
             });
         }
@@ -199,7 +203,7 @@ pub fn select(
         sources.push(Source {
             kind: BindingKind::T3Project,
             value: value.clone(),
-            environment_id: meatbox_harness::T3HarnessAdapter::from_env().t3_environment_id,
+            environment_id: ctx.environment_id.clone(),
             subtree_rel_path: subtree.clone(),
         });
     }

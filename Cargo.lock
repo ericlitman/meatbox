@@ -1211,6 +1211,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "meatbox-core",
+ "meatbox-harness",
  "p256",
  "rusqlite",
  "rustls-rustcrypto",

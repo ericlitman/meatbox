@@ -7,11 +7,13 @@ pub mod endpoint;
 mod events;
 mod identity;
 mod inbox;
+mod mcp;
 mod pair_requests;
 mod pairing;
 mod projects;
 pub mod push;
 mod sync;
+mod t3_installations;
 mod webhook;
 
 use axum::{
@@ -224,6 +226,8 @@ impl Service {
     pub fn router(&self) -> Router {
         Router::new()
             .merge(pair_requests::routes())
+            .merge(t3_installations::routes())
+            .merge(mcp::routes())
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))

@@ -265,7 +265,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_: Notification) {
-        Task { await workspace.helper.reconcile() }
+        Task { await workspace.helper.reconcile(); await workspace.updateT3(.refresh) }
         workspace.monitorApprovals()
         panel.visibilityChanged()
         if !workspace.joining, let controller = workspace.notifications {

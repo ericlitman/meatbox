@@ -1,6 +1,7 @@
 mod client;
 mod download;
 mod events;
+mod install;
 mod local;
 mod project;
 mod requests;
@@ -43,6 +44,12 @@ type Result<T> = std::result::Result<T, ServiceError>;
     )
 )]
 struct Cli {
+    #[arg(long, global = true, help = "T3 environment ID for this thread")]
+    t3_environment_id: Option<String>,
+    #[arg(long, global = true, help = "T3 thread ID")]
+    t3_thread_id: Option<String>,
+    #[arg(long, global = true, help = "T3 project ID")]
+    t3_project_id: Option<String>,
     #[arg(long, global = true, help = "Store account and server state here")]
     state_dir: Option<PathBuf>,
     #[arg(
@@ -57,6 +64,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Install the bundled Meatbox skill for local agents")]
+    Install,
+    #[command(about = "Remove unmodified local Meatbox skills and links")]
+    Uninstall,
     #[command(flatten)]
     Requests(requests::Command),
     #[command(flatten)]
@@ -311,8 +322,14 @@ fn run(cli: Cli) -> Result<()> {
         .state_dir
         .or_else(|| env::var_os("MEATBOX_STATE_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".meatbox"));
-    let client = Client::new(state.clone(), cli.account);
+    let mut t3 = meatbox_harness::T3HarnessAdapter::from_env();
+    t3.t3_thread_id = cli.t3_thread_id.or(t3.t3_thread_id);
+    t3.t3_project_id = cli.t3_project_id.or(t3.t3_project_id);
+    t3.t3_environment_id = cli.t3_environment_id.or(t3.t3_environment_id);
+    let client = Client::new(state.clone(), cli.account, t3);
     let output = match command {
+        Command::Install => install::apply(false)?,
+        Command::Uninstall => install::apply(true)?,
         Command::Requests(cmd) => cmd.execute(&client)?,
         Command::Routes(cmd) => cmd.execute(&client)?,
         Command::Submit(cmd) => cmd.execute(&client)?,
