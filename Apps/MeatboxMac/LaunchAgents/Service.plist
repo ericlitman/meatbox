@@ -6,10 +6,10 @@
     <key>Label</key>
     <string>$(PRODUCT_BUNDLE_IDENTIFIER).service</string>
     <key>BundleProgram</key>
-    <string>Contents/Helpers/meatbox</string>
+    <string>Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox</string>
     <key>ProgramArguments</key>
     <array>
-        <string>Contents/Helpers/meatbox</string>
+        <string>Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox</string>
         <string>serve</string>
         <string>--managed</string>
     </array>

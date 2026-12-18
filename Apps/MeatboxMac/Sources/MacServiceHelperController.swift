@@ -13,6 +13,9 @@ final class MacServiceHelperController {
     }
 
     static let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
+    static let serviceBinary = Bundle.main.bundleURL.appending(
+        path: "Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox"
+    )
     private let preview: Bool
     private let agentPlist: String?
     @ObservationIgnored private var input: Pipe?
@@ -172,7 +175,8 @@ final class MacServiceHelperController {
 
     private func foreground(_ reason: String) throws {
         let child = Process()
-        child.executableURL = Self.binary
+        child.executableURL = FileManager.default.isExecutableFile(atPath: Self.serviceBinary.path)
+            ? Self.serviceBinary : Self.binary
         child.arguments = ["serve", "--managed", "--exit-on-stdin-eof"]
         let pipe = Pipe()
         child.standardInput = pipe
