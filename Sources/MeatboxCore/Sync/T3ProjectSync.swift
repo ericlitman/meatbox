@@ -18,6 +18,7 @@
         var repositories: [String: String] = [:]
         var instances: [String: [String: String]] = [:]
         var applied: [String: Set<JSONValue>] = [:]
+        var owned: [String: Set<JSONValue>]?
 
         static func scan(
             _ client: T3MCPClient,
@@ -150,6 +151,7 @@
             let directory = try await owner.t3("projects")
             let existing = try directory.items("bindings")
             var mapped: [String: String] = [:]
+            var desired: [String: Set<JSONValue>] = [:]
             for (instance, item) in items.sorted(by: { $0.key < $1.key }) {
                 let path = try item.required("workspaceRoot")
                 guard
@@ -178,24 +180,64 @@
                 if let key {
                     repositories[key] = project
                 }
-                for binding in bindings where applied[project]?.contains(binding) != true {
-                    let present = existing.contains {
-                        $0["projectId"] == .string(project) && $0["kind"] == binding["kind"]
-                            && $0["value"] == binding["value"]
-                            && ($0["environmentId"] ?? .null) == binding["environmentId"]
-                    }
-                    if !present {
-                        _ = try await owner.t3(
-                            "projects/" + project + "/bindings",
-                            method: "POST",
-                            body: binding
-                        )
-                    }
-                    applied[project, default: []].insert(binding)
-                }
+                desired[project, default: []].formUnion(bindings)
             }
+            try await reconcile(desired, existing: Set(existing), environment: environment,
+                                owner: owner)
             instances[environment] = mapped
             return mapped
+        }
+
+        private mutating func reconcile(
+            _ desired: [String: Set<JSONValue>],
+            existing: Set<JSONValue>,
+            environment: String,
+            owner: HTTPInboxTransport
+        ) async throws {
+            var hosts = owned ?? [:]
+            var bindings = hosts.removeValue(forKey: environment) ?? []
+            defer {
+                hosts[environment] = bindings
+                owned = hosts
+            }
+            let others = Set(hosts.values.joined())
+            for binding in bindings.union(others) {
+                let project = try binding.required("projectId")
+                let source = Self.source(binding)
+                let wanted = desired[project]?.contains(source) == true
+                if wanted, existing.contains(binding) {
+                    bindings.insert(binding)
+                    continue
+                }
+                if !others.contains(binding), !wanted {
+                    if existing.contains(binding) {
+                        let identifier = try binding.required("bindingId")
+                        _ = try await owner.t3(
+                            "projects/" + project + "/bindings/" + identifier, method: "DELETE"
+                        )
+                    }
+                    applied[project]?.remove(source)
+                }
+                bindings.remove(binding)
+            }
+            for (project, sources) in desired {
+                for source in sources where applied[project]?.contains(source) != true {
+                    if !existing.contains(where: {
+                        $0["projectId"] == .string(project) && Self.source($0) == source
+                    }) {
+                        let created = try await owner.t3(
+                            "projects/" + project + "/bindings", method: "POST", body: source
+                        )
+                        bindings.insert(created)
+                    }
+                    applied[project, default: []].insert(source)
+                }
+            }
+        }
+
+        private static func source(_ binding: JSONValue) -> JSONValue {
+            .object(["kind": binding["kind"] ?? .null, "value": binding["value"] ?? .null,
+                     "environmentId": binding["environmentId"] ?? .null])
         }
     }
 #endif

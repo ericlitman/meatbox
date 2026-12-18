@@ -6,7 +6,7 @@
         let installation: String
         let credential: String
         var entries: [String: String] = [:]
-        var tasks: [String: String] = [:]
+        var tasks: [String: Set<String>] = [:]
         var revoked = false
     }
 
@@ -135,20 +135,34 @@
             }
         }
 
+        private func syncProjects(
+            _ items: [String: JSONValue], host: String, selection: T3Selection
+        ) async throws -> [String: String] {
+            var projects = record.projects
+            let home = host == client.server.environmentId ? client.server.home : nil
+            let mapped: [String: String]
+            do {
+                mapped = try await projects.sync(
+                    items,
+                    environment: host,
+                    home: home,
+                    selection: selection,
+                    owner: owner
+                )
+            } catch {
+                record.projects = projects
+                try save()
+                throw error
+            }
+            record.projects = projects
+            try save()
+            return mapped
+        }
+
         func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws {
             let items = try await T3ProjectSync.scan(client, environment: host)
             record.selections[host] = selection
-            var projects = record.projects
-            let home = host == client.server.environmentId ? client.server.home : nil
-            let mapped = try await projects.sync(
-                items,
-                environment: host,
-                home: home,
-                selection: selection,
-                owner: owner
-            )
-            record.projects = projects
-            try save()
+            let mapped = try await syncProjects(items, host: host, selection: selection)
             let scope = try JSONValue.object([
                 "environmentId": .string(host),
                 "projects": JSONValue(encoding: mapped),
@@ -289,7 +303,7 @@
                 )
                 let tasks = try await owner.t3("t3/installations/" + prior.installation + "/tasks")
                 guard case let .object(items) = tasks else { throw T3Error.invalidResponse }
-                record.hosts[host]?.tasks = try items.mapValues(fingerprint)
+                record.hosts[host]?.tasks = try items.mapValues(taskFingerprints)
                 record.hosts[host]?.revoked = true
                 try record.save(file)
             }
@@ -300,10 +314,23 @@
             record.hosts.values.contains(where: \.revoked)
         }
 
+        private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {
+            guard case var .object(fields) = task else { throw T3Error.invalidResponse }
+            if task["projectId"]?.string != nil {
+                return try [fingerprint(task)]
+            }
+            fields["projectIds"] = nil
+            return try Set(task.items("projectIds").map { project in
+                guard project.string != nil else { throw T3Error.invalidResponse }
+                fields["projectId"] = project
+                return try fingerprint(.object(fields))
+            })
+        }
+
         private func removeTask(
             _ host: String,
             _ identifier: String,
-            expected: String
+            expected: Set<String>
         ) async throws {
             let args = [
                 "environmentId": JSONValue.string(host),
@@ -324,7 +351,7 @@
                 for key in keys {
                     stable[key] = task[key]
                 }
-                guard try Self.fingerprint(.object(stable)) == expected
+                guard try expected.contains(Self.fingerprint(.object(stable)))
                 else { throw T3Error.foreignEntry }
                 _ = try await client.call("delete_scheduled_task", args)
             }

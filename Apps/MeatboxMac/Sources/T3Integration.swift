@@ -46,9 +46,20 @@ final class MacT3Integration {
     enum Action { case connect, refresh, uninstall }
 
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
-        guard !operating, let owner, let account = owner.accountId else { return }
+        guard !operating else { return }
         operating = true
         defer { operating = false }
+        let local = Result {
+            if action == .uninstall {
+                try LocalInstallation.skill("uninstall", binary: MacServiceHelperController.binary)
+            }
+        }
+        guard let owner, let account = owner.accountId else {
+            if action == .uninstall {
+                state = pending.isEmpty ? .unavailable : .pending
+            }
+            return
+        }
         let folder = AccountDirectory(root: root, accountId: account).directory
         let file = folder.appending(path: "t3-installation.json")
         do {
@@ -56,6 +67,9 @@ final class MacT3Integration {
                 pending = try await T3Integration.revoke(owner: owner, file: file).sorted()
             }
             try await run(action, owner: owner, file: file)
+            try local.get()
+        } catch where action == .uninstall && !pending.isEmpty {
+            state = .pending
         } catch T3Error.reconnect {
             state = .reconnect
         } catch T3Error.denied {
@@ -84,7 +98,6 @@ final class MacT3Integration {
             try await client.start()
             if remove {
                 try await integration.uninstall()
-                try LocalInstallation.skill("uninstall", binary: MacServiceHelperController.binary)
             } else {
                 if action == .connect {
                     try LocalInstallation.skill(

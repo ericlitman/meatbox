@@ -420,18 +420,33 @@ impl Session<'_> {
                     None,
                     true,
                 )?;
-                if let (Some(task), Some(project)) =
-                    (args["scheduledTaskId"].as_str(), ctx["projectId"].as_str())
-                {
+                if let Some(task) = args["scheduledTaskId"].as_str() {
                     let request = result["requestId"]
                         .as_str()
                         .ok_or(INTERNAL)?
                         .parse()
                         .map_err(|_| INTERNAL)?;
                     let setup = adapter.setup(&request, 1).ok_or(INTERNAL)?;
-                    let expected = json!({"prompt":setup["schedule_task"]["prompt"],
+                    let mut expected = json!({"prompt":setup["schedule_task"]["prompt"],
                         "schedule":setup["schedule_task"]["schedule"],"enabled":true,
-                        "projectId":project,"boundThreadId":ctx["threadId"],"sendMode":"queue"});
+                        "boundThreadId":ctx["threadId"],"sendMode":"queue"});
+                    if let Some(project) = ctx.get("projectId") {
+                        expected["projectId"] = project.clone();
+                    } else {
+                        let project = result["projectId"].as_str().ok_or(INTERNAL)?;
+                        let projects = conn
+                            .prepare(
+                                "SELECT t3_project_id FROM t3_installation_projects
+                                 WHERE installation_id=? AND project_id=?",
+                            )?
+                            .query_map(params![self.installation, project], |r| r.get(0))?
+                            .collect::<rusqlite::Result<Vec<String>>>()?;
+                        if let [only] = projects.as_slice() {
+                            expected["projectId"] = json!(only);
+                        } else {
+                            expected["projectIds"] = json!(projects);
+                        }
+                    }
                     conn.execute(
                         "INSERT OR IGNORE INTO t3_scheduled_tasks VALUES (?,?,?)",
                         params![self.installation, task, expected.to_string()],
