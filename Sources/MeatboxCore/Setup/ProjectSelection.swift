@@ -32,7 +32,11 @@
                 if let key = item["repositoryIdentity"]?["canonicalKey"]?.string, !key.isEmpty {
                     return "repo:" + key
                 }
-                return "\(host.utf8.count):\(host)\(instance)"
+                return instanceKey(host: host, instance: instance)
+            }
+
+            static func instanceKey(host: String, instance: String) -> String {
+                "\(host.utf8.count):\(host)\(instance)"
             }
         }
 
@@ -50,9 +54,9 @@
             rule: T3Selection = .all(excluding: []), knownIDs: Set<String> = [],
             installed: Bool = false
         ) throws {
-            self.rule = rule
             self.installed = installed
             var unique: [String: Project] = [:]
+            var aliases: [String: Set<String>] = [:]
             for host in inventory.keys.sorted() {
                 for (instance, item) in (inventory[host] ?? [:]).sorted(by: { $0.key < $1.key }) {
                     let path = try item.required("workspaceRoot")
@@ -64,6 +68,10 @@
                         continue
                     }
                     let id = Project.identity(item, host: host, instance: instance)
+                    let key = Project.instanceKey(host: host, instance: instance)
+                    if key != id {
+                        aliases[id, default: []].insert(key)
+                    }
                     let pinned = item["pinnedAt"]?.string != nil || item["pinned"] == .bool(true)
                     if unique[id] == nil || pinned && unique[id]?.pinned == false {
                         let digest = SHA256.hash(data: Data(id.utf8)).hex
@@ -72,10 +80,9 @@
                     }
                 }
             }
-            self.knownIDs = knownIDs.union(unique.keys)
-            switch rule {
-            case let .all(ids), let .selected(ids): self.knownIDs.formUnion(ids)
-            }
+            self.rule = rule.merging(aliases)
+            self.knownIDs = knownIDs.subtracting(aliases.values.joined()).union(unique.keys)
+                .union(self.rule.ids)
             projects = unique.values.sorted {
                 if $0.pinned != $1.pinned {
                     return $0.pinned
@@ -174,10 +181,38 @@
     }
 
     extension T3Selection {
+        var ids: Set<String> {
+            switch self {
+            case let .all(ids), let .selected(ids): ids
+            }
+        }
+
+        func merging(_ aliases: [String: Set<String>]) -> Self {
+            var ids = ids
+            for (id, stale) in aliases {
+                if !ids.isDisjoint(with: stale) {
+                    ids.insert(id)
+                }
+                ids.subtract(stale)
+            }
+            return switch self {
+            case .all: .all(excluding: ids)
+            case .selected: .selected(ids)
+            }
+        }
+
         func instances(_ items: [String: JSONValue], host: String) -> Self {
             let allowed = Set(items.compactMap { instance, item in
-                let id = ProjectSelection.Project.identity(item, host: host, instance: instance)
-                return includes(id) ? instance : nil
+                let keys = [
+                    ProjectSelection.Project.identity(item, host: host, instance: instance),
+                    ProjectSelection.Project.instanceKey(host: host, instance: instance),
+                ]
+                let included = if case .all = self {
+                    keys.allSatisfy(includes)
+                } else {
+                    keys.contains(where: includes)
+                }
+                return included ? instance : nil
             })
             switch self {
             case .all: return .all(excluding: Set(items.keys).subtracting(allowed))

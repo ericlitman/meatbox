@@ -92,6 +92,17 @@ public enum ServerDiscovery {
         return candidates(found, pins: pins, records: records)
     }
 
+    static func conflicts(_ account: ServerAccount, pins: [ServerAccount]) -> Bool {
+        pins.contains { $0.id == account.id && $0.key != account.key }
+    }
+
+    public static func matchesPins(
+        _ account: ServerAccount, saved: [ServerAccount]
+    ) throws -> Bool {
+        let pins = try saved + SyncedEnrollmentStore.records().map(\.account) + profiles()
+        return !conflicts(account, pins: pins)
+    }
+
     static func candidates(
         _ found: [ServerAccount], pins: [ServerAccount], records: [SyncedEnrollment] = []
     ) -> [ServerCandidate] {
@@ -100,9 +111,7 @@ public enum ServerDiscovery {
             .compactMap { account in
                 guard seen[account.id, default: []].insert(account.key).inserted,
                       !SyncedEnrollmentStore.dismissed(account.id) else { return nil }
-                let conflict = (pins + found).contains {
-                    $0.id == account.id && $0.key != account.key
-                }
+                let conflict = conflicts(account, pins: pins + found)
                 let record = records.first {
                     $0.account.id == account.id && $0.account.key == account.key
                 }

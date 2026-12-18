@@ -14,18 +14,23 @@ extension MacWorkspace {
         let known = try await ServerDiscovery.discover(
             saved: accounts, additionalEndpoints: t3Integration.discovered
         )
-        try await refreshServers()
-        guard !joining, current == nil else { return }
+        let scanning = !bonjour.isEmpty
+        if !scanning {
+            show(known)
+        }
+        async let chooser: Void = scanning ? refreshServers() : ()
+        guard !joining, current == nil else { return try await chooser }
         let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
-        guard !joining, current == nil else { return }
+        guard !joining, current == nil else { return try await chooser }
         if let owner {
             try await activate(owner, setupOwned: true)
         } else if known.isEmpty {
-            try await installLocal()
+            try await installLocal(automatic: true)
         }
+        try await chooser
     }
 
-    func installLocal() async throws {
+    func installLocal(automatic: Bool = false) async throws {
         guard !preview, !joining, !switching else { throw CancellationError() }
         if UserDefaults.standard.bool(forKey: "localServiceStopped") {
             message = "Start the local service in Settings to use this Mac."
@@ -33,6 +38,9 @@ extension MacWorkspace {
         }
         let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
         try Task.checkCancellation()
+        if automatic, current != nil {
+            return
+        }
         guard let local, !joining, local.matches(discoveredServers) else {
             message = helper.description
             throw PairingProblem.unreachable
@@ -41,13 +49,14 @@ extension MacWorkspace {
     }
 
     private func refreshServers() async throws {
-        var endpoints: [URL]
-        var candidates: [ServerCandidate]
-        repeat {
-            endpoints = bonjour + t3Integration.discovered
-            candidates = try await ServerDiscovery.discover(saved: accounts,
+        let endpoints = bonjour + t3Integration.discovered
+        let candidates = try await ServerDiscovery.discover(saved: accounts,
                                                             additionalEndpoints: endpoints)
-        } while endpoints != bonjour + t3Integration.discovered
+        guard endpoints == bonjour + t3Integration.discovered else { return }
+        show(candidates)
+    }
+
+    private func show(_ candidates: [ServerCandidate]) {
         discoveredServers = candidates
         if candidates.contains(where: \.pinConflict) {
             message = "A server’s signing key changed. Verify the server before connecting."

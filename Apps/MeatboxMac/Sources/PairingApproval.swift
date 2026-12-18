@@ -177,13 +177,11 @@ struct RequestApproval: View {
                     account = candidate
                 } else {
                     guard let url = URL(string: address) else { throw PairingProblem.address }
-                    let found = try await ServerDiscovery.discover(
-                        saved: candidates.map(\.account), additionalEndpoints: [url]
-                    )
                     let client = try HTTPInboxTransport(endpoint: url)
                     account = try await client.verifyIdentity()
                     await client.stop()
-                    guard account.matches(found) else { throw PairingProblem.changed }
+                    guard try ServerDiscovery.matchesPins(account, saved: candidates.map(\.account))
+                    else { throw PairingProblem.changed }
                 }
                 try await request(account) { code = $0 }
             } catch where !Task.isCancelled {

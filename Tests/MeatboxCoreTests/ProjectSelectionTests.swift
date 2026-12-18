@@ -88,6 +88,30 @@
             #expect(instances.includes("future") == (action == "scope" || action == "excluded"))
         }
 
+        @Test(arguments: [false, true])
+        func gainedCanonicalKey(selected: Bool) throws {
+            let bare = ["a": JSONValue.object(["title": .string("Atlas"),
+                                               "workspaceRoot": .string("work")])]
+            let keyed = ["a": item("Atlas", "a")]
+            var before = try ProjectSelection(inventory: ["home": bare], local: "home",
+                                              home: .temporaryDirectory)
+            if selected {
+                before.clear()
+            }
+            before.toggle(before.projects[0])
+            #expect(before.rule.instances(keyed, host: "home").includes("a") == selected)
+            var after = try ProjectSelection(inventory: ["home": keyed], local: "home",
+                                             home: .temporaryDirectory, rule: before.rule,
+                                             knownIDs: before.knownIDs)
+            #expect(after.checked(after.projects[0]) == selected)
+            after.scope = selected ? .all : .selected
+            #expect(after.rule.instances(keyed, host: "home").includes("a") == selected)
+            after.scope = selected ? .selected : .all
+            after.toggle(after.projects[0])
+            #expect(after.checked(after.projects[0]) == !selected)
+            #expect(after.rule.instances(keyed, host: "home").includes("a") == !selected)
+        }
+
         @Test(arguments: [
             ("all", false, false, true), ("all", true, false, true),
             ("selected", false, false, false), ("selected", true, false, false),

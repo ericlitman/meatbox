@@ -190,15 +190,12 @@ struct SetupProjectPicker: View {
         VStack(spacing: 0) {
             ReaderDivider()
             DisclosureGroup(isExpanded: $session.skipped) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("No project (scratch)", systemImage: "lock")
-                        ForEach(session.selection.archived.indices, id: \.self) { index in
-                            Label(session.selection.archived[index], systemImage: "archivebox")
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: CGFloat(session.selection.archived.count + 1) * 24)
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("No project (scratch)", systemImage: "lock")
+                    ForEach(session.selection.archived.indices, id: \.self) { index in
+                        Label(session.selection.archived[index], systemImage: "archivebox")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             } label: {
                 HStack(spacing: 5) {
                     Text("Skipped").font(Appearance.section)

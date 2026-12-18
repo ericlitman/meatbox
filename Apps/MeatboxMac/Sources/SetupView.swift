@@ -163,8 +163,10 @@ struct SetupView<Handle: View>: View {
     }
 
     private var paused: Bool {
-        session.outcomes.isEmpty && session.selection.scope == .selected && session.selection
-            .count == 0
+        session.selection.scope == .selected && session.selection.count == 0
+            && [.failed, .restricted, .awaitingAuthorization].allSatisfy {
+                session.outcomes[$0] == nil
+            }
     }
 
     private var completion: some View {
@@ -203,7 +205,7 @@ struct SetupView<Handle: View>: View {
                 }
             }
             HStack {
-                Button("Edit projects") { session.step = .projects }
+                Button("Edit projects", action: session.editProjects)
                     .buttonStyle(ReaderButton.quiet)
                 Spacer()
                 Button("Add Device") { session.showingCode = true }

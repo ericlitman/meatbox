@@ -47,11 +47,6 @@ struct SetupServerView: View {
                     row(server, selected: server.id == selected)
                 }
             }
-            .onChange(of: selected, initial: true) {
-                if let selected {
-                    session.selected = selected
-                }
-            }
             .onMoveCommand { direction in
                 guard let index = servers.firstIndex(where: { $0.id == selected }) else { return }
                 let next = index + (direction == .down || direction == .right ? 1 : -1)

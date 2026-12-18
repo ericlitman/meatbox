@@ -265,13 +265,13 @@ extension SetupSession {
             try Task.checkCancellation()
             if input.isEmpty {
                 guard let url = URL(string: address) else { throw PairingProblem.address }
-                let found = try await ServerDiscovery.discover(saved: workspace.accounts,
-                                                               additionalEndpoints: [url])
                 let client = try HTTPInboxTransport(endpoint: url)
                 let account = try await client.verifyIdentity()
                 await client.stop()
                 try Task.checkCancellation()
-                guard account.matches(found) else { throw PairingProblem.changed }
+                guard try ServerDiscovery.matchesPins(account, saved: workspace.accounts) else {
+                    throw PairingProblem.changed
+                }
                 try await connect(account)
                 try await edit()
             } else {
@@ -301,6 +301,10 @@ extension SetupSession {
     }
 
     func editProjects() {
+        if workspace.preview {
+            step = .projects
+            return
+        }
         run { [self] in try await edit() }
     }
 
