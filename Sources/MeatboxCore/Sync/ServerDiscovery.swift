@@ -129,6 +129,48 @@ public enum ServerDiscovery {
         }
     }
 
+    public static func shouldBrowseBonjour(
+        body: NotchGeometry.Body, choosingSetupServer: Bool, preview: Bool
+    ) -> Bool {
+        guard !preview else { return false }
+        switch body {
+        case .pairing: return true
+        case .setup: return choosingSetupServer
+        default: return false
+        }
+    }
+
+    public static func browseBonjour(
+        body: NotchGeometry.Body,
+        choosingSetupServer: Bool,
+        preview: Bool,
+        stream: () -> AsyncStream<[URL]> = bonjour,
+        onUpdate: @escaping @Sendable ([URL]) async -> Void
+    ) async {
+        guard !Task.isCancelled,
+              shouldBrowseBonjour(
+                  body: body, choosingSetupServer: choosingSetupServer, preview: preview
+              )
+        else { return }
+        let updates = stream()
+        var last = Set<URL>()
+        var update: Task<Void, Never>? = Task { await onUpdate([]) }
+        for await endpoints in updates {
+            guard !Task.isCancelled else { break }
+            let next = Set(endpoints)
+            guard next != last else { continue }
+            last = next
+            update?.cancel()
+            update = Task { await onUpdate(endpoints) }
+        }
+        let finalUpdate = update
+        await withTaskCancellationHandler {
+            await finalUpdate?.value
+        } onCancel: {
+            finalUpdate?.cancel()
+        }
+    }
+
     public static func bonjour() -> AsyncStream<[URL]> {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_meatbox._tcp", domain: nil),
                                 using: .tcp)

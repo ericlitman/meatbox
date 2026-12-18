@@ -229,30 +229,13 @@ struct InboxSummary: View {
 }
 
 extension SyncFailure {
-    var title: String {
-        switch self {
-        case .noNetwork: "You’re offline"
-        case .serverUnreachable: "Can’t reach your server"
-        case .unauthorized: "This device was disconnected"
-        case .other: "Couldn’t load inbox"
-        }
-    }
-
     var symbol: String {
         switch self {
         case .noNetwork: "wifi.slash"
         case .serverUnreachable: "server.rack"
         case .unauthorized: "lock"
+        case .serverUpdateRequired: "arrow.triangle.2.circlepath"
         case .other: "exclamationmark.triangle"
-        }
-    }
-
-    var recovery: String {
-        switch self {
-        case .noNetwork: "Check your connection and try again."
-        case let .serverUnreachable(host): "Check that Meatbox is running on \(host)."
-        case .unauthorized: "Pair this device again to keep receiving decisions."
-        case .other: "Try again in a moment."
         }
     }
 }
@@ -284,15 +267,16 @@ struct SyncBanner: View {
     var repair: (() -> Void)?
 
     var body: some View {
-        let unauthorized = store.failure == .unauthorized
+        let showsRecovery = store.failure == .unauthorized
+            || store.failure == .serverUpdateRequired
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Label(store.syncLabel,
                       systemImage: store.failure?.symbol ?? "clock.arrow.circlepath")
                     .monospacedDigit().foregroundStyle(Appearance.detail)
-                    .accessibilityHint(unauthorized ? "" : store.syncFailure.recovery)
-                if unauthorized {
-                    Text(SyncFailure.unauthorized.recovery)
+                    .accessibilityHint(showsRecovery ? "" : store.syncFailure.recovery)
+                if showsRecovery {
+                    Text(store.syncFailure.recovery)
                 }
             }
             .font(.footnote)

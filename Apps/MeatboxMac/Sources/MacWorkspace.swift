@@ -342,12 +342,6 @@ extension MacWorkspace {
         accounts = list
     }
 
-    func report(_ error: any Error) {
-        if !(error is URLError) {
-            message = String(describing: error)
-        }
-    }
-
     private func reset(setupOwned: Bool = false) throws {
         t3Integration.cancel()
         if !setupOwned {

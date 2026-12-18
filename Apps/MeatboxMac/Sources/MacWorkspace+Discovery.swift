@@ -52,6 +52,7 @@ extension MacWorkspace {
         let endpoints = bonjour + t3Integration.discovered
         let candidates = try await ServerDiscovery.discover(saved: accounts,
                                                             additionalEndpoints: endpoints)
+        try Task.checkCancellation()
         guard endpoints == bonjour + t3Integration.discovered else { return }
         show(candidates)
     }
@@ -63,13 +64,41 @@ extension MacWorkspace {
         }
     }
 
-    func browse(_ updates: AsyncStream<[URL]>?) async {
-        guard let updates else { return }
-        for await endpoints in updates {
-            bonjour = endpoints
-            do {
-                try await refreshServers()
-            } catch { report(error) }
+    func browse(body: NotchGeometry.Body, choosingSetupServer: Bool) async {
+        guard !Task.isCancelled, ServerDiscovery.shouldBrowseBonjour(
+            body: body, choosingSetupServer: choosingSetupServer, preview: preview
+        ) else { return }
+        bonjour = []
+        await ServerDiscovery.browseBonjour(
+            body: body, choosingSetupServer: choosingSetupServer, preview: preview
+        ) { endpoints in
+            await self.apply(endpoints)
         }
+    }
+
+    private func apply(_ endpoints: [URL]) async {
+        guard !Task.isCancelled else { return }
+        bonjour = endpoints
+        do {
+            try await refreshServers()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            report(error)
+        }
+    }
+
+    func report(_ error: any Error) {
+        if error is URLError {
+            return
+        }
+        if error as? InboxError == .serverUpdateRequired {
+            if store?.failure != .serverUpdateRequired {
+                message = SyncFailure.serverUpdateRequired.recovery
+            }
+            return
+        }
+        message = String(describing: error)
     }
 }

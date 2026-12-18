@@ -10,6 +10,7 @@ extension NWConnection {
     func receiveRequest(
         pending: Data = Data(),
         advertising: @escaping @Sendable (String) -> String = { $0 },
+        interceptIdentity: Bool = true,
         respond: @escaping @Sendable (Data) -> Void
     ) {
         receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
@@ -19,15 +20,17 @@ extension NWConnection {
                   let end = request.range(of: "\r\n\r\n")
             else {
                 return self.receiveRequest(pending: bytes, advertising: advertising,
-                                           respond: respond)
+                                           interceptIdentity: interceptIdentity, respond: respond)
             }
             let body = Data(request[end.upperBound...].utf8)
             let length = request.lowercased().firstMatch(of: /content-length: (\d+)/)
             if let length, body.count < Int(length.1) ?? 0 {
                 return self.receiveRequest(pending: bytes, advertising: advertising,
-                                           respond: respond)
+                                           interceptIdentity: interceptIdentity, respond: respond)
             }
-            guard let path = request.firstMatch(of: #/^POST (\S*)/v1/identity /#)?.1 else {
+            guard interceptIdentity,
+                  let path = request.firstMatch(of: #/^POST (\S*)/v1/identity /#)?.1
+            else {
                 return respond(bytes)
             }
             guard let fields = try? JSONDecoder().decode([String: String].self, from: body),

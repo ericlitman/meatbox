@@ -18,6 +18,18 @@ struct NotchContent: View {
         surface.detached && width >= Self.splitWidth
     }
 
+    private var choosingSetupServer: Bool {
+        workspace.setup.step == .launch
+            || workspace.setup.step == .otherHost
+            || workspace.setup.step == .deviceApproval
+    }
+
+    private var browsingBonjour: Bool {
+        ServerDiscovery.shouldBrowseBonjour(
+            body: surface.body, choosingSetupServer: choosingSetupServer, preview: workspace.preview
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if surface.visiting, surface.page != .setup {
@@ -42,6 +54,10 @@ struct NotchContent: View {
             if let store = workspace.store {
                 await workspace.notifications?.reconcile(store.cache, freshness: store.freshness)
             }
+        }
+        .task(id: browsingBonjour) {
+            guard browsingBonjour else { return }
+            await workspace.browse(body: surface.body, choosingSetupServer: choosingSetupServer)
         }
     }
 
