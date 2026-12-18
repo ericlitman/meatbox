@@ -14,6 +14,7 @@
         var hosts: [String: T3Host] = [:]
         var projects = T3ProjectSync()
         var selections: [String: T3Selection] = [:]
+        var projectRule: T3Selection?
 
         static func load(_ file: URL) throws -> Self {
             if FileManager.default.fileExists(atPath: file.path) {
@@ -50,6 +51,8 @@
     }
 
     @MainActor public final class T3Integration {
+        public private(set) var outcomes: [String: InstallationOutcome] = [:]
+        public private(set) var names: [String: String] = [:]
         let owner: HTTPInboxTransport
         let client: T3MCPClient
         let file: URL
@@ -67,68 +70,63 @@
             try record.save(file)
         }
 
-        public static func environments(_ client: T3MCPClient) async throws -> [String: JSONValue] {
-            let local = client.server.environmentId
-            let current = try await client.call("t3_environment_read")
-            guard current["environmentId"] == .string(local) else { throw T3Error.mismatch }
-            var hosts = [local: current]
-            let result = try await client.call("t3_environment_links")
-            for link in try result.items("links") where link["status"] == .string("reachable") {
-                let identifier = try link.required("environmentId")
-                hosts[identifier] = link
+        public func inventory() async throws -> ProjectSelection {
+            var items: [String: [String: JSONValue]] = [:]
+            let server = client.server
+            for (host, info) in try await Self.environments(client) {
+                if host == server.environmentId {
+                    items[host] = try await T3ProjectSync.scan(client, environment: host)
+                } else if info["access"] == .string("full-access") {
+                    items[host] = try? await T3ProjectSync.scan(client, environment: host)
+                }
             }
-            return hosts
+            try Task.checkCancellation()
+            return try ProjectSelection(inventory: items, local: server.environmentId,
+                                        home: server.home,
+                                        rule: record.projectRule ?? .all(excluding: []))
         }
 
-        public static func endpoints(_ client: T3MCPClient) async throws -> [URL] {
-            var urls = Set<URL>()
-            for host in try await environments(client).keys {
-                let result = try? await client.call(
-                    "t3_mcp_servers_read",
-                    ["environmentId": .string(host)]
-                )
-                guard
-                    let raw = result?["servers"]?["meatbox"]?["url"]?.string,
-                    let url = URL(string: raw), url.lastPathComponent == "mcp",
-                    host == client.server.environmentId || !T3Server.loopback(url),
-                    let endpoint = try? EndpointMigration
-                    .normalized(url.deletingLastPathComponent())
-                else { continue }
-                urls.insert(endpoint)
-            }
-            return Array(urls)
+        public func sync(_ selection: ProjectSelection) async throws {
+            record.projectRule = selection.rule
+            try await sync([:])
         }
 
         public func sync(_ selections: [String: T3Selection] = [:]) async throws {
             let capabilities = try await client.call("orchestrator_capabilities")
             guard capabilities["runtimeMode"] == .string("full-access")
             else { throw T3Error.denied }
-            let hosts = try await Self.environments(client)
+            let hosts = try await Self.allHosts(client)
             let endpoint = try await owner.sessionInfo().publicUrl
             pending = Set(record.hosts.keys).subtracting(hosts.keys)
+            outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
+            names = hosts.mapValues { $0["label"]?.string ?? "" }
+            names[client.server.environmentId] = "This Mac"
+            if !selections.isEmpty {
+                record.projectRule = nil
+            }
+            try Task.checkCancellation()
+            try save()
             for host in hosts.keys.sorted() {
+                try Task.checkCancellation()
                 do {
                     if host != client.server.environmentId {
-                        guard hosts[host]?["access"] == .string("full-access")
-                        else { throw T3Error.denied }
-                        guard !T3Server.loopback(endpoint) else { throw T3Error.remoteLoopback }
-                        let info = try await client.call(
-                            "t3_environment_read",
-                            ["environmentId": .string(host)]
-                        )
-                        guard info["environmentId"] == .string(host) else { throw T3Error.mismatch }
+                        try await checkRemote(host, info: hosts[host], endpoint: endpoint)
                     }
-                    try await reconcile(
-                        host,
-                        endpoint: endpoint,
-                        selection: selections[host] ?? record
-                            .selections[host] ?? .all(excluding: [])
-                    )
-                } catch T3Error.reconnect {
-                    throw T3Error.reconnect
+                    let selection = selections[host] ?? record
+                        .selections[host] ?? .all(excluding: [])
+                    try await reconcile(host, endpoint: endpoint, selection: selection)
+                    outcomes[host] = .configured
                 } catch {
+                    try Task.checkCancellation()
                     pending.insert(host)
-                    if host == client.server.environmentId {
+                    switch error {
+                    case T3Error.reconnect,
+                         T3Error.expiredLink: outcomes[host] = .awaitingAuthorization
+                    case T3Error.denied, T3Error.remoteLoopback: outcomes[host] = .restricted
+                    case T3Error.unreachable, is URLError: outcomes[host] = .offline
+                    default: outcomes[host] = .failed
+                    }
+                    if host == client.server.environmentId || error as? T3Error == .reconnect {
                         throw error
                     }
                 }
@@ -161,6 +159,7 @@
 
         func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws {
             let items = try await T3ProjectSync.scan(client, environment: host)
+            let selection = record.projectRule?.instances(items, host: host) ?? selection
             record.selections[host] = selection
             let mapped = try await syncProjects(items, host: host, selection: selection)
             let scope = try JSONValue.object([
@@ -308,6 +307,10 @@
                 try record.save(file)
             }
             return Set(record.hosts.keys)
+        }
+
+        var registered: Bool {
+            !record.hosts.isEmpty
         }
 
         var needsCleanup: Bool {

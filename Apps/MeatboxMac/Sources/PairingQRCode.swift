@@ -8,12 +8,16 @@ struct PairingQRCode: View {
         let generation: Int
     }
 
-    let transport: HTTPInboxTransport
+    let transport: HTTPInboxTransport?
     @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
     @State private var image: CGImage?
     @State private var offer: CreatedPairingOffer?
     @State private var problem: PairingProblem?
     @State private var generation = 0
+    #if os(macOS)
+        @State private var copied: Int?
+    #endif
 
     var body: some View {
         VStack(spacing: 16) {
@@ -21,22 +25,30 @@ struct PairingQRCode: View {
             if let image, let offer {
                 Image(decorative: image, scale: 1)
                     .interpolation(.none).resizable().scaledToFit()
+                #if os(macOS)
+                    .frame(width: 240, height: 240)
+                #else
                     .frame(maxWidth: 260, maxHeight: 260)
+                #endif
                     .padding(20).background(.white)
                     .accessibilityLabel("Pairing QR code")
                 Text(PairRequestCode.display(offer.shortCode)).font(.title.monospaced())
+                Text(address).font(.body).textSelection(.enabled)
                 Text("Expires \(offer.expiresAt.date, style: .time)")
                 HStack {
                     Button("Copy Link") {
                         #if os(macOS)
+                            guard transport != nil else { return }
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(offer.pairingUri.absoluteString,
-                                                           forType: .string)
+                            let board = NSPasteboard.general
+                            if board.setString(offer.pairingUri.absoluteString, forType: .string) {
+                                copied = board.changeCount
+                            }
                         #else
                             UIPasteboard.general.string = offer.pairingUri.absoluteString
                         #endif
                     }
-                    ShareLink(item: offer.pairingUri)
+                    ShareLink(item: offer.pairingUri).disabled(transport == nil)
                 }
             } else if let problem {
                 Text(problem.message)
@@ -50,19 +62,47 @@ struct PairingQRCode: View {
         }
         .padding(24)
         #if os(macOS)
-            .frame(width: 420)
+            .frame(width: 420).onDisappear(perform: clearOffer)
         #endif
-            .task(id: OfferKey(account: transport.accountId, generation: generation)) {
+            .task(id: OfferKey(account: transport?.accountId, generation: generation)) {
                 await generate()
             }
     }
 
-    private func generate() async {
-        problem = nil
+    private func clearOffer() {
         offer = nil
         image = nil
+        address = ""
+        #if os(macOS)
+            if let copied, NSPasteboard.general.changeCount == copied {
+                NSPasteboard.general.clearContents()
+            }
+            copied = nil
+        #endif
+    }
+
+    private func generate() async {
+        problem = nil
+        clearOffer()
         do {
-            let issued = try await transport.createPairingOffer()
+            let issued: CreatedPairingOffer
+            if let transport {
+                let server = try await transport.sessionInfo().publicUrl
+                guard server.scheme == "https" else { throw PairingProblem.address }
+                issued = try await transport.createPairingOffer()
+                let invitation = try PairingInvitation(issued.pairingUri.absoluteString,
+                                                       physicalPhone: true)
+                guard invitation.endpoint == server else { throw PairingProblem.changed }
+                address = server.serverAddress
+            } else {
+                #if os(macOS) && DEBUG
+                    guard SetupFixtures.enabled else { return }
+                    issued = try SetupFixtures.offer()
+                    address = "https://home.example.test:7443"
+                #else
+                    return
+                #endif
+            }
             try Task.checkCancellation()
             let filter = CIFilter.qrCodeGenerator()
             filter.message = Data(issued.pairingUri.absoluteString.utf8)
@@ -71,9 +111,10 @@ struct PairingQRCode: View {
             else { throw PairingProblem.invalid }
             offer = issued
             image = code
+            guard transport != nil else { return }
             try await Task.sleep(for: .seconds(max(0, issued.expiresAt.date.timeIntervalSinceNow)))
-            offer = nil
-            image = nil
+            try Task.checkCancellation()
+            clearOffer()
             problem = .expired
         } catch where !Task.isCancelled {
             problem = PairingProblem.failure(error, exchanging: false)

@@ -53,6 +53,14 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
         showingCode = false
     }
 
+    func setup(edit: Bool = false) {
+        previous = .setup
+        window?.close()
+        if edit {
+            coordinator.workspace.setup.editProjects()
+        }
+    }
+
     func pair() {
         previous = .pairing
         window?.close()
@@ -70,10 +78,10 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
         window = nil
         defer { previous = nil }
         guard let previous else { return }
-        if previous != .pairing, coordinator.panel.surface.visiting {
+        if previous != .pairing, previous != .setup, coordinator.panel.surface.visiting {
             return
         }
-        coordinator.panel.visit(previous == .inbox ? coordinator.panel.surface.inbox : previous)
+        coordinator.panel.visit(previous)
     }
 }
 
@@ -109,6 +117,7 @@ struct MacSettingsView: View {
                 MacNotificationSettingsView(controller: notifications)
             }
             Section("Account") {
+                Button("Continue setup") { owner.setup() }
                 if let current = workspace.current {
                     LabeledContent("Name", value: current.name)
                     LabeledContent("Server", value: current.endpoint.serverHost)
@@ -140,7 +149,9 @@ struct MacSettingsView: View {
                 if let message = workspace.message {
                     Text(message)
                 }
-            }.disabled(workspace.switching || workspace.preview)
+            }
+            .disabled(workspace.switching || workspace.preview || workspace.setup
+                .step == .installing)
             Section("Advanced") {
                 DisclosureGroup("Local Service") { helperControls }
                 if workspace.transport != nil {
@@ -150,10 +161,14 @@ struct MacSettingsView: View {
                         if workspace.t3Integration.operating {
                             Button("Cancel") { workspace.t3Integration.cancel() }
                         } else {
-                            Button("Connect…") { Task { await workspace.updateT3(.connect) } }
+                            let connected = workspace.t3Integration.state == .connected
+                            Button(connected ? "Edit projects" : "Connect…") {
+                                owner.setup(edit: true)
+                            }
+                            .disabled(workspace.setup.busy)
                             Button("Uninstall", role: .destructive) {
                                 Task { await workspace.updateT3(.uninstall) }
-                            }
+                            }.disabled(workspace.setup.busy)
                         }
                     }
                 }

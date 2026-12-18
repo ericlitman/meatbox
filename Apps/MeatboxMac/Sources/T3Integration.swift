@@ -26,6 +26,11 @@ final class MacT3Integration {
         self.store = store
     }
 
+    private func installationFile(_ account: AccountId, _ root: URL) -> URL {
+        let slug = AccountDirectory(root: root, accountId: account).directory.lastPathComponent
+        return root.appending(path: "t3-installations").appending(component: slug + ".json")
+    }
+
     private(set) var discovered: [URL] = []
     func discover() async {
         discovered = await endpoints()
@@ -47,7 +52,7 @@ final class MacT3Integration {
         }
     }
 
-    enum Action { case connect, refresh, uninstall }
+    enum Action { case refresh, uninstall }
 
     func cancel() {
         task?.cancel()
@@ -80,8 +85,7 @@ final class MacT3Integration {
             }
             return
         }
-        let slug = AccountDirectory(root: root, accountId: account).directory.lastPathComponent
-        let file = root.appending(path: "t3-installations").appending(component: slug + ".json")
+        let file = installationFile(account, root)
         do {
             if action == .uninstall {
                 pending = try await T3Integration.revoke(owner: owner, file: file).sorted()
@@ -102,18 +106,17 @@ final class MacT3Integration {
 
     private func run(_ action: Action, owner: HTTPInboxTransport, file: URL) async throws {
         let server = try await T3Discovery.discover()
-        let grant: T3Grant
-        if action == .connect {
-            grant = try await T3Browser.authorize(server)
-            try store.write(grant, for: server)
-        } else if let saved = try store.read(server) {
-            grant = saved
-        } else {
+        guard let grant = try store.read(server) else {
             state = pending.isEmpty ? .disconnected : .pending
             return
         }
         let client = try T3MCPClient(server: server, grant: grant)
         let integration = try T3Integration(owner: owner, client: client, file: file)
+        if action == .refresh, !integration.registered {
+            state = .disconnected
+            pending = []
+            return
+        }
         let remove = action == .uninstall || integration.needsCleanup
         do {
             try await client.start()
@@ -121,12 +124,6 @@ final class MacT3Integration {
                 try await integration.uninstall()
             } else {
                 try await integration.sync()
-                if action == .connect {
-                    try? LocalInstallation.skill(
-                        "install",
-                        binary: MacServiceHelperController.binary
-                    )
-                }
             }
             pending = integration.pending.sorted()
         } catch {
@@ -146,6 +143,80 @@ final class MacT3Integration {
     }
 }
 
+extension MacT3Integration {
+    func authorize(copyCode: Bool) async throws {
+        let server = try await T3Discovery.discover()
+        try Task.checkCancellation()
+        let grant = try await T3Browser.authorize(server, copyCode: copyCode)
+        try Task.checkCancellation()
+        try store.write(grant, for: server)
+    }
+
+    private func connected<Result>(
+        _ work: (T3MCPClient) async throws -> Result
+    ) async throws -> Result {
+        let server = try await T3Discovery.discover()
+        guard T3Server.loopback(server.endpoint) else { throw T3Error.denied }
+        guard let grant = try store.read(server) else { throw T3Error.reconnect }
+        let client = try T3MCPClient(server: server, grant: grant)
+        do {
+            try await client.start()
+            let value = try await work(client)
+            await client.stop()
+            try Task.checkCancellation()
+            return value
+        } catch {
+            await client.stop()
+            throw error
+        }
+    }
+
+    func linkedHosts() async throws -> [String] {
+        try await connected { client in
+            try await T3Integration.environments(client).compactMap { id, host in
+                guard id != client.server.environmentId,
+                      host["access"] == .string("full-access") else { return nil }
+                return host["label"]?.string ?? id
+            }.sorted()
+        }
+    }
+
+    func projects(
+        owner: HTTPInboxTransport, root: URL
+    ) async throws -> ProjectSelection {
+        guard let id = owner.accountId else { throw PairingProblem.changed }
+        return try await connected { client in
+            let integration = try T3Integration(owner: owner, client: client,
+                                                file: installationFile(id, root))
+            return try await integration.inventory()
+        }
+    }
+
+    func install(
+        _ selections: ProjectSelection, owner: HTTPInboxTransport, root: URL
+    ) async throws -> [InstallationOutcome: [String]] {
+        guard let id = owner.accountId else { throw PairingProblem.changed }
+        await task?.value
+        try Task.checkCancellation()
+        return try await connected { client in
+            let integration = try T3Integration(owner: owner, client: client,
+                                                file: installationFile(id, root))
+            guard !integration.needsCleanup else { throw T3Error.foreignEntry }
+            try await integration.sync(selections)
+            try Task.checkCancellation()
+            pending = integration.pending.sorted()
+            state = .connected
+            try? LocalInstallation.skill("install", binary: MacServiceHelperController.binary)
+            var results: [InstallationOutcome: [String]] = [:]
+            for (host, outcome) in integration.outcomes {
+                let label = integration.names[host] ?? ""
+                results[outcome, default: []].append(label.isEmpty ? host : label)
+            }
+            return results.mapValues { $0.sorted() }
+        }
+    }
+}
+
 extension MacWorkspace {
     func monitorApprovals() {
         guard NSApp.isActive, coordinator?.locked == false else { return }
@@ -155,7 +226,7 @@ extension MacWorkspace {
     }
 
     func updateT3(_ action: MacT3Integration.Action) async {
-        guard !preview, !switching else { return }
+        guard !preview, !switching, setup.step != .installing else { return }
         await t3Integration.perform(action, owner: transport, root: root)
     }
 }

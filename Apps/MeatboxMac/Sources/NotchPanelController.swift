@@ -83,7 +83,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         cancelHover()
         cancelDrag()
         if let detached {
-            if case .review = page {
+            if page == .setup || page.isReview {
                 surface.navigate(page)
                 NSApp.activate()
                 detached.makeKeyAndOrderFront(nil)
@@ -106,16 +106,17 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
         panel.makeKeyAndOrderFront(nil)
         visibilityChanged()
-        if page != .pairing, let controller = surface.workspace.notifications {
+        if page != .pairing, page != .setup, let controller = surface.workspace.notifications {
             Task {
-                guard self.active, !self.surface.workspace.joining else { return }
+                guard self.active, self.surface.page == page,
+                      !self.surface.workspace.joining else { return }
                 await controller.visitInbox()
             }
         }
     }
 
     func back() {
-        visit(surface.inbox)
+        visit(.inbox)
     }
 
     func dismiss(keyboard: Bool = false) {
@@ -199,7 +200,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if mode == .collapsed, hoverExpanded, !hideCollapsed {
             return geometry.frame(size: CGSize(width: frame.width + 4, height: frame.height + 2))
         }
-        if surface.page == .pairing, !surface.detached, let height = surface.measuredHeight {
+        let adaptive = surface.page == .pairing || surface.page == .setup
+        if adaptive, !surface.detached, let height = surface.measuredHeight {
             return geometry.frame(size: CGSize(width: frame.width, height: height))
         }
         return frame
@@ -220,7 +222,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
 extension NotchPanelController {
     func drag(_ distance: CGFloat) {
-        guard surface.selection != nil || surface.page == .inbox, !surface.detached, !cancelled,
+        guard surface.selection != nil || surface.page == .inbox || surface.page == .setup,
+              !surface.detached, !cancelled,
               let screen = panel.screen else { return }
         dragging = true
         guard distance >= 48 else {
@@ -240,7 +243,7 @@ extension NotchPanelController {
             preview.contentView?.layer?.cornerRadius = 14
             outline = preview
         }
-        outline?.setFrame(screen.notch.detached(), display: true)
+        outline?.setFrame(screen.notch.detached(setup: surface.page == .setup), display: true)
         outline?.orderFrontRegardless()
     }
 
@@ -266,8 +269,18 @@ extension NotchPanelController {
         return true
     }
 
+    private func preserveFocus(in window: NSWindow?) {
+        guard surface.page == .setup, surface.workspace.setup.step == .projects else { return }
+        if window?.firstResponder is NSTextView {
+            surface.findProject.toggle()
+        } else {
+            surface.restoreProject = surface.focusedProject
+        }
+    }
+
     func detach() {
-        guard !surface.detached, surface.selection != nil || surface.page == .inbox,
+        guard !surface.detached,
+              surface.selection != nil || surface.page == .inbox || surface.page == .setup,
               let screen = panel.screen,
               surface.save() else { return }
         let window = DetachedReviewWindow()
@@ -278,10 +291,14 @@ extension NotchPanelController {
         panel.visiting = false
         previous = nil
         self.screen = nil
+        preserveFocus(in: panel)
         host.removeFromSuperview()
         host.alphaValue = 1
         window.contentView = host
-        window.fit(on: screen, initial: true)
+        window.fit(on: screen, initial: true, setup: surface.page == .setup)
+        if surface.page == .setup, let height = surface.measuredHeight {
+            window.fitSetup(height)
+        }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         position()
@@ -306,8 +323,15 @@ extension NotchPanelController {
 
     func reattach() {
         guard surface.detached, detached?.attachedSheet == nil, surface.save() else { return }
+        preserveFocus(in: detached)
         returnHost()
         visit(surface.page)
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        if notification.object as? NSWindow === detached {
+            detached?.resized = true
+        }
     }
 
     func windowShouldClose(_: NSWindow) -> Bool {

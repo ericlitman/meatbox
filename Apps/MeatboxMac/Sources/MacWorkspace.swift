@@ -12,11 +12,13 @@ final class MacWorkspace {
                                                                           credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
+    @ObservationIgnored lazy var setup = SetupSession(workspace: self)
+    @ObservationIgnored private(set) var bootstrap: Task<Void, Error>?
     let t3Integration = MacT3Integration()
     let approval = PairingApproval()
     @ObservationIgnored lazy var enrollment = OwnerEnrollment(root: root)
-    private(set) var discoveredServers: [ServerCandidate] = []
-    @ObservationIgnored private var bonjour: [URL] = []
+    var discoveredServers: [ServerCandidate] = []
+    @ObservationIgnored var bonjour: [URL] = []
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
@@ -28,7 +30,7 @@ final class MacWorkspace {
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
     private var healthChecks = 0
-    let preview = CommandLine.arguments.contains("--demo-fixtures")
+    let preview: Bool
     private(set) var unsupported: [UnsupportedEnvelope] = []
     private(set) var switching = false
     private(set) var manualRefreshes = 0
@@ -40,6 +42,7 @@ final class MacWorkspace {
     var confirmation: String?
 
     init() {
+        preview = SetupFixtures.enabled || CommandLine.arguments.contains("--demo-fixtures")
         helper = MacServiceHelperController(preview: preview)
     }
 
@@ -94,10 +97,18 @@ final class MacWorkspace {
                     }
                     try await activate(first)
                 } else {
-                    try await discover()
+                    coordinator?.panel.visit(.setup)
+                    let discovery = Task { try await discover() }
+                    bootstrap = discovery
+                    defer { bootstrap = nil }
+                    try await discovery.value
                 }
             }
-        } catch { message = error.localizedDescription }
+        } catch {
+            if message == nil {
+                message = (error as? PairingProblem)?.message ?? error.localizedDescription
+            }
+        }
     }
 
     func refreshManually() async {
@@ -170,14 +181,17 @@ extension MacWorkspace {
     }
 
     func join(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool,
+        setupOwned: Bool = false
     ) async throws {
-        guard !preview, !joining, !switching else { throw CancellationError() }
+        guard !preview, !joining, !switching, setup.step != .installing else {
+            throw CancellationError()
+        }
         joining = true
         defer { joining = false }
         do {
             try await exchange(invitation, offer: offer, device: device,
-                               notifications: notifications)
+                               notifications: notifications, setupOwned: setupOwned)
         } catch {
             coordinator?.openQueuedLinks()
             throw error
@@ -185,7 +199,8 @@ extension MacWorkspace {
     }
 
     private func exchange(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool,
+        setupOwned: Bool
     ) async throws {
         try verify(offer)
         let pair = try await invitation.exchange(offer, device: device, saved: sessions.transport)
@@ -199,7 +214,7 @@ extension MacWorkspace {
                                                      enabled: notifications)
             await pushTransports.removeValue(forKey: saved.id)?.stop()
             try save([saved] + accounts.filter { $0.id != saved.id })
-            try await activate(saved)
+            try await activate(saved, setupOwned: setupOwned)
             guard current?.id == saved.id, store != nil else { throw PairingProblem.save }
         } catch {
             throw PairingProblem.save
@@ -228,7 +243,7 @@ extension MacWorkspace {
         health = status
     }
 
-    func activate(_ account: SavedAccount) async throws {
+    func activate(_ account: SavedAccount, setupOwned: Bool = false) async throws {
         guard !preview else { throw InboxError.invalidAction("Preview cannot switch accounts.") }
         requested = account
         guard !switching else { return }
@@ -238,7 +253,7 @@ extension MacWorkspace {
             requested = nil
             do {
                 await notifications?.leaveAccount()
-                try reset()
+                try reset(setupOwned: setupOwned && next == account)
                 try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
                 try commit(next)
             } catch {
@@ -254,7 +269,12 @@ extension MacWorkspace {
         try save([account] + accounts.filter { $0.id != account.id })
         enrollment.finish(account.id)
         current = account
-        Task { await updateT3(.refresh) }
+        Task {
+            await verifyOwner()
+            if current == account {
+                await updateT3(.refresh)
+            }
+        }
         store = sessions.inbox
         media = attachments
         notifications = try sessions.transport.flatMap { transport in
@@ -286,7 +306,8 @@ extension MacWorkspace {
     }
 
     func switchAccount(_ id: AccountId) async {
-        guard !joining, let account = accounts.first(where: { $0.id == id }) else { return }
+        guard !joining, setup.step != .installing,
+              let account = accounts.first(where: { $0.id == id }) else { return }
         do { try await activate(account) } catch { return accountFailed(error) }
         await refresh()
     }
@@ -301,7 +322,7 @@ extension MacWorkspace {
     }
 
     private func revokeCurrent() async throws {
-        guard let current, !switching, !joining else { return }
+        guard let current, !switching, !joining, setup.step != .installing else { return }
         await updateT3(.uninstall)
         await notifications?.disconnect()
         try reset()
@@ -320,17 +341,23 @@ extension MacWorkspace {
         accounts = list
     }
 
-    private func report(_ error: any Error) {
+    func report(_ error: any Error) {
         if !(error is URLError) {
             message = String(describing: error)
         }
     }
 
-    private func reset() throws {
+    private func reset(setupOwned: Bool = false) throws {
+        t3Integration.cancel()
+        if !setupOwned {
+            setup.reset()
+        }
+        setup.verified = nil
+        setup.showingCode = false
         approval.stop()
         try sessions.close()
         summaries.clear()
-        if !joining {
+        if !joining, !setupOwned || coordinator?.panel.surface.selection != nil {
             coordinator?.resetSurfaces()
         }
         confirmation = nil
@@ -347,43 +374,9 @@ extension MacWorkspace {
 }
 
 extension MacWorkspace {
-    private func discover() async throws {
-        await t3Integration.discover()
-        let known = try await ServerDiscovery.discover(
-            saved: accounts, additionalEndpoints: t3Integration.discovered
-        )
-        discoveredServers = try await ServerDiscovery.discover(
-            saved: accounts, additionalEndpoints: bonjour + t3Integration.discovered
-        )
-        guard !joining, current == nil else { return }
-        let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
-        guard !joining, current == nil else { return }
-        if let owner {
-            try await activate(owner)
-            return
-        }
-        guard known.isEmpty, !UserDefaults.standard.bool(forKey: "localServiceStopped") else {
-            return
-        }
-        let local = try await LocalInstallation.install(helper: helper, enrollment: enrollment)
-        guard let local, !joining, current == nil else { return }
-        try await activate(local)
-    }
-
-    func browse(_ updates: AsyncStream<[URL]>?) async {
-        guard let updates else { return }
-        for await endpoints in updates {
-            bonjour = endpoints
-            do {
-                discoveredServers = try await ServerDiscovery.discover(
-                    saved: accounts, additionalEndpoints: bonjour + t3Integration.discovered
-                )
-            } catch { report(error) }
-        }
-    }
-
     func requestApproval(
-        _ account: ServerAccount, display: @escaping @MainActor @Sendable (String) -> Void
+        _ account: ServerAccount, setupOwned: Bool = false,
+        display: @escaping @MainActor @Sendable (String) -> Void
     ) async throws {
         guard !joining, !switching, !preview, !accounts.contains(where: { $0.id == account.id }),
               account.matches(discoveredServers) else { throw PairingProblem.changed }
@@ -393,8 +386,12 @@ extension MacWorkspace {
             coordinator?.openQueuedLinks()
         }
         try await enrollment.requestApproval(account, device: "Meatbox for Mac", display: display)
-        try await activate(account)
-        coordinator?.openInbox()
+        try Task.checkCancellation()
+        guard account.matches(discoveredServers) else { throw PairingProblem.changed }
+        try await activate(account, setupOwned: setupOwned)
+        if !setupOwned {
+            coordinator?.openInbox()
+        }
         Task { await refresh() }
     }
 }

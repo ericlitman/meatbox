@@ -51,22 +51,45 @@ struct T3Keychain: T3GrantStore {
 }
 
 enum T3Browser {
-    @MainActor static func copyPairingCode(_ server: T3Server) async throws {
-        guard ["localhost", "127.0.0.1", "[::1]"].contains(server.endpoint.host() ?? "") else {
-            throw T3Error.denied
+    @MainActor private static func copyPairingCode(_ server: T3Server) async throws -> Int {
+        let issued = try await T3Discovery.command([
+            "auth", "pairing", "create", "--ttl", "2m", "--json", "--label", "Meatbox",
+            "--scope", "orchestration:read", "--scope", "orchestration:operate",
+            "--scope", "settings:write", "--scope", "source-control:write",
+        ], home: server.home)
+        try Task.checkCancellation()
+        guard let credential = issued["credential"]?.string, !credential.isEmpty,
+              let raw = issued["expiresAt"]?.string,
+              let expires = try? Timestamp(raw).date, expires > Date()
+        else { throw T3Error.invalidResponse }
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.setString(credential, forType: .string) else { throw T3Error.invalidResponse }
+        let change = board.changeCount
+        Task {
+            try? await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow)))
+            clear(change)
         }
-        let issued = try await T3Discovery.command(
-            ["auth", "pairing", "create", "--json", "--ttl", "2m"], home: server.home
-        )
-        guard let credential = issued["credential"]?.string else { throw T3Error.invalidResponse }
-        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
-        NSPasteboard.general.setString(credential, forType: .string)
+        return change
     }
 
-    static func authorize(
-        _ server: T3Server,
+    @MainActor private static func clear(_ change: Int) {
+        if NSPasteboard.general.changeCount == change {
+            NSPasteboard.general.clearContents()
+        }
+    }
+
+    @MainActor static func authorize(
+        _ server: T3Server, copyCode: Bool,
         open: @escaping @MainActor @Sendable (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) async throws -> T3Grant {
+        guard T3Server.loopback(server.endpoint) else { throw T3Error.denied }
+        let change = copyCode ? try await copyPairingCode(server) : nil
+        defer {
+            if let change {
+                clear(change)
+            }
+        }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -93,6 +116,7 @@ enum T3Browser {
             let redirect = URL(string: "http://127.0.0.1:\(port)/callback")
         else { throw T3Error.unreachable }
         return try await T3Authorization.authorize(server, redirect: redirect) { url in
+            try Task.checkCancellation()
             guard await open(url) else {
                 throw T3Error.unreachable
             }

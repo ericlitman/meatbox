@@ -131,6 +131,7 @@ struct StatusPill: View {
 
 struct ProjectBadge: View {
     let mark: ProjectMark
+    var compact = false
     @Environment(\.colorScheme) private var scheme
     private static let colors = [0x4979CC, 0x9B61BC, 0x209B75, 0x328DCD,
                                  0xB47915, 0xA35876, 0x168E99, 0xCE5863]
@@ -139,11 +140,11 @@ struct ProjectBadge: View {
         let index = Int(mark.paletteIndex.magnitude % UInt(Self.colors.count))
         let color = Color(sRGB: Self.colors[index])
         Text(mark.initials)
-            .font(Appearance.section)
+            .font(compact ? .system(size: 10.5, weight: .semibold) : Appearance.section)
             .lineLimit(1).minimumScaleFactor(0.5)
-            .frame(width: Appearance.mark, height: Appearance.mark)
+            .frame(width: compact ? 22 : Appearance.mark, height: compact ? 22 : Appearance.mark)
             .background(color.opacity(scheme == .dark ? 0.4 : 0.2),
-                        in: .rect(cornerRadius: Appearance.radius))
+                        in: .rect(cornerRadius: compact ? 6 : Appearance.radius))
             .accessibilityLabel(mark.name)
     }
 }

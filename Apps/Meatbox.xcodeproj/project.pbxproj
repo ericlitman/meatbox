@@ -58,6 +58,7 @@
 			baseConfigurationReference = B00000000000000000000004;
 			buildSettings = {
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 				ONLY_ACTIVE_ARCH = YES;
 			};
 			name = Debug;

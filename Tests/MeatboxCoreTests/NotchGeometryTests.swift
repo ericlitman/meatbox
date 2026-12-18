@@ -12,6 +12,21 @@ struct NotchGeometryTests {
                       left: left, right: right)
     }
 
+    @Test(arguments: [true, false])
+    func setup(flat: Bool) {
+        let layout = NotchGeometry(frame: screen, visible: screen, scale: 2,
+                                   inset: flat ? 0 : 38, left: left, right: right)
+        let frame = layout.frame(for: .setup)
+        #expect(frame.width == (flat ? 536 : 556))
+        #expect(frame.maxY == layout.top)
+        #expect(NotchShapeState(.setup, flat: flat).bottomRadius == 24)
+        let window = layout.detached(setup: true)
+        #expect(window.width == 560)
+        let tiny = CGRect(x: 20, y: 30, width: 280, height: 240)
+        #expect(geometry(tiny).detached(window, setup: true) == tiny)
+        #expect(geometry(tiny).frame(for: .setup).height == 218)
+    }
+
     @Test func cameraAndMenuBar() {
         let layout = geometry(screen)
         #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 542, width: 212, height: 20))

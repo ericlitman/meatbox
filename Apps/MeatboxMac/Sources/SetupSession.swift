@@ -1,0 +1,346 @@
+import AppKit
+import MeatboxCore
+import Observation
+
+enum SetupStep: String {
+    case launch = "Meatbox"
+    case otherHost = "Server on another host"
+    case deviceApproval = "Device approval"
+    case t3Approval = "Connect T3 Code"
+    case projects = "Projects"
+    case installing = "Installing"
+    case complete = "Setup"
+}
+
+struct SetupServer: Identifiable {
+    enum Identity: Hashable {
+        case local
+        case remote(AccountId, String)
+    }
+
+    let id: Identity
+    let account: ServerAccount?
+    let name: String
+    let ready: Bool
+
+    var location: String {
+        id == .local ? "On this Mac" : account?.endpoint.serverHost ?? ""
+    }
+
+    var status: String {
+        if ready {
+            return "Ready"
+        }
+        return account == nil ? "Install here" : "Approve on \(name)"
+    }
+}
+
+@MainActor @Observable
+final class SetupSession {
+    private unowned let workspace: MacWorkspace
+    var step = SetupStep.launch
+    var selected: SetupServer.ID?
+    var verified: ServerAccount?
+    var selection = ProjectSelection()
+    var outcomes: [InstallationOutcome: [String]] = [:]
+    var linkedHosts: [String]?
+    var showingCode = false
+    var code: String?
+    var approving = ""
+    var problem: String?
+    var query = ""
+    var pinned = false
+    var skipped = false
+    var returnToHost = false
+    private var operation: Task<Void, Never>?
+    private var invitation: PairingInvitation?
+    var offer: PairingOffer?
+    var notifications = true
+    #if DEBUG
+        var fixtures: [SetupServer]?
+    #endif
+
+    init(workspace: MacWorkspace) {
+        self.workspace = workspace
+    }
+
+    var busy: Bool {
+        operation != nil
+    }
+
+    var servers: [SetupServer] {
+        #if DEBUG
+            if let fixtures {
+                return fixtures
+            }
+        #endif
+        let managed = UserDefaults.standard.string(forKey: "managedAccount")
+        var known = workspace.accounts
+        for candidate in workspace.discoveredServers where !candidate.pinConflict {
+            let account = candidate.account
+            if !known.contains(where: { $0.id == account.id && $0.key == account.key }) {
+                known.append(account)
+            }
+        }
+        var local: ServerAccount?
+        var rows: [SetupServer] = []
+        for account in known {
+            if managed == account.id.stringValue || T3Server.loopback(account.endpoint) {
+                local = account
+            } else {
+                rows.append(SetupServer(id: .remote(account.id, account.key), account: account,
+                                        name: account.name, ready: verified == account))
+            }
+        }
+        let host = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        rows.append(SetupServer(id: .local, account: local, name: "This Mac (\(host))",
+                                ready: local != nil && local == verified))
+        return rows
+    }
+
+    var choice: SetupServer? {
+        let rows = servers
+        if let selected {
+            return rows.first { $0.id == selected }
+        }
+        return rows.first(where: { $0.account?.id == workspace.current?.id && $0.account != nil })
+            ?? rows.first
+    }
+
+    func reset() {
+        cancel()
+        selected = nil
+        verified = nil
+        showingCode = false
+        step = .launch
+        outcomes = [:]
+        selection = ProjectSelection()
+        linkedHosts = nil
+        returnToHost = false
+        query = ""
+        pinned = false
+        skipped = false
+    }
+
+    func cancel() {
+        operation?.cancel()
+        operation = nil
+        problem = nil
+        code = nil
+        invitation = nil
+        offer = nil
+    }
+
+    func back() {
+        guard step != .installing else { return }
+        cancel()
+        step = step == .deviceApproval || step == .t3Approval && returnToHost ? .otherHost : .launch
+    }
+
+    func lock() {
+        showingCode = false
+        if step == .deviceApproval || step == .t3Approval || step == .otherHost {
+            back()
+        }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy, !workspace.preview else { return }
+        problem = nil
+        operation = Task {
+            defer {
+                if !Task.isCancelled {
+                    operation = nil
+                }
+            }
+            do {
+                try await action()
+            } catch {
+                guard !Task.isCancelled else { return }
+                if step == .installing {
+                    step = .projects
+                }
+                code = nil
+                handle(error)
+            }
+        }
+    }
+
+    private func handle(_ error: Error) {
+        switch error {
+        case T3Error.reconnect:
+            step = .t3Approval
+        case T3Error.denied:
+            problem = "Allow full access in T3 Code on this Mac."
+        case T3Error.foreignEntry:
+            problem = "Check existing Meatbox settings in T3 Code before installing."
+        case is T3Error:
+            problem = "Open T3 Code on this Mac and try again."
+        case let failure as PairingProblem:
+            problem = failure.message
+        default:
+            problem = error.localizedDescription
+        }
+    }
+}
+
+extension SetupSession {
+    func connect(_ server: SetupServer) {
+        guard !busy else { return }
+        selected = server.id
+        if SetupFixtures.enabled {
+            step = .t3Approval
+            return
+        }
+        run { [self] in
+            if server.id == .local {
+                try await workspace.bootstrap?.value
+            } else {
+                _ = await workspace.bootstrap?.result
+            }
+            try Task.checkCancellation()
+            guard let target = choice, target.id == server.id else { throw PairingProblem.changed }
+            if let account = target.account {
+                try await connect(account)
+            } else {
+                try await workspace.installLocal()
+            }
+            try await edit()
+        }
+    }
+
+    private func connect(_ account: ServerAccount) async throws {
+        guard account.matches(workspace.discoveredServers) else { throw PairingProblem.changed }
+        if let saved = workspace.accounts.first(where: { $0.id == account.id }) {
+            guard saved.key == account.key else { throw PairingProblem.changed }
+            if workspace.current != saved {
+                try await workspace.activate(saved, setupOwned: true)
+            }
+        } else {
+            let matching = workspace.discoveredServers.filter { $0.account == account }
+            if let owner = try await workspace.enrollment.automatic(
+                matching,
+                device: "Meatbox for Mac"
+            ) {
+                try Task.checkCancellation()
+                try await workspace.activate(owner, setupOwned: true)
+            } else {
+                approving = account.name
+                step = .deviceApproval
+                try await workspace
+                    .requestApproval(account, setupOwned: true) { [weak self] value in
+                        if !Task.isCancelled {
+                            self?.code = value
+                        }
+                    }
+                code = nil
+            }
+        }
+    }
+
+    func inspect(_ input: String, address: String) {
+        run { [self] in
+            _ = await workspace.bootstrap?.result
+            try Task.checkCancellation()
+            if input.isEmpty {
+                guard let url = URL(string: address) else { throw PairingProblem.address }
+                let client = try HTTPInboxTransport(endpoint: url)
+                let account = try await client.verifyIdentity()
+                await client.stop()
+                try Task.checkCancellation()
+                try await connect(account)
+                try await edit()
+            } else {
+                let link = try PairingInvitation(input, server: address)
+                let preview = try await link.inspect()
+                try Task.checkCancellation()
+                try workspace.verify(preview)
+                notifications = try NotificationController.preference(account: preview.accountId,
+                                                                      device: .installed())
+                invitation = link
+                offer = preview
+                step = .deviceApproval
+            }
+        }
+    }
+
+    func join() {
+        guard let invitation, let offer else { return }
+        run { [self] in
+            try await workspace.join(invitation, offer: offer, device: "Meatbox for Mac",
+                                     notifications: notifications, setupOwned: true)
+            self.invitation = nil
+            self.offer = nil
+            await workspace.finishPairing(notifications)
+            try await edit()
+        }
+    }
+
+    func editProjects() {
+        run { [self] in try await edit() }
+    }
+
+    private func edit() async throws {
+        try Task.checkCancellation()
+        guard let owner = workspace.transport, let current = workspace.current else {
+            throw PairingProblem.unreachable
+        }
+        _ = try await owner.sessionInfo()
+        try Task.checkCancellation()
+        guard workspace.transport === owner else { throw PairingProblem.changed }
+        verified = current
+        selected = servers.first { $0.account == current }?.id
+        returnToHost = false
+        step = .t3Approval
+        selection = try await workspace.t3Integration.projects(owner: owner, root: workspace.root)
+        step = .projects
+    }
+
+    func openOtherHost() {
+        step = .otherHost
+        problem = nil
+        linkedHosts = nil
+    }
+
+    func loadHosts() async {
+        guard !workspace.preview, linkedHosts == nil else { return }
+        let hosts = try? await workspace.t3Integration.linkedHosts()
+        if !Task.isCancelled, step == .otherHost {
+            linkedHosts = hosts
+        }
+    }
+
+    func authorize(copyCode: Bool) {
+        if SetupFixtures.enabled {
+            step = returnToHost ? .otherHost : .projects
+            return
+        }
+        run { [self] in
+            try await workspace.t3Integration.authorize(copyCode: copyCode)
+            if returnToHost {
+                linkedHosts = try await workspace.t3Integration.linkedHosts()
+                step = .otherHost
+            } else {
+                try await edit()
+            }
+        }
+    }
+
+    func install() {
+        guard step == .projects, selection.count > 0, !busy else { return }
+        if SetupFixtures.enabled {
+            step = .complete
+            return
+        }
+        let frozen = selection
+        step = .installing
+        run { [self] in
+            guard let owner = workspace.transport, verified == workspace.current else {
+                throw PairingProblem.changed
+            }
+            outcomes = try await workspace.t3Integration.install(frozen, owner: owner,
+                                                                 root: workspace.root)
+            step = .complete
+        }
+    }
+}

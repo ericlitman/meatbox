@@ -273,12 +273,15 @@ extension PairingForm {
                 .fixedSize(horizontal: false, vertical: true)
             details(offer).tint(palette.detail)
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(isOn: $notifications) {
-                    HStack { Text("Decision notifications"); Spacer(minLength: 8) }
-                }
-                .toggleStyle(.switch).tint(Color.meatbox)
-                .disabled(attempt != nil)
-                .pairingGroup()
+                Toggle("Decision notifications", isOn: $notifications)
+                #if os(macOS)
+                    .toggleStyle(.checkbox)
+                #else
+                    .toggleStyle(.switch)
+                #endif
+                    .tint(Color.meatbox)
+                    .disabled(attempt != nil)
+                    .pairingGroup()
                 Text("When a decision needs you, this device can alert you.")
                     .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
             }
