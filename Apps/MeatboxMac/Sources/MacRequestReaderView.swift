@@ -337,6 +337,7 @@ extension MacRequestReaderView {
                     ForEach(ids.indices, id: \.self) { row in
                         if let item = request.viewable(ids[row]) {
                             MacEvidenceView(request: request, item: item, workspace: workspace)
+                                .environment(\.briefHeight, ReaderMeasurements.maximum)
                         } else {
                             Label("Missing evidence", systemImage: "exclamationmark.triangle")
                         }

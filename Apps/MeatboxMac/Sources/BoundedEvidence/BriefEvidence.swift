@@ -1,9 +1,14 @@
 import MeatboxCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var attachmentRefreshes = 0
+}
+
 private struct BriefLoad: Equatable {
     let request: DecisionRequest
     let item: Attachment
+    let attempt: Int
 }
 
 struct BriefEvidence: View {
@@ -12,12 +17,14 @@ struct BriefEvidence: View {
     let files: AttachmentStore?
     var askBack: (() -> Void)?
     @Environment(\.briefHeight) private var height
+    @Environment(\.attachmentRefreshes) private var refreshes
     @State private var policy: WebBriefPolicy?
     @State private var failed = false
     @State private var context: WebBridgeProposal?
     @State private var expanded = false
+    @State private var retries = 0
     #if os(iOS)
-        @State private var tooLarge = false
+        @State private var handoffRequired = false
         @State private var handoff: String?
     #endif
 
@@ -45,7 +52,7 @@ struct BriefEvidence: View {
                 if let handoff {
                     Label(handoff, systemImage: "laptopcomputer")
                 }
-                if tooLarge {
+                if handoffRequired {
                     Text("Full brief available on Mac").font(Appearance.section)
                     if let summary = item.webBrief?.mobileSummary {
                         Text(verbatim: summary).readingText()
@@ -87,9 +94,18 @@ struct BriefEvidence: View {
                 }
             } else if failed {
                 Label("Brief unavailable", systemImage: "exclamationmark.triangle")
+                Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
+            } else if case let .missing(reason) = item.availability {
+                Label(request.blinded ? "Missing evidence" : reason.reason,
+                      systemImage: "exclamationmark.triangle")
             }
         }
-        .task(id: BriefLoad(request: request, item: item)) { await load() }
+        .task(id: BriefLoad(request: request, item: item, attempt: retries)) { await load() }
+        .onChange(of: refreshes) {
+            if failed {
+                retries += 1
+            }
+        }
     }
 
     private func load() async {
@@ -99,8 +115,15 @@ struct BriefEvidence: View {
         failed = false
         policy = nil
         #if os(iOS)
-            tooLarge = false
+            handoffRequired = false
             handoff = nil
+        #endif
+        guard case .present = item.availability else { return }
+        #if os(iOS)
+            if item.webBrief?.desktopPreferred == true {
+                handoffRequired = true
+                return
+            }
             let limit = WebBriefPolicy.mobileByteLimit
         #else
             let limit = UInt64.max
@@ -114,7 +137,7 @@ struct BriefEvidence: View {
             guard !Task.isCancelled else { return }
             #if os(iOS)
                 if case WebBriefPolicy.Failure.tooLarge = error {
-                    tooLarge = true
+                    handoffRequired = true
                     return
                 }
             #endif

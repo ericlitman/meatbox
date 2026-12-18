@@ -11,7 +11,7 @@ struct MacEvidenceView: View {
         request.blinded
     }
 
-    @State private var preview: TextPreview?
+    @State private var text: String?
     @State private var file: URL?
     @State private var failure = false
     @State private var player: AVPlayer?
@@ -19,6 +19,7 @@ struct MacEvidenceView: View {
     var body: some View {
         if item.usesBriefViewer {
             BriefEvidence(request: request, item: item, files: workspace.media)
+                .environment(\.attachmentRefreshes, workspace.manualRefreshes)
         } else {
             ordinary
         }
@@ -51,7 +52,7 @@ struct MacEvidenceView: View {
         }
         .onChange(of: workspace.manualRefreshes) { failure = false }
         .onChange(of: item) {
-            preview = nil
+            text = nil
             player?.pause()
             player = nil
             file = nil
@@ -63,11 +64,11 @@ struct MacEvidenceView: View {
     private func load(_ content: PresentMedia) async {
         do {
             let type = BlindMetadataSanitizer.mimeType(item.mediaType)
-            let text = type.hasPrefix("text/") ? try await workspace.media?
-                .preview(for: content) : nil
+            let preview = type.hasPrefix("text/") ? try await workspace.media?
+                .preview(for: content, byteLimit: .max) : nil
             let location = try await workspace.media?.file(for: content)
             try Task.checkCancellation()
-            preview = text
+            text = preview?.text
             if let location, type.hasPrefix("audio/") || type.hasPrefix("video/") {
                 player = AVPlayer(url: location)
             }
@@ -83,15 +84,8 @@ struct MacEvidenceView: View {
         if item.mediaType.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
             Image(nsImage: image).resizable().scaledToFit()
                 .accessibilityLabel(blind ? "Sample" : item.accessibleDescription)
-        } else if let preview {
-            Text(verbatim: preview.text).readingText()
-            if preview.truncated {
-                Text("Showing the first \(TextPreview.byteLimit / 1024) KiB")
-                    .foregroundStyle(.secondary)
-                if !blind {
-                    Button("Open full file") { open(file) }
-                }
-            }
+        } else if let text {
+            Text(verbatim: text).readingText()
         } else if let player {
             if blind {
                 if item.mediaType.hasPrefix("video/") {

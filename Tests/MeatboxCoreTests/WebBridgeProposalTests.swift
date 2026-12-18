@@ -163,6 +163,8 @@ private func brief(
     <img srcset="data:image/png;base64,invalid 400w,\(image) 800w">
     <style>body { background: url( \(image) ) }</style>
     <div style="background-image: url('\(image)')"></div>
+    <img src="  \(image)\t"><img src='\(image.dropLast())&#61;'>
+    <div style="background-image: url(&quot;\(image)&quot;)"></div>
     """
     let blocked = """
     src="\(image)" url(\(image)) <!-- <img src='\(image)'> -->
@@ -173,6 +175,7 @@ private func brief(
     <img src='data:image/png;base64,not_base64'><img src='\(image.dropLast(8))'>
     <img src='data:image/gif;base64,\(png)'><img src='data:image/svg+xml;base64,\(png)'>
     <style>/* url(\(image)) */ a { content: "url(\(image))" }</style>
+    <style>a { background: url(&quot;\(image)&quot;) }</style>
     """
     let prefix = Data([0x80, 0x93, 0x94]) + Data(repeating: 32, count: 450_000)
     let original = prefix + Data((markup + blocked).utf8)
@@ -190,7 +193,9 @@ private func brief(
         #expect(resource.headers["Content-Type"] == "image/png")
         #expect(resource.data == Data(base64Encoded: png))
         #expect(policy.resource(for: policy.url.appending(path: "images/1")) == nil)
-        let rendered = markup.replacingOccurrences(of: image, with: address.absoluteString)
+        let rendered = markup
+            .replacingOccurrences(of: image.dropLast() + "&#61;", with: address.absoluteString)
+            .replacingOccurrences(of: image, with: address.absoluteString)
         #expect(policy.html == prefix + Data((rendered + blocked).utf8))
         #expect(policy.digest.stringValue == "sha256:" + SHA256.hash(data: original).hex)
     }

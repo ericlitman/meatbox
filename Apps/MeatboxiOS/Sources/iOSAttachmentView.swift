@@ -6,10 +6,6 @@ import MeatboxCore
 @preconcurrency import QuickLook
 import SwiftUI
 
-extension EnvironmentValues {
-    @Entry var attachmentRefreshes = 0
-}
-
 private struct AttachmentLoad: Equatable {
     let attachment: Attachment
     let attempt: Int
@@ -80,7 +76,7 @@ struct IOSAttachmentView: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
-                        .accessibilityLabel(label)
+                        .accessibilityLabel(attachment.accessibleDescription)
                 case let .text(preview, file): text(preview, file: file)
                 case let .media(player, _): media(player)
                 case let .file(file): document(file)

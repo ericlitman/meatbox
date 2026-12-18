@@ -243,13 +243,14 @@ final class VisualReview {
         let visible = annotations.manifest?.visiblePairs ?? []
         let saved = savedPairId
             .flatMap { id in visible.first { $0.id.utf8.elementsEqual(id.utf8) } }
+        let hidden = !visible.contains { Data($0.id.utf8) == pairKey }
         if let saved, Data(saved.id.utf8) != pairKey {
             let item = savedItemId
             present(saved)
             if let index = frames.firstIndex(where: { $0.attachment?.id.stringValue == item }) {
                 inspect(index)
             }
-        } else if pairKey == nil, let first = visible.first {
+        } else if savedPairId == nil, hidden, let first = visible.first {
             present(first)
         }
         if verified {
@@ -328,14 +329,12 @@ extension VisualReview {
         value.flipInPlace = flipInPlace
         value.inspecting = inspecting
         value.pairId = savedPairId ?? pair?.id
-        value.showingAllPairs = annotations.manifest?.showingAll
+        value.showingAllPairs = annotations.manifest?.showingAllChoice
         return value
     }
 
     private func restore(_ saved: DraftViewport) {
-        if let showingAll = saved.showingAllPairs {
-            annotations.manifest?.showingAll = showingAll
-        }
+        annotations.manifest?.showingAllChoice = saved.showingAllPairs
         let pairs = annotations.manifest?.visiblePairs ?? []
         let requested = saved.pairId.map { Data($0.utf8) }
         let restored = pairs.first { Data($0.id.utf8) == requested }

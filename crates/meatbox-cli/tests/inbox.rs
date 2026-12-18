@@ -840,6 +840,19 @@ async fn local_html_attachments() {
         call(&["check", "--file", "input.json", "--html-source"])["files"],
         json!([])
     );
+    let mut full = request.clone();
+    full["evidence"]["attachments"][0]["path"] = json!(name);
+    fs::write(&file, full.to_string()).unwrap();
+    let verified = call(&["check", "--file", "input.json", "--html-source"]);
+    assert_eq!(verified["files"][0]["digest"], digest);
+    assert_eq!(verified["files"][0]["mediaType"], "text/html");
+    full["evidence"]["attachments"][0]["availability"]["digest"] =
+        json!(format!("sha256:{}", "0".repeat(64)));
+    fs::write(&file, full.to_string()).unwrap();
+    assert_eq!(
+        run(cli(root).args(["check", "--file", "input.json"]), 2)["issues"][0]["code"],
+        "digest_mismatch"
+    );
     let mut data = json!({"project":"demo","presentation":{"question":"Ship?"},
         "interaction":{"kind":"response"},"changeSummary":"Source",
         "evidence":{"attachments":[{"localPath":name}]}});

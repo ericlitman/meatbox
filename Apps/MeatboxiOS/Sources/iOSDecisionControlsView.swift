@@ -5,7 +5,7 @@ struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
     let files: AttachmentStore?
     let editable: Bool
-    let askBack: () -> Void
+    let askBack: (() -> Void)?
 
     var body: some View {
         switch draft.request.interaction {
@@ -58,13 +58,16 @@ struct IOSDecisionControlsView: View {
         }
     }
 
-    @ViewBuilder private func evidence(_ attachment: Attachment, label: String) -> some View {
-        IOSAttachmentView(request: draft.request, attachment: attachment, files: files,
-                          label: label, askBack: askBack)
-        if let transcript = shown(attachment.transcriptAttachmentId) {
-            IOSAttachmentView(request: draft.request, attachment: transcript, files: files,
-                              label: "\(label) transcript", askBack: askBack)
+    private func evidence(_ attachment: Attachment, label: String) -> some View {
+        Group {
+            IOSAttachmentView(request: draft.request, attachment: attachment, files: files,
+                              label: label, askBack: askBack)
+            if let transcript = shown(attachment.transcriptAttachmentId) {
+                IOSAttachmentView(request: draft.request, attachment: transcript, files: files,
+                                  label: "\(label) transcript", askBack: askBack)
+            }
         }
+        .environment(\.briefHeight, ReaderMeasurements.maximum)
     }
 
     private func shown(_ id: AttachmentId?) -> Attachment? {

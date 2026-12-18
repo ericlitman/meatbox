@@ -402,6 +402,7 @@ impl Files {
         file: Option<&Path>,
         extra: &[PathBuf],
         html_source: bool,
+        infer_html: bool,
     ) -> Result<Self> {
         if data
             .get("mode")
@@ -462,13 +463,13 @@ impl Files {
                     .trim()
                     .eq_ignore_ascii_case("text/html")
             });
-            if html_source && fields.contains_key("webBrief") {
+            if infer_html && html_source && fields.contains_key("webBrief") {
                 errors.push(json!({"code":"html_source_conflict",
                     "path":format!("/evidence/attachments/{index}/webBrief"),
                     "message":"--html-source conflicts with explicit webBrief metadata"}));
                 continue;
             }
-            if html {
+            if infer_html && html {
                 if html_source {
                     fields.insert("mediaType".into(), json!("text/plain"));
                 } else {
@@ -667,7 +668,7 @@ fn submission(mut data: Value) -> Result<Value> {
 pub fn revision(client: &Client, file: &Path, request: &Value, html_source: bool) -> Result<Value> {
     let mut data = submission(read(file)?)?;
     data["project"] = request["identity"]["projectId"].clone();
-    let files = Files::prepare(&mut data, Some(file), &[], html_source)?;
+    let files = Files::prepare(&mut data, Some(file), &[], html_source, true)?;
     let mut replacement = request.clone();
     for key in [
         "presentation",
@@ -734,11 +735,7 @@ impl Command {
                     "path":file.display().to_string(),"message":e.to_string()}]))
                 })?;
                 let full = data.get("identity").is_some();
-                let files = if full {
-                    vec![]
-                } else {
-                    Files::prepare(&mut data, Some(&file), &[], html_source)?.specs
-                };
+                let files = Files::prepare(&mut data, Some(&file), &[], html_source, !full)?;
                 manifest_key(&data).map_err(|e| {
                     issues(json!([{"code":"invalid_idempotency_key",
                     "path":"/idempotencyKey","message":e.to_string()}]))
@@ -828,7 +825,7 @@ impl Command {
                 }
                 validate(&data, clock.unwrap_or(now()?))?;
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
-                    "files":files,"routeReady":route_ready});
+                    "files":files.specs,"routeReady":route_ready});
                 if !route_ready {
                     result["routeHint"] = json!(routes::WEBHOOK_HINT);
                 }
@@ -966,6 +963,7 @@ impl Command {
             input.file.as_deref(),
             &input.attach,
             input.html_source,
+            true,
         )?;
         let workflow = input.routing.workflow(&data)?;
         data.as_object_mut().unwrap().remove("t3Workflow");
@@ -1295,7 +1293,7 @@ mod tests {
         let mut data = json!({"presentation":{"question":"Which?"},
             "interaction":{"kind":"response"}});
         let path = PathBuf::from(OsString::from_vec(vec![b'p', 0xff]));
-        let error = Files::prepare(&mut data, None, &[path], false)
+        let error = Files::prepare(&mut data, None, &[path], false, true)
             .err()
             .unwrap();
         assert_eq!(error.downcast_ref::<Failure>().unwrap().0, 2);

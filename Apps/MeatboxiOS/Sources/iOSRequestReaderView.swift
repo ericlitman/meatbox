@@ -233,6 +233,10 @@ extension IOSRequestReaderView {
         }
     }
 
+    private var askBack: (() -> Void)? {
+        editable && !correcting ? { asking = true } : nil
+    }
+
     @ViewBuilder private var details: some View {
         if !request.blinded {
             let inline = request.inlineAttachments
@@ -242,14 +246,14 @@ extension IOSRequestReaderView {
             }
             ForEach(shown, id: \.id) { item in
                 IOSAttachmentView(request: request, attachment: item, files: files,
-                                  label: item.displayLabel, askBack: { asking = true })
+                                  label: item.displayLabel, askBack: askBack)
             }
         }
         if embeds {
             embedded
         } else {
             IOSDecisionControlsView(draft: draft, files: files, editable: editable,
-                                    askBack: { asking = true })
+                                    askBack: askBack)
         }
 
         if case let .choice(spec) = request.interaction {
