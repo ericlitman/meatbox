@@ -16,6 +16,7 @@ final class MacT3Integration {
     private(set) var state = State.disconnected
     private(set) var operating = false
     private(set) var pending: [String] = []
+    private var task: Task<Void, Never>?
     private let store: any T3GrantStore
 
     init(store: any T3GrantStore = T3Keychain()) {
@@ -45,10 +46,21 @@ final class MacT3Integration {
 
     enum Action { case connect, refresh, uninstall }
 
+    func cancel() {
+        task?.cancel()
+    }
+
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
         guard !operating else { return }
         operating = true
-        defer { operating = false }
+        let task = Task { await execute(action, owner: owner, root: root) }
+        self.task = task
+        await task.value
+        self.task = nil
+        operating = false
+    }
+
+    private func execute(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
         let local = Result {
             if action == .uninstall {
                 try LocalInstallation.skill("uninstall", binary: MacServiceHelperController.binary)
@@ -60,8 +72,8 @@ final class MacT3Integration {
             }
             return
         }
-        let folder = AccountDirectory(root: root, accountId: account).directory
-        let file = folder.appending(path: "t3-installation.json")
+        let slug = AccountDirectory(root: root, accountId: account).directory.lastPathComponent
+        let file = root.appending(path: "t3-installations").appending(component: slug + ".json")
         do {
             if action == .uninstall {
                 pending = try await T3Integration.revoke(owner: owner, file: file).sorted()
@@ -70,6 +82,7 @@ final class MacT3Integration {
             try local.get()
         } catch where action == .uninstall && !pending.isEmpty {
             state = .pending
+        } catch where Task.isCancelled {
         } catch T3Error.reconnect {
             state = .reconnect
         } catch T3Error.denied {
@@ -99,13 +112,13 @@ final class MacT3Integration {
             if remove {
                 try await integration.uninstall()
             } else {
+                try await integration.sync()
                 if action == .connect {
-                    try LocalInstallation.skill(
+                    try? LocalInstallation.skill(
                         "install",
                         binary: MacServiceHelperController.binary
                     )
                 }
-                try await integration.sync()
             }
             pending = integration.pending.sorted()
         } catch {
@@ -114,8 +127,10 @@ final class MacT3Integration {
         }
         await client.stop()
         if remove {
-            try await grant.revoke()
-            try store.write(nil, for: server)
+            if pending.isEmpty {
+                try await grant.revoke()
+                try store.write(nil, for: server)
+            }
             state = pending.isEmpty ? .disconnected : .pending
         } else {
             state = .connected

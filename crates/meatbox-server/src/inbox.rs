@@ -480,6 +480,7 @@ pub(super) fn create_request(
         .or(input["standaloneOwnerId"].as_str())
         .unwrap_or(&rid);
     let route = if check {
+        events::consumer_active(conn, account, conversation, Some(&project.project_id))?;
         serde_json::from_value(input["returnRoute"].clone()).map_err(|_| INVALID)?
     } else {
         events::route(
@@ -568,7 +569,7 @@ pub(super) fn publish_request(
         return Err(conflict("not_staged", &r));
     }
     if input["returnRoute"].is_null() {
-        events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
+        events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
     } else {
         r.return_route = events::route(
             conn,
@@ -702,7 +703,7 @@ async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -
             ));
         }
         if state != RequestState::Staged {
-            events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
+            events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
         }
         let mut replacement = update.replacement;
         if let Some(event) = &command.reply_to_event_id {

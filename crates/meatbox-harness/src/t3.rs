@@ -118,6 +118,12 @@ impl T3HarnessAdapter {
         Some(PathBuf::from(env::var_os("HOME")?).join(".local/share/meatbox/installation.json"))
     }
 
+    pub fn home_environment() -> Option<String> {
+        let value = fs::read_to_string(Self::home()?.join("userdata/environment-id")).ok()?;
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.into())
+    }
+
     pub fn from_env() -> Self {
         let non_empty = |key: &str| env::var(key).ok().filter(|v| !v.trim().is_empty());
         Self {
@@ -138,9 +144,7 @@ impl T3HarnessAdapter {
                         }
                     }
                 }
-                let value = fs::read_to_string(home.join("userdata/environment-id")).ok()?;
-                let trimmed = value.trim();
-                (!trimmed.is_empty()).then(|| trimmed.into())
+                Self::home_environment()
             }),
             webhook_url: non_empty("MEATBOX_T3_WEBHOOK_URL")
                 .or_else(|| non_empty("T3CODE_WEBHOOK_URL")),

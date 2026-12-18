@@ -274,7 +274,7 @@
                 return
             }
             let stored = JSONValue.object(["stored": .bool(true)])
-            if current["headers"]?["Authorization"] == stored {
+            if server != .null, current["headers"]?["Authorization"] == stored {
                 guard server["url"] == current["url"], server["headers"]?["Authorization"] == stored
                 else { throw T3Error.foreignEntry }
             }
@@ -374,6 +374,11 @@
                         try await removeTask(host, identifier, expected: expected)
                     } catch { pending.insert(host) }
                 }
+                var projects = record.projects
+                do {
+                    try await projects.retire(host, owner: owner)
+                } catch { pending.insert(host) }
+                record.projects = projects
                 if !pending.contains(host) {
                     record.hosts[host] = nil
                 }

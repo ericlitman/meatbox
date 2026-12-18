@@ -302,6 +302,7 @@ extension MacWorkspace {
 
     private func revokeCurrent() async throws {
         guard let current, !switching, !joining else { return }
+        await updateT3(.uninstall)
         await notifications?.disconnect()
         try reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()

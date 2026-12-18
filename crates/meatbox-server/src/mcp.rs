@@ -137,6 +137,12 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
         agent(conn, account, &headers)?;
         Ok(((), false))
     })?;
+    if headers
+        .get("mcp-protocol-version")
+        .is_some_and(|v| !matches!(v.to_str(), Ok("2025-06-18" | "2025-11-25")))
+    {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
     if !headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -240,6 +246,17 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
+    fn task(&self, adapter: &T3HarnessAdapter, request: &str) -> Result<Value> {
+        let rid = request.parse().map_err(|_| INTERNAL)?;
+        let mut task = adapter.setup(&rid, 1).ok_or(INTERNAL)?["schedule_task"].take();
+        let prompt = task["prompt"].as_str().ok_or(INTERNAL)?;
+        task["prompt"] = json!(format!(
+            "{prompt} Meatbox installation: {}.",
+            self.installation
+        ));
+        Ok(task)
+    }
+
     fn call(&self, name: &str, args: &Value, files: Vec<blobs::Inline>) -> Result<Value> {
         let (conn, account, caller) = (self.conn, self.account, &self.caller);
         let ctx = &args["context"];
@@ -266,7 +283,11 @@ impl Session<'_> {
             None,
         );
         let link = adapter.verify_deep_link().ok_or(INVALID)?;
-        let owner = adapter.resolve_identity().map_err(|_| INVALID)?;
+        let scoped = format!("{}:{link}", self.installation);
+        let owner: meatbox_core::ConsumerId =
+            format!("t3-mcp-{}", hex::encode(Sha256::digest(scoped)))
+                .parse()
+                .map_err(|_| INTERNAL)?;
         let cid = owner.as_str();
         let ready = conn
             .query_row(
@@ -326,13 +347,20 @@ impl Session<'_> {
             if !input["presentation"].is_object() {
                 return Err(INVALID);
             }
-            input["presentation"]["threadUrl"] = json!(link);
+            if link.parse::<meatbox_core::ThreadUrl>().is_ok() {
+                input["presentation"]["threadUrl"] = json!(link);
+            }
             input["returnRoute"] = route;
             if check {
                 input["returnRoute"]["routeRevision"] = json!(1);
                 input["returnRoute"]["transport"] = json!("pollOnly");
             }
-            input["mode"] = json!(if ready { "publish" } else { "staged" });
+            let artifact = input["interaction"]["kind"] == "artifact";
+            input["mode"] = json!(if ready || artifact {
+                "publish"
+            } else {
+                "staged"
+            });
             input["conversationId"] = json!(cid);
             input["idempotencyKey"] = args
                 .get("idempotencyKey")
@@ -344,15 +372,20 @@ impl Session<'_> {
                 return Ok(json!({"pass":true,"issues":[],"resolvedProject":project,
                 "attachments":result["request"]["evidence"]["attachments"],"routeReady":ready}));
             }
+            let rid = result["requestId"].as_str().ok_or(INTERNAL)?.to_owned();
+            conn.execute(
+                "INSERT OR IGNORE INTO t3_installation_requests VALUES (?,?,?)",
+                params![self.installation, rid, ctx["projectId"].as_str()],
+            )?;
             if result["published"] == false {
-                let rid = result["requestId"]
-                    .as_str()
-                    .ok_or(INTERNAL)?
-                    .parse()
-                    .map_err(|_| INTERNAL)?;
-                let setup = adapter.setup(&rid, 1).ok_or(INTERNAL)?;
-                result["setup"] = json!({"schedule_task":setup["schedule_task"],
-                    "next":"connect_return_route"});
+                if inbox::load(conn, account, caller, &rid)?.revision.state
+                    == meatbox_core::RequestState::Staged
+                {
+                    result["setup"] = json!({"schedule_task":self.task(&adapter, &rid)?,
+                        "next":"connect_return_route"});
+                } else {
+                    result["published"] = json!(true);
+                }
             }
             return Ok(result);
         }
@@ -376,7 +409,22 @@ impl Session<'_> {
         };
         let owns = |id: &str| -> Result<bool> {
             let r = inbox::load(conn, account, caller, id)?;
-            Ok(r.authority.publisher_id.as_str() == caller.credential_id
+            let still_mapped: bool = conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM t3_installation_requests q
+                WHERE q.installation_id=?1 AND q.request_id=?2 AND q.t3_project_id IS NOT NULL
+                AND (q.t3_project_id IS NOT coalesce(?3,q.t3_project_id) OR NOT EXISTS(
+                    SELECT 1 FROM t3_installation_projects p WHERE p.installation_id=?1
+                    AND p.t3_project_id=q.t3_project_id AND p.project_id=?4)))",
+                params![
+                    self.installation,
+                    id,
+                    ctx["projectId"].as_str(),
+                    r.identity.project_id.as_str()
+                ],
+                |row| row.get(0),
+            )?;
+            Ok(still_mapped
+                && r.authority.publisher_id.as_str() == caller.credential_id
                 && r.identity.conversation_id.as_str() == cid
                 && r.return_route.owner_consumer_id == owner
                 && mapped
@@ -421,14 +469,10 @@ impl Session<'_> {
                     true,
                 )?;
                 if let Some(task) = args["scheduledTaskId"].as_str() {
-                    let request = result["requestId"]
-                        .as_str()
-                        .ok_or(INTERNAL)?
-                        .parse()
-                        .map_err(|_| INTERNAL)?;
-                    let setup = adapter.setup(&request, 1).ok_or(INTERNAL)?;
-                    let mut expected = json!({"prompt":setup["schedule_task"]["prompt"],
-                        "schedule":setup["schedule_task"]["schedule"],"enabled":true,
+                    let request = result["requestId"].as_str().ok_or(INTERNAL)?;
+                    let setup = self.task(&adapter, request)?;
+                    let mut expected = json!({"prompt":setup["prompt"],
+                        "schedule":setup["schedule"],"enabled":true,
                         "boundThreadId":ctx["threadId"],"sendMode":"queue"});
                     if let Some(project) = ctx.get("projectId") {
                         expected["projectId"] = project.clone();

@@ -115,7 +115,7 @@ enum LocalInstallation {
         } else {
             try manager.moveItem(at: staged, to: destination)
         }
-        try skill("install", binary: destination)
+        try? skill("install", binary: destination)
         let bin = URL.homeDirectory.appending(path: ".local/bin")
         guard ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":")
             .contains(Substring(bin.path)) == true else { return }

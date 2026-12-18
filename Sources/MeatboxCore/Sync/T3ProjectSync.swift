@@ -107,7 +107,7 @@
             local: Bool
         ) async throws -> [JSONValue] {
             func binding(_ kind: String, _ value: String) -> JSONValue {
-                .object(["kind": .string(kind), "value": .string(value),
+                .object(["kind": .string(kind), "value": .string(value), "subtreeRelPath": .null,
                          "environmentId": kind == "git_remote" ? .null : .string(environment)])
             }
             var result = try [binding("t3_project", item.required("id"))]
@@ -164,8 +164,9 @@
                 let bound = existing.first { $0["kind"] == .string("t3_project") &&
                     $0["environmentId"] == .string(environment) && $0["value"] == .string(instance)
                 }
-                let known = bound?["projectId"]?.string ?? instances[environment]?[instance]
-                    ?? key.flatMap { repositories[$0] }
+                let manual = bound.flatMap { owned?[environment]?.contains($0) == true ? nil : $0 }
+                let known = manual?["projectId"]?.string ?? key.flatMap { repositories[$0] }
+                    ?? bound?["projectId"]?.string ?? instances[environment]?[instance]
                 let project: String = if let known {
                     known
                 } else {
@@ -177,7 +178,7 @@
                     )
                 }
                 mapped[instance] = project
-                if let key {
+                if let key, repositories[key] == nil {
                     repositories[key] = project
                 }
                 desired[project, default: []].formUnion(bindings)
@@ -186,6 +187,16 @@
                                 owner: owner)
             instances[environment] = mapped
             return mapped
+        }
+
+        mutating func retire(_ environment: String, owner: HTTPInboxTransport) async throws {
+            let existing = try await owner.t3("projects").items("bindings")
+            try await reconcile(
+                [:],
+                existing: Set(existing),
+                environment: environment,
+                owner: owner
+            )
         }
 
         private mutating func reconcile(
@@ -237,7 +248,8 @@
 
         private static func source(_ binding: JSONValue) -> JSONValue {
             .object(["kind": binding["kind"] ?? .null, "value": binding["value"] ?? .null,
-                     "environmentId": binding["environmentId"] ?? .null])
+                     "environmentId": binding["environmentId"] ?? .null,
+                     "subtreeRelPath": binding["subtreeRelPath"] ?? .null])
         }
     }
 #endif

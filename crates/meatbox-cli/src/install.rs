@@ -48,7 +48,15 @@ fn digest(dir: &Path) -> Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-pub fn apply(t3: &T3HarnessAdapter, remove: bool) -> Result<Value> {
+fn save(path: &Path, record: &Installation) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing directory")?)?;
+    file.write_all(&serde_json::to_vec(record)?)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub fn apply(remove: bool) -> Result<Value> {
     let home = PathBuf::from(env::var_os("HOME").ok_or("Missing HOME")?);
     let path = T3HarnessAdapter::installation().ok_or("Missing HOME")?;
     let root = path.parent().ok_or("Missing installation directory")?;
@@ -62,8 +70,13 @@ pub fn apply(t3: &T3HarnessAdapter, remove: bool) -> Result<Value> {
     let mut record = Installation {
         target: target.clone(),
         t3_home: T3HarnessAdapter::home(),
-        environment_id: t3.t3_environment_id.clone(),
-        ..Default::default()
+        environment_id: T3HarnessAdapter::home_environment(),
+        links: if prior.target == target {
+            prior.links.clone()
+        } else {
+            vec![]
+        },
+        digest: String::new(),
     };
     if !remove {
         if target.symlink_metadata().is_ok() && !owned {
@@ -83,6 +96,7 @@ pub fn apply(t3: &T3HarnessAdapter, remove: bool) -> Result<Value> {
             }
             fs::rename(temp.path(), &target)?;
         }
+        save(&path, &record)?;
     }
     for folder in [".agents/skills", ".claude/skills", ".gemini/config/skills"] {
         let link = home.join(folder).join("meatbox");
@@ -95,14 +109,15 @@ pub fn apply(t3: &T3HarnessAdapter, remove: bool) -> Result<Value> {
             {
                 if remove {
                     fs::remove_file(&link)?;
-                } else {
-                    record.links.push(link);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound && !remove => {
                 fs::create_dir_all(home.join(folder))?;
                 symlink(&target, &link)?;
-                record.links.push(link);
+                if !record.links.contains(&link) {
+                    record.links.push(link);
+                }
+                save(&path, &record)?;
             }
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -117,10 +132,6 @@ pub fn apply(t3: &T3HarnessAdapter, remove: bool) -> Result<Value> {
         }
         Ok(json!({"installed":false,"preserved":target.symlink_metadata().is_ok()}))
     } else {
-        let mut file = tempfile::NamedTempFile::new_in(root)?;
-        file.write_all(&serde_json::to_vec(&record)?)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
         Ok(json!({"installed":true,"links":record.links}))
     }
 }

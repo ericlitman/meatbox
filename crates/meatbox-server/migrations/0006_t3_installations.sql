@@ -27,6 +27,12 @@ CREATE TABLE t3_scheduled_tasks (
     expected_json TEXT NOT NULL,
     PRIMARY KEY(installation_id, task_id)
 );
+CREATE TABLE t3_installation_requests (
+    installation_id TEXT NOT NULL REFERENCES t3_installations,
+    request_id TEXT NOT NULL,
+    t3_project_id TEXT,
+    PRIMARY KEY(installation_id, request_id)
+);
 CREATE TRIGGER revoke_t3_installation AFTER UPDATE OF revoked_at ON credentials
     WHEN NEW.revoked_at IS NOT NULL
 BEGIN

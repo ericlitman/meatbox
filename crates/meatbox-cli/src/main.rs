@@ -328,8 +328,8 @@ fn run(cli: Cli) -> Result<()> {
     t3.t3_environment_id = cli.t3_environment_id.or(t3.t3_environment_id);
     let client = Client::new(state.clone(), cli.account, t3);
     let output = match command {
-        Command::Install => install::apply(&client.t3, false)?,
-        Command::Uninstall => install::apply(&client.t3, true)?,
+        Command::Install => install::apply(false)?,
+        Command::Uninstall => install::apply(true)?,
         Command::Requests(cmd) => cmd.execute(&client)?,
         Command::Routes(cmd) => cmd.execute(&client)?,
         Command::Submit(cmd) => cmd.execute(&client)?,

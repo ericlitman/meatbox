@@ -377,7 +377,12 @@ fn covers(
     }
 }
 
-pub(super) fn consumer_active(conn: &Connection, account: &Account, cid: &str) -> Result<()> {
+pub(super) fn consumer_active(
+    conn: &Connection,
+    account: &Account,
+    cid: &str,
+    new_project: Option<&str>,
+) -> Result<()> {
     let credential: Option<String> = conn
         .query_row(
             "SELECT credential_id FROM conversation_routes WHERE account_id=? AND
@@ -387,7 +392,7 @@ pub(super) fn consumer_active(conn: &Connection, account: &Account, cid: &str) -
         )
         .optional()?;
     credential.map_or(Ok(()), |credential| {
-        covers(conn, account, &credential, cid, None)
+        covers(conn, account, &credential, cid, new_project)
     })
 }
 
