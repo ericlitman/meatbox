@@ -4,7 +4,6 @@ import ImageIO
 struct BriefImages {
     private(set) var html = Data()
     private(set) var images: [URL: WebBriefPolicy.Resource] = [:]
-    private var remaining = rasterPixelBudget
 
     init(html: Data, url: URL) throws {
         guard let source = String(data: html, encoding: .isoLatin1),
@@ -43,6 +42,9 @@ struct BriefImages {
         let attribute = try NSRegularExpression(
             pattern: #"(?i)\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+)"#
         )
+        let candidate = try NSRegularExpression(
+            pattern: #"([^,\s](?:\S*[^,\s])?)(?:,+|\s[^,]*)?"#
+        )
         let text = source as NSString
         let rawText = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed",
                        "noframes"]
@@ -58,6 +60,8 @@ struct BriefImages {
                 guard value.location != NSNotFound else { continue }
                 if key == "src", name == "img" {
                     ranges.append(value)
+                } else if key == "srcset", name == "img" || name == "source" {
+                    ranges += candidate.matches(in: source, range: value).map { $0.range(at: 1) }
                 } else if key == "style" {
                     ranges += try cssURLs(in: source, range: value)
                 }
@@ -84,7 +88,7 @@ struct BriefImages {
             .filter { $0.location != NSNotFound }
     }
 
-    private mutating func raster(_ value: String) -> WebBriefPolicy.Resource? {
+    private func raster(_ value: String) -> WebBriefPolicy.Resource? {
         guard let comma = value.firstIndex(of: ",") else { return nil }
         let mime: String
         let type: String
@@ -105,13 +109,12 @@ struct BriefImages {
               as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= remaining / height,
+              width > 0, height > 0, width <= rasterPixelBudget / height,
               let image = CGImageSourceCreateImageAtIndex(
                   source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
               ), image.width == width, image.height == height,
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else { return nil }
-        remaining -= width * height
         return .init(data: data, headers: [
             "Content-Type": mime, "X-Content-Type-Options": "nosniff",
         ])

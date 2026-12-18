@@ -157,6 +157,10 @@ private func brief(
     let image = "data:image/png;base64," + png
     let markup = """
     <img src="\(image)"><img src='\(image)'>
+    <img srcset="\(image) 1x, \(image) 2x">
+    <picture><source srcset='\(image) 2x'><img></picture>
+    <img srcset="\(image), \(image) 2x">
+    <img srcset="data:image/png;base64,invalid 400w,\(image) 800w">
     <style>body { background: url( \(image) ) }</style>
     <div style="background-image: url('\(image)')"></div>
     """
@@ -164,6 +168,7 @@ private func brief(
     src="\(image)" url(\(image)) <!-- <img src='\(image)'> -->
     <script>let s = "<img src='\(image)'>";</script>
     <img data-src='\(image)' alt="src='\(image)'">
+    <div srcset="\(image) 1x"></div><img srcset="data:image/svg+xml;base64,\(png) 2x">
     <img src='\(image)#bad'><img src='data:image/jpeg;base64,\(png)'>
     <img src='data:image/png;base64,not_base64'><img src='\(image.dropLast(8))'>
     <img src='data:image/gif;base64,\(png)'><img src='data:image/svg+xml;base64,\(png)'>
@@ -189,4 +194,20 @@ private func brief(
         #expect(policy.html == prefix + Data((rendered + blocked).utf8))
         #expect(policy.digest.stringValue == "sha256:" + SHA256.hash(data: original).hex)
     }
+}
+
+@Test func briefPixelBudgetAppliesPerImage() throws {
+    let images = try [2047, 2048, 2049].map { try encoded("public.png", width: $0, height: 3072) }
+    let oversized = try encoded("public.png", width: 4097, height: 4096)
+    let blocked = "<img src='data:image/png;base64,\(oversized.base64EncodedString())'>"
+    let markup = images.map { "<img src='data:image/png;base64,\($0.base64EncodedString())'>" }
+    let policy = try brief(Data((markup.joined() + blocked).utf8))
+    var rendered = ""
+    for (index, bytes) in images.enumerated() {
+        let address = policy.url.appending(path: "images/\(index)")
+        rendered += "<img src='\(address)'>"
+        #expect(policy.resource(for: address)?.data == bytes)
+    }
+    #expect(policy.resource(for: policy.url.appending(path: "images/3")) == nil)
+    #expect(policy.html == Data((rendered + blocked).utf8))
 }

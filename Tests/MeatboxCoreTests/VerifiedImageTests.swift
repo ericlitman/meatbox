@@ -4,7 +4,7 @@ import Foundation
 @testable import MeatboxCore
 import Testing
 
-private func encoded(
+func encoded(
     _ type: String, width: Int, height: Int, orientation: ExifOrientation = .upright
 ) throws -> Data {
     let context = try #require(CGContext(
