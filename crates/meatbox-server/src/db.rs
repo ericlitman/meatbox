@@ -28,6 +28,7 @@ pub(super) struct Database {
     pub attempts: Attempts,
     pub pair_request_creations: Attempts,
     pub provider: Arc<dyn push::PushProvider>,
+    pub t3: t3_credentials::Provider,
     pub pushes: push::InFlight,
     pub changed: tokio::sync::Notify,
     pub stopping: Arc<AtomicBool>,
@@ -173,6 +174,13 @@ impl Database {
         )? {
             tx.execute_batch(include_str!("../migrations/0006_t3_installations.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=7)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0007_t3_return_delivery.sql"))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
@@ -257,6 +265,7 @@ impl Database {
                 attempts: Mutex::default(),
                 pair_request_creations: Mutex::default(),
                 provider,
+                t3: Arc::new(t3_credentials::system),
                 pushes: Default::default(),
                 changed: Default::default(),
                 stopping: Arc::default(),

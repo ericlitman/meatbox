@@ -1,0 +1,838 @@
+use axum::{
+    body::{to_bytes, Body},
+    extract::State,
+    http::{HeaderMap, Request, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+    Json, Router,
+};
+use meatbox_server::{t3_credentials::Grant, Service, Webhooks};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{net::TcpListener, sync::Notify};
+use tower::ServiceExt;
+
+const BEARER: &str = "synthetic-delivery-grant";
+const PROJECT: &str = "project";
+const THREAD: &str = "origin";
+const LOCAL: &str = "local";
+
+#[derive(Default)]
+struct Peer {
+    task: Value,
+    edited: bool,
+    failed_delete: bool,
+    deletes: usize,
+    pending: u32,
+    approval_after_read: bool,
+    missing: bool,
+    bad_receipt: bool,
+    reads: usize,
+    messages: Vec<Value>,
+    hooks: Vec<Value>,
+    lost: bool,
+    pause: Option<Arc<Notify>>,
+    generation: u32,
+    wrong_environment: bool,
+    mode: Option<String>,
+}
+
+type Shared = Arc<Mutex<Peer>>;
+
+async fn remote(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Json(rpc): Json<Value>,
+) -> Response {
+    assert_eq!(headers["authorization"], format!("Bearer {BEARER}"));
+    let mut pause = None;
+    let result = match rpc["method"].as_str().unwrap() {
+        "initialize" => json!({"protocolVersion":"2025-06-18"}),
+        "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+        "tools/call" => {
+            let mut peer = shared.lock().unwrap();
+            let args = &rpc["params"]["arguments"];
+            let data = match rpc["params"]["name"].as_str().unwrap() {
+                "t3_environment_read" => {
+                    let env = args["environmentId"].as_str().unwrap_or(LOCAL);
+                    json!({"environmentId":if peer.wrong_environment{"wrong"}else{env}})
+                }
+                "list_scheduled_tasks" => {
+                    let mut task = peer.task.clone();
+                    if peer.edited && peer.reads > 0 {
+                        task["prompt"] = json!("edited");
+                    }
+                    json!({"tasks":[task]})
+                }
+                "delete_scheduled_task" => {
+                    peer.deletes += 1;
+                    if peer.failed_delete {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    json!({"scheduledTaskId":args["scheduledTaskId"],"deleted":true})
+                }
+                "orchestrator_capabilities" => {
+                    json!({"runtimeMode":"auto","interactionMode":"default"})
+                }
+                "t3_thread_read" => {
+                    assert_eq!(args["threadId"], THREAD);
+                    assert_eq!(args["limit"], 1);
+                    assert_eq!(args["runLimit"], 1);
+                    assert_eq!(args["maxCharsPerItem"], 1);
+                    peer.reads += 1;
+                    let pending = peer.pending;
+                    if peer.approval_after_read {
+                        peer.pending = 1;
+                    }
+                    json!({"thread":{"projectId":PROJECT,"threadId":THREAD,
+                        "runtimeMode":peer.mode.as_deref().unwrap_or("auto"),
+                        "interactionMode":"plan","pendingRequestCount":pending,"archived":false}})
+                }
+                "t3_thread_send" => {
+                    assert_eq!(headers["T3-Mode-Limit"], "auto/plan");
+                    assert_eq!(args["mode"], "queue");
+                    assert_eq!(args["threadId"], THREAD);
+                    assert!(!args["message"].as_str().unwrap().contains("private"));
+                    peer.messages.push(args.clone());
+                    pause = peer.pause.take();
+                    if peer.lost {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    let thread = if peer.bad_receipt { "other" } else { THREAD };
+                    json!({"delivery":"queued","threadId":thread,"messageId":"m","runId":"r"})
+                }
+                name => panic!("unexpected T3 call {name}"),
+            };
+            json!({"structuredContent":data})
+        }
+        method => panic!("unexpected MCP method {method}"),
+    };
+    if let Some(wait) = pause {
+        wait.notified().await;
+    }
+    (
+        [("Mcp-Session-Id", "session")],
+        Json(json!({"jsonrpc":"2.0","id":rpc["id"],"result":result})),
+    )
+        .into_response()
+}
+
+struct Fixture {
+    app: Router,
+    owner: String,
+    agent: String,
+    environment: String,
+    origin: String,
+    peer: Shared,
+    db: Connection,
+    dir: tempfile::TempDir,
+}
+
+async fn wait(mut check: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn open(dir: &tempfile::TempDir) -> Service {
+    Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::AllowPrivate,
+    )
+    .await
+    .unwrap()
+}
+
+impl Fixture {
+    async fn new(environment: &str) -> Self {
+        let peer = Shared::default();
+        let t3 = Router::new()
+            .route("/mcp", post(remote).delete(|| async { StatusCode::OK }))
+            .route(
+                "/v1/hooks/{endpoint}/{task}/{token}",
+                post(
+                    |State(peer): State<Shared>, Json(body): Json<Value>| async move {
+                        peer.lock().unwrap().hooks.push(body);
+                        StatusCode::ACCEPTED
+                    },
+                ),
+            )
+            .with_state(peer.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, t3).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let state = peer.clone();
+        let endpoint = format!("{origin}/mcp");
+        let service = open(&dir).await.with_t3_credentials(Arc::new(move |_| {
+            if state.lock().unwrap().missing {
+                return Ok(None);
+            }
+            let generation = state.lock().unwrap().generation;
+            let bytes = json!({"token":BEARER,"endpoint":endpoint,"environmentId":LOCAL,
+                "grantGeneration":format!("aaaaaaaa-1111-2222-3333-{generation:012}"),
+                "expiresAt":4102444800_i64})
+            .to_string();
+            Ok(Grant::read(bytes.as_bytes()))
+        }));
+        let db = Connection::open(dir.path().join("meatbox.sqlite3")).unwrap();
+        let mut f = Self {
+            app: service.router(),
+            owner: service.bootstrap_token.clone().unwrap(),
+            agent: String::new(),
+            peer,
+            environment: environment.into(),
+            origin,
+            db,
+            dir,
+        };
+        let project = f.post("/v1/projects", json!({"slug":"demo"})).await;
+        let install = f
+            .post(
+                "/v1/t3/installations",
+                json!({"environmentId":environment,
+            "projects":{(PROJECT):project["projectId"]}}),
+            )
+            .await;
+        f.agent = install["token"].as_str().unwrap().into();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        tokio::spawn(service.serve(listener, std::future::pending()));
+        f
+    }
+    async fn api(&self, method: &str, path: &str, body: impl Into<Body>) -> Value {
+        let token = if path == "/mcp" {
+            &self.agent
+        } else {
+            &self.owner
+        };
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .header("x-meatbox-schema-version", "1");
+        if path.ends_with("/clarifications") {
+            req = req.header("idempotency-key", "clarify")
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(req.body(body.into()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(status.is_success(), "{path} {status} {bytes:?}");
+        if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        }
+    }
+    async fn post(&self, path: &str, body: Value) -> Value {
+        self.api("POST", path, body.to_string()).await
+    }
+    fn context(&self) -> Value {
+        json!({"environmentId":self.environment,"threadId":THREAD,"projectId":PROJECT})
+    }
+    async fn rpc(&self, name: &str, mut args: Value) -> Value {
+        args["context"] = self.context();
+        let result = self
+            .post(
+                "/mcp",
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}),
+            )
+            .await;
+        assert!(result["result"]["isError"].is_boolean(), "{result}");
+        result["result"]["structuredContent"].clone()
+    }
+    async fn ask(&self, key: &str) -> Value {
+        self.rpc(
+            "ask",
+            json!({"idempotencyKey":key,"manifest":{"presentation":{"title":"Test",
+            "question":"What?"},"evidence":{"attachments":[]},"interaction":{"kind":"response"}}}),
+        )
+        .await
+    }
+    async fn staged(&self, hook: bool) -> Value {
+        let result = self.ask("first").await;
+        assert_eq!(result["state"], "staged", "{result}");
+        let setup = if hook {
+            &result["setup"]
+        } else {
+            &result["setup"]["outbound"]
+        };
+        let mut task = setup["schedule_task"].clone();
+        let id = format!(
+            "scheduled-task:command:mcp:namespace:schedule-task:{}",
+            task["clientRequestId"].as_str().unwrap()
+        );
+        task["scheduledTaskId"] = json!(id);
+        task["projectId"] = json!(PROJECT);
+        task["boundThreadId"] = json!(THREAD);
+        task["lastRunStatus"] = json!("never");
+        task["nextRunAt"] = Value::Null;
+        let mut args = json!({"requestId":result["requestId"],"revision":1,"scheduledTaskId":id});
+        if hook {
+            assert_eq!(task["schedule"]["dedupe"]["replayKey"], "{{body.eventId}}");
+            task["schedule"]["signature"] = Value::Null;
+            args["webhookUrl"] = json!(format!(
+                "{}/v1/hooks/0123456789abcdef/{}/test",
+                self.origin,
+                meatbox_core::t3_segment(&id).unwrap()
+            ));
+        } else {
+            args["nonce"] = setup["nonce"].clone();
+            assert_eq!(args["nonce"].as_str().unwrap().len(), 43);
+        }
+        self.peer.lock().unwrap().task = task;
+        args
+    }
+    async fn bind(&self, hook: bool) -> String {
+        let args = self.staged(hook).await;
+        let result = self.rpc("connect_return_route", args).await;
+        assert_eq!(result["published"], true, "{result}");
+        result["requestId"].as_str().unwrap().into()
+    }
+    async fn answer(&self, rid: &str, prior: Option<&str>) -> String {
+        let body = json!({"requestId":rid,"baseRevision":1,"idempotencyKey":prior.unwrap_or(rid),
+            "answer":{"kind":"response","text":"private answer","wrapUp":false}});
+        let (action, input) = match prior {
+            Some(event) => (
+                "correct",
+                json!({"supersedesEventId":event,"submission":body}),
+            ),
+            None => ("answer", body),
+        };
+        let r = self
+            .post(&format!("/v1/requests/{rid}/{action}"), input)
+            .await;
+        r["event"]["eventId"].as_str().unwrap().into()
+    }
+    fn number(&self, query: &str) -> i64 {
+        self.db.query_row(query, [], |r| r.get(0)).unwrap()
+    }
+    async fn resume(&self) {
+        self.db
+            .execute("UPDATE delivery_events SET next_retry_at=0", [])
+            .unwrap();
+        self.post(
+            "/v1/projects",
+            json!({"slug":format!("wake-{}",self.number("SELECT count(*) FROM projects"))}),
+        )
+        .await;
+    }
+    async fn event(&self, rid: &str, eid: &str) -> Value {
+        self.rpc("get", json!({"requestId":rid,"eventId":eid}))
+            .await["event"]
+            .clone()
+    }
+    async fn ack(&self, eid: &str) {
+        let ack = self.rpc("ack", json!({"eventId":eid})).await;
+        assert_eq!(ack["delivery"], "acknowledged", "{ack}");
+    }
+}
+
+#[tokio::test]
+async fn migration_from_six_preserves_installations() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(&dir).await);
+    let db = Connection::open(dir.path().join("meatbox.sqlite3")).unwrap();
+    db.execute_batch(
+        "DROP TABLE t3_delivery_attempts; DROP TABLE t3_return_bindings;
+        DROP TABLE t3_binding_challenges; DROP INDEX request_account; DROP INDEX event_account;
+        DELETE FROM schema_migrations WHERE version=7;
+        INSERT INTO t3_installations SELECT account_id,'installation','env',credential_id,
+        'now','now',NULL FROM credentials;",
+    )
+    .unwrap();
+    drop(open(&dir).await);
+    let state: (i64, String) = db
+        .query_row(
+            "SELECT max(version),installation_id FROM schema_migrations
+        CROSS JOIN t3_installations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (7, "installation".into()));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn challenge_is_scoped_single_use_and_atomic() {
+    let f = Fixture::new(LOCAL).await;
+    let args = f.staged(false).await;
+    let original = f.peer.lock().unwrap().task.clone();
+    for (key, value) in [
+        ("scheduledTaskId", json!("edited")),
+        ("prompt", json!("copied")),
+        ("boundThreadId", json!("other")),
+        ("projectId", json!("other")),
+        ("enabled", json!(true)),
+        ("nextRunAt", json!("tomorrow")),
+        ("lastRunStatus", json!("succeeded")),
+        (
+            "schedule",
+            json!({"type":"once","runAt":"2020-01-01T00:00:00Z"}),
+        ),
+    ] {
+        let mut bad = original.clone();
+        bad[key] = value;
+        f.peer.lock().unwrap().task = bad;
+        assert!(
+            f.rpc("connect_return_route", args.clone()).await["code"].is_string(),
+            "{key}"
+        );
+    }
+    f.peer.lock().unwrap().task = original;
+    f.peer.lock().unwrap().wrong_environment = true;
+    assert_eq!(
+        f.rpc("connect_return_route", args.clone()).await["code"],
+        "t3_reconnect"
+    );
+    f.peer.lock().unwrap().wrong_environment = false;
+    f.db.execute("UPDATE t3_binding_challenges SET expires_at=0", [])
+        .unwrap();
+    assert_eq!(
+        f.rpc("connect_return_route", args.clone()).await["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_binding_challenges WHERE consumed_at IS NOT NULL"),
+        0
+    );
+    assert_eq!(f.number("SELECT published FROM active_requests"), 0);
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 0);
+    let fresh = f.ask("first").await;
+    let setup = &fresh["setup"]["outbound"];
+    let mut next = args;
+    next["nonce"] = setup["nonce"].clone();
+    let task = &setup["schedule_task"];
+    next["scheduledTaskId"] = json!(format!(
+        "scheduled-task:command:mcp:namespace:schedule-task:{}",
+        task["clientRequestId"].as_str().unwrap()
+    ));
+    {
+        let mut peer = f.peer.lock().unwrap();
+        for k in ["prompt", "schedule", "clientRequestId"] {
+            peer.task[k] = task[k].clone();
+        }
+        peer.task["scheduledTaskId"] = next["scheduledTaskId"].clone();
+    }
+    let (a, b) = tokio::join!(
+        f.rpc("connect_return_route", next.clone()),
+        f.rpc("connect_return_route", next.clone())
+    );
+    assert_eq!(a["published"], true, "{a}");
+    assert_eq!(b["published"], true, "{b}");
+    assert_ne!(a["replayed"], b["replayed"]);
+    assert_eq!(
+        f.number(
+            "SELECT count(*) FROM t3_binding_challenges WHERE consumed_at IS NOT NULL
+        AND cleanup_task_id IS NULL"
+        ),
+        1
+    );
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 1);
+    assert_eq!(f.number("SELECT published FROM active_requests"), 1);
+    assert_eq!(f.peer.lock().unwrap().deletes, 1);
+    next["scheduledTaskId"] = json!("different");
+    assert_eq!(
+        f.rpc("connect_return_route", next).await["code"],
+        "idempotency_key_conflict"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_preserves_modified_or_unreachable_task_receipts() {
+    for edited in [true, false] {
+        let f = Fixture::new(LOCAL).await;
+        f.peer.lock().unwrap().edited = edited;
+        f.peer.lock().unwrap().failed_delete = !edited;
+        f.bind(false).await;
+        assert_eq!(
+            f.number(
+                "SELECT count(*) FROM t3_binding_challenges
+            WHERE consumed_at IS NOT NULL AND cleanup_task_id IS NOT NULL
+            AND cleanup_fingerprint IS NOT NULL"
+            ),
+            1
+        );
+        assert_eq!(f.peer.lock().unwrap().deletes, usize::from(!edited));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_and_uncertain_delivery_keep_the_same_wake() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    assert_eq!(f.peer.lock().unwrap().deletes, 1);
+    f.peer.lock().unwrap().pending = 1;
+    let eid = f.answer(&rid, None).await;
+    wait(|| f.number("SELECT next_retry_at FROM delivery_events") > 0).await;
+    assert_eq!(f.number("SELECT count(*) FROM t3_delivery_attempts"), 0);
+    assert_eq!(f.number("SELECT attempt_count FROM delivery_events"), 0);
+    {
+        let mut peer = f.peer.lock().unwrap();
+        assert!(peer.messages.is_empty());
+        peer.pending = 0;
+        peer.lost = true;
+    }
+    f.resume().await;
+    wait(|| {
+        f.number("SELECT count(*) FROM delivery_events WHERE lease_id IS NULL AND attempt_count=1")
+            == 1
+    })
+    .await;
+    f.peer.lock().unwrap().lost = false;
+    f.resume().await;
+    wait(|| f.number("SELECT count(*) FROM t3_delivery_attempts WHERE message_id='m'") == 1).await;
+    let messages = f.peer.lock().unwrap().messages.clone();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0], messages[1]);
+    let event = f.event(&rid, &eid).await;
+    assert_eq!(event["runId"], "r");
+    assert_eq!(event["delivery"], "transportAccepted");
+    assert_eq!(
+        f.api("GET", &format!("/v1/events/{eid}"), Body::empty())
+            .await["messageId"],
+        "m"
+    );
+    f.ack(&eid).await;
+    for file in std::fs::read_dir(f.dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_file())
+    {
+        assert!(!std::fs::read(file.path())
+            .unwrap()
+            .windows(BEARER.len())
+            .any(|w| w == BEARER.as_bytes()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uncertainty_never_crosses_an_oauth_namespace() {
+    for env in [LOCAL, "linked"] {
+        let f = Fixture::new(env).await;
+        let rid = f.bind(false).await;
+        f.peer.lock().unwrap().lost = true;
+        let eid = f.answer(&rid, None).await;
+        wait(|| {
+            f.number(
+                "SELECT count(*) FROM delivery_events WHERE lease_id IS NULL AND attempt_count=1",
+            ) == 1
+        })
+        .await;
+        if env == LOCAL {
+            f.peer.lock().unwrap().generation += 1;
+        }
+        f.resume().await;
+        wait(|| {
+            f.number("SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason IS NOT NULL") == 1
+        })
+        .await;
+        assert_eq!(f.peer.lock().unwrap().messages.len(), 1);
+        assert!(f.event(&rid, &eid).await["holdReason"]
+            .as_str()
+            .unwrap()
+            .contains("uncertain"));
+        f.ack(&eid).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_flight_receipt_cannot_revive_ack_or_retirement() {
+    for correct in [true, false] {
+        let f = Fixture::new(LOCAL).await;
+        let rid = f.bind(false).await;
+        let pause = Arc::new(Notify::new());
+        f.peer.lock().unwrap().pause = Some(pause.clone());
+        let eid = f.answer(&rid, None).await;
+        wait(|| !f.peer.lock().unwrap().messages.is_empty()).await;
+        assert_eq!(
+            f.number(
+                "SELECT count(*) FROM t3_delivery_attempts
+            WHERE first_possible_send_at IS NOT NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            f.post("/v1/events/pull", json!({"leaseSeconds":30})).await["events"],
+            json!([])
+        );
+        if correct {
+            f.answer(&rid, Some(&eid)).await;
+        } else {
+            f.ack(&eid).await;
+        }
+        pause.notify_one();
+        if correct {
+            wait(|| f.peer.lock().unwrap().messages.len() == 2).await;
+        }
+        let event = f.event(&rid, &eid).await;
+        assert_eq!(
+            event["delivery"],
+            if correct { "retired" } else { "acknowledged" }
+        );
+        assert!(event["messageId"].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webhook_validates_configuration_and_never_sends_content() {
+    let f = Fixture::new(LOCAL).await;
+    let args = f.staged(true).await;
+    let original = f.peer.lock().unwrap().task.clone();
+    for (field, value) in [
+        ("freshSession", json!(true)),
+        ("sendMode", json!("steer")),
+        ("blockedByPolicy", json!("restricted")),
+        ("schedule", json!({"type":"webhook"})),
+        ("boundThreadId", json!("other")),
+        ("projectId", json!("other")),
+    ] {
+        f.peer.lock().unwrap().task[field] = value;
+        assert!(f.rpc("connect_return_route", args.clone()).await["code"].is_string());
+        f.peer.lock().unwrap().task = original.clone();
+    }
+    let mut wrong = args.clone();
+    wrong["webhookUrl"] = json!("https://example.invalid/v1/hooks/0123456789abcdef/other/token");
+    assert_eq!(
+        f.rpc("connect_return_route", wrong).await["code"],
+        "invalid_request"
+    );
+    let connected = f.rpc("connect_return_route", args).await;
+    let rid = connected["requestId"].as_str().unwrap();
+    let bytes = "private evidence";
+    let file = json!({"digest":format!("sha256:{}",hex::encode(Sha256::digest(bytes))),
+        "byteSize":bytes.len(),"filename":"private.txt","mediaType":"text/plain"});
+    let plan = f
+        .post(
+            "/v1/uploads/init",
+            json!({"project":"demo","operationKind":"replyAttachment","files":[file]}),
+        )
+        .await;
+    f.api(
+        "PUT",
+        &format!(
+            "/v1/uploads/{}",
+            plan["uploads"][0]["uploadId"].as_str().unwrap()
+        ),
+        bytes,
+    )
+    .await;
+    let result = f
+        .post(
+            &format!("/v1/requests/{rid}/answer"),
+            json!({"requestId":rid,
+        "baseRevision":1,"idempotencyKey":"answer","answer":{"kind":"response",
+        "text":"private answer","wrapUp":false,"attachments":[file]}}),
+        )
+        .await;
+    let eid = result["event"]["eventId"].as_str().unwrap();
+    wait(|| !f.peer.lock().unwrap().hooks.is_empty()).await;
+    let next = f.answer(rid, Some(eid)).await;
+    wait(|| {
+        f.peer
+            .lock()
+            .unwrap()
+            .hooks
+            .iter()
+            .any(|h| h["eventId"] == next)
+    })
+    .await;
+    f.db.execute(
+        "UPDATE t3_delivery_attempts SET first_possible_send_at=unixepoch()-6*86400",
+        [],
+    )
+    .unwrap();
+    f.resume().await;
+    wait(|| {
+        f.number(
+            "SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason='replay_window_elapsed'",
+        ) == 1
+    })
+    .await;
+    f.ack(&next).await;
+    let second = f.ask("second").await;
+    assert_eq!(second["published"], true);
+    let second_id = second["requestId"].as_str().unwrap();
+    f.post(
+        &format!("/v1/requests/{second_id}/clarifications"),
+        json!({"baseRevision":1,"text":"private question"}),
+    )
+    .await;
+    wait(|| {
+        f.peer
+            .lock()
+            .unwrap()
+            .hooks
+            .iter()
+            .any(|h| h["requestId"] == second_id)
+    })
+    .await;
+    for body in &f.peer.lock().unwrap().hooks {
+        assert_eq!(body.as_object().unwrap().len(), 4);
+        assert_eq!(body["threadUrl"], "t3-thread://v2/local/origin");
+        for key in ["account", "requestId", "eventId"] {
+            assert!(body[key].is_string());
+        }
+        assert!(!body.to_string().contains("private"));
+    }
+    let cid = connected["conversationId"].as_str().unwrap();
+    f.api(
+        "PUT",
+        &format!("/v1/conversations/{cid}/route"),
+        json!({"transport":"webhook","webhookUrl":format!("{}/v1/hooks/new/other/token",f.origin)})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason='route_changed'"),
+        1
+    );
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_authority_binds_an_explicit_conversation_and_replays_publication() {
+    let f = Fixture::new(LOCAL).await;
+    let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+    let owner = meatbox_harness::owner_for(&link);
+    let request = f
+        .post(
+            "/v1/requests",
+            json!({"project":"demo","conversationId":"explicit",
+        "mode":"staged","idempotencyKey":"cli","presentation":{"question":"What?"},
+        "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+        "returnRoute":{"ownerConsumerId":owner,"verifiedConversationLink":link,
+        "transport":"pollOnly"}}),
+        )
+        .await;
+    let mut input = json!({"requestId":request["requestId"],"revision":1,"context":f.context()});
+    let challenge = f.post("/v1/t3/return-route/challenge", input.clone()).await;
+    let mut task = challenge["schedule_task"].clone();
+    let key = task["clientRequestId"].as_str().unwrap();
+    let id = format!("scheduled-task:command:mcp:provider:schedule-task:{key}");
+    task["scheduledTaskId"] = json!(id);
+    task["boundThreadId"] = json!(THREAD);
+    task["projectId"] = json!(PROJECT);
+    task["nextRunAt"] = Value::Null;
+    task["lastRunStatus"] = json!("never");
+    f.peer.lock().unwrap().task = task;
+    input["nonce"] = challenge["nonce"].clone();
+    input["scheduledTaskId"] = json!(id);
+    let published = f.post("/v1/t3/return-route", input.clone()).await;
+    assert_eq!(
+        published["request"]["returnRoute"]["transport"],
+        "outboundConsumer"
+    );
+    assert_eq!(published["conversationId"], "explicit");
+    assert_eq!(f.post("/v1/t3/return-route", input).await["replayed"], true);
+    let rid = request["requestId"].as_str().unwrap();
+    let eid = f.answer(rid, None).await;
+    wait(|| f.number("SELECT count(*) FROM t3_delivery_attempts WHERE message_id='m'") == 1).await;
+    assert_eq!(
+        f.api("GET", &format!("/v1/events/{eid}"), Body::empty())
+            .await["runId"],
+        "r"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnect_before_first_send_and_pending_approval_racing_the_read() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    f.peer.lock().unwrap().missing = true;
+    let eid = f.answer(&rid, None).await;
+    wait(|| f.number("SELECT count(*) FROM delivery_events WHERE last_error='t3_reconnect'") == 1)
+        .await;
+    assert_eq!(f.number("SELECT count(*) FROM t3_delivery_attempts"), 0);
+    {
+        let mut peer = f.peer.lock().unwrap();
+        peer.missing = false;
+        peer.approval_after_read = true;
+        peer.generation += 1;
+    }
+    f.resume().await;
+    wait(|| f.number("SELECT count(*) FROM t3_delivery_attempts WHERE message_id='m'") == 1).await;
+    assert_eq!(f.peer.lock().unwrap().pending, 1);
+    assert_eq!(f.peer.lock().unwrap().messages.len(), 1);
+    f.ack(&eid).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_modes_and_mismatched_receipts_cannot_mark_acceptance() {
+    for mode_change in [true, false] {
+        let f = Fixture::new(LOCAL).await;
+        let rid = f.bind(false).await;
+        if mode_change {
+            f.peer.lock().unwrap().mode = Some("full-access".into());
+        } else {
+            f.peer.lock().unwrap().bad_receipt = true;
+        }
+        let eid = f.answer(&rid, None).await;
+        wait(|| f.number("SELECT count(*) FROM delivery_events WHERE next_retry_at>0") == 1).await;
+        let event = f.event(&rid, &eid).await;
+        assert_eq!(event["delivery"], "saved");
+        assert!(event["messageId"].is_null());
+        assert_eq!(
+            f.peer.lock().unwrap().messages.len(),
+            usize::from(!mode_change)
+        );
+        f.ack(&eid).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unverified_t3_never_uses_the_generic_projection() {
+    let f = Fixture::new(LOCAL).await;
+    let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+    let result = f
+        .post(
+            "/v1/requests",
+            json!({"project":"demo","conversationId":"old",
+        "mode":"publish","idempotencyKey":"old","presentation":{"question":"private"},
+        "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+        "returnRoute":{"ownerConsumerId":meatbox_harness::owner_for(&link),
+        "verifiedConversationLink":link,"transport":"webhook",
+        "webhookUrl":format!("{}/v1/hooks/test/legacy/token",f.origin)}}),
+        )
+        .await;
+    let eid = f.answer(result["requestId"].as_str().unwrap(), None).await;
+    wait(|| {
+        f.number(
+            "SELECT count(*) FROM delivery_events
+        WHERE last_error='t3_setup_required'",
+        ) == 1
+    })
+    .await;
+    assert!(f.peer.lock().unwrap().hooks.is_empty());
+    assert_eq!(f.number("SELECT count(*) FROM t3_delivery_attempts"), 0);
+    assert_eq!(
+        f.api("GET", &format!("/v1/events/{eid}"), Body::empty())
+            .await["holdReason"],
+        "t3_setup_required"
+    );
+}

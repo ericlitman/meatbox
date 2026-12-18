@@ -853,6 +853,37 @@ fn duplicate_suppression_is_per_conversation() {
 }
 
 #[test]
+fn legacy_routes_upgrade_without_inventing_delivery() {
+    let root = temp_root();
+    let store = AccountStore::open(&root, id("acct")).unwrap();
+    let mut route = record(
+        &t3("thread", Some("env"), "https://example.invalid/wake"),
+        "acct",
+        "c",
+    );
+    store.register(&route).unwrap();
+    let path = fs::read_dir(root.join("accounts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("routes.json");
+    let mut legacy = serde_json::to_value(&route).unwrap();
+    legacy["route"]["transport"] = "t3Thread".into();
+    legacy["route"]["routeRevision"] = 4.into();
+    route.route.route_revision = 4;
+    for has_url in [true, false] {
+        if !has_url {
+            legacy["webhookUrl"] = serde_json::Value::Null;
+        }
+        fs::write(&path, serde_json::json!({"routes":[legacy]}).to_string()).unwrap();
+        assert!(store.route(&id("c")).unwrap() == has_url.then(|| route.clone()));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn harness_kind_and_transport_must_agree() {
     let root = temp_root();
     let store = AccountStore::open(&root, id("acct")).unwrap();
@@ -872,14 +903,29 @@ fn harness_kind_and_transport_must_agree() {
     linked_webhook.route.verified_conversation_link =
         current.route.verified_conversation_link.clone();
     let owned = event(&current, "e1", question("proof")).event;
-    assert_eq!(
-        adapter
-            .validate_consumer_ownership(&t3_webhook, &owned)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidInput
-    );
-    for forged in [standalone_thread, t3_webhook, linked_webhook] {
+    adapter
+        .validate_consumer_ownership(&t3_webhook, &owned)
+        .unwrap();
+    let mut outbound = current.clone();
+    outbound.route.transport = Transport::OutboundConsumer;
+    assert!(outbound.validate().is_err());
+    outbound.webhook_url = None;
+    outbound.validate().unwrap();
+    let mut historical = current.clone();
+    historical.route.transport = Transport::T3Thread;
+    t3_webhook.webhook_url = None;
+    let mut forged_owner = current.clone();
+    forged_owner.route.owner_consumer_id = id("other");
+    let mut forged_link = current.clone();
+    forged_link.route.verified_conversation_link = Some("t3-thread://v2/env/%74hread".into());
+    for forged in [
+        standalone_thread,
+        t3_webhook,
+        linked_webhook,
+        historical,
+        forged_owner,
+        forged_link,
+    ] {
         assert_eq!(
             forged.validate().unwrap_err().kind(),
             ErrorKind::InvalidInput

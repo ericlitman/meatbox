@@ -1,6 +1,5 @@
 use super::*;
 use axum::{body::Bytes, extract::DefaultBodyLimit, http::header};
-use meatbox_harness::{HarnessAdapter, T3HarnessAdapter};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -35,7 +34,7 @@ fn tools() -> Vec<Value> {
             "get",
             "Read the current request, outcome and delivery status.",
             "requestId",
-            "",
+            "eventId",
         ),
         (
             "ack",
@@ -51,9 +50,15 @@ fn tools() -> Vec<Value> {
         ),
         (
             "connect_return_route",
-            "Connect this thread's scheduled webhook and publish.",
-            "requestId revision webhookUrl",
-            "scheduledTaskId",
+            "Verify this thread's scheduled task and publish.",
+            "requestId revision scheduledTaskId",
+            "webhookUrl nonce transport",
+        ),
+        (
+            "challenge_return_route",
+            "Issue a single-use T3 outbound verification task for a staged request.",
+            "requestId revision",
+            "",
         ),
     ];
     definitions
@@ -204,6 +209,15 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 Ok(vec![])
             };
             let outcome = files.and_then(|files| {
+                if matches!(name, "connect_return_route" | "challenge_return_route") {
+                    return t3_binding::execute(
+                        &db,
+                        &headers,
+                        &args,
+                        true,
+                        name == "challenge_return_route",
+                    );
+                }
                 db.run(
                     if write { Access::Write } else { Access::Read },
                     |conn, account| {
@@ -258,17 +272,6 @@ impl Session<'_> {
             .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
-    fn task(&self, adapter: &T3HarnessAdapter, request: &str) -> Result<Value> {
-        let rid = request.parse().map_err(|_| INTERNAL)?;
-        let mut task = adapter.setup(&rid, 1).ok_or(INTERNAL)?["schedule_task"].take();
-        let prompt = task["prompt"].as_str().ok_or(INTERNAL)?;
-        task["prompt"] = json!(format!(
-            "{prompt} Meatbox installation: {}.",
-            self.installation
-        ));
-        Ok(task)
-    }
-
     fn call(&self, name: &str, args: &Value, files: Vec<blobs::Inline>) -> Result<Value> {
         let (conn, account, caller) = (self.conn, self.account, &self.caller);
         let ctx = &args["context"];
@@ -288,30 +291,57 @@ impl Session<'_> {
                 .ok_or(FORBIDDEN)
             })
             .transpose()?;
-        let adapter = T3HarnessAdapter::new(
-            ctx["threadId"].as_str().ok_or(INVALID)?.into(),
-            None,
-            Some(self.environment.clone()),
-            None,
-        );
-        let link = adapter.verify_deep_link().ok_or(INVALID)?;
-        let scoped = format!("{}:{link}", self.installation);
-        let owner: meatbox_core::ConsumerId =
-            format!("t3-mcp-{}", hex::encode(Sha256::digest(scoped)))
-                .parse()
-                .map_err(|_| INTERNAL)?;
+        let link = meatbox_core::ThreadUrl::t3_route(
+            &self.environment,
+            ctx["threadId"].as_str().ok_or(INVALID)?,
+        )
+        .ok_or(INVALID)?;
+        let mut owner = meatbox_harness::owner_for(&link);
+        if matches!(name, "get" | "ack" | "reply") {
+            let legacy = format!(
+                "t3-mcp-{}",
+                hex::encode(Sha256::digest(format!("{}:{link}", self.installation)))
+            );
+            let historical: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM requests WHERE account_id=?1 AND conversation_id=?2
+                AND publisher_id=?3 AND request_id=coalesce(?4,(SELECT request_id
+                FROM delivery_events
+                WHERE event_id=?5)))",
+                params![
+                    account.account_id,
+                    legacy,
+                    caller.credential_id,
+                    args["requestId"].as_str(),
+                    args["eventId"].as_str()
+                ],
+                |r| r.get(0),
+            )?;
+            if historical {
+                owner = legacy.parse().map_err(|_| INTERNAL)?;
+            }
+        }
         let cid = owner.as_str();
         let ready = conn
             .query_row(
-                "SELECT credential_id,owner_consumer_id,transport='webhook'
-            AND webhook_url IS NOT NULL AND verified_conversation_link=? FROM conversation_routes
-            WHERE account_id=? AND conversation_id=?",
-                params![link, account.account_id, cid],
+                "SELECT credential_id,owner_consumer_id,CASE WHEN verified_conversation_link=?1
+            THEN (SELECT p.project_id FROM t3_return_bindings b JOIN t3_installation_projects p
+                USING(account_id,installation_id,t3_project_id)
+                WHERE b.account_id=c.account_id AND b.conversation_id=c.conversation_id
+                AND b.route_version=c.route_version AND b.installation_id=?4
+                AND (?5 IS NULL OR b.t3_project_id=?5)) END
+            FROM conversation_routes c WHERE account_id=?2 AND conversation_id=?3",
+                params![
+                    link,
+                    account.account_id,
+                    cid,
+                    self.installation,
+                    ctx["projectId"].as_str()
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
-                        r.get::<_, Option<bool>>(2)?,
+                        r.get::<_, Option<String>>(2)?,
                     ))
                 },
             )
@@ -322,7 +352,7 @@ impl Session<'_> {
         {
             return Err(FORBIDDEN);
         }
-        let ready = ready.and_then(|r| r.2).unwrap_or(false);
+        let bound_project = ready.and_then(|r| r.2);
         let route = json!({"ownerConsumerId":cid,"verifiedConversationLink":link});
         let owns = |id: &str| -> Result<bool> {
             let r = inbox::load(conn, account, caller, id)?;
@@ -372,6 +402,9 @@ impl Session<'_> {
             {
                 return Err(FORBIDDEN);
             }
+            let ready = bound_project
+                .as_ref()
+                .is_some_and(|bound| project.as_ref().is_some_and(|p| &p.project_id == bound));
             if name == "context" {
                 return Ok(
                     json!({"projects":projects::visible(conn,account,&caller.grants)?,
@@ -433,8 +466,15 @@ impl Session<'_> {
                 result["state"] = json!(state);
                 result["published"] = json!(!matches!(state, Staged | Cancelled));
                 if state == Staged {
-                    result["setup"] = json!({"schedule_task":self.task(&adapter, &rid)?,
-                        "next":"connect_return_route"});
+                    result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
+                        &account.account_id,&link),"next":"connect_return_route"});
+                    if origin.is_some() {
+                        let mut issue = args.clone();
+                        issue["requestId"] = json!(rid);
+                        issue["revision"] = result["revision"].clone();
+                        result["setup"]["outbound"] =
+                            t3_binding::issue(conn, account, caller, &issue)?;
+                    }
                 }
             }
             return Ok(result);
@@ -462,7 +502,10 @@ impl Session<'_> {
         }
         match name {
             "get" => {
-                let mut detail = inbox::request_detail(conn, account, caller, rid)?;
+                let mut detail = inbox::request_detail(conn, account, caller, rid.clone())?;
+                if let Some(event) = args["eventId"].as_str() {
+                    detail["event"] = events::detail_for(conn, account, caller, event, Some(&rid))?;
+                }
                 detail["revision"] = detail["request"]["revision"]["revision"].clone();
                 if let Some(next) = detail["replacementRequestId"].as_str() {
                     if !owns(next)? {
@@ -480,45 +523,6 @@ impl Session<'_> {
                 "conversationId":cid,"ownerConsumerId":cid}),
             ),
             "reply" => inbox::reply_to(conn, account, caller, rid, eid.into(), args.clone()),
-            "connect_return_route" => {
-                caller.operation("route")?;
-                let mut route = route;
-                route["webhookUrl"] = args["webhookUrl"].clone();
-                route["transport"] = json!("webhook");
-                let mut result = inbox::publish_request(
-                    conn,
-                    account,
-                    caller,
-                    rid,
-                    json!({"revision":args["revision"],"returnRoute":route}),
-                    None,
-                    true,
-                )?;
-                if let Some(task) = args["scheduledTaskId"].as_str() {
-                    let request = result["requestId"].as_str().ok_or(INTERNAL)?;
-                    let setup = self.task(&adapter, request)?;
-                    let mut expected = json!({"prompt":setup["prompt"],
-                        "schedule":setup["schedule"],"enabled":true,
-                        "boundThreadId":ctx["threadId"],"sendMode":"queue"});
-                    if let Some(project) = ctx.get("projectId") {
-                        expected["projectId"] = project.clone();
-                    } else {
-                        let project = result["projectId"].as_str().ok_or(INTERNAL)?;
-                        let projects = self.t3_projects(project)?;
-                        if let [only] = projects.as_slice() {
-                            expected["projectId"] = json!(only);
-                        } else {
-                            expected["projectIds"] = json!(projects);
-                        }
-                    }
-                    conn.execute(
-                        "INSERT OR IGNORE INTO t3_scheduled_tasks VALUES (?,?,?)",
-                        params![self.installation, task, expected.to_string()],
-                    )?;
-                }
-                result["routeRevision"] = result["request"]["returnRoute"]["routeRevision"].clone();
-                Ok(result)
-            }
             _ => Err(INVALID),
         }
     }

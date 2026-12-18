@@ -28,6 +28,12 @@ p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8"] }
 rustls-rustcrypto = "=0.1.0-pre.0"
 zeroize = "=1.9.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "=3.7.0", features = ["OSX_10_15"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
+
 [dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
 tower = { version = "=0.5.3", features = ["util"] }

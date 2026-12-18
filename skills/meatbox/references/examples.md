@@ -38,7 +38,8 @@ The [staged request](examples/staged_then_publish.json) has revision 1. In T3, u
 to the originating thread and keep its URL private. Use the actual staged ID and revision.
 
 ```sh
-meatbox connect t3 --webhook-url "$WEBHOOK_URL" --publish sample-staged_then_publish --revision 1
+meatbox connect t3 --webhook-url "$WEBHOOK_URL" --scheduled-task-id "$TASK_ID" \
+  --publish sample-staged_then_publish --revision 1
 ```
 
 Verify `state: "open"`. The conversation now reuses the webhook. A null `deliveryState` is normal

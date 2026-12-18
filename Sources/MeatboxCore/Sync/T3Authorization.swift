@@ -9,6 +9,17 @@
         public let token: String
         public let expiresAt: Date
         let revocation: URL
+        var grantGeneration: UUID? = UUID()
+
+        public func deliveryData(for server: T3Server) throws -> Data {
+            guard let grantGeneration, server.environmentId == environmentId,
+                  server.issuer == issuer, expiresAt > Date() else { throw T3Error.reconnect }
+            return try JSONSerialization.data(withJSONObject: [
+                "environmentId": environmentId, "endpoint": server.endpoint.absoluteString,
+                "token": token, "expiresAt": Int64(expiresAt.timeIntervalSince1970),
+                "grantGeneration": grantGeneration.uuidString,
+            ])
+        }
 
         public func revoke() async throws {
             guard revocation.absoluteString.hasPrefix(issuer + "/") else { throw T3Error.mismatch }

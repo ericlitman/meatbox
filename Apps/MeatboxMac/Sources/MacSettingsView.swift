@@ -157,11 +157,14 @@ struct MacSettingsView: View {
                 if workspace.transport != nil {
                     DisclosureGroup("T3 Code") {
                         Text(workspace.t3Integration.state.rawValue)
+                        let connected = workspace.t3Integration.state == .connected
+                        if connected, !workspace.t3Integration.deliveryAvailable {
+                            Text("Unattended T3 outbound delivery unavailable")
+                        }
                         ForEach(workspace.t3Integration.pending, id: \.self) { Text($0) }
                         if workspace.t3Integration.operating {
                             Button("Cancel") { workspace.t3Integration.cancel() }
                         } else {
-                            let connected = workspace.t3Integration.state == .connected
                             Button(connected ? "Edit projects" : "Connect…") {
                                 owner.setup(edit: true)
                             }

@@ -22,6 +22,31 @@
             )
         }
 
+        @Test func deliveryGrantKeepsItsGenerationAcrossRestarts() throws {
+            let endpoint = try #require(URL(string: "http://127.0.0.1:9/mcp"))
+            let server = T3Server(environmentId: "home", endpoint: endpoint, home: folder)
+            let grant = T3Grant(environmentId: "home", issuer: server.issuer, clientId: "client",
+                                token: "synthetic", expiresAt: .distantFuture, revocation: endpoint)
+            let saved = try JSONEncoder().encode(grant)
+            let restored = try JSONDecoder().decode(T3Grant.self, from: saved)
+            let data = try restored.deliveryData(for: server)
+            let item = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(item["grantGeneration"] as? String == grant.grantGeneration?.uuidString)
+            #expect(item["endpoint"] as? String == endpoint.absoluteString)
+            #expect(item["expiresAt"] as? Int64 == Int64(grant.expiresAt.timeIntervalSince1970))
+            #expect(item["token"] as? String == "synthetic")
+            var legacy = restored
+            legacy.grantGeneration = nil
+            #expect(throws: T3Error.reconnect) { try legacy.deliveryData(for: server) }
+        }
+
+        @Test func transportCompatibility() throws {
+            for name in ["t3Thread", "webhook", "outboundConsumer"] {
+                let data = try JSONEncoder().encode(name)
+                #expect(try JSONDecoder().decode(Transport.self, from: data).rawValue == name)
+            }
+        }
+
         @Test func interruptedFirstInstallStaysRegistered() throws {
             let integration = try integration("""
             {"hosts":{},"selections":{},"projectRule":{"all":{"excluding":[]}},

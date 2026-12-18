@@ -175,7 +175,7 @@ fn check_request(rid: &str, body: &core::RequestId) -> Result<()> {
     Ok(())
 }
 
-struct Replay<'a> {
+pub(super) struct Replay<'a> {
     account: &'a str,
     caller: &'a Credential,
     operation: &'a str,
@@ -183,7 +183,7 @@ struct Replay<'a> {
     digest: Vec<u8>,
 }
 impl<'a> Replay<'a> {
-    fn new(
+    pub(super) fn new(
         account: &'a Account,
         caller: &'a Credential,
         operation: &'a str,
@@ -199,7 +199,7 @@ impl<'a> Replay<'a> {
             digest: Sha256::digest(core::canonical_json(input)).to_vec(),
         })
     }
-    fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
+    pub(super) fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
         let found = conn
             .query_row(
                 "SELECT project_id,digest,result_json FROM idempotency_keys WHERE
@@ -230,7 +230,7 @@ impl<'a> Replay<'a> {
         data[flag] = json!(true);
         Ok(Some(data))
     }
-    fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Value> {
+    pub(super) fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Value> {
         conn.execute(
             "INSERT INTO idempotency_keys VALUES (?,?,?,?,?,?,?)",
             params![

@@ -78,8 +78,8 @@ impl ThreadUrl {
     pub fn t3_route(environment: &str, thread: &str) -> Option<String> {
         Some(format!(
             "t3-thread://v2/{}/{}",
-            segment(environment)?,
-            segment(thread)?
+            t3_segment(environment)?,
+            t3_segment(thread)?
         ))
     }
 
@@ -90,7 +90,7 @@ impl ThreadUrl {
     }
 }
 
-fn segment(value: &str) -> Option<String> {
+pub fn t3_segment(value: &str) -> Option<String> {
     if matches!(value, "" | "." | "..") || !value.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
@@ -127,7 +127,7 @@ fn canonical(encoded: &str) -> bool {
     }
     String::from_utf8(decoded)
         .ok()
-        .and_then(|value| segment(&value))
+        .and_then(|value| t3_segment(&value))
         .as_deref()
         == Some(encoded)
 }

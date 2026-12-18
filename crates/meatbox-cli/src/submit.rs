@@ -747,8 +747,7 @@ impl Command {
                             .map(str::parse)
                             .transpose()?;
                         let ctx = t3.discover(account, cid)?;
-                        route_ready =
-                            route_ready || routes::registered_webhook(client, &ctx)?.is_some();
+                        route_ready = route_ready || routes::registered_t3(client, &ctx)?.is_some();
                         ctx
                     } else {
                         StandaloneHarnessAdapter::new(None, Some(Transport::PollOnly), None)
@@ -961,10 +960,12 @@ impl Command {
         let explicit_transport = explicit_transport || t3_webhook.is_some();
         intent["t3WebhookUrl"] = json!(t3_webhook);
         let record = ctx.clone().into_record();
-        if record.harness_kind != "t3" || record.webhook_url.is_some() {
+        if record.harness_kind != "t3" || record.route.transport != Transport::PollOnly {
             record.validate()?;
         }
-        let setup = record.harness_kind == "t3" && record.webhook_url.is_none() && !artifact;
+        let setup = record.harness_kind == "t3"
+            && record.route.transport == Transport::PollOnly
+            && !artifact;
         let requested_stage = input.staged || data["mode"] == "staged";
         let staged = setup || requested_stage;
         if wait && (staged || artifact) {
@@ -1054,9 +1055,17 @@ impl Command {
             result["cardUrl"] = json!(format!("meatbox://request?{query}"));
             if setup {
                 let revision: u32 = serde_json::from_value(result["revision"].clone())?;
-                result["setup"] = T3HarnessAdapter::default()
-                    .setup(id, revision)
-                    .ok_or("missing setup")?;
+                let link = record
+                    .route
+                    .verified_conversation_link
+                    .as_deref()
+                    .ok_or("missing T3 link")?;
+                result["setup"] = json!({
+                    "schedule_task":meatbox_harness::webhook_task(
+                        record.account_scope.as_str(),link),
+                    "argv":["meatbox","connect","t3","--publish",id,"--revision",
+                        revision.to_string(),"--scheduled-task-id","<task>","--webhook-url","<url>"]
+                });
                 if result["state"] == "staged" {
                     let session = client.get("/v1/session")?;
                     let routes = session["allowedOperations"]
@@ -1064,10 +1073,10 @@ impl Command {
                         .is_some_and(|ops| ops.iter().any(|op| op == "*" || op == "route"));
                     let next = if routes {
                         format!(
-                            "Staged (not yet published): create a T3 webhook once per \
-                             conversation via schedule_task ({{type:\"webhook\", \
-                             bindToCurrentThread:true}}), then run: meatbox connect t3 \
-                             --webhook-url <url> --publish {} --revision {}",
+                            "Staged (not yet published). Use setup.schedule_task in this thread, \
+                             then run meatbox connect t3 --scheduled-task-id <task> \
+                             --webhook-url <url> --publish {} --revision {}. With Connect off, \
+                             replace the task and webhook flags with --challenge.",
                             id.as_str(),
                             revision
                         )
@@ -1099,7 +1108,7 @@ impl Command {
                     result["nextAction"] = json!(next);
                 }
             } else if bound
-                && (record.harness_kind != "t3" || record.webhook_url.is_some())
+                && (record.harness_kind != "t3" || record.route.transport != Transport::PollOnly)
                 && (result["replayed"] != true || store.route(&record.conversation_id)?.is_none())
             {
                 let version = result["request"]["returnRoute"]["routeRevision"].clone();
