@@ -198,7 +198,7 @@ struct SetupProjectPicker: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: min(100, CGFloat(session.selection.archived.count + 1) * 24))
+                .frame(maxHeight: CGFloat(session.selection.archived.count + 1) * 24)
             } label: {
                 HStack(spacing: 5) {
                     Text("Skipped").font(Appearance.section)
@@ -219,7 +219,7 @@ struct SetupProjectPicker: View {
                 Spacer()
                 Button("Install", action: session.install)
                     .buttonStyle(ReaderButton(primary: true))
-                    .disabled(session.selection.count == 0)
+                    .disabled(!session.selection.canInstall)
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 18).padding(.vertical, 11)

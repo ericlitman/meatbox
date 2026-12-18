@@ -162,9 +162,18 @@ struct SetupView<Handle: View>: View {
         }
     }
 
+    private var paused: Bool {
+        session.outcomes.isEmpty && session.selection.scope == .selected && session.selection
+            .count == 0
+    }
+
     private var completion: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if session.outcomes[.configured] == nil {
+            if paused {
+                Label("No projects selected", systemImage: "pause.circle")
+                    .font(Appearance.metadata).foregroundStyle(palette.metadata)
+                Text("No active projects").font(Appearance.question)
+            } else if session.outcomes[.configured] == nil {
                 Label("No hosts configured", systemImage: "xmark.circle")
                     .font(Appearance.metadata).foregroundStyle(palette.problem)
                 Text("Setup failed").font(Appearance.question)

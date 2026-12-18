@@ -138,7 +138,7 @@ final class MacT3Integration {
             }
             state = pending.isEmpty ? .disconnected : .pending
         } else {
-            state = .connected
+            state = integration.outcomes.values.contains(.configured) ? .connected : .unavailable
         }
     }
 }
@@ -194,13 +194,13 @@ extension MacT3Integration {
     }
 
     func projects(
-        owner: HTTPInboxTransport, root: URL
+        owner: HTTPInboxTransport, root: URL, keeping edits: ProjectSelection?
     ) async throws -> ProjectSelection {
         guard let id = owner.accountId else { throw PairingProblem.changed }
         return try await connected { client in
             let integration = try T3Integration(owner: owner, client: client,
                                                 file: installationFile(id, root))
-            return try await integration.inventory()
+            return try await integration.inventory(keeping: edits)
         }
     }
 

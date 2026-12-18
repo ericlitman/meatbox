@@ -70,13 +70,14 @@
             try record.save(file)
         }
 
-        public func inventory() async throws -> ProjectSelection {
+        public func inventory(keeping edits: ProjectSelection?) async throws -> ProjectSelection {
             let server = client.server
             let items = try await Self.scanProjects(client)
+            let rule = edits?.rule ?? record.projectRule ?? .all(excluding: [])
+            let known = (record.projects.knownIDs ?? []).union(edits?.knownIDs ?? [])
             return try ProjectSelection(inventory: items, local: server.environmentId,
-                                        home: server.home,
-                                        rule: record.projectRule ?? .all(excluding: []),
-                                        knownIDs: record.projects.knownIDs ?? [])
+                                        home: server.home, rule: rule, knownIDs: known,
+                                        installed: registered)
         }
 
         public func sync(_ selection: ProjectSelection) async throws {
@@ -117,8 +118,9 @@
                     }
                     let selection = selections[host] ?? record
                         .selections[host] ?? .all(excluding: [])
-                    try await reconcile(host, endpoint: endpoint, selection: selection)
-                    outcomes[host] = .configured
+                    if try await reconcile(host, endpoint: endpoint, selection: selection) {
+                        outcomes[host] = .configured
+                    }
                 } catch {
                     try Task.checkCancellation()
                     pending.insert(host)
@@ -150,7 +152,7 @@
             return mapped
         }
 
-        func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws {
+        func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws -> Bool {
             let items = try await T3ProjectSync.scan(client, environment: host)
             let selection = record.projectRule?.instances(items, host: host) ?? selection
             record.selections[host] = selection
@@ -189,8 +191,12 @@
                 }
             }
             switch selection {
-            case .all: try await change(host, "", server: server(url, header, enabled: true))
-            case .selected: try await change(host, "", server: .null)
+            case .all:
+                try await change(host, "", server: server(url, header, enabled: true))
+                return true
+            case .selected:
+                try await change(host, "", server: .null)
+                return !keep.isEmpty
             }
         }
 
@@ -303,7 +309,8 @@
         }
 
         var registered: Bool {
-            !record.hosts.isEmpty
+            !record.hosts.isEmpty || !record.selections.isEmpty
+                || !(record.projects.owned ?? [:]).isEmpty
         }
 
         var needsCleanup: Bool {

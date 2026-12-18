@@ -11,6 +11,7 @@ struct PairingQRCode: View {
     let transport: HTTPInboxTransport?
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
+    @State private var loopback = false
     @State private var image: CGImage?
     @State private var offer: CreatedPairingOffer?
     @State private var problem: PairingProblem?
@@ -38,6 +39,10 @@ struct PairingQRCode: View {
                     .accessibilityLabel("Pairing QR code")
                 Text(PairRequestCode.display(offer.shortCode)).font(.title.monospaced())
                 Text(address).font(.body).textSelection(.enabled)
+                if loopback {
+                    Text("Use the server’s HTTPS address to pair a phone.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("Expires \(offer.expiresAt.date, style: .time)")
                 HStack {
                     Button("Copy Link") {
@@ -87,6 +92,7 @@ struct PairingQRCode: View {
         offer = nil
         image = nil
         address = ""
+        loopback = false
         #if os(macOS)
             if let copied, NSPasteboard.general.changeCount == copied {
                 NSPasteboard.general.clearContents()
@@ -102,12 +108,12 @@ struct PairingQRCode: View {
             let issued: CreatedPairingOffer
             if let transport {
                 let server = try await transport.sessionInfo().publicUrl
-                guard server.scheme == "https" else { throw PairingProblem.address }
                 issued = try await transport.createPairingOffer()
-                let invitation = try PairingInvitation(issued.pairingUri.absoluteString,
-                                                       physicalPhone: true)
-                guard invitation.endpoint == server else { throw PairingProblem.changed }
+                let link = issued.pairingUri.absoluteString
+                guard try PairingInvitation(link).endpoint == server
+                else { throw PairingProblem.changed }
                 address = server.serverAddress
+                loopback = (try? PairingInvitation(link, physicalPhone: true)) == nil
             } else {
                 #if os(macOS) && DEBUG
                     guard SetupFixtures.enabled else { return }

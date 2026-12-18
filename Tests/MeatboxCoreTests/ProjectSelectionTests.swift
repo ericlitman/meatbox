@@ -87,5 +87,25 @@
             #expect(selection.count == (blue ? 1 : 0) + (atlas ? 2 : 0))
             #expect(instances.includes("future") == (action == "scope" || action == "excluded"))
         }
+
+        @Test(arguments: [
+            ("all", false, false, true), ("all", true, false, true),
+            ("selected", false, false, false), ("selected", true, false, false),
+            ("offline", false, false, true), ("selected", false, true, true),
+            ("visible", true, false, true),
+        ])
+        func canInstall(rule: String, visible: Bool, installed: Bool, expected: Bool) throws {
+            let saved: T3Selection = switch rule {
+            case "all": .all(excluding: [])
+            case "offline": .selected(["repo:offline"])
+            case "visible": .selected(["repo:a"])
+            default: .selected([])
+            }
+            let inventory = visible ? ["home": ["a": item("Atlas", "a")]] : [:]
+            let selection = try ProjectSelection(inventory: inventory, local: "home",
+                                                 home: .temporaryDirectory, rule: saved,
+                                                 installed: installed)
+            #expect(selection.canInstall == expected)
+        }
     }
 #endif

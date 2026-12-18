@@ -69,6 +69,7 @@ final class SetupSession {
     var skipped = false
     var returnToHost = false
     private var operation: Task<Void, Never>?
+    private var unsaved: ProjectSelection?
     private var invitation: PairingInvitation?
     var offer: PairingOffer?
     var notifications = true
@@ -132,6 +133,7 @@ final class SetupSession {
         step = .launch
         outcomes = [:]
         selection = ProjectSelection()
+        unsaved = nil
         linkedHosts = nil
         returnToHost = false
         query = ""
@@ -263,10 +265,13 @@ extension SetupSession {
             try Task.checkCancellation()
             if input.isEmpty {
                 guard let url = URL(string: address) else { throw PairingProblem.address }
+                let found = try await ServerDiscovery.discover(saved: workspace.accounts,
+                                                               additionalEndpoints: [url])
                 let client = try HTTPInboxTransport(endpoint: url)
                 let account = try await client.verifyIdentity()
                 await client.stop()
                 try Task.checkCancellation()
+                guard account.matches(found) else { throw PairingProblem.changed }
                 try await connect(account)
                 try await edit()
             } else {
@@ -307,11 +312,14 @@ extension SetupSession {
         _ = try await owner.sessionInfo()
         try Task.checkCancellation()
         guard workspace.transport === owner else { throw PairingProblem.changed }
+        let edits = verified == current ? unsaved : nil
         verified = current
         selected = servers.first { $0.account == current }?.id
         returnToHost = false
         step = .t3Approval
-        selection = try await workspace.t3Integration.projects(owner: owner, root: workspace.root)
+        selection = try await workspace.t3Integration.projects(owner: owner, root: workspace.root,
+                                                               keeping: edits)
+        unsaved = nil
         step = .projects
     }
 
@@ -346,7 +354,7 @@ extension SetupSession {
     }
 
     func install() {
-        guard step == .projects, selection.count > 0, !busy else { return }
+        guard step == .projects, selection.canInstall, !busy else { return }
         if SetupFixtures.enabled {
             step = .complete
             return
@@ -357,8 +365,13 @@ extension SetupSession {
             guard let owner = workspace.transport, verified == workspace.current else {
                 throw PairingProblem.changed
             }
-            outcomes = try await workspace.t3Integration.install(frozen, owner: owner,
-                                                                 root: workspace.root)
+            do {
+                outcomes = try await workspace.t3Integration.install(frozen, owner: owner,
+                                                                     root: workspace.root)
+            } catch T3Error.reconnect {
+                unsaved = frozen
+                throw T3Error.reconnect
+            }
             step = .complete
         }
     }

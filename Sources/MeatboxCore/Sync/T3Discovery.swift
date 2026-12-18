@@ -164,8 +164,7 @@
                     items[host] = try await T3ProjectSync.scan(client, environment: host)
                 } catch where !local {
                     try Task.checkCancellation()
-                    let failure = error as? T3Error
-                    if failure == .denied || failure == .reconnect {
+                    if error as? T3Error == .reconnect {
                         throw error
                     }
                 }

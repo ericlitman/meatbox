@@ -11,13 +11,16 @@ extension MacWorkspace {
 
     func discover() async throws {
         await t3Integration.discover()
+        let known = try await ServerDiscovery.discover(
+            saved: accounts, additionalEndpoints: t3Integration.discovered
+        )
         try await refreshServers()
         guard !joining, current == nil else { return }
-        let owner = try await enrollment.automatic(discoveredServers, device: "Meatbox for Mac")
+        let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
         guard !joining, current == nil else { return }
         if let owner {
             try await activate(owner, setupOwned: true)
-        } else if discoveredServers.isEmpty {
+        } else if known.isEmpty {
             try await installLocal()
         }
     }

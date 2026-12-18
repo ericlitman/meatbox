@@ -11,9 +11,9 @@
 
         init(failure: Error) throws {
             switch failure {
-            case T3Error.reconnect, T3Error.denied: throw failure
+            case T3Error.reconnect: throw failure
             case T3Error.expiredLink: self = .awaitingAuthorization
-            case T3Error.restrictedLink, T3Error.remoteLoopback: self = .restricted
+            case T3Error.restrictedLink, T3Error.remoteLoopback, T3Error.denied: self = .restricted
             case T3Error.unreachable, is URLError: self = .offline
             default: self = .failed
             }
@@ -41,14 +41,17 @@
         public private(set) var archived: [String] = []
         private(set) var knownIDs: Set<String> = []
         private(set) var rule: T3Selection = .all(excluding: [])
+        private var installed = false
 
         public init() {}
 
         public init(
             inventory: [String: [String: JSONValue]], local: String, home: URL,
-            rule: T3Selection = .all(excluding: []), knownIDs: Set<String> = []
+            rule: T3Selection = .all(excluding: []), knownIDs: Set<String> = [],
+            installed: Bool = false
         ) throws {
             self.rule = rule
+            self.installed = installed
             var unique: [String: Project] = [:]
             for host in inventory.keys.sorted() {
                 for (instance, item) in (inventory[host] ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -142,6 +145,13 @@
 
         public var count: Int {
             projects.filter(checked).count
+        }
+
+        public var canInstall: Bool {
+            switch rule {
+            case .all: true
+            case let .selected(ids): installed || !ids.isEmpty
+            }
         }
 
         public var summary: String {
