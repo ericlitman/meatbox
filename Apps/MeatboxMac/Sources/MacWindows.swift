@@ -6,8 +6,15 @@ import WebKit
 @MainActor @Observable
 final class MacSurface {
     enum Page: Equatable {
-        case collapsed, peek, pairing, inbox
+        case collapsed, peek, pairing, setup, inbox
         case review(RequestId)
+
+        var isReview: Bool {
+            if case .review = self {
+                return true
+            }
+            return false
+        }
     }
 
     let id = UUID()
@@ -51,6 +58,7 @@ final class MacSurface {
         case .collapsed: .collapsed
         case .peek: .peek(peekRow == nil ? .status : .row)
         case .pairing: .pairing(details: false)
+        case .setup: .setup
         case .inbox: .inbox
         case let .review(request):
             workspace.store?.cache.requests[request]?.wide == true ? .wide : .detail
@@ -66,23 +74,36 @@ final class MacSurface {
         return InboxOrdering.project(store.cache, freshness: store.freshness).rows.filter(\.counted)
     }
 
-    var inbox: Page {
-        if workspace.store != nil || workspace.preview {
-            return .inbox
-        }
-        return .pairing
-    }
+    var projectScroll = ScrollPosition()
+    var findProject = false
+    var focusedProject: String?
+    var restoreProject: String?
 
     var destination: Page {
+        if workspace.store == nil, !workspace.preview || SetupFixtures.enabled {
+            return .setup
+        }
         let rows = eligible
         if let resume, rows.contains(where: { $0.id == resume }) {
             return .review(resume)
         }
-        guard rows.count == 1, let row = rows.first else { return inbox }
+        guard rows.count == 1, let row = rows.first else { return .inbox }
         if let request = try? workspace.store?.request(for: row), request.lightweight {
             return .review(row.id)
         }
-        return inbox
+        return .inbox
+    }
+
+    func measureSetup(_ height: CGFloat) {
+        guard page == .setup else { return }
+        let height = ceil(height) + 44
+        measuredHeight = height
+        let panel = workspace.coordinator?.panel
+        if let window = panel?.hostingWindow as? DetachedReviewWindow {
+            window.fitSetup(height)
+        } else {
+            panel?.position()
+        }
     }
 
     func measurePairing(_ height: CGFloat) {
@@ -170,11 +191,21 @@ final class DetachedReviewWindow: NSWindow {
         isRestorable = false
     }
 
-    func fit(on screen: NSScreen, initial: Bool = false) {
+    var resized = false
+
+    func fitSetup(_ height: CGFloat) {
+        guard !resized, let screen else { return }
+        var next = frame
+        next.size.height = height + frame.height - contentLayoutRect.height
+        next.origin.y = frame.maxY - next.height
+        setFrame(screen.notch.detached(next, setup: true), display: true)
+    }
+
+    func fit(on screen: NSScreen, initial: Bool = false, setup: Bool = false) {
         let layout = screen.notch
         minSize = CGSize(width: min(360, layout.visible.width),
                          height: min(320, layout.visible.height))
-        setFrame(layout.detached(initial ? nil : frame), display: true)
+        setFrame(layout.detached(initial ? nil : frame, setup: setup), display: true)
     }
 }
 

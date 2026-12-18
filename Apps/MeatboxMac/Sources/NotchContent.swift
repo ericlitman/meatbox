@@ -20,7 +20,7 @@ struct NotchContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if surface.visiting {
+            if surface.visiting, surface.page != .setup {
                 chrome
                 if surface.selection == nil {
                     MacBanners(surface: surface)
@@ -49,6 +49,10 @@ struct NotchContent: View {
         switch surface.page {
         case .collapsed: EmptyView()
         case .peek: NotchPeekView(surface: surface)
+        case .setup:
+            SetupView(surface: surface, session: workspace.setup, handle: dragHandle)
+                .environment(\.palette, surface.detached ? .setupWindow(scheme) : .attached)
+                .padding(.horizontal, surface.attachedEar)
         case .pairing:
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }
                 .padding(.horizontal, surface.attachedEar)
@@ -65,6 +69,15 @@ struct NotchContent: View {
 
             } else {
                 ScrollView {
+                    if !workspace.preview || SetupFixtures.enabled {
+                        ContentUnavailableView {
+                            Label("Inbox", systemImage: "tray")
+                        } actions: {
+                            Button("Continue setup") { controller?.visit(.setup) }
+                                .buttonStyle(ReaderButton(primary: true))
+                                .keyboardShortcut(.defaultAction)
+                        }
+                    }
                     ForEach(workspace.unsupported.indices, id: \.self) { index in
                         UnsupportedRow(envelope: workspace.unsupported[index])
                     }
@@ -109,6 +122,7 @@ struct NotchContent: View {
                         Button("Refresh", systemImage: "arrow.clockwise") {
                             Task { await workspace.refreshManually() }
                         }
+                        Button("Continue setup") { controller?.visit(.setup) }
                         Button("Settings", systemImage: "gearshape") {
                             workspace.coordinator?.settings()
                         }
@@ -144,7 +158,9 @@ struct NotchContent: View {
     private var navigation: some View {
         HStack(spacing: 8) {
             if surface.detached {
-                if split, case .review = surface.page {
+                if surface.page == .inbox, workspace.store != nil {
+                    Button("Continue setup") { controller?.visit(.setup) }
+                } else if split, case .review = surface.page {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }
                         .labelStyle(.iconOnly)
                 } else if surface.page != .inbox, workspace.store != nil {

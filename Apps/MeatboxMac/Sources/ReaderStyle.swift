@@ -39,6 +39,12 @@ struct ReaderButton: ButtonStyle {
     var link = false
     var tinted = false
     var square = false
+    var height: CGFloat?
+    var quietLink = false
+    static var quiet: Self {
+        ReaderButton(link: true, height: 30, quietLink: true)
+    }
+
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -68,9 +74,10 @@ struct ReaderButton: ButtonStyle {
             let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
         let tint = configuration.role == .destructive ? palette.problem : Color.meatbox
-        let label = link || tinted ? tint : palette.text
+        let label = quietLink ? palette.detail : link || tinted ? tint : palette.text
         configuration.label
-            .font(primary || tinted ? Appearance.action : Appearance.section)
+            .font(quietLink ? .system(size: 13, weight: .medium) :
+                primary || tinted ? Appearance.action : Appearance.section)
             .foregroundStyle(primary || !enabled ? ink : label)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +85,8 @@ struct ReaderButton: ButtonStyle {
             .padding(.vertical, row || square ? 0 : 4)
             .frame(width: square ? side : nil, height: square ? side : nil)
             .frame(minWidth: Appearance.target,
-                   minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
+                   minHeight: height ??
+                       (primary || tinted ? Appearance.actionHeight : Appearance.target))
             .background(primary ? actionFill : fill, in: shape)
             .overlay {
                 if bordered {
@@ -131,6 +139,7 @@ struct StatusPill: View {
 
 struct ProjectBadge: View {
     let mark: ProjectMark
+    var compact = false
     @Environment(\.colorScheme) private var scheme
     private static let colors = [0x4979CC, 0x9B61BC, 0x209B75, 0x328DCD,
                                  0xB47915, 0xA35876, 0x168E99, 0xCE5863]
@@ -139,11 +148,11 @@ struct ProjectBadge: View {
         let index = Int(mark.paletteIndex.magnitude % UInt(Self.colors.count))
         let color = Color(sRGB: Self.colors[index])
         Text(mark.initials)
-            .font(Appearance.section)
+            .font(compact ? .system(size: 10.5, weight: .semibold) : Appearance.section)
             .lineLimit(1).minimumScaleFactor(0.5)
-            .frame(width: Appearance.mark, height: Appearance.mark)
+            .frame(width: compact ? 22 : Appearance.mark, height: compact ? 22 : Appearance.mark)
             .background(color.opacity(scheme == .dark ? 0.4 : 0.2),
-                        in: .rect(cornerRadius: Appearance.radius))
+                        in: .rect(cornerRadius: compact ? 6 : Appearance.radius))
             .accessibilityLabel(mark.name)
     }
 }

@@ -6,14 +6,14 @@ public struct NotchGeometry: Equatable, Sendable {
     }
 
     public enum Body: Equatable, Sendable {
-        case collapsed, peek(PeekStyle), pairing(details: Bool), inbox, detail, wide
+        case collapsed, peek(PeekStyle), pairing(details: Bool), setup, inbox, detail, wide
 
         public var radius: CGFloat {
             switch self {
             case .collapsed: 10
             case .peek: 18
             case .pairing: 22
-            case .inbox, .detail: 24
+            case .setup, .inbox, .detail: 24
             case .wide: 28
             }
         }
@@ -84,6 +84,7 @@ public struct NotchGeometry: Equatable, Sendable {
                 height: style == .status ? 86 : 96
             )
         case let .pairing(details): CGSize(width: 460, height: details ? 520 : 364)
+        case .setup: CGSize(width: 536 + 2 * body.ear(flat: neck == nil), height: 280)
         case .inbox: CGSize(width: 520, height: 600)
         case .detail: CGSize(width: 620, height: 680)
         case .wide: CGSize(width: 1104, height: 800)
@@ -98,8 +99,8 @@ public struct NotchGeometry: Equatable, Sendable {
         return aligned(CGRect(x: origin, y: top - height, width: width, height: height))
     }
 
-    public func detached(_ current: CGRect? = nil) -> CGRect {
-        let width = min(visible.width, max(360, current?.width ?? 1080))
+    public func detached(_ current: CGRect? = nil, setup: Bool = false) -> CGRect {
+        let width = min(visible.width, max(360, current?.width ?? (setup ? 560 : 1080)))
         let height = min(visible.height, max(320, current?.height ?? 760))
         let left = current?.minX ?? (visible.midX - width / 2)
         let bottom = current?.minY ?? (visible.midY - height / 2)

@@ -47,4 +47,7 @@ import Testing
         #expect(candidates.count == count)
         #expect(candidates.allSatisfy { $0.pinConflict == conflict })
     }
+    for (pins, conflict) in [([second], true), ([first], false), ([], false)] {
+        #expect(ServerDiscovery.conflicts(first, pins: pins) == conflict)
+    }
 }

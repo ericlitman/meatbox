@@ -2,54 +2,9 @@
     import CryptoKit
     import Foundation
 
-    struct T3Host: Codable {
-        let installation: String
-        let credential: String
-        var entries: [String: String] = [:]
-        var tasks: [String: Set<String>] = [:]
-        var revoked = false
-    }
-
-    private struct T3Record: Codable {
-        var hosts: [String: T3Host] = [:]
-        var projects = T3ProjectSync()
-        var selections: [String: T3Selection] = [:]
-
-        static func load(_ file: URL) throws -> Self {
-            if FileManager.default.fileExists(atPath: file.path) {
-                try JSONDecoder().decode(T3Record.self, from: Data(contentsOf: file))
-            } else {
-                T3Record()
-            }
-        }
-
-        func save(_ file: URL) throws {
-            let folder = file.deletingLastPathComponent()
-            let manager = FileManager.default
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let temp = folder.appending(component: UUID().uuidString)
-            let data = try JSONEncoder().encode(self)
-            guard
-                manager.createFile(
-                    atPath: temp.path,
-                    contents: data,
-                    attributes: [.posixPermissions: 0o600]
-                )
-            else { throw CocoaError(.fileWriteUnknown) }
-            defer { try? manager.removeItem(at: temp) }
-            if manager.fileExists(atPath: file.path) {
-                _ = try manager.replaceItemAt(
-                    file,
-                    withItemAt: temp,
-                    options: .usingNewMetadataOnly
-                )
-            } else {
-                try manager.moveItem(at: temp, to: file)
-            }
-        }
-    }
-
     @MainActor public final class T3Integration {
+        public private(set) var outcomes: [String: InstallationOutcome] = [:]
+        public private(set) var names: [String: String] = [:]
         let owner: HTTPInboxTransport
         let client: T3MCPClient
         let file: URL
@@ -67,70 +22,61 @@
             try record.save(file)
         }
 
-        public static func environments(_ client: T3MCPClient) async throws -> [String: JSONValue] {
-            let local = client.server.environmentId
-            let current = try await client.call("t3_environment_read")
-            guard current["environmentId"] == .string(local) else { throw T3Error.mismatch }
-            var hosts = [local: current]
-            let result = try await client.call("t3_environment_links")
-            for link in try result.items("links") where link["status"] == .string("reachable") {
-                let identifier = try link.required("environmentId")
-                hosts[identifier] = link
-            }
-            return hosts
+        public func inventory(keeping edits: ProjectSelection?) async throws -> ProjectSelection {
+            let server = client.server
+            let items = try await Self.scanProjects(client)
+            let rule = edits?.rule ?? record.projectRule ?? .all(excluding: [])
+            let known = (record.projects.knownIDs ?? []).union(edits?.knownIDs ?? [])
+            return try ProjectSelection(inventory: items, local: server.environmentId,
+                                        home: server.home, rule: rule, knownIDs: known,
+                                        installed: registered)
         }
 
-        public static func endpoints(_ client: T3MCPClient) async throws -> [URL] {
-            var urls = Set<URL>()
-            for host in try await environments(client).keys {
-                let result = try? await client.call(
-                    "t3_mcp_servers_read",
-                    ["environmentId": .string(host)]
-                )
-                guard
-                    let raw = result?["servers"]?["meatbox"]?["url"]?.string,
-                    let url = URL(string: raw), url.lastPathComponent == "mcp",
-                    host == client.server.environmentId || !T3Server.loopback(url),
-                    let endpoint = try? EndpointMigration
-                    .normalized(url.deletingLastPathComponent())
-                else { continue }
-                urls.insert(endpoint)
-            }
-            return Array(urls)
+        public func sync(_ selection: ProjectSelection) async throws {
+            try await sync([:], setup: selection)
         }
 
         public func sync(_ selections: [String: T3Selection] = [:]) async throws {
+            try await sync(selections, setup: nil)
+        }
+
+        private func sync(
+            _ selections: [String: T3Selection],
+            setup: ProjectSelection?
+        ) async throws {
             let capabilities = try await client.call("orchestrator_capabilities")
             guard capabilities["runtimeMode"] == .string("full-access")
             else { throw T3Error.denied }
-            let hosts = try await Self.environments(client)
+            let hosts = try await Self.allHosts(client)
             let endpoint = try await owner.sessionInfo().publicUrl
             pending = Set(record.hosts.keys).subtracting(hosts.keys)
+            outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
+            names = hosts.mapValues { $0["label"]?.string ?? "" }
+            names[client.server.environmentId] = "This Mac"
+            if let setup {
+                record.projectRule = setup.rule
+                record.projects.knownIDs = setup.knownIDs.union(record.projects.knownIDs ?? [])
+            } else if !selections.isEmpty {
+                record.projectRule = nil
+                record.projects.knownIDs = nil
+            }
+            try Task.checkCancellation()
+            try save()
             for host in hosts.keys.sorted() {
+                try Task.checkCancellation()
                 do {
                     if host != client.server.environmentId {
-                        guard hosts[host]?["access"] == .string("full-access")
-                        else { throw T3Error.denied }
-                        guard !T3Server.loopback(endpoint) else { throw T3Error.remoteLoopback }
-                        let info = try await client.call(
-                            "t3_environment_read",
-                            ["environmentId": .string(host)]
-                        )
-                        guard info["environmentId"] == .string(host) else { throw T3Error.mismatch }
+                        try await checkRemote(host, info: hosts[host], endpoint: endpoint)
                     }
-                    try await reconcile(
-                        host,
-                        endpoint: endpoint,
-                        selection: selections[host] ?? record
-                            .selections[host] ?? .all(excluding: [])
-                    )
-                } catch T3Error.reconnect {
-                    throw T3Error.reconnect
+                    let selection = selections[host] ?? record
+                        .selections[host] ?? .all(excluding: [])
+                    if try await reconcile(host, endpoint: endpoint, selection: selection) {
+                        outcomes[host] = .configured
+                    }
                 } catch {
+                    try Task.checkCancellation()
                     pending.insert(host)
-                    if host == client.server.environmentId {
-                        throw error
-                    }
+                    outcomes[host] = try InstallationOutcome(failure: error)
                 }
             }
         }
@@ -143,11 +89,7 @@
             let mapped: [String: String]
             do {
                 mapped = try await projects.sync(
-                    items,
-                    environment: host,
-                    home: home,
-                    selection: selection,
-                    owner: owner
+                    items, environment: host, home: home, selection: selection, owner: owner
                 )
             } catch {
                 record.projects = projects
@@ -159,8 +101,9 @@
             return mapped
         }
 
-        func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws {
+        func reconcile(_ host: String, endpoint: URL, selection: T3Selection) async throws -> Bool {
             let items = try await T3ProjectSync.scan(client, environment: host)
+            let selection = record.projectRule?.instances(items, host: host) ?? selection
             record.selections[host] = selection
             let mapped = try await syncProjects(items, host: host, selection: selection)
             let scope = try JSONValue.object([
@@ -197,8 +140,12 @@
                 }
             }
             switch selection {
-            case .all: try await change(host, "", server: server(url, header, enabled: true))
-            case .selected: try await change(host, "", server: .null)
+            case .all:
+                try await change(host, "", server: server(url, header, enabled: true))
+                return true
+            case .selected:
+                try await change(host, "", server: .null)
+                return !keep.isEmpty
             }
         }
 
@@ -310,6 +257,10 @@
             return Set(record.hosts.keys)
         }
 
+        var registered: Bool {
+            record.registered
+        }
+
         var needsCleanup: Bool {
             record.hosts.values.contains(where: \.revoked)
         }
@@ -317,7 +268,7 @@
         static func installed(in folder: URL) throws -> Bool {
             try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "json" }
-                .contains { try !T3Record.load($0).hosts.isEmpty }
+                .contains { try T3Record.load($0).registered }
         }
 
         private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {
@@ -388,7 +339,15 @@
                 record.projects = projects
                 if !pending.contains(host) {
                     record.hosts[host] = nil
+                    record.selections[host] = nil
                 }
+                try save()
+            }
+            if pending.isEmpty {
+                record.selections = [:]
+                record.projectRule = nil
+                record.projects.knownIDs = nil
+                record.projects.owned = nil
                 try save()
             }
         }
