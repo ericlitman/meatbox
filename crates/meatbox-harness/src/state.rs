@@ -137,8 +137,19 @@ impl AccountStore {
         let Some(bytes) = read(&self.dir.join(ROUTES))? else {
             return Ok(RouteTable::default());
         };
-        let table = serde_json::from_slice::<RouteTable>(&bytes)?;
-        for record in &table.routes {
+        let mut table = serde_json::from_slice::<RouteTable>(&bytes)?;
+        table.routes.retain(|r| {
+            !(r.harness_kind == "t3"
+                && r.route.transport == Transport::T3Thread
+                && r.webhook_url.is_none())
+        });
+        for record in &mut table.routes {
+            if record.harness_kind == "t3"
+                && record.route.transport == Transport::T3Thread
+                && record.webhook_url.is_some()
+            {
+                record.route.transport = Transport::Webhook;
+            }
             self.validate(record)?;
         }
         Ok(table)
@@ -164,9 +175,11 @@ impl AccountStore {
             return Ok(());
         };
         let _lock = lock(&self.root.join(T3_WEBHOOKS_LOCK))?;
-        let link = match record.route.transport {
-            Transport::T3Thread => record.route.verified_conversation_link.as_ref(),
-            _ => None,
+        self.validate(record)?;
+        let link = if record.harness_kind == "t3" {
+            record.route.verified_conversation_link.as_ref()
+        } else {
+            None
         };
         let mut bindings: BTreeMap<String, String> = match read(&self.root.join(T3_WEBHOOKS))? {
             Some(bytes) => serde_json::from_slice(&bytes)?,

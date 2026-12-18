@@ -107,9 +107,37 @@ fn authorize(
     get_event(conn, eid)
 }
 
+pub(super) fn detail_for(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    eid: &str,
+    rid: Option<&str>,
+) -> Result<Value> {
+    let mut event = authorize(conn, account, caller, eid, true)?;
+    let (hold, message, run): (Option<String>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT coalesce(a.hold_reason,CASE
+        WHEN e.last_error IN ('t3_setup_required','t3_reconnect')
+        THEN e.last_error END),a.message_id,a.run_id FROM delivery_events e
+        LEFT JOIN t3_delivery_attempts a USING(account_id,event_id)
+        WHERE e.account_id=?1 AND e.event_id=?2 AND (?3 IS NULL OR e.request_id=?3)",
+            params![account.account_id, eid, rid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(FORBIDDEN)?;
+    if hold.is_some() || message.is_some() || run.is_some() {
+        event["holdReason"] = json!(hold);
+        event["messageId"] = json!(message);
+        event["runId"] = json!(run);
+    }
+    Ok(event)
+}
+
 async fn detail(auth: Auth, Path(eid): Path<String>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        Ok(Json(authorize(conn, account, caller, &eid, true)?).into_response())
+        Ok(Json(detail_for(conn, account, caller, &eid, None)?).into_response())
     })
     .await
 }
@@ -145,7 +173,7 @@ struct Polled {
     lease_expires: Option<i64>,
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     let at = OffsetDateTime::now_utc();
     at.unix_timestamp() * 1000 + i64::from(at.millisecond())
 }
@@ -439,6 +467,9 @@ pub(super) fn route(
         .as_str()
         .map(|target| webhook::validate(target, account.webhooks))
         .transpose()?;
+    if transport == "t3Thread" {
+        return Err(INVALID);
+    }
     let handoff = input["handoff"] == true;
     if let Some((prior, consumer, principal, kind, verified, webhook)) = old {
         if principal != caller.credential_id && caller.require_owner().is_err() {
@@ -501,7 +532,26 @@ pub(super) fn route(
         transport: serde_json::from_value(json!(transport)).map_err(|_| INVALID)?,
         verified_conversation_link: link,
     };
+    if owner.starts_with("t3-") && !owner.starts_with("t3-workflow-") {
+        if let Some(link) = route.verified_conversation_link.as_deref() {
+            let installation: Option<String> = conn
+                .query_row(
+                    "SELECT installation_id FROM t3_installations WHERE account_id=?
+                    AND credential_id=?",
+                    params![account.account_id, credential],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let scoped = installation.is_some_and(|i| t3_binding::mcp_owner(&i, link) == owner);
+            if !meatbox_core::ThreadUrl::is_t3(link)
+                || meatbox_harness::owner_for(link) != route.owner_consumer_id && !scoped
+            {
+                return Err(INVALID);
+            }
+        }
+    }
     match (&route.transport, &url) {
+        (Transport::T3Thread, _) => return Err(INVALID),
         (Transport::Webhook, Some(target)) => {
             webhook::validate(target, account.webhooks)?;
         }
@@ -529,6 +579,12 @@ pub(super) fn route(
         ],
     )?;
     if version > 1 {
+        conn.execute(
+            "UPDATE t3_delivery_attempts SET hold_reason=coalesce(hold_reason,'route_changed')
+            WHERE account_id=? AND conversation_id=? AND event_id IN
+            (SELECT event_id FROM delivery_events WHERE delivery IN ('saved','transportAccepted'))",
+            params![account.account_id, cid],
+        )?;
         conn.execute(
             "UPDATE delivery_events SET
             owner_consumer_id=?,credential_id=?,lease_until=NULL,lease_id=NULL,

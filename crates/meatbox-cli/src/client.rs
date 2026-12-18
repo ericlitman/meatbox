@@ -301,9 +301,12 @@ impl Client {
         Ok(saved)
     }
 
-    pub fn cached(&self) -> Result<Value> {
+    pub fn check_config(&self, online: bool) -> Result<Value> {
         if !self.state.join("active").exists() && env::var_os("MEATBOX_TOKEN").is_none() {
             return Ok(Value::Null);
+        }
+        if online {
+            return self.config();
         }
         Ok(self.profile()?.as_ref().unwrap().config.clone())
     }

@@ -73,7 +73,13 @@ impl RouteRecord {
         if self.route_version() == 0 || self.harness_kind.is_empty() {
             return Err(invalid("invalid route"));
         }
-        if (self.harness_kind == "t3") != (self.route.transport == Transport::T3Thread) {
+        if self.route.transport == Transport::T3Thread
+            || self.harness_kind == "t3"
+                && !matches!(
+                    self.route.transport,
+                    Transport::Webhook | Transport::OutboundConsumer
+                )
+        {
             return Err(invalid("harness kind does not match transport"));
         }
         if (self.harness_kind == "t3-workflow") != self.t3_workflow.is_some() {
@@ -101,7 +107,7 @@ impl RouteRecord {
         if requires_webhook != self.webhook_url.is_some() {
             return Err(invalid("webhook target does not match transport"));
         }
-        if self.route.transport == Transport::T3Thread {
+        if self.harness_kind == "t3" {
             let Some(link) = self
                 .route
                 .verified_conversation_link
@@ -235,13 +241,6 @@ pub trait HarnessAdapter {
     fn resolve_identity(&self) -> io::Result<ConsumerId>;
     fn resolve_return_route(&self, owner: ConsumerId) -> io::Result<ReturnRoute>;
     fn webhook_url(&self) -> Option<&str>;
-    fn setup(
-        &self,
-        _request: &meatbox_core::RequestId,
-        _revision: u32,
-    ) -> Option<serde_json::Value> {
-        None
-    }
     fn verify_deep_link(&self) -> Option<String> {
         None
     }

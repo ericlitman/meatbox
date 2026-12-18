@@ -704,7 +704,6 @@ impl Command {
                     "path":"/idempotencyKey","message":e.to_string()}]))
                 })?;
                 let full = data.get("identity").is_some();
-                let config = client.cached()?;
                 let (explicit, name) = target.names(&data);
                 let workflow = routes::Routing::default().workflow(&data).map_err(|_| {
                     issues(json!([{"code":"invalid_t3_workflow","path":"/t3Workflow",
@@ -733,7 +732,8 @@ impl Command {
                         "path":"/returnRoute/webhookUrl","message":e.to_string()}]))
                     })?;
                 }
-                let mut route_ready = !use_t3 || t3.webhook_url.is_some();
+                let config = client.check_config(use_t3 && !full)?;
+                let mut route_ready = !use_t3;
                 let permission = data["interaction"]["kind"] == "permission" && !full;
                 let online = if config.is_null() || full {
                     None
@@ -746,10 +746,7 @@ impl Command {
                             .as_str()
                             .map(str::parse)
                             .transpose()?;
-                        let ctx = t3.discover(account, cid)?;
-                        route_ready =
-                            route_ready || routes::registered_webhook(client, &ctx)?.is_some();
-                        ctx
+                        t3.discover(account, cid)?
                     } else {
                         StandaloneHarnessAdapter::new(None, Some(Transport::PollOnly), None)
                             .discover(account, None)?
@@ -761,6 +758,18 @@ impl Command {
                 } else if let Some((ctx, directory)) = &online {
                     let resolved = project::select(directory, ctx, explicit, name, permission)
                         .map_err(|Failure(_, body)| issues(json!([body])))?;
+                    if use_t3 {
+                        let status = client.post(
+                            "/v1/t3/return-route/status",
+                            json!({
+                                "conversationId":ctx.conversation_id,
+                                "verifiedConversationLink":ctx.route.verified_conversation_link,
+                                "projectId":resolved.project_id,"t3ProjectId":t3.t3_project_id,
+                                "webhookUrl":t3.webhook_url
+                            }),
+                        )?;
+                        route_ready = status["routeReady"] == true;
+                    }
                     Some(resolved.project_id)
                 } else {
                     if permission && explicit.is_none() && name.is_none() {
@@ -961,19 +970,17 @@ impl Command {
         let explicit_transport = explicit_transport || t3_webhook.is_some();
         intent["t3WebhookUrl"] = json!(t3_webhook);
         let record = ctx.clone().into_record();
-        if record.harness_kind != "t3" || record.webhook_url.is_some() {
+        if record.harness_kind != "t3" || record.route.transport != Transport::PollOnly {
             record.validate()?;
         }
-        let setup = record.harness_kind == "t3" && record.webhook_url.is_none() && !artifact;
-        let requested_stage = input.staged || data["mode"] == "staged";
-        let staged = setup || requested_stage;
+        let staged = input.staged || data["mode"] == "staged";
         if wait && (staged || artifact) {
             return Err(invalid("--wait requires a published decision"));
         }
         let store = client.store()?;
         let path = attempt_path(client, &record.account_scope, &key)?;
-        let (body, owned) = match Attempt::load(&path)? {
-            Some(saved) if saved.intent == intent => (saved.body, true),
+        let (body, owned, retry) = match Attempt::load(&path)? {
+            Some(saved) if saved.intent == intent => (saved.body, true, true),
             saved => {
                 let (explicit, name) = input.target.names(&data);
                 let directory = client.directory()?;
@@ -1001,34 +1008,51 @@ impl Command {
                 }
                 validate(&data, now()?)?;
                 store.reserve_t3_webhook(&record)?;
+                if record.harness_kind == "t3" {
+                    data["t3ProjectId"] = json!(client.t3.t3_project_id);
+                    if !explicit_transport {
+                        data["returnRoute"] = json!({
+                            "ownerConsumerId":record.route.owner_consumer_id,
+                            "verifiedConversationLink":record.route.verified_conversation_link
+                        });
+                    }
+                }
                 let attempt = Attempt {
                     intent: intent.clone(),
                     body: data,
                 };
                 match saved {
-                    Some(_) => (attempt.body, false),
-                    None if attempt.save(&path, false)? => (attempt.body, true),
+                    Some(_) => (attempt.body, false, false),
+                    None if attempt.save(&path, false)? => (attempt.body, true, false),
                     None => match Attempt::load(&path)? {
-                        Some(raced) if raced.intent == intent => (raced.body, true),
-                        _ => (attempt.body, false),
+                        Some(raced) if raced.intent == intent => (raced.body, true, true),
+                        _ => (attempt.body, false, false),
                     },
                 }
             }
         };
-        if explicit_transport && owned {
-            if let Some(current) = store.route(&record.conversation_id)? {
-                let changed = current.route.transport != record.route.transport
-                    || current.webhook_url != record.webhook_url;
-                if changed
-                    && (record.harness_kind == "t3"
-                        || current.route.transport != Transport::PollOnly)
-                {
-                    routes::register(client, record.clone(), false)?;
-                }
-            }
+        let switch = explicit_transport
+            && owned
+            && store
+                .route(&record.conversation_id)?
+                .is_some_and(|current| {
+                    (current.route.transport != record.route.transport
+                        || current.webhook_url != record.webhook_url)
+                        && (record.harness_kind == "t3"
+                            || current.route.transport != Transport::PollOnly)
+                });
+        if switch && !retry {
+            routes::register(client, record.clone(), false)?;
         }
         files.upload(client, &body)?;
-        let mut result = match client.post("/v1/requests", body.clone()) {
+        let created = match client.post("/v1/requests", body.clone()) {
+            Err(error) if switch && retry && route_conflict(&error) => {
+                routes::register(client, record.clone(), false)?;
+                client.post("/v1/requests", body.clone())
+            }
+            created => created,
+        };
+        let mut result = match created {
             Ok(result) => result,
             Err(error) => {
                 if owned && rejected(&error) {
@@ -1052,11 +1076,19 @@ impl Command {
                 .append_pair("id", id.as_str())
                 .finish();
             result["cardUrl"] = json!(format!("meatbox://request?{query}"));
-            if setup {
+            if result["routeReady"] == false {
                 let revision: u32 = serde_json::from_value(result["revision"].clone())?;
-                result["setup"] = T3HarnessAdapter::default()
-                    .setup(id, revision)
-                    .ok_or("missing setup")?;
+                let link = record
+                    .route
+                    .verified_conversation_link
+                    .as_deref()
+                    .ok_or("missing T3 link")?;
+                result["setup"] = json!({
+                    "schedule_task":meatbox_harness::webhook_task(
+                        record.account_scope.as_str(),link),
+                    "argv":["meatbox","connect","t3","--publish",id,"--revision",
+                        revision.to_string(),"--scheduled-task-id","<task>","--webhook-url","<url>"]
+                });
                 if result["state"] == "staged" {
                     let session = client.get("/v1/session")?;
                     let routes = session["allowedOperations"]
@@ -1064,42 +1096,35 @@ impl Command {
                         .is_some_and(|ops| ops.iter().any(|op| op == "*" || op == "route"));
                     let next = if routes {
                         format!(
-                            "Staged (not yet published): create a T3 webhook once per \
-                             conversation via schedule_task ({{type:\"webhook\", \
-                             bindToCurrentThread:true}}), then run: meatbox connect t3 \
-                             --webhook-url <url> --publish {} --revision {}",
+                            "Staged (not yet published). Use setup.schedule_task in this thread, \
+                             then run meatbox connect t3 --scheduled-task-id <task> \
+                             --webhook-url <url> --publish {} --revision {}. With Connect off, \
+                             replace the task and webhook flags with --challenge.",
                             id.as_str(),
                             revision
                         )
                     } else {
+                        result["setup"]["ownerArgv"] = result["setup"]["argv"].take();
                         result["setup"]["argv"] =
                             json!(["meatbox", "publish", id, "--revision", revision.to_string()]);
-                        result["setup"]["ownerArgv"] = json!([
-                            "meatbox",
-                            "connect",
-                            "t3",
-                            "--webhook-url",
-                            "<url>",
-                            "--conversation",
-                            record.conversation_id.as_str()
-                        ]);
                         format!(
-                            "Staged (not yet published): this credential lacks route \
-                             permission. Create a T3 webhook once per conversation via \
-                             schedule_task ({{type:\"webhook\", bindToCurrentThread:true}}). An \
-                             account owner must run meatbox connect t3 --webhook-url <url> \
-                             --conversation '{}' in this thread. Then run: meatbox publish {} \
-                             --revision {}",
-                            record.conversation_id.as_str().replace('\'', "'\\''"),
-                            id.as_str(),
-                            revision
+                            "Staged. This credential lacks route permission. Have an account owner \
+                             use setup.schedule_task in this thread and run meatbox connect t3 \
+                             --publish {id} --revision {revision} --scheduled-task-id <task> \
+                             --webhook-url <url>. With Connect off, replace the task and webhook \
+                             flags with --challenge, create the disabled task, then replace \
+                             --challenge with --scheduled-task-id <task> --nonce <nonce>. \
+                             The original publisher then runs meatbox publish {id} --revision \
+                             {revision}.",
+                            id=id.as_str()
                         )
                     };
                     eprintln!("{next}");
                     result["nextAction"] = json!(next);
                 }
-            } else if bound
-                && (record.harness_kind != "t3" || record.webhook_url.is_some())
+            }
+            if bound
+                && (record.harness_kind != "t3" || record.route.transport != Transport::PollOnly)
                 && (result["replayed"] != true || store.route(&record.conversation_id)?.is_none())
             {
                 let version = result["request"]["returnRoute"]["routeRevision"].clone();
@@ -1112,6 +1137,12 @@ impl Command {
         };
         finish().map_err(|error| with_key(error, &key, id.as_ref()))
     }
+}
+
+fn route_conflict(error: &ServiceError) -> bool {
+    error
+        .downcast_ref::<Failure>()
+        .is_some_and(|Failure(_, body)| body["code"] == "route_conflict")
 }
 
 fn rejected(error: &ServiceError) -> bool {

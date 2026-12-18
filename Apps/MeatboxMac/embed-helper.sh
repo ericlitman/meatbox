@@ -14,11 +14,19 @@ for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meat
         install -m 755 "$built" "$helper"
         identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
         if [ -n "$identity" ] && [ "$identity" != - ]; then
+            entitlements="$DERIVED_FILE_DIR/MeatboxHelper.entitlements"
+            cp "$SRCROOT/MeatboxMac/MeatboxHelper.entitlements" "$entitlements"
+            group="${AppIdentifierPrefix:?}com.meatbox.t3-delivery"
+            /usr/libexec/PlistBuddy -c "Set :keychain-access-groups:0 $group" "$entitlements"
             case "${EXPANDED_CODE_SIGN_IDENTITY_NAME:-}" in
             "Developer ID Application"*)
-                codesign --force --options runtime --timestamp --sign "$identity" "$helper"
+                codesign --force --options runtime --timestamp --entitlements "$entitlements" \
+                    --sign "$identity" "$helper"
                 ;;
-            *) codesign --force --options runtime --sign "$identity" "$helper" ;;
+            *)
+                codesign --force --options runtime --entitlements "$entitlements" \
+                    --sign "$identity" "$helper"
+                ;;
             esac
         fi
         cp "$SRCROOT/MeatboxMac/LaunchAgents/Service.plist" "$plist"

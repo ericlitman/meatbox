@@ -184,3 +184,53 @@ Without a mode flag, `ask` reuses the saved route, including a webhook URL from 
 Use the original publisher's credential and state directory for collection. Webhooks can
 reach public addresses by default. Add `--allow-private-webhooks` to **serve** only if
 you trust publishers to request delivery to private and loopback addresses.
+
+## T3 return delivery
+
+Install T3 and map the originating project first. Follow the
+[thread setup](../skills/meatbox/SKILL.md#in-a-t3-thread) in the originating thread.
+MCP installation tokens work only at `/mcp`. A CLI publisher with route permission can
+use `POST /v1/t3/return-route/challenge` and `POST /v1/t3/return-route` with the same
+arguments as the corresponding MCP tools. An account owner can also bind a staged
+request for another publisher. Only the original publisher can publish it. Meatbox checks
+the current server binding when you submit a decision. A saved webhook URL alone leaves
+the decision staged.
+
+With Connect on, Meatbox sends only account, request ID, event ID and thread link.
+The task queues a continuing session and deduplicates on event ID. When a T3 grant is
+configured, Meatbox reads the task independently. The relay must be `https://relay.t3.codes`.
+A 2xx response records transport acceptance. If Meatbox read the task's deduplication from
+T3, it retries until acknowledgement or a hold. Without a T3 grant, it stops after the first
+2xx response. The seven-day replay window includes the request deadline and up to 24 hours of
+offline buffering. A verified shorter delivery age reduces the buffer allowance.
+
+With Connect off, Meatbox verifies a fresh disabled task, then queues wakes directly
+from `meatbox serve`. Pending T3 questions and approvals defer delivery. After an uncertain
+send, only the same direct grant may replay the same message key. A changed grant, linked
+environment or replaced route can leave the event on hold. Use authenticated event detail
+to inspect the receipt and handle the event once before acknowledgement.
+
+### Linux credentials
+
+Use a separate OAuth authorization-code grant with PKCE for the T3 MCP endpoint. Forward
+the loopback callback over SSH when authorizing a headless host. Have the OAuth client
+emit one JSON object directly into `systemd-creds encrypt` on standard input. Include
+`environmentId` for the direct server, `endpoint` ending in `/mcp`, `token`, `expiresAt` in
+Unix seconds and a new `grantGeneration` UUID for every authorization. Keep the bearer
+out of files, shell arguments, environment variables and logs.
+
+```sh
+systemd-creds encrypt --name=meatbox-t3 - /etc/credstore.encrypted/meatbox-t3
+```
+
+Add this line to the service unit and restart the service.
+
+```ini
+[Service]
+LoadCredentialEncrypted=meatbox-t3:/etc/credstore.encrypted/meatbox-t3
+```
+
+The worker reads `meatbox-t3` under systemd's `CREDENTIALS_DIRECTORY` on tmpfs or ramfs.
+For a foreground run, pipe the grant to `meatbox serve --t3-grant-stdin`. Replace the
+encrypted credential and restart on expiry or revocation. For a signed Mac use the
+[Keychain handoff](signing-and-packaging.md#t3-delivery-on-mac).

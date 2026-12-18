@@ -13,6 +13,10 @@ mod pairing;
 mod projects;
 pub mod push;
 mod sync;
+mod t3_binding;
+mod t3_client;
+pub mod t3_credentials;
+mod t3_delivery;
 mod t3_installations;
 mod webhook;
 
@@ -169,6 +173,13 @@ pub struct Service {
 }
 
 impl Service {
+    pub fn with_t3_credentials(mut self, provider: t3_credentials::Provider) -> Self {
+        Arc::get_mut(&mut self.db)
+            .expect("configure before creating routers")
+            .t3 = provider;
+        self
+    }
+
     pub async fn open(
         dir: PathBuf,
         public_url: String,
@@ -228,6 +239,7 @@ impl Service {
             .merge(pair_requests::routes())
             .merge(t3_installations::routes())
             .merge(mcp::routes())
+            .merge(t3_binding::routes())
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))
@@ -270,6 +282,8 @@ impl Service {
         self.gc_expired_uploads().await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(webhook::dispatch(self.db.clone()));
+        tasks.spawn(t3_delivery::dispatch(self.db.clone()));
+        tasks.spawn(t3_delivery::cleanup(self.db.clone()));
         tasks.spawn(blobs::collect(self.db.clone()));
         tasks.spawn(push::dispatch(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();

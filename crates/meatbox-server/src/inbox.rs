@@ -150,7 +150,7 @@ fn revision_number(value: &Value) -> Result<u32> {
         .ok_or(INVALID)
 }
 
-fn check_expiry(r: &DecisionRequest) -> Result<()> {
+pub(super) fn check_expiry(r: &DecisionRequest) -> Result<()> {
     let at = clock()?;
     if r.revision.expires_at.is_some_and(|end| at >= end) {
         return Err(conflict("expired", r));
@@ -175,7 +175,7 @@ fn check_request(rid: &str, body: &core::RequestId) -> Result<()> {
     Ok(())
 }
 
-struct Replay<'a> {
+pub(super) struct Replay<'a> {
     account: &'a str,
     caller: &'a Credential,
     operation: &'a str,
@@ -183,7 +183,7 @@ struct Replay<'a> {
     digest: Vec<u8>,
 }
 impl<'a> Replay<'a> {
-    fn new(
+    pub(super) fn new(
         account: &'a Account,
         caller: &'a Credential,
         operation: &'a str,
@@ -199,7 +199,7 @@ impl<'a> Replay<'a> {
             digest: Sha256::digest(core::canonical_json(input)).to_vec(),
         })
     }
-    fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
+    pub(super) fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
         let found = conn
             .query_row(
                 "SELECT project_id,digest,result_json FROM idempotency_keys WHERE
@@ -230,7 +230,7 @@ impl<'a> Replay<'a> {
         data[flag] = json!(true);
         Ok(Some(data))
     }
-    fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Value> {
+    pub(super) fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Value> {
         conn.execute(
             "INSERT INTO idempotency_keys VALUES (?,?,?,?,?,?,?)",
             params![
@@ -412,7 +412,7 @@ fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     blobs::attach(conn, r)
 }
 
-fn receipt(r: &DecisionRequest) -> Value {
+pub(super) fn receipt(r: &DecisionRequest) -> Value {
     json!({"requestId":r.identity.request_id,"projectId":r.identity.project_id,
         "conversationId":r.identity.conversation_id,"revision":r.revision.revision,
         "contentDigest":r.revision.content_digest,"state":r.revision.state,
@@ -462,14 +462,40 @@ pub(super) fn create_request(
     };
     let replay = Replay::new(account, caller, "create", key, replay_input)?;
     if !check {
-        if let Some(response) = replay.read(conn, "replayed")? {
+        if let Some(mut response) = replay.read(conn, "replayed")? {
+            if response["published"] == false {
+                let rid = response["requestId"].as_str().ok_or(INTERNAL)?;
+                let current = load(conn, account, caller, rid)?;
+                let (published, origin): (bool, Option<String>) = conn.query_row(
+                    "SELECT published,t3_project_id FROM active_requests
+                    WHERE account_id=? AND request_id=?",
+                    params![account.account_id, rid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                response = receipt(&current);
+                response["replayed"] = json!(true);
+                response["published"] = json!(published);
+                let staged = current.revision.state == RequestState::Staged
+                    && !matches!(current.interaction, InteractionSpec::Artifact(_));
+                if let Some(link) = t3_link(&current.return_route).filter(|_| staged) {
+                    response["routeReady"] = json!(t3_binding::ready(
+                        conn,
+                        account,
+                        caller,
+                        current.identity.conversation_id.as_str(),
+                        link,
+                        current.identity.project_id.as_str(),
+                        origin.as_deref(),
+                    )?);
+                }
+            }
             return Ok(response);
         }
     }
     let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
     caller.operation(kind)?;
     let project = resolve(conn, account, caller, &input, kind)?;
-    let state = match input["mode"].as_str() {
+    let mut state = match input["mode"].as_str() {
         Some("staged") => RequestState::Staged,
         Some("publish") => published_state(&input["interaction"]["kind"]),
         _ => return Err(INVALID),
@@ -493,6 +519,21 @@ pub(super) fn create_request(
             Some(&project.project_id),
         )?
     };
+    let setup = match t3_link(&route) {
+        Some(link) if kind != "artifact" && !check => !t3_binding::ready(
+            conn,
+            account,
+            caller,
+            conversation,
+            link,
+            &project.project_id,
+            input["t3ProjectId"].as_str(),
+        )?,
+        _ => false,
+    };
+    if setup {
+        state = RequestState::Staged;
+    }
     let at = clock()?;
     let schema = input
         .get("schemaVersion")
@@ -512,19 +553,31 @@ pub(super) fn create_request(
         return Ok(receipt(&request));
     }
     conn.execute(
-        "INSERT INTO
-            requests(request_id,account_id,project_id,publisher_id,conversation_id,current_revision)
-            VALUES (?,?,?,?,?,1)",
+        "INSERT INTO requests(request_id,account_id,project_id,publisher_id,conversation_id,
+            current_revision,t3_project_id) VALUES (?,?,?,?,?,1,?)",
         params![
             rid,
             account.account_id,
             project.project_id,
             caller.credential_id,
-            conversation
+            conversation,
+            input["t3ProjectId"].as_str()
         ],
     )?;
     store_revision(conn, &request)?;
-    replay.save(conn, &project.project_id, receipt(&request))
+    let mut result = receipt(&request);
+    if setup {
+        result["routeReady"] = json!(false);
+    }
+    replay.save(conn, &project.project_id, result)
+}
+
+fn t3_link(route: &core::ReturnRoute) -> Option<&str> {
+    route.verified_conversation_link.as_deref().filter(|link| {
+        core::ThreadUrl::is_t3(link)
+            && (meatbox_harness::owner_for(link) == route.owner_consumer_id
+                || route.owner_consumer_id.as_str().starts_with("t3-mcp-"))
+    })
 }
 
 async fn publish(
@@ -534,10 +587,7 @@ async fn publish(
 ) -> Result<Response> {
     let key = header_key(&auth)?;
     auth.run(move |conn, account, caller| {
-        Ok(Json(publish_request(
-            conn, account, caller, rid, input, key, false,
-        )?)
-        .into_response())
+        Ok(Json(publish_request(conn, account, caller, rid, input, key)?).into_response())
     })
     .await
 }
@@ -549,7 +599,6 @@ pub(super) fn publish_request(
     rid: String,
     input: Value,
     key: Option<String>,
-    register: bool,
 ) -> Result<Value> {
     let mut r = load(conn, account, caller, &rid)?;
     caller.publisher(&r)?;
@@ -577,9 +626,29 @@ pub(super) fn publish_request(
             caller,
             r.identity.conversation_id.as_str(),
             &input["returnRoute"],
-            register,
+            false,
             None,
         )?;
+    }
+    if let Some(link) = t3_link(&r.return_route) {
+        let origin: Option<String> = conn.query_row(
+            "SELECT t3_project_id FROM requests WHERE account_id=? AND request_id=?",
+            params![account.account_id, rid],
+            |r| r.get(0),
+        )?;
+        if !matches!(r.interaction, InteractionSpec::Artifact(_))
+            && !t3_binding::ready(
+                conn,
+                account,
+                caller,
+                r.identity.conversation_id.as_str(),
+                link,
+                r.identity.project_id.as_str(),
+                origin.as_deref(),
+            )?
+        {
+            return Err(conflict("t3_setup_required", &r));
+        }
     }
     r.revision.state = published_state(&json!(r.interaction)["kind"]);
     r.revision.updated_at = clock()?;

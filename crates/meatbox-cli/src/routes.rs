@@ -8,9 +8,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
 
 pub const WEBHOOK_HINT: &str = concat!(
-    "In T3, create a webhook once per conversation with schedule_task ",
-    "({type:'webhook', bindToCurrentThread:true}) and pass --webhook-url <url>, ",
-    "or use --poll on ask."
+    "In T3, use setup.schedule_task and pass --scheduled-task-id and --webhook-url. ",
+    "With Connect off use --challenge. For standalone polling use --poll on ask."
 );
 
 #[derive(Subcommand)]
@@ -60,7 +59,7 @@ pub enum Command {
 pub enum Connect {
     #[command(
         about = "Register this T3 thread webhook before publishing",
-        after_help = "meatbox connect t3 --webhook-url \"$WEBHOOK_URL\" --publish req --revision 1"
+        after_help = "meatbox connect t3 --publish req --revision 1 --challenge"
     )]
     T3 {
         #[arg(long, help = "Register a private webhook URL for this conversation")]
@@ -70,10 +69,17 @@ pub enum Connect {
         #[arg(long, help = "Transfer this conversation to the current thread")]
         handoff: Option<ConversationId>,
         #[arg(long, requires = "revision")]
-        #[arg(help = "Publish this staged request after registration")]
+        #[arg(help = "Bind a staged request and publish only if you created it")]
         publish: Option<RequestId>,
         #[arg(long, requires = "publish", help = "Publish only this staged revision")]
         revision: Option<u32>,
+        #[arg(long, requires = "publish")]
+        #[arg(conflicts_with_all=["scheduled_task_id","handoff","webhook_url"])]
+        challenge: bool,
+        #[arg(long, requires = "publish", conflicts_with = "handoff")]
+        scheduled_task_id: Option<String>,
+        #[arg(long, requires = "scheduled_task_id", conflicts_with = "webhook_url")]
+        nonce: Option<String>,
     },
 }
 
@@ -255,8 +261,12 @@ impl Routing {
             if explicit_transport {
                 ctx.route.route_revision = record.route.route_revision;
             } else {
-                ctx.webhook_url = ctx.webhook_url.or(record.webhook_url);
-                ctx.route = record.route;
+                if ctx.webhook_url.is_none() {
+                    ctx.webhook_url = record.webhook_url;
+                    ctx.route = record.route;
+                } else {
+                    ctx.route.route_revision = record.route.route_revision;
+                }
                 ctx.t3_workflow = record.t3_workflow;
             }
         }
@@ -264,22 +274,20 @@ impl Routing {
     }
 }
 
-pub fn registered_webhook(client: &Client, ctx: &HarnessContext) -> Result<Option<String>> {
+pub fn registered_t3(client: &Client, ctx: &HarnessContext) -> Result<Option<RouteRecord>> {
     Ok(
         AccountStore::open(&client.state, ctx.account_scope.clone())?
             .route(&ctx.conversation_id)?
             .filter(|r| {
                 r.harness_kind == ctx.harness_kind
                     && r.route.owner_consumer_id == ctx.owner_consumer_id
-            })
-            .and_then(|r| r.webhook_url),
+            }),
     )
 }
 
 pub fn wire(record: &RouteRecord) -> Value {
     let mut route = json!(record.route);
     if let Some(url) = &record.webhook_url {
-        route["transport"] = json!(Transport::Webhook);
         route["webhookUrl"] = json!(url);
     }
     route
@@ -424,8 +432,62 @@ impl Command {
                 handoff,
                 publish: id,
                 revision,
+                challenge,
+                scheduled_task_id,
+                nonce,
             }) => {
                 let mut t3 = client.t3.clone();
+                if challenge || scheduled_task_id.is_some() {
+                    let mut args = json!({"requestId":id,"revision":revision,
+                        "context":{"environmentId":t3.t3_environment_id,
+                            "threadId":t3.t3_thread_id,"projectId":t3.t3_project_id}});
+                    if challenge {
+                        return client.post("/v1/t3/return-route/challenge", args);
+                    }
+                    args["scheduledTaskId"] = json!(scheduled_task_id);
+                    let outbound = nonce.is_some();
+                    if let Some(nonce) = nonce {
+                        args["nonce"] = json!(nonce);
+                        t3.webhook_url = None;
+                    } else {
+                        t3.webhook_url = webhook_url.or(t3.webhook_url);
+                    }
+                    let detail = requests::get(
+                        client,
+                        id.as_ref().ok_or_else(|| invalid("missing request"))?,
+                    )?;
+                    let actual: ConversationId =
+                        field(&detail["request"]["identity"], "conversationId")?.parse()?;
+                    if conversation.as_ref().is_some_and(|v| v != &actual) {
+                        return Err(invalid("conversation mismatch"));
+                    }
+                    let mut ctx = t3.discover(client.account()?, Some(actual))?;
+                    if !outbound {
+                        if ctx.webhook_url.is_none() {
+                            ctx.webhook_url =
+                                registered_t3(client, &ctx)?.and_then(|r| r.webhook_url);
+                        }
+                        args["webhookUrl"] = json!(ctx.webhook_url);
+                        ctx.route.transport = Transport::Webhook;
+                    }
+                    let mut record = ctx.into_record();
+                    if outbound {
+                        record.route.transport = Transport::OutboundConsumer;
+                    }
+                    record.validate()?;
+                    let store = client.store()?;
+                    store.reserve_t3_webhook(&record)?;
+                    let result = client.post("/v1/t3/return-route", args)?;
+                    let version: u32 = serde_json::from_value(result["routeRevision"].clone())?;
+                    if result["replayed"] != true
+                        || store
+                            .route(&record.conversation_id)?
+                            .is_none_or(|current| current.route_version() < version)
+                    {
+                        remember(&store, record, version)?;
+                    }
+                    return Ok(result);
+                }
                 t3.webhook_url = webhook_url.or(t3.webhook_url);
                 let transfer = handoff.is_some();
                 let mut cid = conversation.or(handoff);
@@ -450,7 +512,7 @@ impl Command {
                 }
                 let mut ctx = t3.discover(client.account()?, cid)?;
                 if ctx.webhook_url.is_none() {
-                    ctx.webhook_url = registered_webhook(client, &ctx)?;
+                    ctx.webhook_url = registered_t3(client, &ctx)?.and_then(|r| r.webhook_url);
                 }
                 if ctx.webhook_url.is_none() {
                     return Err(Failure(
@@ -461,6 +523,7 @@ impl Command {
                     )
                     .into());
                 }
+                ctx.route.transport = Transport::Webhook;
                 let result = register(client, ctx.into_record(), transfer)?;
                 match (id, revision) {
                     (Some(id), Some(rev)) => publish(client, &id, rev),
@@ -474,12 +537,20 @@ impl Command {
             } => {
                 let r = requests::get(client, &request_id)?;
                 let request = &r["request"];
-                if request["returnRoute"]["transport"] == "t3Thread" {
+                if request["returnRoute"]["transport"] == "t3Thread"
+                    || (request["returnRoute"]["transport"] == "pollOnly"
+                        && request["returnRoute"]["verifiedConversationLink"]
+                            .as_str()
+                            .is_some_and(meatbox_core::ThreadUrl::is_t3))
+                {
                     return Self::Connect(Connect::T3 {
                         webhook_url,
                         conversation: None,
                         handoff: None,
                         publish: Some(request_id),
+                        challenge: false,
+                        scheduled_task_id: None,
+                        nonce: None,
                         revision: Some(revision),
                     })
                     .execute(client);
@@ -499,6 +570,13 @@ impl Command {
                         return Err(invalid(
                             "Run publish --webhook-url in the T3 thread that owns this \
                              conversation, or use meatbox handoff",
+                        ));
+                    }
+                    if record.harness_kind == "t3" && record.webhook_url.as_ref() != Some(&url) {
+                        return Err(invalid(
+                            "Verify a replacement T3 webhook with meatbox connect t3 \
+                             --scheduled-task-id <task> --webhook-url <url> --publish <id> \
+                             --revision <revision>",
                         ));
                     }
                     if record.harness_kind != "t3" {

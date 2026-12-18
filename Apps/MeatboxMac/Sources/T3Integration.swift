@@ -20,7 +20,12 @@ final class MacT3Integration {
         task != nil
     }
 
+    private(set) var deliveryAvailable = false
     private let store: any T3GrantStore
+
+    private func share(_ grant: T3Grant, server: T3Server, account: AccountId) {
+        deliveryAvailable = (try? store.delivery(grant, server: server, account: account)) != nil
+    }
 
     init(store: any T3GrantStore = T3Keychain()) {
         self.store = store
@@ -106,6 +111,10 @@ final class MacT3Integration {
 
     private func run(_ action: Action, owner: HTTPInboxTransport, file: URL) async throws {
         let server = try await T3Discovery.discover()
+        if action == .uninstall, let account = owner.accountId {
+            try? store.delivery(nil, server: server, account: account)
+            deliveryAvailable = false
+        }
         guard let grant = try store.read(server) else {
             state = pending.isEmpty ? .disconnected : .pending
             return
@@ -124,6 +133,9 @@ final class MacT3Integration {
                 try await integration.uninstall()
             } else {
                 try await integration.sync()
+                if let account = owner.accountId {
+                    share(grant, server: server, account: account)
+                }
             }
             pending = integration.pending.sorted()
         } catch {
@@ -219,6 +231,9 @@ extension MacT3Integration {
             pending = integration.pending.sorted()
             if integration.outcomes.values.contains(.configured) {
                 state = .connected
+                if let grant = try? store.read(client.server) {
+                    share(grant, server: client.server, account: id)
+                }
                 try? LocalInstallation.skill("install", binary: MacServiceHelperController.binary)
             } else {
                 state = .unavailable

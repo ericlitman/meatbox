@@ -6,6 +6,7 @@ import Security
 protocol T3GrantStore {
     func read(_ server: T3Server) throws -> T3Grant?
     func write(_ grant: T3Grant?, for server: T3Server) throws
+    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws
 }
 
 struct T3Keychain: T3GrantStore {
@@ -29,14 +30,35 @@ struct T3Keychain: T3GrantStore {
     }
 
     func write(_ grant: T3Grant?, for server: T3Server) throws {
-        var attributes = query(server)
-        guard let grant else {
+        try save(grant.map { try JSONEncoder().encode($0) }, query: query(server))
+    }
+
+    func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws {
+        guard let group = Bundle.main.object(
+            forInfoDictionaryKey: "T3DeliveryAccessGroup"
+        ) as? String, group.hasSuffix(".com.meatbox.t3-delivery") else {
+            throw T3Error.denied
+        }
+        let attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "Meatbox T3 delivery",
+            kSecAttrAccount as String: account.stringValue,
+            kSecAttrAccessGroup as String: group,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: false,
+        ]
+        try save(grant?.deliveryData(for: server), query: attributes)
+    }
+
+    private func save(_ data: Data?, query: [String: Any]) throws {
+        var attributes = query
+        guard let data else {
             let status = SecItemDelete(attributes as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound
             else { throw PairingProblem.save }
             return
         }
-        let changes = try [kSecValueData as String: JSONEncoder().encode(grant)]
+        let changes = [kSecValueData as String: data]
         let status = SecItemUpdate(attributes as CFDictionary, changes as CFDictionary)
         if status == errSecSuccess {
             return

@@ -82,14 +82,28 @@ test delivery with a new request on each device. Check **Settings → Notificati
 the delivery state. If the OS blocks alerts, allow them in system settings. An unsigned
 build or disabled provider still supports foreground refresh.
 
+## T3 delivery on Mac
+
+Enable Keychain Sharing for the signed Mac target. Select `MeatboxMacSigned.entitlements`
+or the push variant. The Mac app and embedded helper share the device-only, nonsynchronizing
+`$(AppIdentifierPrefix)com.meatbox.t3-delivery` group. The helper receives only that group.
+Inspect both signatures with `codesign -d --entitlements :-` after export. Verify the group
+prefix matches and the helper lacks `com.meatbox.enrollment`. Reauthorize T3 to create a
+grant generation for an older installation. For an installed signed build, quit the GUI
+and verify an outbound wake through the managed service.
+
+An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
+Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
+OAuth grant in a development token file. Keep unsigned builds free of provisioning profiles.
+
 ## Archive and export
 
 1. On the build Mac, run `cargo build --release -p meatbox-cli` with the default target
    directory. The Mac target copies `target/release/meatbox`, falls back to
    `target/debug/meatbox` and omits the helper if neither accepts `--exit-on-stdin-eof`.
-   Build for the Macs you intend to support. The copy phase does not sign the helper. For
-   distribution, sign the executable with the appropriate identity before Xcode signs the
-   enclosing app.
+   Build for the Macs you intend to support. For signed builds the copy phase expands
+   `AppIdentifierPrefix` in `MeatboxHelper.entitlements` and signs the helper before Xcode
+   signs the enclosing app.
 2. In `Apps/Meatbox.xcodeproj`, choose **MeatboxMac** and a Mac destination. Use
    **Product → Archive**. In Organizer, choose **Distribute App** and export the signed
    `.app`. For direct distribution, use Developer ID, hardened runtime and notarization.

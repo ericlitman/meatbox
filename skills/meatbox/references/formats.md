@@ -57,7 +57,26 @@ The optional [originating thread link](../SKILL.md#return-to-the-originating-thr
 navigation metadata. It does not affect the schema 1 content digest.
 States are `staged`, `open`, `waitingForReply`, `reference`, `answered`, `cancelled`, `expired`,
 `superseded` and `handledElsewhere`. The last five are terminal.
-Transport is `t3Thread`, `webhook`, `outboundConsumer` or `pollOnly`.
+Transport is `webhook`, `outboundConsumer` or `pollOnly`. Historical records can contain
+`t3Thread`. A T3 thread uses the canonical link `t3-thread://v2/<environment>/<thread>`
+and owner `t3-` plus the lowercase SHA-256 hex digest of the link. Connect webhooks need
+a URL. Outbound consumers omit it. The server uses a verified binding for the current
+route version. A T3 wake has exactly these fields.
+
+```json
+{
+  "account": "acct_demo",
+  "requestId": "req_demo",
+  "eventId": "evt_demo",
+  "threadUrl": "t3-thread://v2/env/thread"
+}
+```
+
+Call `get` with the original context, request ID and event ID for `event.delivery` and,
+when present, `event.messageId`, `event.runId` and `event.holdReason`. The authenticated
+REST equivalent is `GET /v1/events/{eventId}`. Fetch the answer through Meatbox.
+A scheduled webhook deduplicates on `{{body.eventId}}`. An outbound wake queues the same
+four fields with fixed instructions and a stable message key.
 
 An attachment has `id`, `mediaType`, `accessibleDescription`, `blindSafe`, `availability`,
 `label?`, `asOf?`, `widthPx?`, `heightPx?` and `durationMs?`. Use
@@ -99,6 +118,9 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 meatbox example <kind>
 meatbox check --file <path|-> [-p <project>]
 meatbox reply <request-id> --event <question-event-id> <text>
+meatbox connect t3 --publish <id> --revision <n> --challenge
+meatbox connect t3 --publish <id> --revision <n> --scheduled-task-id <task> \
+  (--nonce <nonce> | --webhook-url <url>)
 meatbox connect t3 [--webhook-url <url>] [--conversation <id>] [--publish <id> --revision <n>] [--handoff <conversation-id>]
 meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --jsonl] [--lease-seconds <n>] [--once]
 ```
@@ -138,7 +160,7 @@ each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-a
 with the exact expiry in the hashed manifest. Other requests can use `--expires-in <seconds>`.
 
 Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`
-to block for the first event. In T3, follow the [webhook setup](examples.md#staged-publication)
+to block for the first event. In T3, follow the [return setup](../SKILL.md#in-a-t3-thread)
 once per conversation. `publish --webhook-url` on a T3 conversation runs only in the owning
 thread. If submission status is unknown, the error carries `idempotencyKey`. If a step fails
 after the server created the request, the error also carries `requestId`. Retry with

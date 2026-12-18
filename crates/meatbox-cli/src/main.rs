@@ -132,6 +132,9 @@ struct Serve {
     json_startup: bool,
     #[arg(long, help = "Deliver webhooks to private and loopback addresses")]
     allow_private_webhooks: bool,
+    #[arg(long, conflicts_with_all=["managed","exit_on_stdin_eof"])]
+    #[arg(help = "Read an ephemeral T3 grant from a pipe")]
+    t3_grant_stdin: bool,
 }
 
 impl Serve {
@@ -183,8 +186,23 @@ impl Serve {
         } else {
             Webhooks::PublicOnly
         };
+        let grant = if self.t3_grant_stdin {
+            if io::stdin().is_terminal() {
+                return Err(invalid("T3 grant requires a pipe"));
+            }
+            Some(
+                meatbox_server::t3_credentials::Grant::read(io::stdin().lock())
+                    .ok_or_else(|| invalid("invalid T3 grant"))?,
+            )
+        } else {
+            None
+        };
         let service =
             Service::listen_at(dir, self.public_url, addr, self.bootstrap_owner, webhooks).await?;
+        let service = match grant {
+            Some(grant) => service.with_t3_credentials(Arc::new(move |_| Ok(Some(grant.clone())))),
+            None => service,
+        };
         row["endpoint"] = json!(service.public_url());
         let _advertisement = local::Advertisement::start(service.public_url());
         if self.json_startup {

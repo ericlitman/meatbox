@@ -131,13 +131,14 @@ async fn inbox() {
     let t3 = || {
         let mut cmd = cli(root);
         cmd.env("T3CODE_THREAD_ID", "thread")
+            .env("T3CODE_PROJECT_ID", "project")
             .env("T3CODE_ENVIRONMENT_ID", "test");
         cmd
     };
     let offer = run(
         cli(root)
             .env("MEATBOX_URL", &url)
-            .env("MEATBOX_TOKEN", token)
+            .env("MEATBOX_TOKEN", &token)
             .args(["pair", "create"]),
         0,
     );
@@ -145,6 +146,7 @@ async fn inbox() {
     call(&["pair", "inspect", uri]);
     let joined = call(&["join", uri]);
     let project = call(&["project", "create", "demo"]);
+    install_t3(&url, &token, &project);
     let other = call(&["project", "create", "other"]);
     let unresolved = call(&["context"]);
     assert_eq!(unresolved["project"], Value::Null);
@@ -425,7 +427,9 @@ sleep 3
             "connect",
             "t3",
             "--webhook-url",
-            "http://127.0.0.1:1/hook",
+            TASK_URL,
+            "--scheduled-task-id",
+            "task",
             "--publish",
             id,
             "--revision",
@@ -714,10 +718,12 @@ async fn t3_routing() {
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
-    run(cli(root).args(["project", "create", "demo"]), 0);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
     let thread = |id: &str| {
         let mut cmd = cli(root);
         cmd.env("T3CODE_THREAD_ID", id)
+            .env("T3CODE_PROJECT_ID", "project")
             .env("T3CODE_ENVIRONMENT_ID", "test");
         cmd
     };
@@ -729,7 +735,9 @@ async fn t3_routing() {
         "connect",
         "t3",
         "--webhook-url",
-        "http://127.0.0.1:1/x",
+        TASK_URL,
+        "--scheduled-task-id",
+        "task",
         "--publish",
         id,
         "--revision",
@@ -738,6 +746,7 @@ async fn t3_routing() {
     assert_eq!(run(thread("x").args(publish), 0)["state"], "open");
     assert_eq!(run(thread("x").args(publish), 0)["replayed"], true);
     let retried = run(thread("x").args(ask), 0);
+    assert_eq!(retried["state"], "open");
     assert_eq!(retried["requestId"], id);
     assert_eq!(retried["replayed"], true);
     let conflict = run(
@@ -751,14 +760,14 @@ async fn t3_routing() {
         3,
     );
     assert_eq!(conflict["code"], "idempotency_key_conflict");
-    let taken = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
+    let taken = ["connect", "t3", "--webhook-url", TASK_URL];
     assert_eq!(run(thread("y").args(taken), 3)["code"], "conflict");
     let own = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/y"];
     assert_eq!(run(thread("y").args(own), 0)["routeVersion"], 1);
     let before = run(cli(root).arg("list"), 0)["requests"].clone();
     let reused = run(
         thread("z")
-            .env("T3CODE_WEBHOOK_URL", "http://127.0.0.1:1/x")
+            .env("T3CODE_WEBHOOK_URL", TASK_URL)
             .args(["ask", "--question", "Reuse?"]),
         3,
     );
@@ -1146,9 +1155,36 @@ fn env_cli(state: &Path, url: &str, token: &str) -> Command {
     cmd
 }
 
+const TASK_URL: &str = "http://127.0.0.1:1/v1/hooks/0123456789abcdef/task/test";
+
+fn install_t3(url: &str, token: &str, project: &Value) {
+    ureq::post(format!("{url}/v1/t3/installations"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("x-meatbox-schema-version", "1")
+        .send_json(json!({"environmentId":"test","projects":{"project":project["projectId"]}}))
+        .unwrap();
+}
+
+async fn relay() -> (String, tokio::sync::mpsc::Receiver<Value>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let path = "/v1/hooks/0123456789abcdef/task/test";
+    let app = axum::Router::new().route(
+        path,
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            tx.send(body).await.unwrap();
+            axum::http::StatusCode::ACCEPTED
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}{path}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, rx)
+}
+
 fn t3_cli(state: &Path, thread: &str) -> Command {
     let mut cmd = cli(state);
     cmd.env("T3CODE_THREAD_ID", thread)
+        .env("T3CODE_PROJECT_ID", "project")
         .env("T3CODE_ENVIRONMENT_ID", "test");
     cmd
 }
@@ -1434,16 +1470,19 @@ async fn publish_webhook_keeps_t3_transport() {
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
-    run(cli(root).args(["project", "create", "demo"]), 0);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
     let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
     let id = first["requestId"].as_str().unwrap();
-    let hook = "http://127.0.0.1:1/x";
+    let hook = TASK_URL;
     run(
         t3_cli(root, "x").args([
             "connect",
             "t3",
             "--webhook-url",
             hook,
+            "--scheduled-task-id",
+            "task",
             "--publish",
             id,
             "--revision",
@@ -1457,6 +1496,18 @@ async fn publish_webhook_keeps_t3_transport() {
     );
     assert_eq!(later["request"]["returnRoute"]["transport"], "webhook");
     let id = later["requestId"].as_str().unwrap();
+    let replacement = "http://127.0.0.1:1/v1/hooks/0123456789abcdef/task/other";
+    run(
+        t3_cli(root, "x").args([
+            "publish",
+            id,
+            "--revision",
+            "1",
+            "--webhook-url",
+            replacement,
+        ]),
+        2,
+    );
     let published = run(
         t3_cli(root, "x").args(["publish", id, "--revision", "1", "--webhook-url", hook]),
         0,
@@ -1471,52 +1522,154 @@ async fn t3_publisher_without_route_permission() {
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
-    run(cli(root).args(["project", "create", "demo"]), 0);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
     let issued = run(cli(root).args(["token", "create"]), 0);
     let publisher = issued["token"].as_str().unwrap();
+    fs::create_dir(root.join("publisher")).unwrap();
     let as_publisher = || {
-        let mut cmd = t3_cli(root, "p");
+        let mut cmd = t3_cli(&root.join("publisher"), "p");
         cmd.env("MEATBOX_URL", &url).env("MEATBOX_TOKEN", publisher);
         cmd
     };
     let stage = staged(as_publisher().args(["ask", "--question", "Ship?"]));
     let next = stage["nextAction"].as_str().unwrap();
     assert!(next.contains("lacks route permission"), "{next}");
-    assert!(!next.contains("--publish"), "{next}");
     assert!(next.contains("account owner"), "{next}");
-    let cid = stage["request"]["identity"]["conversationId"]
-        .as_str()
-        .unwrap();
-    assert!(next.contains(&format!("--conversation '{cid}'")), "{next}");
-    assert_eq!(stage["setup"]["ownerArgv"][6], cid);
-    assert_eq!(stage["setup"]["argv"][1], "publish");
+    assert!(next.contains("--challenge"), "{next}");
+    let id = stage["requestId"].as_str().unwrap();
+    assert_eq!(
+        stage["setup"]["argv"],
+        json!(["meatbox", "publish", id, "--revision", "1"])
+    );
     let held = staged(as_publisher().args(["ask", "--staged", "--question", "Hold?"]));
     assert_eq!(held["setup"]["argv"][1], "publish");
-    let next = held["nextAction"].as_str().unwrap();
-    assert!(next.contains("lacks route permission"), "{next}");
-    let id = stage["requestId"].as_str().unwrap();
-    let hook = "http://127.0.0.1:1/p";
-    let foreign = run(
-        t3_cli(root, "p").args([
+    let (hook, mut wakes) = relay().await;
+    let args = stage["setup"]["ownerArgv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| match arg.as_str().unwrap() {
+            "<url>" => hook.as_str(),
+            "<task>" => "task",
+            other => other,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(run(as_publisher().args(&args), 5)["status"], 403);
+    let bound = run(t3_cli(root, "p").args(&args), 0);
+    assert_eq!(bound["state"], "staged");
+    assert_eq!(
+        bound["request"]["authority"]["publisherId"],
+        issued["credentialId"]
+    );
+    assert_eq!(
+        run(cli(root).args(["publish", id, "--revision", "1"]), 5)["status"],
+        403
+    );
+    let published = run(as_publisher().args(["publish", id, "--revision", "1"]), 0);
+    assert_eq!(published["state"], "open");
+    let later = run(as_publisher().args(["ask", "--question", "Again?"]), 0);
+    assert_eq!(later["state"], "open");
+    let answer = run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake["eventId"], answer["event"]["eventId"]);
+    let fetched = run(
+        as_publisher().args(["get", wake["requestId"].as_str().unwrap()]),
+        0,
+    );
+    assert_eq!(fetched["outcome"]["submission"]["answer"]["text"], "yes");
+    let ack = run(
+        as_publisher().args(["ack", wake["eventId"].as_str().unwrap()]),
+        0,
+    );
+    assert_eq!(ack["delivery"], "acknowledged");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn historical_t3_url_requires_a_current_binding_before_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    let account = join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let (hook, mut wakes) = relay().await;
+    let thread = || t3_cli(root, "legacy");
+    run(thread().args(["connect", "t3", "--webhook-url", &hook]), 0);
+    let account_id = account["accountId"].as_str().unwrap();
+    let state = root
+        .join("accounts")
+        .join(hex::encode(sha2::Sha256::digest(account_id)));
+    let routes = state.join("routes.json");
+    let mut history: Value = serde_json::from_slice(&fs::read(&routes).unwrap()).unwrap();
+    assert_eq!(history["routes"][0]["route"]["transport"], "webhook");
+    history["routes"][0]["route"]["transport"] = json!("t3Thread");
+    fs::write(routes, history.to_string()).unwrap();
+    let manifest = json!({"presentation":{"question":"Ship?"},"interaction":{"kind":"response"}});
+    fs::write(root.join("ask.json"), manifest.to_string()).unwrap();
+    let check = || run(thread().args(["check", "--file", "ask.json"]), 0)["routeReady"].clone();
+    assert_eq!(check(), false);
+    let ask = ["ask", "--file", "ask.json"];
+    let pending = staged(thread().args(ask));
+    assert_eq!(pending["state"], "staged");
+    assert!(!pending.to_string().contains(&hook));
+    let id = pending["requestId"].as_str().unwrap();
+    assert_eq!(
+        run(thread().args(["publish", id, "--revision", "1"]), 3)["code"],
+        "t3_setup_required"
+    );
+    assert_eq!(
+        run(
+            t3_cli(root, "other").args(["connect", "t3", "--webhook-url", &hook]),
+            3
+        )["code"],
+        "conflict"
+    );
+    let bound = run(
+        thread().args([
             "connect",
             "t3",
-            "--webhook-url",
-            hook,
             "--publish",
             id,
             "--revision",
             "1",
+            "--scheduled-task-id",
+            "task",
         ]),
-        5,
-    );
-    assert_eq!(foreign["status"], 403);
-    run(t3_cli(root, "p").args(["connect", "t3"]), 2);
-    run(
-        t3_cli(root, "p").args(["connect", "t3", "--webhook-url", hook]),
         0,
     );
-    let published = run(as_publisher().args(["publish", id, "--revision", "1"]), 0);
-    assert_eq!(published["state"], "open");
+    assert_eq!(bound["published"], true);
+    assert_eq!(check(), true);
+    let wrong = run(
+        thread()
+            .env("T3CODE_PROJECT_ID", "other")
+            .args(["check", "--file", "ask.json"]),
+        0,
+    );
+    assert_eq!(wrong["routeReady"], false);
+    assert_eq!(run(thread().args(ask), 0)["state"], "open");
+    let answer = run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake["requestId"], id);
+    assert_eq!(wake["eventId"], answer["event"]["eventId"]);
+    let fetched = run(thread().args(["get", id]), 0);
+    assert_eq!(fetched["outcome"]["eventId"], wake["eventId"]);
+    let ack = run(thread().args(["ack", wake["eventId"].as_str().unwrap()]), 0);
+    assert_eq!(ack["delivery"], "acknowledged");
+    run(
+        thread().args(["connect", "t3", "--webhook-url", TASK_URL]),
+        0,
+    );
+    assert_eq!(check(), false);
+    assert_eq!(staged(thread().args(ask))["state"], "staged");
     task.abort();
 }
 
@@ -1526,7 +1679,8 @@ async fn t3_publish_replays_without_route_changes() {
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
-    run(cli(root).args(["project", "create", "demo"]), 0);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
     let connect = |thread: &str, hook: &str, id: &str| {
         let mut cmd = t3_cli(root, thread);
         cmd.args([
@@ -1544,10 +1698,13 @@ async fn t3_publish_replays_without_route_changes() {
     let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
     let id = first["requestId"].as_str().unwrap();
     assert_eq!(
-        run(&mut connect("x", "http://127.0.0.1:1/x", id), 0)["state"],
+        run(
+            connect("x", TASK_URL, id).args(["--scheduled-task-id", "task"]),
+            0
+        )["state"],
         "open"
     );
-    let route = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
+    let route = ["connect", "t3", "--webhook-url", TASK_URL];
     let before = run(t3_cli(root, "x").args(route), 0)["routeVersion"].clone();
     let moved = run(&mut connect("x", "http://127.0.0.1:1/x2", id), 0);
     assert_eq!(moved["replayed"], true);
@@ -1569,7 +1726,7 @@ async fn t3_publish_replays_without_route_changes() {
         ]),
         0,
     );
-    let revised = run(&mut connect("x", "http://127.0.0.1:1/x", id), 0);
+    let revised = run(&mut connect("x", TASK_URL, id), 0);
     assert_eq!(revised["replayed"], true);
 
     let cancelled = staged(t3_cli(root, "c").args(["ask", "--question", "Drop?"]));
@@ -1804,7 +1961,7 @@ async fn rejected_t3_request_leaves_webhook_unclaimed() {
     };
     run(&mut ask("x", &["-p", "missing"]), 2);
     assert!(!root.join("t3-webhooks.json").exists());
-    run(&mut ask("y", &[]), 0);
+    assert_eq!(staged(&mut ask("y", &[]))["state"], "staged");
     task.abort();
 }
 
@@ -1817,10 +1974,7 @@ async fn publish_webhook_requires_the_owning_thread() {
     run(cli(root).args(["project", "create", "demo"]), 0);
     let route = ["connect", "t3", "--webhook-url", "http://127.0.0.1:1/x"];
     let before = run(t3_cli(root, "x").args(route), 0)["routeVersion"].clone();
-    let later = run(
-        t3_cli(root, "x").args(["ask", "--staged", "--question", "Later?"]),
-        0,
-    );
+    let later = staged(t3_cli(root, "x").args(["ask", "--staged", "--question", "Later?"]));
     let id = later["requestId"].as_str().unwrap();
     let foreign = run(
         t3_cli(root, "y").args([
@@ -1855,8 +2009,8 @@ async fn t3_thread_link_is_independent_of_the_webhook_and_route_owner() {
         cmd.env("MEATBOX_T3_WEBHOOK_URL", hook)
             .args(["ask", "--harness", "t3"])
             .args(args);
-        let result = run(&mut cmd, 0);
-        assert_eq!(result["state"], "open");
+        let result = staged(&mut cmd);
+        assert_eq!(result["state"], "staged");
         assert!(!result.to_string().contains(hook));
         assert_eq!(
             result["request"]["returnRoute"]["verifiedConversationLink"],
@@ -1886,7 +2040,7 @@ async fn t3_thread_link_is_independent_of_the_webhook_and_route_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn long_t3_routes_publish_without_a_derived_thread_link() {
+async fn long_t3_routes_stage_without_a_derived_thread_link() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
@@ -1899,8 +2053,8 @@ async fn long_t3_routes_publish_without_a_derived_thread_link() {
         cmd.env("MEATBOX_T3_WEBHOOK_URL", "http://127.0.0.1:1/long")
             .args(["ask", "--harness", "t3", "--question", "Ship?"])
             .args(args);
-        let result = run(&mut cmd, 0);
-        assert_eq!(result["state"], "open");
+        let result = staged(&mut cmd);
+        assert_eq!(result["state"], "staged");
         assert_eq!(
             result["request"]["returnRoute"]["verifiedConversationLink"],
             route
@@ -1926,12 +2080,192 @@ async fn retry_ignores_a_shadowed_t3_webhook_environment_value() {
             .args(["ask", "--harness", "t3", "--question", "Ship?"])
             .args(["--idempotency-key", "shadowed", "--expires-in", "600"])
             .args(["--t3-webhook-url", "http://127.0.0.1:1/flag"]);
-        run(&mut cmd, 0)
+        staged(&mut cmd)
     };
     let first = ask("http://127.0.0.1:1/before");
     let retried = ask("http://127.0.0.1:1/after");
     assert_eq!(retried["requestId"], first["requestId"]);
     assert_eq!(retried["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_ask_retry_keeps_the_verified_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let (hook, mut wakes) = relay().await;
+    let ask = || {
+        let mut cmd = t3_cli(root, "x");
+        cmd.env("T3CODE_WEBHOOK_URL", TASK_URL).args([
+            "ask",
+            "--question",
+            "Ship?",
+            "--idempotency-key",
+            "retry",
+        ]);
+        cmd
+    };
+    let first = staged(&mut ask());
+    let id = first["requestId"].as_str().unwrap();
+    let bound = run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "1",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            &hook,
+        ]),
+        0,
+    );
+    assert_eq!(bound["state"], "open");
+    let retried = run(&mut ask(), 0);
+    assert_eq!(retried["replayed"], true);
+    let answer = run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake["eventId"], answer["event"]["eventId"]);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_check_is_not_ready_for_a_replacement_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "1",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            TASK_URL,
+        ]),
+        0,
+    );
+    let manifest = json!({"presentation":{"question":"Ship?"},"interaction":{"kind":"response"}});
+    fs::write(root.join("ask.json"), manifest.to_string()).unwrap();
+    let check = |hook: &str| {
+        run(
+            t3_cli(root, "x")
+                .env("T3CODE_WEBHOOK_URL", hook)
+                .args(["check", "--file", "ask.json"]),
+            0,
+        )["routeReady"]
+            .clone()
+    };
+    assert_eq!(check(TASK_URL), true);
+    assert_eq!(
+        check("http://127.0.0.1:2/v1/hooks/0123456789abcdef/task/test"),
+        false
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_connect_replay_survives_a_later_route_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    let connect = [
+        "connect",
+        "t3",
+        "--publish",
+        id,
+        "--revision",
+        "1",
+        "--scheduled-task-id",
+        "task",
+        "--webhook-url",
+        TASK_URL,
+    ];
+    assert_eq!(run(t3_cli(root, "x").args(connect), 0)["state"], "open");
+    run(
+        t3_cli(root, "x").args(["connect", "t3", "--webhook-url", "http://127.0.0.1:1/later"]),
+        0,
+    );
+    assert_eq!(run(t3_cli(root, "x").args(connect), 0)["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_ask_replay_reports_the_live_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let ask = || {
+        let mut cmd = t3_cli(root, "x");
+        cmd.args(["ask", "--question", "Ship?", "--idempotency-key", "live"]);
+        cmd
+    };
+    let first = staged(&mut ask());
+    let id = first["requestId"].as_str().unwrap();
+    let update = json!({"presentation":{"question":"Ship now?"},
+        "interaction":{"kind":"response"},"changeSummary":"Reworded"});
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    run(
+        cli(root).args([
+            "revise",
+            id,
+            "--expected-revision",
+            "1",
+            "--file",
+            "update.json",
+        ]),
+        0,
+    );
+    let revised = staged(&mut ask());
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["state"], "staged");
+    assert_eq!(revised["setup"]["argv"][6], "2");
+    run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "2",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            TASK_URL,
+        ]),
+        0,
+    );
+    run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let answered = run(&mut ask(), 0);
+    assert_eq!(answered["state"], "answered", "{answered}");
+    assert_eq!(answered["published"], true);
+    assert!(answered.get("setup").is_none());
     task.abort();
 }
 
@@ -1945,7 +2279,7 @@ async fn t3_ask_replaces_the_webhook() {
     let ask = |hook: &str| {
         let mut cmd = t3_cli(root, "x");
         cmd.args(["ask", "--question", "Which?", "--webhook-url", hook]);
-        run(&mut cmd, 0)
+        staged(&mut cmd)
     };
     assert_eq!(
         ask("http://127.0.0.1:1/a")["request"]["returnRoute"]["routeRevision"],
@@ -1957,7 +2291,7 @@ async fn t3_ask_replaces_the_webhook() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_setup_quotes_the_conversation() {
+async fn owner_setup_uses_request_id_instead_of_shell_conversation_text() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (url, token, task) = serve(&root.join("server")).await;
@@ -1971,23 +2305,8 @@ async fn owner_setup_quotes_the_conversation() {
             .env("MEATBOX_TOKEN", issued["token"].as_str().unwrap())
             .args(["ask", "--conversation", cid, "--question", "Ship?"]),
     );
-    assert_eq!(
-        stage["setup"]["ownerArgv"],
-        json!([
-            "meatbox",
-            "connect",
-            "t3",
-            "--webhook-url",
-            "<url>",
-            "--conversation",
-            cid
-        ])
-    );
-    let next = stage["nextAction"].as_str().unwrap();
-    assert!(
-        next.contains(r#"--conversation 'conv'\''$(id);echo' in this thread"#),
-        "{next}"
-    );
+    assert_eq!(stage["setup"]["ownerArgv"][4], stage["requestId"]);
+    assert!(!stage["nextAction"].as_str().unwrap().contains(cid));
     task.abort();
 }
 
@@ -2002,7 +2321,7 @@ async fn t3_environment_webhook_replaces_the_route() {
         let mut cmd = t3_cli(root, "x");
         cmd.env("T3CODE_WEBHOOK_URL", hook)
             .args(["ask", "--question", "Which?"]);
-        run(&mut cmd, 0)
+        staged(&mut cmd)
     };
     let first = ask("http://127.0.0.1:1/a");
     assert_eq!(first["request"]["returnRoute"]["routeRevision"], 1);
@@ -2103,7 +2422,7 @@ fn check_rejects_invalid_t3_webhook() {
     let checked = check("not-a-url", 2);
     assert_eq!(checked["pass"], false);
     assert_eq!(checked["issues"][0]["path"], "/returnRoute/webhookUrl");
-    assert_eq!(check("http://127.0.0.1:1/x", 0)["routeReady"], true);
+    assert_eq!(check("http://127.0.0.1:1/x", 0)["routeReady"], false);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
