@@ -124,8 +124,6 @@ jobs:
       tag: ${{ steps.publish.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-tags: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: dist
@@ -181,9 +179,13 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             TAG="$GITHUB_REF_NAME"
-            TAG_SHA=$(git rev-parse "refs/tags/${TAG}^{commit}")
+            REMOTE_TAGS=$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}")
+            TAG_SHA=$(printf '%s\n' "$REMOTE_TAGS" | awk -v ref="refs/tags/${TAG}^{}" '$2 == ref { print $1; exit }')
+            if [ -z "$TAG_SHA" ]; then
+              TAG_SHA=$(printf '%s\n' "$REMOTE_TAGS" | awk -v ref="refs/tags/${TAG}" '$2 == ref { print $1; exit }')
+            fi
             if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
-              echo "tag $TAG resolves to $TAG_SHA, expected $GITHUB_SHA" >&2
+              echo "tag $TAG resolves to ${TAG_SHA:-missing}, expected $GITHUB_SHA" >&2
               exit 1
             fi
             args=(
