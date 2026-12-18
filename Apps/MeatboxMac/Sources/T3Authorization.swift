@@ -10,7 +10,7 @@ protocol T3GrantStore {
 }
 
 struct T3Keychain: T3GrantStore {
-    private func query(_ server: T3Server) -> [String: Any] {
+    private func legacy(_ server: T3Server) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "Meatbox T3 OAuth",
          kSecAttrAccount as String: server.environmentId + " " + server.issuer,
@@ -18,10 +18,16 @@ struct T3Keychain: T3GrantStore {
     }
 
     func read(_ server: T3Server) throws -> T3Grant? {
-        var attributes = query(server)
+        var attributes = EnrollmentKeychain.scoped(legacy(server))
         attributes[kSecReturnData as String] = true
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
+        var status = SecItemCopyMatching(attributes as CFDictionary, &result)
+        if status == errSecItemNotFound, let adopted = EnrollmentKeychain.adopt(
+            legacy(server), accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ) {
+            result = adopted as NSData
+            status = errSecSuccess
+        }
         if status == errSecItemNotFound {
             return nil
         }
@@ -30,7 +36,9 @@ struct T3Keychain: T3GrantStore {
     }
 
     func write(_ grant: T3Grant?, for server: T3Server) throws {
-        try save(grant.map { try JSONEncoder().encode($0) }, query: query(server))
+        let data = try grant.map { try JSONEncoder().encode($0) }
+        try save(data, query: EnrollmentKeychain.scoped(legacy(server)))
+        EnrollmentKeychain.evict(legacy(server))
     }
 
     func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws {

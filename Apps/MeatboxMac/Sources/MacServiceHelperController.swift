@@ -62,7 +62,9 @@ final class MacServiceHelperController {
     }
 
     var available: Bool {
-        !preview && FileManager.default.isExecutableFile(atPath: Self.binary.path)
+        !preview && [Self.binary, Self.serviceBinary].allSatisfy {
+            FileManager.default.isExecutableFile(atPath: $0.path)
+        }
     }
 
     var running: Bool {
@@ -175,8 +177,7 @@ final class MacServiceHelperController {
 
     private func foreground(_ reason: String) throws {
         let child = Process()
-        child.executableURL = FileManager.default.isExecutableFile(atPath: Self.serviceBinary.path)
-            ? Self.serviceBinary : Self.binary
+        child.executableURL = Self.serviceBinary
         child.arguments = ["serve", "--managed", "--exit-on-stdin-eof"]
         let pipe = Pipe()
         child.standardInput = pipe

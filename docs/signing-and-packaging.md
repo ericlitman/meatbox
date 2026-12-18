@@ -95,6 +95,18 @@ lacks `com.meatbox.enrollment`. Reauthorize T3 to create a grant generation for 
 installation. For an installed signed build, quit the GUI and verify an outbound wake through
 the managed service.
 
+The helper bundle shares the app's `com.apple.application-identifier` so macOS accepts its
+provisioning profile. That identifier lets it read every item in the app-ID Keychain group, so
+the GUI keeps owner tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the
+device-only, nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed
+first in the signed entitlements. The first read after an upgrade moves each item from the
+app-ID group or the legacy file keychain into that group and deletes the old copy. Writes and
+removals also delete any old copy.
+
+A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifierPrefix` or
+`DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The
+helper copies its version from the app's built `Info.plist`.
+
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
 OAuth grant in a development token file. Keep unsigned builds free of provisioning profiles.

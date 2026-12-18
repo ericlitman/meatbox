@@ -10,7 +10,7 @@ struct RemoteOwnerClaim {
     let endpoint: URL
     var enrollment: RemoteEnrollment?
 
-    private var query: [String: Any] {
+    private var legacy: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "Meatbox.RemoteClaim",
@@ -21,7 +21,8 @@ struct RemoteOwnerClaim {
     }
 
     func key() throws -> Data {
-        var search = query
+        let accessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var search = EnrollmentKeychain.scoped(legacy)
         search[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(search as CFDictionary, &result)
@@ -29,9 +30,12 @@ struct RemoteOwnerClaim {
             return data
         }
         guard status == errSecItemNotFound else { throw PairingProblem.save }
+        if let adopted = EnrollmentKeychain.adopt(legacy, accessible: accessible) {
+            return adopted
+        }
         let bytes = Curve25519.Signing.PrivateKey().rawRepresentation
-        var item = query
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var item = EnrollmentKeychain.scoped(legacy)
+        item[kSecAttrAccessible as String] = accessible
         item[kSecValueData as String] = bytes
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
             throw PairingProblem.save
@@ -41,7 +45,8 @@ struct RemoteOwnerClaim {
 
     @MainActor func finish() {
         LinkedHostSetup.finishInstallation(on: host)
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(EnrollmentKeychain.scoped(legacy) as CFDictionary)
+        EnrollmentKeychain.evict(legacy)
     }
 }
 

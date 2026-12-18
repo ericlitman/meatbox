@@ -389,7 +389,7 @@
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ();
+			inputPaths = ("$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)");
 			name = "Embed meatbox Helper";
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;

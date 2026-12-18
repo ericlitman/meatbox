@@ -16,6 +16,10 @@
         }
 
         private func query(_ account: AccountId) -> [String: Any] {
+            EnrollmentKeychain.scoped(legacy(account))
+        }
+
+        private func legacy(_ account: AccountId) -> [String: Any] {
             [kSecClass as String: kSecClassGenericPassword,
              kSecAttrService as String: pending ? "Meatbox.PendingOwner" : "Meatbox",
              kSecAttrSynchronizable as String: false,
@@ -28,6 +32,12 @@
             search[kSecReturnData as String] = true
             var data: CFTypeRef?
             var status = SecItemCopyMatching(search as CFDictionary, &data)
+            if status == errSecItemNotFound, let adopted = EnrollmentKeychain.adopt(
+                legacy(account), accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ) {
+                data = adopted as NSData
+                status = errSecSuccess
+            }
             if status == errSecItemNotFound {
                 #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                     // Unsigned macOS reads report item-not-found even when writes lack entitlement.
@@ -73,9 +83,12 @@
                 }
             } else {
                 status = SecItemDelete(search as CFDictionary)
-                if status == errSecItemNotFound {
-                    return
-                }
+            }
+            if [errSecSuccess, errSecItemNotFound].contains(status) {
+                EnrollmentKeychain.evict(legacy(account))
+            }
+            if token == nil, status == errSecItemNotFound {
+                return
             }
             if let file = fallback(status, account) {
                 try storeDevelopmentToken(token, at: file)
@@ -88,8 +101,7 @@
             #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                 guard status == errSecMissingEntitlement else { return nil }
                 #if targetEnvironment(simulator)
-                    let group = Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup")
-                    if (group as? String)?.hasSuffix(".com.meatbox.enrollment") == true {
+                    if EnrollmentKeychain.group != nil {
                         return nil
                     }
                 #endif
