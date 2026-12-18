@@ -118,12 +118,16 @@ private final class BrowseProbe: Sendable {
 
     let first = probe.start(body: .setup, choosing: true)
     _ = await updates.next()
+    probe.browse([])
     probe.browse([firstURL])
+    _ = await updates.next()
+    probe.browse([firstURL])
+    probe.browse([secondURL])
     _ = await updates.next()
     let afterFirst = probe.state.withLock { $0 }
     #expect(afterFirst.starts == 1)
     #expect(afterFirst.terminations == 0)
-    #expect(afterFirst.received == [[], [firstURL]])
+    #expect(afterFirst.received == [[], [firstURL], [secondURL]])
 
     first.cancel()
     _ = await terminations.next()
@@ -137,7 +141,7 @@ private final class BrowseProbe: Sendable {
     let afterSecond = probe.state.withLock { $0 }
     #expect(afterSecond.starts == 2)
     #expect(afterSecond.terminations == 1)
-    #expect(afterSecond.received == [[], [firstURL], [], [secondURL]])
+    #expect(afterSecond.received == [[], [firstURL], [secondURL], [], [secondURL]])
 
     second.cancel()
     _ = await terminations.next()
@@ -177,4 +181,32 @@ func bonjourBrowseStopsWhileUpdateIsSuspended() async throws {
     _ = await updates.next()
     browse.cancel()
     await browse.value
+}
+
+@Test
+func bonjourBrowseStopsWhileDrainingFinishedStream() async throws {
+    let url = try #require(URL(string: "https://finished.example.invalid"))
+    let (hold, holding) = AsyncStream<Void>.makeStream()
+    let (suspended, signalSuspended) = AsyncStream<Void>.makeStream()
+    let browse = Task {
+        await ServerDiscovery.browseBonjour(
+            body: .setup, choosingSetupServer: true, preview: false,
+            stream: {
+                AsyncStream { continuation in
+                    continuation.yield([url])
+                    continuation.finish()
+                }
+            },
+            onUpdate: { endpoints in
+                guard !endpoints.isEmpty else { return }
+                signalSuspended.yield()
+                for await _ in hold {}
+            }
+        )
+    }
+    var updates = suspended.makeAsyncIterator()
+    _ = await updates.next()
+    browse.cancel()
+    await browse.value
+    holding.finish()
 }

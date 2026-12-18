@@ -19,7 +19,9 @@ struct NotchContent: View {
     }
 
     private var choosingSetupServer: Bool {
-        workspace.setup.step == .launch || workspace.setup.step == .otherHost
+        workspace.setup.step == .launch
+            || workspace.setup.step == .otherHost
+            || workspace.setup.step == .deviceApproval
     }
 
     private var browsingBonjour: Bool {

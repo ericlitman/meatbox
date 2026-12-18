@@ -153,16 +153,22 @@ public enum ServerDiscovery {
               )
         else { return }
         let updates = stream()
+        var last = Set<URL>()
         var update: Task<Void, Never>? = Task { await onUpdate([]) }
         for await endpoints in updates {
             guard !Task.isCancelled else { break }
+            let next = Set(endpoints)
+            guard next != last else { continue }
+            last = next
             update?.cancel()
             update = Task { await onUpdate(endpoints) }
         }
-        if Task.isCancelled {
-            update?.cancel()
+        let finalUpdate = update
+        await withTaskCancellationHandler {
+            await finalUpdate?.value
+        } onCancel: {
+            finalUpdate?.cancel()
         }
-        await update?.value
     }
 
     public static func bonjour() -> AsyncStream<[URL]> {
