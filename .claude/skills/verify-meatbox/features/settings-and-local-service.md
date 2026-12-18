@@ -1,0 +1,34 @@
+# Settings and local service
+
+Settings lets the user configure notch and shortcut preferences, inspect the connected account, check the embedded local service status and connection details, and confirm the managed `meatbox serve` helper shuts down cleanly when `MeatboxMac` exits.
+
+## Sub-features
+
+- `settings-open` opens the `Settings` window cleanly from the app menu or shortcut.
+- `local-service-health` confirms `http://127.0.0.1:7420/health` responds with schema `1` and the expected endpoint while `MeatboxMac` is running.
+- `local-service-connection-details` expands `Advanced → Local Service → Connection details` and shows `Connected`, server name, schema, and endpoint.
+- `local-service-clean-teardown` terminates the foreground managed `meatbox serve --managed --exit-on-stdin-eof` helper when `MeatboxMac` quits, leaving zero orphaned processes and port `7420` free.
+
+## How to get to it (user POV)
+
+- Press `Cmd+,` or choose `Meatbox → Settings…` in the main menu.
+- Open Inbox, click `More`, and choose `Settings`.
+- Inside `Settings`, expand `Advanced → Local Service` and `Connection details`.
+
+## Driving it with bombadil-mac.sh and meatbox
+
+Preconditions:
+
+- `scripts/bombadil-mac.sh --doctor` passes on a disposable macOS test account.
+- Unsigned `Meatbox.app` embeds both `Contents/Helpers/meatbox` and `Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox`.
+
+- **Verify embedded helper binary.** Run `<app>/Contents/Helpers/meatbox --help` and `<app>/Contents/Helpers/meatbox serve --check --bind invalid`. `--help` exits `0` and prints CLI usage; `serve --check --bind invalid` exits `2`.
+- **Exercise Settings under Bombadil.** Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>`. Confirm exit code `0`, `Violations: 0`, and `settings=yes` in `<output-dir>/summary.txt`.
+- **Verify local `/health` and Connection details live.** Launch the unsigned `Meatbox.app` on the disposable account, open Settings (`Cmd+,`), expand `Advanced → Local Service → Connection details`, and run `curl -fsS http://127.0.0.1:7420/health`. HTTP output is JSON with `"app":"Meatbox"`, `"schemaVersion":1`, and `"endpoint":"http://127.0.0.1:7420"`, and Settings displays `Connected`, schema `1`, and `http://127.0.0.1:7420`.
+- **Verify clean helper teardown.** Quit `Meatbox.app` (or let `scripts/bombadil-mac.sh` finish its runs) and run `lsof -nP -iTCP:7420 -sTCP:LISTEN` plus `scripts/bombadil-mac.sh --doctor`. Zero `Meatbox` or `meatbox serve` processes remain and port `7420` is free.
+
+## Gotchas
+
+- Unsigned builds run the embedded local service as a foreground child (`meatbox serve --managed --exit-on-stdin-eof`) rather than a registered `SMAppService` LaunchAgent. That foreground child must exit automatically when `MeatboxMac` closes stdin on termination; a surviving listener on port `7420` is a real bug.
+- If `localServiceStopped` was previously set to `true` in `com.meatbox.mac` defaults, `MeatboxMac` will not auto-start the local service at launch. `scripts/bombadil-mac.sh` resets `localServiceStopped` to `false` on the disposable account before bootstrapping.
+- In Settings, `scripts/bombadil/meatbox-mac.spec.ts` presses only disclosure triangles, `Refresh`, `Show at top of screen`, and `Preview on hover`. Controls such as `Stop`, `Remove from This Mac…`, `Set up Tailscale HTTPS`, `Use HTTPS`, and `Decision notifications` change the host or raise system alerts, so check them by hand on the disposable account.
