@@ -347,7 +347,9 @@ fn sweep(db: &App) -> Result<()> {
         let Some(grant) = (db.t3)(&db.account.account_id).map_err(|_| OFFLINE)? else {
             return Ok(());
         };
-        let mut client = Client::open(grant, &environment, None)?;
+        let Ok(mut client) = Client::open(grant, &environment, None) else {
+            continue;
+        };
         let settled = match client.task(&task) {
             Ok(current) if digest(meatbox_core::canonical_json(&current)) == fingerprint => client
                 .call(

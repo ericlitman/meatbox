@@ -68,6 +68,9 @@ async fn remote(
             let args = &rpc["params"]["arguments"];
             let data = match rpc["params"]["name"].as_str().unwrap() {
                 "t3_environment_read" => {
+                    if args["environmentId"] == "offline" {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let env = args["environmentId"].as_str().unwrap_or(LOCAL);
                     json!({"environmentId":if peer.wrong_environment{"wrong"}else{env}})
                 }
@@ -375,6 +378,30 @@ impl Fixture {
         )
         .await
     }
+    async fn delegated(&self, extra: Value) -> (String, Value) {
+        let publisher = self
+            .post(
+                "/v1/credentials",
+                json!({"credentialKind":"publisher",
+            "label":"test","allowAllProjects":true,"allowedOperations":["publish"]}),
+            )
+            .await;
+        let token = publisher["token"].as_str().unwrap().to_owned();
+        let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+        let mut body = json!({"project":"demo","conversationId":"explicit","mode":"publish",
+            "idempotencyKey":"cli","presentation":{"question":"What?"},
+            "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+            "returnRoute":{"ownerConsumerId":meatbox_harness::owner_for(&link),
+            "verifiedConversationLink":link}});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let request = self
+            .authenticated(&token, "POST", "/v1/requests", body.to_string())
+            .await;
+        assert_eq!(request["published"], false, "{request}");
+        (token, request)
+    }
     async fn challenge(&self, request: &Value) -> Value {
         let rid = &request["requestId"];
         let setup = self
@@ -526,7 +553,7 @@ async fn challenge_is_scoped_single_use_and_atomic() {
     next["scheduledTaskId"] = json!("different");
     assert_eq!(
         f.rpc("connect_return_route", next).await["code"],
-        "idempotency_key_conflict"
+        "forbidden"
     );
 }
 
@@ -1254,4 +1281,282 @@ async fn rebinding_an_outbound_thread_records_the_new_mode_ceiling() {
         1
     );
     assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staged_replays_report_live_publication_and_readiness() {
+    let f = Fixture::new(LOCAL).await;
+    let pending = f.explicit("pending", "publish", PROJECT).await;
+    assert_eq!(pending["routeReady"], false, "{pending}");
+    let first = f.explicit("first", "publish", PROJECT).await;
+    assert_eq!(f.challenge(&first).await["published"], true);
+    let ready = f.explicit("pending", "publish", PROJECT).await;
+    assert_eq!(ready["replayed"], true);
+    assert_eq!(ready["state"], "staged");
+    assert_eq!(ready["routeReady"], true, "{ready}");
+    f.db.execute("DELETE FROM t3_return_bindings", []).unwrap();
+    let lost = f.explicit("pending", "publish", PROJECT).await;
+    assert_eq!(lost["routeReady"], false, "{lost}");
+    let rid = pending["requestId"].as_str().unwrap();
+    f.post(
+        &format!("/v1/requests/{rid}/cancel"),
+        json!({"requestId":rid,"baseRevision":1,"reason":"obsolete"}),
+    )
+    .await;
+    let cancelled = f.explicit("pending", "publish", PROJECT).await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(cancelled["published"], false, "{cancelled}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_repairs_and_rebinds_the_same_staged_request() {
+    let f = Fixture::new(LOCAL).await;
+    let (token, request) = f.delegated(json!({})).await;
+    let rid = request["requestId"].as_str().unwrap();
+    for revision in [1, 1, 2] {
+        if revision == 2 {
+            let path = format!("/v1/requests/{rid}");
+            let mut next =
+                f.authenticated(&token, "GET", &path, Body::empty()).await["request"].clone();
+            next["revision"]["revision"] = json!(2);
+            next["revision"]["changeSummary"] = json!("Reworded");
+            let typed: meatbox_core::DecisionRequest =
+                serde_json::from_value(next.clone()).unwrap();
+            next["revision"]["contentDigest"] =
+                json!(meatbox_core::canonical_content_digest(&typed).unwrap());
+            let body = json!({"requestId":rid,"baseRevision":1,"replacement":next});
+            f.authenticated(
+                &token,
+                "POST",
+                &format!("{path}/revisions"),
+                body.to_string(),
+            )
+            .await;
+        }
+        let setup = f
+            .post(
+                "/v1/t3/return-route/challenge",
+                json!({"requestId":rid,"revision":revision,"context":f.context()}),
+            )
+            .await;
+        let mut args = f.binding(&request["requestId"], &setup, false);
+        args["revision"] = json!(revision);
+        args["context"] = f.context();
+        let bound = f.post("/v1/t3/return-route", args.clone()).await;
+        assert_eq!(bound["state"], "staged", "{bound}");
+        assert_eq!(f.post("/v1/t3/return-route", args).await["replayed"], true);
+        assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 1);
+        f.db.execute("DELETE FROM t3_return_bindings", []).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_binding_rejects_an_expired_staged_draft() {
+    let f = Fixture::new(LOCAL).await;
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::seconds(2);
+    let at = expires
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let (_, request) = f.delegated(json!({"mode":"staged","expiresAt":at})).await;
+    let rid = &request["requestId"];
+    let setup = f
+        .post(
+            "/v1/t3/return-route/challenge",
+            json!({"requestId":rid,"revision":1,"context":f.context()}),
+        )
+        .await;
+    let mut args = f.binding(rid, &setup, false);
+    args["context"] = f.context();
+    let version = f.number("SELECT route_version FROM conversation_routes");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let (status, refused) = f
+        .send(&f.owner, "POST", "/v1/t3/return-route", args.to_string())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "expired");
+    assert_eq!(
+        f.number("SELECT route_version FROM conversation_routes"),
+        version
+    );
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staged_requests_publish_on_an_existing_binding_without_a_route_change() {
+    let f = Fixture::new(LOCAL).await;
+    let args = f.staged(false).await;
+    let second = f.ask("second").await;
+    assert_eq!(second["state"], "staged", "{second}");
+    let rid = f.rpc("connect_return_route", args).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.peer.lock().unwrap().lost = true;
+    f.answer(&rid, None).await;
+    wait(|| {
+        f.number("SELECT count(*) FROM delivery_events WHERE lease_id IS NULL AND attempt_count=1")
+            == 1
+    })
+    .await;
+    let route = "SELECT route_version FROM conversation_routes";
+    let version = f.number(route);
+    let challenges = f.number("SELECT count(*) FROM t3_binding_challenges");
+    let replayed = f.ask("second").await;
+    assert_eq!(replayed["published"], true, "{replayed}");
+    assert_eq!(replayed["state"], "open");
+    assert_eq!(f.number(route), version);
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_binding_challenges"),
+        challenges
+    );
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason='route_changed'"),
+        0
+    );
+
+    let first = f.explicit("first", "publish", PROJECT).await;
+    assert_eq!(f.challenge(&first).await["published"], true);
+    let task = f.peer.lock().unwrap().task["scheduledTaskId"].clone();
+    let staged = f.explicit("staged", "staged", PROJECT).await;
+    let explicit = "SELECT route_version FROM conversation_routes WHERE conversation_id='explicit'";
+    let version = f.number(explicit);
+    let published = f
+        .post(
+            "/v1/t3/return-route",
+            json!({"requestId":staged["requestId"],"revision":1,"scheduledTaskId":task,
+            "context":f.context()}),
+        )
+        .await;
+    assert_eq!(published["published"], true, "{published}");
+    assert_eq!(published["routeRevision"], version);
+    assert_eq!(f.number(explicit), version);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn binding_without_a_t3_project_requires_a_unique_mapping() {
+    let f = Fixture::new(LOCAL).await;
+    let context = json!({"environmentId":LOCAL,"threadId":THREAD});
+    let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+    let stage = |key: &str| {
+        json!({"project":"demo","conversationId":"explicit","mode":"staged",
+            "idempotencyKey":key,"presentation":{"question":"What?"},
+            "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+            "returnRoute":{"ownerConsumerId":meatbox_harness::owner_for(&link),
+            "verifiedConversationLink":link}})
+    };
+    let request = f.post("/v1/requests", stage("unique")).await;
+    let rid = &request["requestId"];
+    let setup = f
+        .post(
+            "/v1/t3/return-route/challenge",
+            json!({"requestId":rid,"revision":1,"context":context}),
+        )
+        .await;
+    let mut args = f.binding(rid, &setup, false);
+    args["context"] = context.clone();
+    let bound = f.post("/v1/t3/return-route", args).await;
+    assert_eq!(bound["published"], true, "{bound}");
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_return_bindings WHERE t3_project_id='project'"),
+        1
+    );
+    f.db.execute(
+        "INSERT INTO t3_installation_projects SELECT account_id,installation_id,'other',
+        project_id FROM t3_installation_projects",
+        [],
+    )
+    .unwrap();
+    let ambiguous = f.post("/v1/requests", stage("ambiguous")).await;
+    let (status, refused) = f
+        .send(
+            &f.owner,
+            "POST",
+            "/v1/t3/return-route/challenge",
+            json!({"requestId":ambiguous["requestId"],"revision":1,"context":context}).to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restoring_a_project_mapping_releases_a_setup_hold() {
+    let f = Fixture::new(LOCAL).await;
+    let first = f.explicit("first", "publish", PROJECT).await;
+    let account = first["request"]["authority"]["recipientId"]
+        .as_str()
+        .unwrap();
+    let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+    let setup = json!({"schedule_task":meatbox_harness::webhook_task(account, &link)});
+    let mut args = f.binding(&first["requestId"], &setup, true);
+    args["context"] = f.context();
+    assert_eq!(f.post("/v1/t3/return-route", args).await["published"], true);
+    let (installation, project): (String, String) =
+        f.db.query_row(
+            "SELECT installation_id,project_id FROM t3_installation_projects",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let path = format!("/v1/t3/installations/{installation}");
+    let scope = |projects: Value| json!({"environmentId":LOCAL,"projects":projects}).to_string();
+    f.api("PUT", &path, scope(json!({}))).await;
+    let rid = first["requestId"].as_str().unwrap();
+    let eid = f.answer(rid, None).await;
+    wait(|| {
+        f.number("SELECT count(*) FROM delivery_events WHERE last_error='t3_setup_required'") == 1
+    })
+    .await;
+    assert!(f.peer.lock().unwrap().hooks.is_empty());
+    f.api("PUT", &path, scope(json!({(PROJECT):project}))).await;
+    wait(|| {
+        f.peer
+            .lock()
+            .unwrap()
+            .hooks
+            .iter()
+            .any(|h| h["eventId"] == eid)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offline_environment_does_not_block_cleanup_elsewhere() {
+    let f = Fixture::new(LOCAL).await;
+    f.post(
+        "/v1/t3/installations",
+        json!({"environmentId":"offline","projects":{}}),
+    )
+    .await;
+    let args = f.staged(false).await;
+    f.db.execute(
+        "INSERT INTO t3_binding_challenges SELECT c.account_id,'0',i.installation_id,
+        c.credential_id,c.t3_project_id,c.conversation_id,c.request_id,c.revision,
+        c.expected_route_version,c.expires_at,1,'offline','fingerprint'
+        FROM t3_binding_challenges c JOIN t3_installations i ON i.environment_id='offline'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(f.rpc("connect_return_route", args).await["published"], true);
+    wait(|| f.peer.lock().unwrap().deletes == 1).await;
+    wait(|| {
+        f.number("SELECT count(*) FROM t3_binding_challenges WHERE cleanup_task_id IS NOT NULL")
+            == 1
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_reverification_replaces_the_declared_task_snapshot() {
+    let f = Fixture::new(LOCAL).await;
+    f.peer.lock().unwrap().missing = true;
+    f.bind(true).await;
+    let observed = "SELECT count(*) FROM t3_scheduled_tasks WHERE expected_json LIKE '%signature%'";
+    assert_eq!(f.number(observed), 0);
+    f.db.execute("DELETE FROM t3_return_bindings", []).unwrap();
+    f.peer.lock().unwrap().missing = false;
+    let second = f.ask("second").await;
+    assert_eq!(second["state"], "staged", "{second}");
+    let args = f.binding(&second["requestId"], &second["setup"], true);
+    assert_eq!(f.rpc("connect_return_route", args).await["published"], true);
+    assert_eq!(f.number(observed), 1);
 }

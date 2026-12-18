@@ -439,21 +439,18 @@ impl Session<'_> {
                 "INSERT OR IGNORE INTO t3_installation_requests VALUES (?,?,?)",
                 params![self.installation, rid, origin],
             )?;
-            if result["published"] == false {
-                use meatbox_core::RequestState::{Cancelled, Staged};
-                let state = inbox::load(conn, account, caller, &rid)?.revision.state;
-                result["state"] = json!(state);
-                result["published"] = json!(!matches!(state, Staged | Cancelled));
-                if state == Staged {
-                    result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
-                        &account.account_id,&link),"next":"connect_return_route"});
-                    if origin.is_some() {
-                        let mut issue = args.clone();
-                        issue["requestId"] = json!(rid);
-                        issue["revision"] = result["revision"].clone();
-                        result["setup"]["outbound"] =
-                            t3_binding::issue(conn, account, caller, &issue)?;
-                    }
+            if result["published"] == false && result["state"] == "staged" {
+                if ready {
+                    let revision = json!({"revision":result["revision"]});
+                    return inbox::publish_request(conn, account, caller, rid, revision, None);
+                }
+                result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
+                    &account.account_id,&link),"next":"connect_return_route"});
+                if origin.is_some() {
+                    let mut issue = args.clone();
+                    issue["requestId"] = json!(rid);
+                    issue["revision"] = result["revision"].clone();
+                    result["setup"]["outbound"] = t3_binding::issue(conn, account, caller, &issue)?;
                 }
             }
             return Ok(result);

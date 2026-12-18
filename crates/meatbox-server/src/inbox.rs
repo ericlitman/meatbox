@@ -150,7 +150,7 @@ fn revision_number(value: &Value) -> Result<u32> {
         .ok_or(INVALID)
 }
 
-fn check_expiry(r: &DecisionRequest) -> Result<()> {
+pub(super) fn check_expiry(r: &DecisionRequest) -> Result<()> {
     let at = clock()?;
     if r.revision.expires_at.is_some_and(|end| at >= end) {
         return Err(conflict("expired", r));
@@ -466,11 +466,27 @@ pub(super) fn create_request(
             if response["published"] == false {
                 let rid = response["requestId"].as_str().ok_or(INTERNAL)?;
                 let current = load(conn, account, caller, rid)?;
-                let setup = response["routeReady"] == false;
+                let (published, origin): (bool, Option<String>) = conn.query_row(
+                    "SELECT published,t3_project_id FROM active_requests
+                    WHERE account_id=? AND request_id=?",
+                    params![account.account_id, rid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
                 response = receipt(&current);
                 response["replayed"] = json!(true);
-                if setup && current.revision.state == RequestState::Staged {
-                    response["routeReady"] = json!(false);
+                response["published"] = json!(published);
+                let staged = current.revision.state == RequestState::Staged
+                    && !matches!(current.interaction, InteractionSpec::Artifact(_));
+                if let Some(link) = t3_link(&current.return_route).filter(|_| staged) {
+                    response["routeReady"] = json!(t3_binding::ready(
+                        conn,
+                        account,
+                        caller,
+                        current.identity.conversation_id.as_str(),
+                        link,
+                        current.identity.project_id.as_str(),
+                        origin.as_deref(),
+                    )?);
                 }
             }
             return Ok(response);

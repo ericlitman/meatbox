@@ -63,6 +63,11 @@ impl Scope {
                 params![account.account_id, credential, project],
             )?;
         }
+        conn.execute(
+            "UPDATE delivery_events SET last_error=NULL,next_retry_at=0 WHERE account_id=?
+            AND delivery IN ('saved','transportAccepted') AND last_error='t3_setup_required'",
+            [&account.account_id],
+        )?;
         Ok(
             json!({"installationId":installation,"credentialId":credential,
             "environmentId":self.environment_id}),

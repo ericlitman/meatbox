@@ -572,6 +572,13 @@ impl Command {
                              conversation, or use meatbox handoff",
                         ));
                     }
+                    if record.harness_kind == "t3" && record.webhook_url.as_ref() != Some(&url) {
+                        return Err(invalid(
+                            "Verify a replacement T3 webhook with meatbox connect t3 \
+                             --scheduled-task-id <task> --webhook-url <url> --publish <id> \
+                             --revision <revision>",
+                        ));
+                    }
                     if record.harness_kind != "t3" {
                         record.route.transport = Transport::Webhook;
                     }

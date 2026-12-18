@@ -1025,7 +1025,7 @@ impl Command {
                     Some(_) => (attempt.body, false, false),
                     None if attempt.save(&path, false)? => (attempt.body, true, false),
                     None => match Attempt::load(&path)? {
-                        Some(raced) if raced.intent == intent => (raced.body, true, false),
+                        Some(raced) if raced.intent == intent => (raced.body, true, true),
                         _ => (attempt.body, false, false),
                     },
                 }

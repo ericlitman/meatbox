@@ -154,6 +154,7 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
     {
         return Err(FORBIDDEN);
     }
+    inbox::check_expiry(&r)?;
     let meatbox_project = r.identity.project_id.as_str();
     let (installation, project): (String, String) = conn
         .query_row(
@@ -165,7 +166,10 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
         AND q.request_id=?1
         WHERE i.account_id=?2 AND i.environment_id=?3 AND i.revoked_at IS NULL
         AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?4)
-        AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id,o.t3_project_id)
+        AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id,o.t3_project_id,
+            (SELECT CASE WHEN count(*)=1 THEN max(u.t3_project_id) END
+            FROM t3_installation_projects u WHERE u.account_id=i.account_id
+            AND u.installation_id=i.installation_id AND u.project_id=?5))
         AND (q.t3_project_id IS NULL OR q.t3_project_id=p.t3_project_id)
         AND (o.t3_project_id IS NULL OR o.t3_project_id=p.t3_project_id)
         AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?2
@@ -379,12 +383,59 @@ impl Proof {
                 stable[key] = self.task[key].clone();
             }
             conn.execute(
-                "INSERT OR IGNORE INTO t3_scheduled_tasks VALUES(?,?,?)",
-                params![s.installation, task, stable.to_string()],
+                "INSERT INTO t3_scheduled_tasks VALUES(?1,?2,?3)
+                ON CONFLICT(installation_id,task_id) DO UPDATE
+                SET expected_json=excluded.expected_json WHERE ?4",
+                params![s.installation, task, stable.to_string(), self.dedupe],
             )?;
         }
         Ok(())
     }
+}
+
+fn bound(conn: &Connection, account: &Account, s: &Scope, task: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_routes c
+        JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
+        WHERE c.account_id=? AND c.conversation_id=? AND c.route_version=?
+        AND c.verified_conversation_link=? AND b.installation_id=? AND b.t3_project_id=?
+        AND b.thread_id=? AND b.task_id=?)",
+        params![
+            account.account_id,
+            s.conversation,
+            s.version,
+            s.link,
+            s.installation,
+            s.project,
+            s.thread,
+            task
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+fn settle(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    s: &Scope,
+    replay: &inbox::Replay,
+    version: i64,
+) -> Result<Value> {
+    let mut result = if caller.credential_id == s.publisher {
+        inbox::publish_request(
+            conn,
+            account,
+            caller,
+            s.request.clone(),
+            json!({"revision":s.revision}),
+            None,
+        )?
+    } else {
+        inbox::receipt(&inbox::load(conn, account, caller, &s.request)?)
+    };
+    result["routeRevision"] = json!(version);
+    replay.save(conn, &s.meatbox_project, result)
 }
 
 fn verify(s: &Scope, expected: &Value, task: Value, client: Option<&mut Client>) -> Result<Proof> {
@@ -481,13 +532,20 @@ pub(super) fn execute(
     if args.get("transport").is_some_and(|v| v != transport) {
         return Err(INVALID);
     }
-    let (s, expected, replayed) = db.run(Access::Read, |conn, account| {
+    let key = digest(json!([rid, args["revision"], task_id, nonce]).to_string());
+    let (s, expected, replayed) = db.run(Access::Write, |conn, account| {
         let caller = authenticate(conn, account)?;
-        let replay = inbox::Replay::new(account, &caller, "connect_return_route", rid, args)?;
+        let replay = inbox::Replay::new(account, &caller, "connect_return_route", &key, args)?;
         if let Some(r) = replay.read(conn, "replayed")? {
             return Ok(((None, Value::Null, Some(r)), false));
         }
         let s = scope(conn, account, &caller, args)?;
+        if nonce.is_none() && args.get("webhookUrl").is_none() && bound(conn, account, &s, task_id)?
+        {
+            let version = i64::from(s.version);
+            let result = settle(conn, account, &caller, &s, &replay, version)?;
+            return Ok(((None, Value::Null, Some(result)), true));
+        }
         let expected = if let Some(nonce) = nonce {
             if args.get("webhookUrl").is_some() {
                 return Err(INVALID);
@@ -523,7 +581,7 @@ pub(super) fn execute(
     let fingerprint = digest(meatbox_core::canonical_json(&proof.task));
     let result = db.run(Access::Write, |conn, account| {
         let caller = authenticate(conn, account)?;
-        let replay = inbox::Replay::new(account, &caller, "connect_return_route", rid, args)?;
+        let replay = inbox::Replay::new(account, &caller, "connect_return_route", &key, args)?;
         if let Some(r) = replay.read(conn, "replayed")? {
             return Ok((r, false));
         }
@@ -559,20 +617,7 @@ pub(super) fn execute(
             events::route(conn, account, &caller, &s.conversation, &route, true, None)?;
         let version = i64::from(registered.route_revision);
         proof.save(conn, account, &s, version, task_id, &fingerprint)?;
-        let mut result = if caller.credential_id == s.publisher {
-            inbox::publish_request(
-                conn,
-                account,
-                &caller,
-                rid.into(),
-                json!({"revision":s.revision}),
-                None,
-            )?
-        } else {
-            inbox::receipt(&inbox::load(conn, account, &caller, rid)?)
-        };
-        result["routeRevision"] = json!(version);
-        Ok((replay.save(conn, &s.meatbox_project, result)?, true))
+        Ok((settle(conn, account, &caller, &s, &replay, version)?, true))
     })?;
     Ok(result)
 }

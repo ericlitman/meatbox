@@ -1496,6 +1496,18 @@ async fn publish_webhook_keeps_t3_transport() {
     );
     assert_eq!(later["request"]["returnRoute"]["transport"], "webhook");
     let id = later["requestId"].as_str().unwrap();
+    let replacement = "http://127.0.0.1:1/v1/hooks/0123456789abcdef/task/other";
+    run(
+        t3_cli(root, "x").args([
+            "publish",
+            id,
+            "--revision",
+            "1",
+            "--webhook-url",
+            replacement,
+        ]),
+        2,
+    );
     let published = run(
         t3_cli(root, "x").args(["publish", id, "--revision", "1", "--webhook-url", hook]),
         0,
