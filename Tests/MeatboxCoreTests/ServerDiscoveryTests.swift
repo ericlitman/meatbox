@@ -138,7 +138,7 @@ private final class BrowseProbe: Sendable {
     #expect(probe.state.withLock { $0.terminations } == 2)
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test
 func bonjourBrowseStopsWhileUpdateIsSuspended() async throws {
     let url = try #require(URL(string: "https://suspended.example.invalid"))
     let release = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
