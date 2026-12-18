@@ -63,6 +63,9 @@ EOF
             /usr/libexec/PlistBuddy -c "Set :keychain-access-groups:0 ${AppIdentifierPrefix}com.meatbox.t3-delivery" "$entitlements"
             codesign --force --options runtime $timestamp --entitlements "$entitlements" \
                 --sign "$identity" "$service_app"
+        elif [ "$identity" = - ]; then
+            codesign --force --sign - "$helper"
+            codesign --force --sign - "$service_app"
         fi
         cp "$SRCROOT/MeatboxMac/LaunchAgents/Service.plist" "$plist"
         plutil -replace Label -string "$label" "$plist"

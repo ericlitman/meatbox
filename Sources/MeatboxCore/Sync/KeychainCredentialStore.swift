@@ -15,25 +15,25 @@
             self.root = root
         }
 
-        private func query(_ account: AccountId) -> [String: Any] {
-            EnrollmentKeychain.scoped(legacy(account))
+        private var service: EnrollmentKeychain.Service {
+            pending ? .pendingOwner : .owner
         }
 
-        private func legacy(_ account: AccountId) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: pending ? "Meatbox.PendingOwner" : "Meatbox",
-             kSecAttrSynchronizable as String: false,
-             kSecAttrAccount as String: account.stringValue,
-             kSecUseDataProtectionKeychain as String: true]
+        private func query(_ account: AccountId) -> [String: Any] {
+            EnrollmentKeychain.query(service, account: account.stringValue)
         }
 
         public func token(for account: AccountId) throws -> String? {
+            try EnrollmentKeychain.withLock { try lockedToken(for: account) }
+        }
+
+        private func lockedToken(for account: AccountId) throws -> String? {
             var search = query(account)
             search[kSecReturnData as String] = true
             var data: CFTypeRef?
             var status = SecItemCopyMatching(search as CFDictionary, &data)
-            if status == errSecItemNotFound, let adopted = EnrollmentKeychain.adopt(
-                legacy(account), accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            if status == errSecItemNotFound, let adopted = try EnrollmentKeychain.adopt(
+                service, account: account.stringValue
             ) {
                 data = adopted as NSData
                 status = errSecSuccess
@@ -67,6 +67,10 @@
         }
 
         public func setToken(_ token: String?, for account: AccountId) throws {
+            try EnrollmentKeychain.withLock { try lockedSetToken(token, for: account) }
+        }
+
+        private func lockedSetToken(_ token: String?, for account: AccountId) throws {
             let search = query(account)
             let status: OSStatus
             if let token {
@@ -85,7 +89,7 @@
                 status = SecItemDelete(search as CFDictionary)
             }
             if [errSecSuccess, errSecItemNotFound].contains(status) {
-                EnrollmentKeychain.evict(legacy(account))
+                try EnrollmentKeychain.evict(service, account: account.stringValue)
             }
             if token == nil, status == errSecItemNotFound {
                 return

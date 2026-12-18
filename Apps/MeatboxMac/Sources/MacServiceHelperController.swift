@@ -94,6 +94,7 @@ final class MacServiceHelperController {
         let current = generation
         state = .starting
         do {
+            try EnrollmentKeychain.migrateAll()
             let bind = network ? Self.networkBind : "127.0.0.1:7420"
             try FileManager.default.createDirectory(at: Self.bindFile.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -141,6 +142,7 @@ final class MacServiceHelperController {
         await endForeground()
         guard current == generation else { return }
         do {
+            try EnrollmentKeychain.migrateAll()
             try await Self.unregisterAgent(agentPlist)
             guard current == generation else { return }
             try agent.register()

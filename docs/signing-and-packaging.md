@@ -99,9 +99,11 @@ The helper bundle shares the app's `com.apple.application-identifier` so macOS a
 provisioning profile. That identifier lets it read every item in the app-ID Keychain group, so
 the GUI keeps owner tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the
 device-only, nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed
-first in the signed entitlements. The first read after an upgrade moves each item from the
-app-ID group or the legacy file keychain into that group and deletes the old copy. Writes and
-removals also delete any old copy.
+first in the signed entitlements. At launch, and again before it starts or registers the
+helper, the app moves every such item from the app-ID group or the legacy file keychain into
+that group and deletes the old copy. If that move fails, the helper does not start. Reads,
+writes and removals also move or delete any old copy, and fail instead of reporting a missing
+or removed item when the keychain refuses.
 
 A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifierPrefix` or
 `DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The

@@ -10,43 +10,43 @@ struct RemoteOwnerClaim {
     let endpoint: URL
     var enrollment: RemoteEnrollment?
 
-    private var legacy: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Meatbox.RemoteClaim",
-            kSecAttrAccount as String: installation,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrSynchronizable as String: false,
-        ]
+    private var query: [String: Any] {
+        EnrollmentKeychain.query(.remoteClaim, account: installation)
     }
 
     func key() throws -> Data {
-        let accessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        var search = EnrollmentKeychain.scoped(legacy)
-        search[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(search as CFDictionary, &result)
-        if status == errSecSuccess, let data = result as? Data {
-            return data
+        try EnrollmentKeychain.withLock {
+            var search = query
+            search[kSecReturnData as String] = true
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(search as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data {
+                return data
+            }
+            guard status == errSecItemNotFound else { throw PairingProblem.save }
+            if let adopted = try EnrollmentKeychain.adopt(.remoteClaim, account: installation) {
+                return adopted
+            }
+            let bytes = Curve25519.Signing.PrivateKey().rawRepresentation
+            var item = query
+            item[kSecAttrAccessible as String] = EnrollmentKeychain.Service.remoteClaim.accessible
+            item[kSecValueData as String] = bytes
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+                throw PairingProblem.save
+            }
+            return bytes
         }
-        guard status == errSecItemNotFound else { throw PairingProblem.save }
-        if let adopted = EnrollmentKeychain.adopt(legacy, accessible: accessible) {
-            return adopted
-        }
-        let bytes = Curve25519.Signing.PrivateKey().rawRepresentation
-        var item = EnrollmentKeychain.scoped(legacy)
-        item[kSecAttrAccessible as String] = accessible
-        item[kSecValueData as String] = bytes
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
-            throw PairingProblem.save
-        }
-        return bytes
     }
 
-    @MainActor func finish() {
+    @MainActor func finish() throws {
         LinkedHostSetup.finishInstallation(on: host)
-        SecItemDelete(EnrollmentKeychain.scoped(legacy) as CFDictionary)
-        EnrollmentKeychain.evict(legacy)
+        try EnrollmentKeychain.withLock {
+            let status = SecItemDelete(query as CFDictionary)
+            guard [errSecSuccess, errSecItemNotFound].contains(status) else {
+                throw PairingProblem.save
+            }
+            try EnrollmentKeychain.evict(.remoteClaim, account: installation)
+        }
     }
 }
 
@@ -131,8 +131,8 @@ extension SetupSession {
                 throw PairingProblem.expired
             }
             try await workspace.activate(account, setupOwned: true)
-            proposal.finish()
             remote = nil
+            try proposal.finish()
             try await edit()
         }
     }
