@@ -14,15 +14,26 @@ async fn status(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let project = field(&args, "projectId")?;
         caller.project(project)?;
-        let ready = ready(
+        let conversation = field(&args, "conversationId")?;
+        let mut ready = ready(
             conn,
             account,
             caller,
-            field(&args, "conversationId")?,
+            conversation,
             field(&args, "verifiedConversationLink")?,
             project,
             args["t3ProjectId"].as_str(),
         )?;
+        if let Some(url) = args["webhookUrl"].as_str() {
+            let proposed = webhook::validate(url, account.webhooks)?;
+            ready = ready
+                && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_routes WHERE account_id=?
+                    AND conversation_id=? AND webhook_url=?)",
+                    params![account.account_id, conversation, proposed],
+                    |r| r.get(0),
+                )?;
+        }
         Ok(Json(json!({"routeReady":ready})).into_response())
     })
     .await
@@ -37,29 +48,43 @@ pub(super) fn ready(
     project: &str,
     t3_project: Option<&str>,
 ) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversation_routes c
+    let bound = conn
+        .prepare(
+            "SELECT c.owner_consumer_id,i.installation_id FROM conversation_routes c
         JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
         JOIN t3_installations i USING(account_id,installation_id)
         JOIN t3_installation_projects p USING(account_id,installation_id,t3_project_id)
         JOIN credentials a ON a.account_id=i.account_id AND a.credential_id=i.credential_id
         WHERE c.account_id=?1 AND c.conversation_id=?2 AND c.credential_id=?3
-        AND c.owner_consumer_id=?4 AND c.verified_conversation_link=?5
-        AND p.project_id=?6 AND (?7 IS NULL OR p.t3_project_id=?7)
+        AND c.verified_conversation_link=?4
+        AND p.project_id=?5 AND (?6 IS NULL OR p.t3_project_id=?6)
         AND i.revoked_at IS NULL AND a.revoked_at IS NULL
-        AND (a.expires_at IS NULL OR a.expires_at>?8))",
-        params![
-            account.account_id,
-            conversation,
-            caller.credential_id,
-            owner_for(link).as_str(),
-            link,
-            project,
-            t3_project,
-            now()
-        ],
-        |r| r.get(0),
-    )?)
+        AND (a.expires_at IS NULL OR a.expires_at>?7)",
+        )?
+        .query_map(
+            params![
+                account.account_id,
+                conversation,
+                caller.credential_id,
+                link,
+                project,
+                t3_project,
+                now()
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(bound
+        .iter()
+        .any(|(owner, installation)| owns(owner, link, installation)))
+}
+
+pub(super) fn mcp_owner(installation: &str, link: &str) -> String {
+    format!("t3-mcp-{}", digest(format!("{installation}:{link}")))
+}
+
+pub(super) fn owns(owner: &str, link: &str, installation: &str) -> bool {
+    owner == owner_for(link).as_str() || owner == mcp_owner(installation, link)
 }
 
 async fn connect(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
@@ -97,6 +122,7 @@ struct Scope {
     conversation: String,
     thread: String,
     link: String,
+    owner: String,
     publisher: String,
     meatbox_project: String,
 }
@@ -122,8 +148,7 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
     let environment = field(ctx, "environmentId")?;
     let thread = field(ctx, "threadId")?;
     let link = ThreadUrl::t3_route(environment, thread).ok_or(INVALID)?;
-    if r.return_route.owner_consumer_id != owner_for(&link)
-        || r.return_route.verified_conversation_link.as_ref() != Some(&link)
+    if r.return_route.verified_conversation_link.as_ref() != Some(&link)
         || args["revision"] != r.revision.revision
         || r.revision.state != RequestState::Staged
     {
@@ -135,12 +160,14 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
             "SELECT i.installation_id,p.t3_project_id FROM t3_installations i
         JOIN t3_installation_projects p USING(account_id,installation_id)
         JOIN credentials a ON a.credential_id=i.credential_id AND a.account_id=i.account_id
+        JOIN requests o ON o.account_id=i.account_id AND o.request_id=?1
         LEFT JOIN t3_installation_requests q ON q.installation_id=i.installation_id
         AND q.request_id=?1
         WHERE i.account_id=?2 AND i.environment_id=?3 AND i.revoked_at IS NULL
         AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?4)
-        AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id)
+        AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id,o.t3_project_id)
         AND (q.t3_project_id IS NULL OR q.t3_project_id=p.t3_project_id)
+        AND (o.t3_project_id IS NULL OR o.t3_project_id=p.t3_project_id)
         AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?2
             AND c.conversation_id=?8 AND c.credential_id=?7 AND c.route_version=?9)
         AND (i.credential_id=?7 OR NOT EXISTS(SELECT 1 FROM t3_installations
@@ -160,6 +187,10 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
         )
         .optional()?
         .ok_or(FORBIDDEN)?;
+    let owner = r.return_route.owner_consumer_id.as_str();
+    if !owns(owner, &link, &installation) {
+        return Err(FORBIDDEN);
+    }
     Ok(Scope {
         request: request.into(),
         revision: r.revision.revision,
@@ -169,6 +200,7 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
         project,
         thread: thread.into(),
         link,
+        owner: owner.into(),
         conversation: r.identity.conversation_id.as_str().into(),
         publisher: publisher.into(),
         meatbox_project: meatbox_project.into(),
@@ -268,9 +300,35 @@ struct Proof {
     task: Value,
     modes: Option<Value>,
     age: Option<i64>,
+    dedupe: bool,
 }
 
 impl Proof {
+    fn renews(&self, conn: &Connection, account: &Account, s: &Scope, task: &str) -> Result<bool> {
+        let modes = self.modes.as_ref().unwrap_or(&Value::Null);
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_routes c
+            JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
+            WHERE c.account_id=?1 AND c.conversation_id=?2 AND (b.installation_id IS NOT ?3
+            OR b.t3_project_id IS NOT ?4 OR b.thread_id IS NOT ?5 OR b.task_id IS NOT ?6
+            OR b.runtime_mode IS NOT ?7 OR b.interaction_mode IS NOT ?8
+            OR b.max_delivery_age_minutes IS NOT ?9 OR b.dedupe_verified IS NOT ?10))",
+            params![
+                account.account_id,
+                s.conversation,
+                s.installation,
+                s.project,
+                s.thread,
+                task,
+                modes["runtimeMode"].as_str(),
+                modes["interactionMode"].as_str(),
+                self.age,
+                self.dedupe
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
     fn save(
         &self,
         conn: &Connection,
@@ -282,7 +340,7 @@ impl Proof {
     ) -> Result<()> {
         let modes = self.modes.as_ref().unwrap_or(&Value::Null);
         conn.execute(
-            "INSERT INTO t3_return_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            "INSERT INTO t3_return_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(account_id,conversation_id,route_version) DO NOTHING",
             params![
                 account.account_id,
@@ -295,26 +353,19 @@ impl Proof {
                 fingerprint,
                 modes["runtimeMode"].as_str(),
                 modes["interactionMode"].as_str(),
-                self.age
+                self.age,
+                self.dedupe
             ],
         )?;
-        let same: bool = conn.query_row(
-            "SELECT installation_id=? AND t3_project_id=? AND thread_id=? AND task_id=?
-            FROM t3_return_bindings WHERE account_id=? AND conversation_id=? AND route_version=?",
-            params![
-                s.installation,
-                s.project,
-                s.thread,
-                task,
-                account.account_id,
-                s.conversation,
-                version
-            ],
-            |r| r.get(0),
-        )?;
-        if !same {
+        if self.renews(conn, account, s, task)? {
             return Err(FORBIDDEN);
         }
+        conn.execute(
+            "UPDATE delivery_events SET last_error=NULL,next_retry_at=0 WHERE account_id=?
+            AND conversation_id=? AND delivery IN ('saved','transportAccepted')
+            AND last_error='t3_setup_required'",
+            params![account.account_id, s.conversation],
+        )?;
         if self.modes.is_none() {
             let mut stable = json!({});
             for key in [
@@ -364,6 +415,7 @@ fn verify(s: &Scope, expected: &Value, task: Value, client: Option<&mut Client>)
             task,
             modes: None,
             age,
+            dedupe: client.is_some(),
         });
     }
     if !created_by(
@@ -387,6 +439,7 @@ fn verify(s: &Scope, expected: &Value, task: Value, client: Option<&mut Client>)
         task,
         modes: Some(modes),
         age: None,
+        dedupe: false,
     })
 }
 
@@ -496,8 +549,9 @@ pub(super) fn execute(
                 return Err(FORBIDDEN);
             }
         }
-        let mut route = json!({"ownerConsumerId":owner_for(&s.link),
-            "verifiedConversationLink":s.link,"transport":transport});
+        let mut route = json!({"ownerConsumerId":s.owner,
+            "verifiedConversationLink":s.link,"transport":transport,
+            "handoff":proof.renews(conn, account, &s, task_id)?});
         if nonce.is_none() {
             route["webhookUrl"] = args["webhookUrl"].clone();
         }
@@ -520,31 +574,6 @@ pub(super) fn execute(
         result["routeRevision"] = json!(version);
         Ok((replay.save(conn, &s.meatbox_project, result)?, true))
     })?;
-    if result["replayed"] == true {
-        return Ok(result);
-    }
-    if let (Some(nonce), Some(client)) = (nonce, client.as_mut()) {
-        if client.task(task_id).is_ok_and(|t| t == proof.task)
-            && client
-                .call(
-                    "delete_scheduled_task",
-                    json!({"environmentId":s.environment,
-                "scheduledTaskId":task_id}),
-                    None,
-                )
-                .is_ok_and(|v| v["deleted"] == true && v["scheduledTaskId"] == task_id)
-        {
-            let _ = db.run(Access::Write, |conn, account| {
-                conn.execute(
-                    "UPDATE t3_binding_challenges SET cleanup_task_id=NULL,
-                    cleanup_fingerprint=NULL WHERE account_id=? AND challenge_digest=?
-                    AND cleanup_fingerprint=?",
-                    params![account.account_id, digest(nonce), fingerprint],
-                )?;
-                Ok(((), true))
-            });
-        }
-    }
     Ok(result)
 }
 

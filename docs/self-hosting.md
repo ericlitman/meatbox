@@ -199,8 +199,9 @@ the decision staged.
 With Connect on, Meatbox sends only account, request ID, event ID and thread link.
 The task queues a continuing session and deduplicates on event ID. When a T3 grant is
 configured, Meatbox reads the task independently. The relay must be `https://relay.t3.codes`.
-A 2xx response records transport acceptance. Meatbox retries until acknowledgement or a
-hold. The seven-day replay window includes the request deadline and up to 24 hours of
+A 2xx response records transport acceptance. If Meatbox read the task's deduplication from
+T3, it retries until acknowledgement or a hold. Without a T3 grant, it stops after the first
+2xx response. The seven-day replay window includes the request deadline and up to 24 hours of
 offline buffering. A verified shorter delivery age reduces the buffer allowance.
 
 With Connect off, Meatbox verifies a fresh disabled task, then queues wakes directly

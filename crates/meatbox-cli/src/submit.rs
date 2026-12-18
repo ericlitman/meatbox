@@ -764,7 +764,8 @@ impl Command {
                             json!({
                                 "conversationId":ctx.conversation_id,
                                 "verifiedConversationLink":ctx.route.verified_conversation_link,
-                                "projectId":resolved.project_id,"t3ProjectId":t3.t3_project_id
+                                "projectId":resolved.project_id,"t3ProjectId":t3.t3_project_id,
+                                "webhookUrl":t3.webhook_url
                             }),
                         )?;
                         route_ready = status["routeReady"] == true;
@@ -978,8 +979,8 @@ impl Command {
         }
         let store = client.store()?;
         let path = attempt_path(client, &record.account_scope, &key)?;
-        let (body, owned) = match Attempt::load(&path)? {
-            Some(saved) if saved.intent == intent => (saved.body, true),
+        let (body, owned, retry) = match Attempt::load(&path)? {
+            Some(saved) if saved.intent == intent => (saved.body, true, true),
             saved => {
                 let (explicit, name) = input.target.names(&data);
                 let directory = client.directory()?;
@@ -1021,29 +1022,37 @@ impl Command {
                     body: data,
                 };
                 match saved {
-                    Some(_) => (attempt.body, false),
-                    None if attempt.save(&path, false)? => (attempt.body, true),
+                    Some(_) => (attempt.body, false, false),
+                    None if attempt.save(&path, false)? => (attempt.body, true, false),
                     None => match Attempt::load(&path)? {
-                        Some(raced) if raced.intent == intent => (raced.body, true),
-                        _ => (attempt.body, false),
+                        Some(raced) if raced.intent == intent => (raced.body, true, false),
+                        _ => (attempt.body, false, false),
                     },
                 }
             }
         };
-        if explicit_transport && owned {
-            if let Some(current) = store.route(&record.conversation_id)? {
-                let changed = current.route.transport != record.route.transport
-                    || current.webhook_url != record.webhook_url;
-                if changed
-                    && (record.harness_kind == "t3"
-                        || current.route.transport != Transport::PollOnly)
-                {
-                    routes::register(client, record.clone(), false)?;
-                }
-            }
+        let switch = explicit_transport
+            && owned
+            && store
+                .route(&record.conversation_id)?
+                .is_some_and(|current| {
+                    (current.route.transport != record.route.transport
+                        || current.webhook_url != record.webhook_url)
+                        && (record.harness_kind == "t3"
+                            || current.route.transport != Transport::PollOnly)
+                });
+        if switch && !retry {
+            routes::register(client, record.clone(), false)?;
         }
         files.upload(client, &body)?;
-        let mut result = match client.post("/v1/requests", body.clone()) {
+        let created = match client.post("/v1/requests", body.clone()) {
+            Err(error) if switch && retry && route_conflict(&error) => {
+                routes::register(client, record.clone(), false)?;
+                client.post("/v1/requests", body.clone())
+            }
+            created => created,
+        };
+        let mut result = match created {
             Ok(result) => result,
             Err(error) => {
                 if owned && rejected(&error) {
@@ -1128,6 +1137,12 @@ impl Command {
         };
         finish().map_err(|error| with_key(error, &key, id.as_ref()))
     }
+}
+
+fn route_conflict(error: &ServiceError) -> bool {
+    error
+        .downcast_ref::<Failure>()
+        .is_some_and(|Failure(_, body)| body["code"] == "route_conflict")
 }
 
 fn rejected(error: &ServiceError) -> bool {

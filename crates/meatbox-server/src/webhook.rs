@@ -125,6 +125,7 @@ struct Job {
     task: Option<String>,
     age: Option<i64>,
     installation: bool,
+    bound: Option<String>,
 }
 
 fn select(
@@ -143,7 +144,7 @@ fn select(
             )) END,webhook_url,route_version,next_retry_at,
             delivery,a.expires_at,e.owner_consumer_id,e.request_id,c.verified_conversation_link,
             b.task_id,b.max_delivery_age_minutes, EXISTS(SELECT 1 FROM t3_installation_requests
-            WHERE request_id=e.request_id)
+            WHERE request_id=e.request_id),b.installation_id
             FROM envelopes e JOIN conversation_routes c USING(account_id,conversation_id)
             LEFT JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
             LEFT JOIN request_revisions v ON v.request_id=e.request_id
@@ -155,6 +156,7 @@ fn select(
             AND c.transport='webhook' AND webhook_url IS NOT NULL
             AND c.credential_id=e.credential_id AND c.owner_consumer_id=e.owner_consumer_id
             AND e.last_error IS NOT 't3_setup_required'
+            AND NOT (delivery='transportAccepted' AND b.dedupe_verified IS 0)
             AND NOT EXISTS(SELECT 1 FROM t3_delivery_attempts d
                 WHERE d.event_id=e.event_id AND d.hold_reason IS NOT NULL)
             AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?2)
@@ -193,6 +195,7 @@ fn select(
                     task: r.get(10)?,
                     age: r.get(11)?,
                     installation: r.get(12)?,
+                    bound: r.get(13)?,
                 })
             },
         )
@@ -218,7 +221,11 @@ impl Job {
     fn prepare(&mut self, conn: &Connection, account: &Account) -> Result<bool> {
         let link = self.link.as_deref().unwrap_or_default();
         let canonical = meatbox_core::ThreadUrl::is_t3(link)
-            && meatbox_harness::owner_for(link).as_str() == self.owner;
+            && (meatbox_harness::owner_for(link).as_str() == self.owner
+                || self
+                    .bound
+                    .as_ref()
+                    .is_some_and(|i| t3_binding::mcp_owner(i, link) == self.owner));
         let historical = self.owner.starts_with("t3-mcp-")
             || self.owner.starts_with("t3-") && link.starts_with("t3-thread:");
         if !(canonical || historical || self.installation || self.task.is_some()) {

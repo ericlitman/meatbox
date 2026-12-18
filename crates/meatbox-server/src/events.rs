@@ -534,8 +534,17 @@ pub(super) fn route(
     };
     if owner.starts_with("t3-") && !owner.starts_with("t3-workflow-") {
         if let Some(link) = route.verified_conversation_link.as_deref() {
+            let installation: Option<String> = conn
+                .query_row(
+                    "SELECT installation_id FROM t3_installations WHERE account_id=?
+                    AND credential_id=?",
+                    params![account.account_id, credential],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let scoped = installation.is_some_and(|i| t3_binding::mcp_owner(&i, link) == owner);
             if !meatbox_core::ThreadUrl::is_t3(link)
-                || meatbox_harness::owner_for(link) != route.owner_consumer_id
+                || meatbox_harness::owner_for(link) != route.owner_consumer_id && !scoped
             {
                 return Err(INVALID);
             }

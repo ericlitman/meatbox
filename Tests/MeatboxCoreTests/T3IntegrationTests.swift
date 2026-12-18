@@ -40,6 +40,17 @@
             #expect(throws: T3Error.reconnect) { try legacy.deliveryData(for: server) }
         }
 
+        @Test func outOfRangeExpiryIsRejected() throws {
+            #expect(T3Authorization.expiry(in: 1e20) == nil)
+            #expect(T3Authorization.expiry(in: 3600) != nil)
+            let endpoint = try #require(URL(string: "http://127.0.0.1:9/mcp"))
+            let server = T3Server(environmentId: "home", endpoint: endpoint, home: folder)
+            let grant = T3Grant(environmentId: "home", issuer: server.issuer, clientId: "client",
+                                token: "synthetic", expiresAt: Date(timeIntervalSince1970: 1e20),
+                                revocation: endpoint)
+            #expect(throws: T3Error.reconnect) { try grant.deliveryData(for: server) }
+        }
+
         @Test func transportCompatibility() throws {
             for name in ["t3Thread", "webhook", "outboundConsumer"] {
                 let data = try JSONEncoder().encode(name)

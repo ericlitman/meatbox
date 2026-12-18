@@ -463,12 +463,14 @@ pub(super) fn create_request(
     let replay = Replay::new(account, caller, "create", key, replay_input)?;
     if !check {
         if let Some(mut response) = replay.read(conn, "replayed")? {
-            if response["routeReady"] == false {
+            if response["published"] == false {
                 let rid = response["requestId"].as_str().ok_or(INTERNAL)?;
                 let current = load(conn, account, caller, rid)?;
-                if notifies(&current) {
-                    response = receipt(&current);
-                    response["replayed"] = json!(true);
+                let setup = response["routeReady"] == false;
+                response = receipt(&current);
+                response["replayed"] = json!(true);
+                if setup && current.revision.state == RequestState::Staged {
+                    response["routeReady"] = json!(false);
                 }
             }
             return Ok(response);
@@ -535,15 +537,15 @@ pub(super) fn create_request(
         return Ok(receipt(&request));
     }
     conn.execute(
-        "INSERT INTO
-            requests(request_id,account_id,project_id,publisher_id,conversation_id,current_revision)
-            VALUES (?,?,?,?,?,1)",
+        "INSERT INTO requests(request_id,account_id,project_id,publisher_id,conversation_id,
+            current_revision,t3_project_id) VALUES (?,?,?,?,?,1,?)",
         params![
             rid,
             account.account_id,
             project.project_id,
             caller.credential_id,
-            conversation
+            conversation,
+            input["t3ProjectId"].as_str()
         ],
     )?;
     store_revision(conn, &request)?;
@@ -556,7 +558,9 @@ pub(super) fn create_request(
 
 fn t3_link(route: &core::ReturnRoute) -> Option<&str> {
     route.verified_conversation_link.as_deref().filter(|link| {
-        core::ThreadUrl::is_t3(link) && meatbox_harness::owner_for(link) == route.owner_consumer_id
+        core::ThreadUrl::is_t3(link)
+            && (meatbox_harness::owner_for(link) == route.owner_consumer_id
+                || route.owner_consumer_id.as_str().starts_with("t3-mcp-"))
     })
 }
 
@@ -611,6 +615,11 @@ pub(super) fn publish_request(
         )?;
     }
     if let Some(link) = t3_link(&r.return_route) {
+        let origin: Option<String> = conn.query_row(
+            "SELECT t3_project_id FROM requests WHERE account_id=? AND request_id=?",
+            params![account.account_id, rid],
+            |r| r.get(0),
+        )?;
         if !matches!(r.interaction, InteractionSpec::Artifact(_))
             && !t3_binding::ready(
                 conn,
@@ -619,7 +628,7 @@ pub(super) fn publish_request(
                 r.identity.conversation_id.as_str(),
                 link,
                 r.identity.project_id.as_str(),
-                None,
+                origin.as_deref(),
             )?
         {
             return Err(conflict("t3_setup_required", &r));

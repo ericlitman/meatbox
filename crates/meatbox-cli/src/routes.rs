@@ -478,11 +478,14 @@ impl Command {
                     let store = client.store()?;
                     store.reserve_t3_webhook(&record)?;
                     let result = client.post("/v1/t3/return-route", args)?;
-                    remember(
-                        &store,
-                        record,
-                        serde_json::from_value(result["routeRevision"].clone())?,
-                    )?;
+                    let version: u32 = serde_json::from_value(result["routeRevision"].clone())?;
+                    if result["replayed"] != true
+                        || store
+                            .route(&record.conversation_id)?
+                            .is_none_or(|current| current.route_version() < version)
+                    {
+                        remember(&store, record, version)?;
+                    }
                     return Ok(result);
                 }
                 t3.webhook_url = webhook_url.or(t3.webhook_url);

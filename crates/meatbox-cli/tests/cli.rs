@@ -138,6 +138,48 @@ fn stdin_eof_shutdown_is_opt_in() {
 }
 
 #[test]
+fn invalid_t3_grant_leaves_the_owner_bootstrap_unclaimed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("server");
+    let grant = dir.path().join("grant.json");
+    let serve = |grant: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_meatbox"));
+        cmd.args([
+            "serve",
+            "--bootstrap-owner",
+            "--t3-grant-stdin",
+            "--json-startup",
+            "--bind",
+            "127.0.0.1:0",
+            "--data-dir",
+        ])
+        .arg(&data)
+        .stdin(std::fs::File::open(grant).unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        cmd
+    };
+    std::fs::write(&grant, "not a grant").unwrap();
+    let refused = serve(&grant).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(!data.join("meatbox.sqlite3").exists());
+    std::fs::write(
+        &grant,
+        r#"{"environmentId":"env","endpoint":"http://127.0.0.1:9/mcp","token":"synthetic",
+        "expiresAt":4102444800,"grantGeneration":"aaaaaaaa-1111-2222-3333-000000000000"}"#,
+    )
+    .unwrap();
+    let mut server = Server(serve(&grant).spawn().unwrap());
+    let mut startup = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut startup)
+        .unwrap();
+    let startup: Value = serde_json::from_str(&startup).unwrap();
+    assert!(startup["ownerToken"].is_string(), "{startup}");
+}
+
+#[test]
 fn stdin_eof_shutdown_rejects_a_terminal() {
     use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
     let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();

@@ -1,5 +1,6 @@
 CREATE UNIQUE INDEX request_account ON requests(account_id, request_id);
 CREATE UNIQUE INDEX event_account ON delivery_events(account_id, event_id, conversation_id);
+ALTER TABLE requests ADD COLUMN t3_project_id TEXT;
 
 CREATE TABLE t3_binding_challenges (
     account_id TEXT NOT NULL,
@@ -36,6 +37,7 @@ CREATE TABLE t3_return_bindings (
     runtime_mode TEXT,
     interaction_mode TEXT,
     max_delivery_age_minutes INTEGER,
+    dedupe_verified INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(account_id, conversation_id, route_version),
     FOREIGN KEY(account_id, conversation_id) REFERENCES conversation_routes,
     FOREIGN KEY(account_id, installation_id)

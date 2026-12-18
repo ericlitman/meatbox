@@ -13,10 +13,11 @@
 
         public func deliveryData(for server: T3Server) throws -> Data {
             guard let grantGeneration, server.environmentId == environmentId,
-                  server.issuer == issuer, expiresAt > Date() else { throw T3Error.reconnect }
+                  server.issuer == issuer, expiresAt > Date(),
+                  let expiry = T3Authorization.seconds(expiresAt) else { throw T3Error.reconnect }
             return try JSONSerialization.data(withJSONObject: [
                 "environmentId": environmentId, "endpoint": server.endpoint.absoluteString,
-                "token": token, "expiresAt": Int64(expiresAt.timeIntervalSince1970),
+                "token": token, "expiresAt": expiry,
                 "grantGeneration": grantGeneration.uuidString,
             ])
         }
@@ -28,6 +29,15 @@
     }
 
     public enum T3Authorization {
+        static func seconds(_ date: Date) -> Int64? {
+            Int64(exactly: date.timeIntervalSince1970.rounded(.down))
+        }
+
+        static func expiry(in seconds: Decimal, from now: Date = Date()) -> Date? {
+            let date = now.addingTimeInterval(NSDecimalNumber(decimal: seconds).doubleValue)
+            return self.seconds(date) == nil ? nil : date
+        }
+
         fileprivate static func form(
             _ url: URL,
             _ values: [String: String]
@@ -138,7 +148,8 @@
             guard
                 let access = result["access_token"]?.string, !access.isEmpty,
                 result["token_type"]?.string?.lowercased() == "bearer",
-                case let .number(seconds) = result["expires_in"], seconds > 0
+                case let .number(seconds) = result["expires_in"], seconds > 0,
+                let expiresAt = expiry(in: seconds)
             else {
                 throw T3Error.invalidResponse
             }
@@ -147,7 +158,7 @@
                 issuer: server.issuer,
                 clientId: client,
                 token: access,
-                expiresAt: Date().addingTimeInterval(NSDecimalNumber(decimal: seconds).doubleValue),
+                expiresAt: expiresAt,
                 revocation: revocation
             )
         }

@@ -296,30 +296,9 @@ impl Session<'_> {
             ctx["threadId"].as_str().ok_or(INVALID)?,
         )
         .ok_or(INVALID)?;
-        let mut owner = meatbox_harness::owner_for(&link);
-        if matches!(name, "get" | "ack" | "reply") {
-            let legacy = format!(
-                "t3-mcp-{}",
-                hex::encode(Sha256::digest(format!("{}:{link}", self.installation)))
-            );
-            let historical: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM requests WHERE account_id=?1 AND conversation_id=?2
-                AND publisher_id=?3 AND request_id=coalesce(?4,(SELECT request_id
-                FROM delivery_events
-                WHERE event_id=?5)))",
-                params![
-                    account.account_id,
-                    legacy,
-                    caller.credential_id,
-                    args["requestId"].as_str(),
-                    args["eventId"].as_str()
-                ],
-                |r| r.get(0),
-            )?;
-            if historical {
-                owner = legacy.parse().map_err(|_| INTERNAL)?;
-            }
-        }
+        let owner: meatbox_core::ConsumerId = t3_binding::mcp_owner(&self.installation, &link)
+            .parse()
+            .map_err(|_| INTERNAL)?;
         let cid = owner.as_str();
         let ready = conn
             .query_row(

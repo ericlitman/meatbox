@@ -44,6 +44,7 @@ struct Peer {
     ceiling: Option<String>,
     rotate_on_read: bool,
     delay: Duration,
+    locked: bool,
 }
 
 type Shared = Arc<Mutex<Peer>>;
@@ -191,6 +192,9 @@ impl Fixture {
         let state = peer.clone();
         let endpoint = format!("{origin}/mcp");
         let service = open(&dir).await.with_t3_credentials(Arc::new(move |_| {
+            if state.lock().unwrap().locked {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
             if state.lock().unwrap().missing {
                 return Ok(None);
             }
@@ -240,6 +244,17 @@ impl Fixture {
         path: &str,
         body: impl Into<Body>,
     ) -> Value {
+        let (status, value) = self.send(token, method, path, body).await;
+        assert!(status.is_success(), "{path} {status} {value}");
+        value
+    }
+    async fn send(
+        &self,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: impl Into<Body>,
+    ) -> (StatusCode, Value) {
         let mut req = Request::builder()
             .method(method)
             .uri(path)
@@ -257,12 +272,12 @@ impl Fixture {
             .unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(status.is_success(), "{path} {status} {bytes:?}");
-        if bytes.is_empty() {
+        let value = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap()
-        }
+        };
+        (status, value)
     }
     async fn post(&self, path: &str, body: Value) -> Value {
         self.api("POST", path, body.to_string()).await
@@ -348,6 +363,30 @@ impl Fixture {
             .await;
         r["event"]["eventId"].as_str().unwrap().into()
     }
+    async fn explicit(&self, key: &str, mode: &str, t3_project: &str) -> Value {
+        let link = meatbox_core::ThreadUrl::t3_route(&self.environment, THREAD).unwrap();
+        self.post(
+            "/v1/requests",
+            json!({"project":"demo","conversationId":"explicit","mode":mode,
+            "idempotencyKey":key,"presentation":{"question":"What?"},"t3ProjectId":t3_project,
+            "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+            "returnRoute":{"ownerConsumerId":meatbox_harness::owner_for(&link),
+            "verifiedConversationLink":link}}),
+        )
+        .await
+    }
+    async fn challenge(&self, request: &Value) -> Value {
+        let rid = &request["requestId"];
+        let setup = self
+            .post(
+                "/v1/t3/return-route/challenge",
+                json!({"requestId":rid,"revision":1,"context":self.context()}),
+            )
+            .await;
+        let mut args = self.binding(rid, &setup, false);
+        args["context"] = self.context();
+        self.post("/v1/t3/return-route", args).await
+    }
     fn number(&self, query: &str) -> i64 {
         self.db.query_row(query, [], |r| r.get(0)).unwrap()
     }
@@ -380,6 +419,7 @@ async fn migration_from_six_preserves_installations() {
     db.execute_batch(
         "DROP TABLE t3_delivery_attempts; DROP TABLE t3_return_bindings;
         DROP TABLE t3_binding_challenges; DROP INDEX request_account; DROP INDEX event_account;
+        ALTER TABLE requests DROP COLUMN t3_project_id;
         DELETE FROM schema_migrations WHERE version=7;
         INSERT INTO t3_installations SELECT account_id,'installation','env',credential_id,
         'now','now',NULL FROM credentials;",
@@ -473,13 +513,13 @@ async fn challenge_is_scoped_single_use_and_atomic() {
     assert_eq!(a["published"], true, "{a}");
     assert_eq!(b["published"], true, "{b}");
     assert_ne!(a["replayed"], b["replayed"]);
-    assert_eq!(
+    wait(|| {
         f.number(
             "SELECT count(*) FROM t3_binding_challenges WHERE consumed_at IS NOT NULL
-        AND cleanup_task_id IS NULL"
-        ),
-        1
-    );
+        AND cleanup_task_id IS NULL",
+        ) == 1
+    })
+    .await;
     assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 1);
     assert_eq!(f.number("SELECT published FROM active_requests"), 1);
     assert_eq!(f.peer.lock().unwrap().deletes, 1);
@@ -491,21 +531,24 @@ async fn challenge_is_scoped_single_use_and_atomic() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cleanup_preserves_modified_or_unreachable_task_receipts() {
+async fn cleanup_keeps_modified_tasks_and_retries_unreachable_deletes() {
     for edited in [true, false] {
         let f = Fixture::new(LOCAL).await;
         f.peer.lock().unwrap().edited = edited;
         f.peer.lock().unwrap().failed_delete = !edited;
         f.bind(false).await;
-        assert_eq!(
-            f.number(
-                "SELECT count(*) FROM t3_binding_challenges
-            WHERE consumed_at IS NOT NULL AND cleanup_task_id IS NOT NULL
-            AND cleanup_fingerprint IS NOT NULL"
-            ),
-            1
-        );
-        assert_eq!(f.peer.lock().unwrap().deletes, usize::from(!edited));
+        let pending = "SELECT count(*) FROM t3_binding_challenges
+            WHERE consumed_at IS NOT NULL AND cleanup_task_id IS NOT NULL";
+        if edited {
+            wait(|| f.number(pending) == 0).await;
+            assert_eq!(f.peer.lock().unwrap().deletes, 0);
+            continue;
+        }
+        wait(|| f.peer.lock().unwrap().deletes > 0).await;
+        assert_eq!(f.number(pending), 1);
+        f.peer.lock().unwrap().failed_delete = false;
+        f.resume().await;
+        wait(|| f.number(pending) == 0).await;
     }
 }
 
@@ -513,7 +556,7 @@ async fn cleanup_preserves_modified_or_unreachable_task_receipts() {
 async fn pending_and_uncertain_delivery_keep_the_same_wake() {
     let f = Fixture::new(LOCAL).await;
     let rid = f.bind(false).await;
-    assert_eq!(f.peer.lock().unwrap().deletes, 1);
+    wait(|| f.peer.lock().unwrap().deletes == 1).await;
     f.peer.lock().unwrap().pending = 1;
     let eid = f.answer(&rid, None).await;
     wait(|| f.number("SELECT next_retry_at FROM delivery_events") > 0).await;
@@ -1049,4 +1092,166 @@ async fn linked_preliminary_calls_renew_the_lease_and_each_get_a_request_deadlin
     assert_eq!(f.event(&rid, &eid).await["delivery"], "transportAccepted");
     assert_eq!(f.peer.lock().unwrap().messages.len(), 1);
     f.ack(&eid).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_and_mcp_bind_the_same_thread_without_contention() {
+    let f = Fixture::new(LOCAL).await;
+    let link = meatbox_core::ThreadUrl::t3_route(LOCAL, THREAD).unwrap();
+    let owner = meatbox_harness::owner_for(&link);
+    let cli = f
+        .post(
+            "/v1/requests",
+            json!({"project":"demo","conversationId":owner.as_str(),"mode":"publish",
+            "idempotencyKey":"cli","presentation":{"question":"What?"},
+            "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+            "returnRoute":{"ownerConsumerId":owner,"verifiedConversationLink":link}}),
+        )
+        .await;
+    assert_eq!(cli["published"], false);
+    assert_eq!(f.challenge(&cli).await["published"], true);
+    let args = f.staged(true).await;
+    let mcp = f.rpc("connect_return_route", args).await;
+    assert_eq!(mcp["published"], true, "{mcp}");
+    let conversation = mcp["conversationId"].as_str().unwrap();
+    assert!(conversation.starts_with("t3-mcp-"));
+    assert_ne!(conversation, owner.as_str());
+    let rid = mcp["requestId"].as_str().unwrap();
+    let eid = f.answer(rid, None).await;
+    wait(|| {
+        f.peer
+            .lock()
+            .unwrap()
+            .hooks
+            .iter()
+            .any(|h| h["eventId"] == eid)
+    })
+    .await;
+    let hook = f.peer.lock().unwrap().hooks[0].clone();
+    assert_eq!(hook.as_object().unwrap().len(), 4);
+    assert_eq!(hook["threadUrl"], link);
+    f.ack(&eid).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verifying_the_same_webhook_releases_waiting_wakes() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(true).await;
+    f.db.execute("DELETE FROM t3_return_bindings", []).unwrap();
+    let eid = f.answer(&rid, None).await;
+    wait(|| {
+        f.number("SELECT count(*) FROM delivery_events WHERE last_error='t3_setup_required'") == 1
+    })
+    .await;
+    let second = f.ask("second").await;
+    assert_eq!(second["state"], "staged", "{second}");
+    let version = f.number("SELECT route_version FROM conversation_routes");
+    let args = f.binding(&second["requestId"], &second["setup"], true);
+    let bound = f.rpc("connect_return_route", args).await;
+    assert_eq!(bound["routeRevision"], version, "{bound}");
+    wait(|| {
+        f.peer
+            .lock()
+            .unwrap()
+            .hooks
+            .iter()
+            .any(|h| h["eventId"] == eid)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn publish_keeps_the_originating_t3_project() {
+    let f = Fixture::new(LOCAL).await;
+    f.db.execute(
+        "INSERT INTO t3_installation_projects SELECT account_id,installation_id,'other',
+        project_id FROM t3_installation_projects",
+        [],
+    )
+    .unwrap();
+    let first = f.explicit("first", "publish", PROJECT).await;
+    assert_eq!(f.challenge(&first).await["published"], true);
+    let other = f.explicit("other", "publish", "other").await;
+    assert_eq!(other["published"], false, "{other}");
+    let rid = other["requestId"].as_str().unwrap();
+    let (status, refused) = f
+        .send(
+            &f.owner,
+            "POST",
+            &format!("/v1/requests/{rid}/publish"),
+            json!({"revision":1}).to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "t3_setup_required");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webhook_retries_after_success_only_with_observed_dedupe() {
+    for observed in [true, false] {
+        let f = Fixture::new(LOCAL).await;
+        f.peer.lock().unwrap().missing = !observed;
+        let rid = f.bind(true).await;
+        assert_eq!(
+            f.number("SELECT dedupe_verified FROM t3_return_bindings"),
+            i64::from(observed)
+        );
+        let eid = f.answer(&rid, None).await;
+        wait(|| f.peer.lock().unwrap().hooks.len() == 1).await;
+        f.resume().await;
+        if observed {
+            wait(|| f.peer.lock().unwrap().hooks.len() == 2).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(f.peer.lock().unwrap().hooks.len(), 1);
+        }
+        f.ack(&eid).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locked_credentials_defer_an_uncertain_send_until_the_same_grant_returns() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    f.peer.lock().unwrap().lost = true;
+    let eid = f.answer(&rid, None).await;
+    wait(|| {
+        f.number("SELECT count(*) FROM delivery_events WHERE lease_id IS NULL AND attempt_count=1")
+            == 1
+    })
+    .await;
+    {
+        let mut peer = f.peer.lock().unwrap();
+        peer.lost = false;
+        peer.locked = true;
+    }
+    f.resume().await;
+    wait(|| f.number("SELECT next_retry_at FROM delivery_events") > 0).await;
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_delivery_attempts WHERE hold_reason IS NOT NULL"),
+        0
+    );
+    f.peer.lock().unwrap().locked = false;
+    f.resume().await;
+    wait(|| f.number("SELECT count(*) FROM t3_delivery_attempts WHERE message_id='m'") == 1).await;
+    let messages = f.peer.lock().unwrap().messages.clone();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0], messages[1]);
+    f.ack(&eid).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebinding_an_outbound_thread_records_the_new_mode_ceiling() {
+    let f = Fixture::new(LOCAL).await;
+    let first = f.explicit("first", "publish", PROJECT).await;
+    assert_eq!(f.challenge(&first).await["published"], true);
+    let second = f.explicit("second", "staged", PROJECT).await;
+    f.peer.lock().unwrap().mode = Some("approval-required".into());
+    let rebound = f.challenge(&second).await;
+    assert_eq!(rebound["published"], true, "{rebound}");
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_return_bindings WHERE runtime_mode='approval-required'"),
+        1
+    );
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 2);
 }

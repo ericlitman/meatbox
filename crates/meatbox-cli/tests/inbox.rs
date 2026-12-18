@@ -2078,6 +2078,186 @@ async fn retry_ignores_a_shadowed_t3_webhook_environment_value() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_ask_retry_keeps_the_verified_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let (hook, mut wakes) = relay().await;
+    let ask = || {
+        let mut cmd = t3_cli(root, "x");
+        cmd.env("T3CODE_WEBHOOK_URL", TASK_URL).args([
+            "ask",
+            "--question",
+            "Ship?",
+            "--idempotency-key",
+            "retry",
+        ]);
+        cmd
+    };
+    let first = staged(&mut ask());
+    let id = first["requestId"].as_str().unwrap();
+    let bound = run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "1",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            &hook,
+        ]),
+        0,
+    );
+    assert_eq!(bound["state"], "open");
+    let retried = run(&mut ask(), 0);
+    assert_eq!(retried["replayed"], true);
+    let answer = run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(5), wakes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake["eventId"], answer["event"]["eventId"]);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_check_is_not_ready_for_a_replacement_webhook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "1",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            TASK_URL,
+        ]),
+        0,
+    );
+    let manifest = json!({"presentation":{"question":"Ship?"},"interaction":{"kind":"response"}});
+    fs::write(root.join("ask.json"), manifest.to_string()).unwrap();
+    let check = |hook: &str| {
+        run(
+            t3_cli(root, "x")
+                .env("T3CODE_WEBHOOK_URL", hook)
+                .args(["check", "--file", "ask.json"]),
+            0,
+        )["routeReady"]
+            .clone()
+    };
+    assert_eq!(check(TASK_URL), true);
+    assert_eq!(
+        check("http://127.0.0.1:2/v1/hooks/0123456789abcdef/task/test"),
+        false
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_connect_replay_survives_a_later_route_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let first = staged(t3_cli(root, "x").args(["ask", "--question", "Ship?"]));
+    let id = first["requestId"].as_str().unwrap();
+    let connect = [
+        "connect",
+        "t3",
+        "--publish",
+        id,
+        "--revision",
+        "1",
+        "--scheduled-task-id",
+        "task",
+        "--webhook-url",
+        TASK_URL,
+    ];
+    assert_eq!(run(t3_cli(root, "x").args(connect), 0)["state"], "open");
+    run(
+        t3_cli(root, "x").args(["connect", "t3", "--webhook-url", "http://127.0.0.1:1/later"]),
+        0,
+    );
+    assert_eq!(run(t3_cli(root, "x").args(connect), 0)["replayed"], true);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t3_ask_replay_reports_the_live_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    install_t3(&url, &token, &project);
+    let ask = || {
+        let mut cmd = t3_cli(root, "x");
+        cmd.args(["ask", "--question", "Ship?", "--idempotency-key", "live"]);
+        cmd
+    };
+    let first = staged(&mut ask());
+    let id = first["requestId"].as_str().unwrap();
+    let update = json!({"presentation":{"question":"Ship now?"},
+        "interaction":{"kind":"response"},"changeSummary":"Reworded"});
+    fs::write(root.join("update.json"), update.to_string()).unwrap();
+    run(
+        cli(root).args([
+            "revise",
+            id,
+            "--expected-revision",
+            "1",
+            "--file",
+            "update.json",
+        ]),
+        0,
+    );
+    let revised = staged(&mut ask());
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["state"], "staged");
+    assert_eq!(revised["setup"]["argv"][6], "2");
+    run(
+        t3_cli(root, "x").args([
+            "connect",
+            "t3",
+            "--publish",
+            id,
+            "--revision",
+            "2",
+            "--scheduled-task-id",
+            "task",
+            "--webhook-url",
+            TASK_URL,
+        ]),
+        0,
+    );
+    run(cli(root).args(["answer", id, "--text", "yes"]), 0);
+    let answered = run(&mut ask(), 0);
+    assert_eq!(answered["state"], "answered", "{answered}");
+    assert_eq!(answered["published"], true);
+    assert!(answered.get("setup").is_none());
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t3_ask_replaces_the_webhook() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -283,6 +283,7 @@ impl Service {
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(webhook::dispatch(self.db.clone()));
         tasks.spawn(t3_delivery::dispatch(self.db.clone()));
+        tasks.spawn(t3_delivery::cleanup(self.db.clone()));
         tasks.spawn(blobs::collect(self.db.clone()));
         tasks.spawn(push::dispatch(self.db.clone()));
         let (stopping, stopped) = tokio::sync::oneshot::channel();
