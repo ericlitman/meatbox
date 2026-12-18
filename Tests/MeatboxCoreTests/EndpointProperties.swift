@@ -172,14 +172,14 @@ final class StubServer: Sendable {
     private let listener: NWListener
     let received = OSAllocatedUnfairLock(initialState: [Data]())
 
-    init(responding response: String) throws {
+    init(responding response: String, interceptIdentity: Bool = true) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
         let received = received
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            connection.receiveRequest { data in
+            connection.receiveRequest(interceptIdentity: interceptIdentity) { data in
                 received.withLock { $0.append(data) }
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
                     connection.cancel()

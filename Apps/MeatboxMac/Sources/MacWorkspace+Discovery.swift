@@ -63,13 +63,59 @@ extension MacWorkspace {
         }
     }
 
-    func browse(_ updates: AsyncStream<[URL]>?) async {
-        guard let updates else { return }
-        for await endpoints in updates {
-            bonjour = endpoints
-            do {
-                try await refreshServers()
-            } catch { report(error) }
+    func runServerDiscovery(body: NotchGeometry.Body, choosingSetupServer: Bool) async {
+        guard ServerDiscovery.shouldBrowseBonjour(
+            body: body, choosingSetupServer: choosingSetupServer, preview: preview
+        ) else { return }
+        discoveryGeneration += 1
+        let generation = discoveryGeneration
+        defer {
+            if discoveryGeneration == generation {
+                bonjour = []
+            }
+        }
+        async let initial: Void = refreshOnEntry(generation: generation)
+        await ServerDiscovery.browseBonjour(
+            body: body, choosingSetupServer: choosingSetupServer, preview: preview
+        ) { endpoints in
+            await self.applyBonjour(endpoints, generation: generation)
+        }
+        await initial
+    }
+
+    private func refreshOnEntry(generation: Int) async {
+        await t3Integration.discover()
+        guard !Task.isCancelled, discoveryGeneration == generation else { return }
+        await refreshDiscoveredServers()
+    }
+
+    private func applyBonjour(_ endpoints: [URL], generation: Int) async {
+        guard !Task.isCancelled, discoveryGeneration == generation else { return }
+        bonjour = endpoints
+        await refreshDiscoveredServers()
+    }
+
+    func report(_ error: any Error) {
+        if error is URLError {
+            return
+        }
+        if error as? InboxError == .serverUpdateRequired {
+            if store?.failure != .serverUpdateRequired {
+                message = SyncFailure.serverUpdateRequired.recovery
+            }
+            return
+        }
+        message = String(describing: error)
+    }
+
+    private func refreshDiscoveredServers() async {
+        do {
+            try await refreshServers()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            report(error)
         }
     }
 }

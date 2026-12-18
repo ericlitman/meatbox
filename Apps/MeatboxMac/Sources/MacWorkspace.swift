@@ -19,6 +19,7 @@ final class MacWorkspace {
     @ObservationIgnored lazy var enrollment = OwnerEnrollment(root: root)
     var discoveredServers: [ServerCandidate] = []
     @ObservationIgnored var bonjour: [URL] = []
+    @ObservationIgnored var discoveryGeneration = 0
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
@@ -340,12 +341,6 @@ extension MacWorkspace {
     func save(_ list: [SavedAccount]) throws {
         try UserDefaults.standard.set(JSONEncoder().encode(list), forKey: "accounts")
         accounts = list
-    }
-
-    func report(_ error: any Error) {
-        if !(error is URLError) {
-            message = String(describing: error)
-        }
     }
 
     private func reset(setupOwned: Bool = false) throws {

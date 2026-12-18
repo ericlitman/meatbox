@@ -48,17 +48,35 @@ extension Data {
     }
 }
 
+private struct IdentityReply {
+    let nonce: String
+    let reply: ServerIdentity
+    let response: HTTPURLResponse
+}
+
 public extension HTTPInboxTransport {
-    func verifyIdentity(_ expected: ServerAccount? = nil) async throws -> ServerAccount {
+    private func fetchIdentity() async throws -> IdentityReply {
         let nonce = try Data.randomSecret(count: 32).base64URL
-        let origin = endpoint
         let call = try await request("v1/identity", method: "POST",
                                      body: JSONEncoder().encode(["challenge": nonce]),
                                      authenticated: false)
-        let (data, http) = try await send(call)
-        let reply = try JSONDecoder().decode(ServerIdentity.self, from: data)
+        let (data, http): (Data, HTTPURLResponse)
+        do {
+            (data, http) = try await send(call)
+        } catch InboxError.rejected(404, _) {
+            throw InboxError.serverUpdateRequired
+        }
+        return try IdentityReply(nonce: nonce,
+                                 reply: JSONDecoder().decode(ServerIdentity.self, from: data),
+                                 response: http)
+    }
+
+    func verifyIdentity(_ expected: ServerAccount? = nil) async throws -> ServerAccount {
+        let origin = endpoint
+        let fetched = try await fetchIdentity()
         guard origin == endpoint else { throw PairingProblem.changed }
-        let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved")
+        let (nonce, reply) = (fetched.nonce, fetched.reply)
+        let header = fetched.response.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved")
         if account != nil, let header, (try? reply.verify(nonce, at: origin)) == nil {
             try await follow(header, from: (origin, migrationSeq))
             return try await verifyIdentity(expected)
@@ -119,12 +137,8 @@ public extension HTTPInboxTransport {
     }
 
     private func preflight(_ current: ServerAccount) async throws {
-        let nonce = try Data.randomSecret(count: 32).base64URL
-        let call = try await request("v1/identity", method: "POST",
-                                     body: JSONEncoder().encode(["challenge": nonce]),
-                                     authenticated: false)
-        let reply: ServerIdentity = try await read(call)
-        let identity = try reply.verify(nonce, at: current.endpoint)
+        let fetched = try await fetchIdentity()
+        let identity = try fetched.reply.verify(fetched.nonce, at: current.endpoint)
         guard identity.id == current.id, identity.key == current.key
         else { throw PairingProblem.changed }
     }

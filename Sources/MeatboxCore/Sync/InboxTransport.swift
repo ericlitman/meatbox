@@ -1,14 +1,19 @@
 import Foundation
 
-public enum InboxError: Error, Equatable {
+public enum InboxError: Error, Equatable, LocalizedError {
     case wrongAccount
     case cursorExpired
     case invalidCursor
+    case serverUpdateRequired
     case conflict(String, UInt32, TerminalOutcome?)
     case rejected(Int, String)
     case invalidAction(String)
     case preflight([ValidationIssue])
     case invalidMedia
+
+    public var errorDescription: String? {
+        self == .serverUpdateRequired ? SyncFailure.serverUpdateRequired.recovery : nil
+    }
 }
 
 public struct AccountSession: Decodable, Sendable {

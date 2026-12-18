@@ -4,31 +4,6 @@ public enum SyncFreshness: Sendable {
     case unavailable, stale, live
 }
 
-public enum SyncFailure: Equatable, Sendable {
-    case noNetwork
-    case serverUnreachable(host: String)
-    case unauthorized
-    case other
-
-    init(_ error: any Error, endpoint: URL?) {
-        switch error {
-        case URLError.notConnectedToInternet:
-            self = .noNetwork
-        case InboxError.rejected(401, _), URLError.userAuthenticationRequired:
-            self = .unauthorized
-        case URLError.cannotConnectToHost, URLError.cannotFindHost, URLError.dnsLookupFailed,
-             URLError.timedOut, URLError.networkConnectionLost:
-            if let host = endpoint?.serverHost, !host.isEmpty {
-                self = .serverUnreachable(host: host)
-            } else {
-                self = .other
-            }
-        default:
-            self = .other
-        }
-    }
-}
-
 public actor SyncEngine {
     public nonisolated let drafts: DraftFileStore
     public nonisolated let draftSync: DraftSyncCoordinator?
