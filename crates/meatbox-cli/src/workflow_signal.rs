@@ -49,7 +49,11 @@ fn signal(input: &Value, env: &str, grant: Option<&Path>) -> Result<bool> {
     }
 }
 
-pub fn validate(client: &Client, record: &RouteRecord, event: &EventEnvelope) -> Result<RequestId> {
+pub fn validate(
+    client: &Client,
+    record: &RouteRecord,
+    event: &EventEnvelope,
+) -> Result<Option<RequestId>> {
     record.validate()?;
     let route = record
         .t3_workflow
@@ -77,15 +81,20 @@ pub fn validate(client: &Client, record: &RouteRecord, event: &EventEnvelope) ->
         || event.conversation_id != record.conversation_id
         || event.owner_consumer_id != record.route.owner_consumer_id
         || request["returnRoute"] != json!(record.route)
-        || request["revision"]["state"] != "answered"
-        || detail["outcome"]["kind"] != "answered"
-        || detail["outcome"]["eventId"] != json!(event.event_id)
         || answer.event_id != event.event_id
+    {
+        return Err("stale or unauthorized workflow signal".into());
+    }
+    if detail["outcome"]["eventId"] != json!(event.event_id) {
+        return Ok(None);
+    }
+    if request["revision"]["state"] != "answered"
+        || detail["outcome"]["kind"] != "answered"
         || detail["outcome"]["submission"] != json!(answer.submission)
     {
         return Err("stale or unauthorized workflow signal".into());
     }
-    Ok(id.clone())
+    Ok(Some(id.clone()))
 }
 
 pub fn deliver(
@@ -96,8 +105,10 @@ pub fn deliver(
     grant: Option<&Path>,
     lease: &Value,
     lease_seconds: u64,
-) -> Result<&'static str> {
-    let request = validate(client, record, event)?;
+) -> Result<Option<&'static str>> {
+    let Some(request) = validate(client, record, event)? else {
+        return Ok(None);
+    };
     let route = record.t3_workflow.as_ref().ok_or("missing workflow")?;
     let input = json!({"action":"signal","runId":route.run_id,"wait":route.wait_name,"signalId":event.event_id,
         "value":{"requestId":request,"eventId":event.event_id}});
@@ -117,7 +128,7 @@ pub fn deliver(
             signal(saved, &route.environment_id, grant).map_err(io::Error::other)
         },
     )?;
-    Ok(if delivered { "delivered" } else { "buffered" })
+    Ok(Some(if delivered { "delivered" } else { "buffered" }))
 }
 
 pub fn finish(
@@ -135,7 +146,7 @@ pub fn finish(
 }
 
 pub fn confirm(client: &Client, record: &RouteRecord, event: &EventEnvelope) -> Result<Value> {
-    let request = validate(client, record, event)?;
+    let request = validate(client, record, event)?.ok_or("superseded workflow answer")?;
     let path = format!("/v1/events/{}", segment(event.event_id.as_str()));
     let acknowledged = || -> Result<Option<Value>> {
         let current = client.get(&path)?;

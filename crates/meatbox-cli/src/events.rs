@@ -119,6 +119,11 @@ pub fn acknowledgement(event: &EventEnvelope) -> Value {
         "ownerConsumerId":event.owner_consumer_id})
 }
 
+fn retired(client: &Client, event: &EventEnvelope) -> Result<bool> {
+    let current = client.get(&format!("/v1/events/{}", segment(event.event_id.as_str())))?;
+    Ok(current["delivery"] == "retired")
+}
+
 fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
     Ok(match &event.payload {
         EventPayload::Answer(v) => &v.submission.request_id,
@@ -224,8 +229,10 @@ impl Listen {
                 );
                 drop(done);
                 heartbeat.join().unwrap()?;
-                let result = workflow_signal::finish(client, &record, event, lease, delivery?)?;
-                println!("{result}");
+                if let Some(delivery) = delivery? {
+                    let result = workflow_signal::finish(client, &record, event, lease, delivery)?;
+                    println!("{result}");
+                }
                 return Ok(None);
             }
             let receipt =
@@ -303,8 +310,11 @@ impl Listen {
                 };
                 let lease = &raw["leaseId"];
                 if let Err(error) = self.deliver(client, &store, &mut fetched, lease) {
-                    change(client, &fetched.event, "nack", json!({"leaseId":lease}))?;
-                    return Err(error);
+                    let nack = change(client, &fetched.event, "nack", json!({"leaseId":lease}));
+                    if nack.is_ok() || !self.t3_workflow || !retired(client, &fetched.event)? {
+                        nack?;
+                        return Err(error);
+                    }
                 }
             } else if self.once && !self.jsonl {
                 println!("{data}");
@@ -330,9 +340,10 @@ impl Command {
                 let event: EventEnvelope = serde_json::from_value(raw)?;
                 let store = client.store()?;
                 verify_actor(client, &store, &event)?;
+                let workflow = client.get("/v1/session")?["workflowEnvironmentId"].is_string();
                 if let Some(record) = store
                     .route(&event.conversation_id)?
-                    .filter(|r| r.t3_workflow.is_some())
+                    .filter(|r| workflow && r.t3_workflow.is_some())
                 {
                     workflow_signal::confirm(client, &record, &event)?
                 } else {

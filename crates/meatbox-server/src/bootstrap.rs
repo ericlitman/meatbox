@@ -226,6 +226,7 @@ pub fn remote(
 
 pub fn resume_remote(
     dir: PathBuf,
+    from: &str,
     url: &str,
     install: &str,
     key: &str,
@@ -237,12 +238,39 @@ pub fn resume_remote(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let account = Account::read(&tx, dir.join("blobs"), Webhooks::PublicOnly)?;
-    if account.public_url != url
+    let mut account = Account::read(&tx, dir.join("blobs"), Webhooks::PublicOnly)?;
+    if account.public_url != from
         || account.account_id != account_id
         || account.public_key_ed25519 != public_key
     {
         return Err("remote account changed".into());
+    }
+    if from != url {
+        if !url.starts_with("https://") || !endpoint::valid_target(url) {
+            return Err("invalid remote installation".into());
+        }
+        let start = now();
+        if tx.execute(
+            "UPDATE pending_bootstrap SET proposal_id=?,created_at=?,claim_expires_at=?
+             WHERE account_id=? AND managed_install_id=? AND claim_public_key=?
+             AND NOT EXISTS(SELECT 1 FROM credentials)",
+            params![
+                id("proposal").map_err(|e| e.1)?,
+                start,
+                start + 300,
+                account.account_id,
+                install,
+                B64.decode(key)?
+            ],
+        )? != 1
+        {
+            return Err("remote account already claimed".into());
+        }
+        tx.execute(
+            "UPDATE accounts SET public_url=?,config_version=config_version+1 WHERE account_id=?",
+            params![url, account.account_id],
+        )?;
+        account.public_url = url.to_owned();
     }
     let result = description(&tx, &account, install, key).map_err(|e| e.1)?;
     tx.commit()?;

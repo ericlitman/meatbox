@@ -8,7 +8,9 @@ let serverSigningKey = Curve25519.Signing.PrivateKey()
 
 extension NWConnection {
     func receiveRequest(
-        pending: Data = Data(), respond: @escaping @Sendable (Data) -> Void
+        pending: Data = Data(),
+        advertising: @escaping @Sendable (String) -> String = { $0 },
+        respond: @escaping @Sendable (Data) -> Void
     ) {
         receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
             guard let data else { return }
@@ -16,12 +18,14 @@ extension NWConnection {
             guard let request = String(data: bytes, encoding: .utf8),
                   let end = request.range(of: "\r\n\r\n")
             else {
-                return self.receiveRequest(pending: bytes, respond: respond)
+                return self.receiveRequest(pending: bytes, advertising: advertising,
+                                           respond: respond)
             }
             let body = Data(request[end.upperBound...].utf8)
             let length = request.lowercased().firstMatch(of: /content-length: (\d+)/)
             if let length, body.count < Int(length.1) ?? 0 {
-                return self.receiveRequest(pending: bytes, respond: respond)
+                return self.receiveRequest(pending: bytes, advertising: advertising,
+                                           respond: respond)
             }
             guard let path = request.firstMatch(of: #/^POST (\S*)/v1/identity /#)?.1 else {
                 return respond(bytes)
@@ -31,7 +35,7 @@ extension NWConnection {
                   let host = request.firstMatch(of: /\r\nHost: ([^\r]*)/)?.1
             else { return self.cancel() }
             let key = serverSigningKey.publicKey.rawRepresentation.base64URL
-            let url = "http://\(host)\(path)"
+            let url = advertising("http://\(host)\(path)")
             let message = ["meatbox-identity-v1", "synthetic", key, url, challenge]
                 .joined(separator: "\n")
             guard let signature = try? serverSigningKey.signature(for: Data(message.utf8)),
@@ -56,13 +60,16 @@ final class RoutingServer: Sendable {
         try self.init { line, _ in route(line) }
     }
 
-    init(respond: @escaping @Sendable (String, Data) -> String?) throws {
+    init(
+        advertising: @escaping @Sendable (String) -> String = { $0 },
+        respond: @escaping @Sendable (String, Data) -> String?
+    ) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
-            connection.receiveRequest { data in
+            connection.receiveRequest(advertising: advertising) { data in
                 let line = (String(data: data, encoding: .utf8) ?? "")
                     .prefix { $0 != "\r" && $0 != "\n" }
                 guard let end = data.range(of: Data("\r\n\r\n".utf8)),

@@ -29,8 +29,10 @@
             "setup.\(purpose).\(host)"
         }
 
-        public static func publisherPurpose(for account: ServerAccount) -> String {
-            "publisher.\(account.id.stringValue).\(account.endpoint.absoluteString)"
+        public static func publisherPurpose(
+            for account: ServerAccount, migrationSeq: UInt64
+        ) -> String {
+            "publisher.\(account.id.stringValue).\(migrationSeq).\(account.endpoint.absoluteString)"
         }
 
         public static func finishInstallation(on host: String) {

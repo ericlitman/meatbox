@@ -8,6 +8,7 @@ extension MacT3Integration {
         stopPublisherObservers()
         let account = try await owner.verifyIdentity()
         guard account.endpoint.scheme == "https" else { return }
+        let migrationSeq = try await owner.sessionInfo().migrationSeq ?? 0
         for (host, publisher) in integration.publishers {
             let command = SetupServerView.installer + " publisher --url " +
                 LinkedHostSetup.quote(account.endpoint.absoluteString) + " --account-id " +
@@ -23,9 +24,8 @@ extension MacT3Integration {
             case let .ready(instance):
                 provider = instance
             }
-            let setup = LinkedHostSetup(host: host,
-                                        purpose: LinkedHostSetup.publisherPurpose(for: account),
-                                        client: client)
+            let purpose = LinkedHostSetup.publisherPurpose(for: account, migrationSeq: migrationSeq)
+            let setup = LinkedHostSetup(host: host, purpose: purpose, client: client)
             do {
                 let receipt = try await setup.launch(command, output: LinkedHostSetup.schema([
                     "enrolled": "boolean", "environmentId": "string", "purpose": "string",

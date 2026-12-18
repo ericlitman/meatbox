@@ -44,7 +44,7 @@ pub fn valid_target(to: &str) -> bool {
         };
         return match url.host() {
             Some(Host::Domain("localhost")) => true,
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
             _ => false,
         };

@@ -213,6 +213,7 @@ async fn remote_claim_requires_signed_unexpired_proposal_and_recovers_by_session
             meatbox_server::bootstrap::resume_remote(
                 dir.path().into(),
                 endpoint,
+                endpoint,
                 "install-test",
                 key,
                 claim["accountId"].as_str().unwrap(),
@@ -233,6 +234,87 @@ async fn remote_claim_requires_signed_unexpired_proposal_and_recovers_by_session
             assert!(result.is_err());
         }
     }
+}
+
+#[tokio::test]
+async fn an_unclaimed_remote_account_follows_a_retried_serve_url() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let key = SigningKey::from_bytes(&[8; 32]);
+    let claim_key = B64.encode(key.verifying_key().to_bytes());
+    let (first, second) = ("https://inbox.example:7443", "https://inbox.example:8443");
+    let original = meatbox_server::bootstrap::remote(
+        dir.path().into(),
+        first.into(),
+        "install-test".into(),
+        claim_key.clone(),
+    )
+    .unwrap();
+    let account = original["claim"]["accountId"].as_str().unwrap();
+    let public_key = original["claim"]["publicKeyEd25519"].as_str().unwrap();
+    let addr = "127.0.0.1:7420".parse().unwrap();
+    let service = Service::listen_at(dir.path().into(), None, addr, false, Webhooks::PublicOnly)
+        .await
+        .unwrap();
+    let resume = |from: &str, to: &str, install: &str, claim_key: &str| {
+        meatbox_server::bootstrap::resume_remote(
+            dir.path().into(),
+            from,
+            to,
+            install,
+            claim_key,
+            account,
+            public_key,
+        )
+    };
+    assert!(resume(first, second, "install-other", &claim_key).is_err());
+    assert!(resume(first, second, "install-test", &B64.encode([9; 32])).is_err());
+    let moved = resume(first, second, "install-test", &claim_key).unwrap();
+    let claim = &moved["claim"];
+    assert_eq!(claim["publicUrl"], second);
+    assert_ne!(claim["proposalId"], original["claim"]["proposalId"]);
+    let canonical = format!(
+        "meatbox-bootstrap-v1\n{account}\n{public_key}\n{second}\ninstall-test\n{}\n{claim_key}\n{}",
+        claim["proposalId"].as_str().unwrap(),
+        claim["expiresAt"]
+    );
+    VerifyingKey::from_bytes(&B64.decode(public_key).unwrap().try_into().unwrap())
+        .unwrap()
+        .verify_strict(
+            canonical.as_bytes(),
+            &Signature::from_slice(&B64.decode(moved["signature"].as_str().unwrap()).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+    let challenge = json!({"challenge":B64.encode([0; 32])});
+    let identity = post(service.router(), "/v1/identity", None, challenge).await;
+    assert_eq!(identity.1["publicUrl"], second);
+    let id = format!("cred_{}", B64.encode([7; 16]));
+    let hash = hex::encode(Sha256::digest(format!("mbx_owner_device_{id}.token")));
+    let attempt = |claim: &Value, canonical: &str| {
+        let signed = key.sign(format!("{canonical}\n{id}\n{hash}").as_bytes());
+        post(
+            service.router(),
+            "/v1/bootstrap/claim",
+            None,
+            json!({"claim":claim,"credentialId":id,"tokenHash":hash,
+                "signature":B64.encode(signed.to_bytes())}),
+        )
+    };
+    let stale = canonical.replace(second, first).replace(
+        claim["proposalId"].as_str().unwrap(),
+        original["claim"]["proposalId"].as_str().unwrap(),
+    );
+    assert_eq!(attempt(&original["claim"], &stale).await.0, 403);
+    assert_eq!(attempt(claim, &canonical).await.0, 200);
+    assert!(resume(
+        second,
+        "https://inbox.example:9443",
+        "install-test",
+        &claim_key
+    )
+    .is_err());
 }
 
 #[tokio::test]

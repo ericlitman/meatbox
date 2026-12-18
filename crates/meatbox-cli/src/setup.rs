@@ -106,15 +106,19 @@ impl Setup {
                     let claim = &saved["claim"];
                     if claim["installationId"] != installation_id
                         || claim["claimPublicKey"] != claim_key
-                        || claim["publicUrl"] != approve
                     {
                         return Err("another installation owns the remote service".into());
                     }
+                    let from = field(claim, "publicUrl")?;
+                    if from != approve && receipt.exists() {
+                        return Err("reconcile the previous Serve receipt first".into());
+                    }
                     let id = field(claim, "accountId")?;
                     let key = field(claim, "publicKeyEd25519")?;
-                    if client.verify_backend(id, key, &approve).is_ok() {
+                    if client.verify_backend(id, key, from).is_ok() {
                         let mut data = meatbox_server::bootstrap::resume_remote(
                             state.join("server"),
+                            from,
                             &approve,
                             &installation_id,
                             &claim_key,
@@ -122,8 +126,8 @@ impl Setup {
                             key,
                         )?;
                         data["service"] = json!(unit.status()?);
-                        apply(client, plan, &approve, id, key, &approve)?;
                         client::save_file(&state, "remote.json", &serde_json::to_vec(&data)?)?;
+                        apply(client, plan, &approve, id, key, &approve)?;
                         return Ok(data);
                     }
                 }
@@ -206,16 +210,70 @@ fn enroll(
     if !url.starts_with("https://") {
         return Err(invalid("publisher enrollment requires HTTPS"));
     }
-    client.identity(url, id, key, url)?;
-    let (_, dir) = client::account_dir(&client.state, id)?;
-    if dir.join("profile.json").exists() {
-        return Err("profile exists, use a separate --state-dir".into());
+    let purpose = enroll_at(client, url, id, key, environment, workflow)?;
+    if !workflow {
+        install::apply(false)?;
     }
+    Ok(json!({"enrolled":true,"environmentId":environment,"purpose":purpose}))
+}
+
+fn granted(session: &Value, environment: &str, workflow: bool) -> bool {
+    session["credentialKind"] == "publisher"
+        && session["allowAllProjects"] == false
+        && session["allowedProjectIds"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+        && session["workflowEnvironmentId"] == json!(workflow.then_some(environment))
+}
+
+fn current_publisher(
+    client: &Client,
+    url: &str,
+    id: &str,
+    key: &str,
+    environment: &str,
+    workflow: bool,
+) -> Result<bool> {
+    let Some(token) = client.saved_publisher_token(id, key)? else {
+        return Ok(false);
+    };
+    let session = match client.destination_session(url, &token, id, key, url) {
+        Ok(session) => session,
+        Err(error)
+            if error
+                .downcast_ref::<Failure>()
+                .is_some_and(|Failure(_, body)| {
+                    matches!(body["status"].as_u64(), Some(401 | 403))
+                }) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    if !granted(&session, environment, workflow) {
+        return Ok(false);
+    }
+    client.refresh_publisher(&session, &token)?;
+    Ok(true)
+}
+
+fn enroll_at(
+    client: &Client,
+    url: &str,
+    id: &str,
+    key: &str,
+    environment: &str,
+    workflow: bool,
+) -> Result<&'static str> {
+    client.identity(url, id, key, url)?;
     let purpose = if workflow {
         "workflow_publisher"
     } else {
         "publisher"
     };
+    if current_publisher(client, url, id, key, environment, workflow)? {
+        return Ok(purpose);
+    }
     let credential = format!(
         "cred_{}",
         B64.encode(secret_bytes::<16>().map_err(|_| "credential generation failed")?)
@@ -271,22 +329,12 @@ fn enroll(
     if completion.is_ok_and(|v| v["status"] != "completed") {
         return Err("publisher enrollment incomplete".into());
     }
-    let session = client.destination_session(url, &token, id, key)?;
-    if session["credentialId"] != credential
-        || session["credentialKind"] != "publisher"
-        || session["allowAllProjects"] != false
-        || session["allowedProjectIds"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
-        || session["workflowEnvironmentId"] != json!(workflow.then_some(environment))
-    {
+    let session = client.destination_session(url, &token, id, key, url)?;
+    if session["credentialId"] != credential || !granted(&session, environment, workflow) {
         return Err("publisher grant mismatch".into());
     }
     client.save_publisher(session, token)?;
-    if !workflow {
-        install::apply(false)?;
-    }
-    Ok(json!({"enrolled":true,"environmentId":environment,"purpose":purpose}))
+    Ok(purpose)
 }
 
 fn comparison(
@@ -314,6 +362,143 @@ fn comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Owner {
+        url: String,
+        token: String,
+    }
+
+    impl Owner {
+        fn call(&self, path: &str, body: Option<Value>) -> Value {
+            let url = format!("{}{path}", self.url);
+            let auth = format!("Bearer {}", self.token);
+            let response = match body {
+                Some(body) => ureq::post(url)
+                    .header("x-meatbox-schema-version", "1")
+                    .header("authorization", auth)
+                    .send_json(body),
+                None => ureq::get(url)
+                    .header("x-meatbox-schema-version", "1")
+                    .header("authorization", auth)
+                    .call(),
+            };
+            response.unwrap().body_mut().read_json().unwrap()
+        }
+
+        fn pending(&self, wait: u64) -> Vec<Value> {
+            let path = format!("/v1/pair/requests?waitSeconds={wait}");
+            self.call(&path, None)["requests"]
+                .as_array()
+                .unwrap()
+                .clone()
+        }
+    }
+
+    fn profile_path(state: &std::path::Path, id: &str) -> PathBuf {
+        client::account_dir(state, id)
+            .unwrap()
+            .1
+            .join("profile.json")
+    }
+
+    fn edit_profile(state: &std::path::Path, id: &str, change: impl FnOnce(&mut Value)) {
+        let path = profile_path(state, id);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut saved);
+        client::save_file(
+            path.parent().unwrap(),
+            "profile.json",
+            &serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publisher_setup_refreshes_a_moved_profile_and_reenrolls_a_revoked_one() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let service = meatbox_server::Service::open(
+            dir.path().join("server"),
+            url.clone(),
+            true,
+            meatbox_server::Webhooks::AllowPrivate,
+        )
+        .await
+        .unwrap();
+        let owner = Owner {
+            url: url.clone(),
+            token: service.bootstrap_token.clone().unwrap(),
+        };
+        let server = tokio::spawn(service.serve(listener, std::future::pending()));
+        let session = owner.call("/v1/session", None);
+        let id = session["accountId"].as_str().unwrap();
+        let key = session["publicKeyEd25519"].as_str().unwrap();
+        let project = owner.call("/v1/projects", Some(json!({"slug":"demo"})))["projectId"].clone();
+        let state = dir.path().join("cli");
+        let client = Client::new(state.clone(), None, Default::default());
+        let enroll = || enroll_at(&client, &url, id, key, "env-demo", true);
+        let approved = || {
+            std::thread::scope(|scope| {
+                let enrolling = scope.spawn(enroll);
+                let request = owner.pending(30).remove(0);
+                let code = meatbox_server::request_code(
+                    request["requestId"].as_str().unwrap(),
+                    [id, key, &url],
+                    request["proposedCredentialId"].as_str().unwrap(),
+                    request["proposedTokenHash"].as_str().unwrap(),
+                    "workflow_publisher",
+                    Some("env-demo"),
+                );
+                let decision = format!(
+                    "/v1/pair/requests/{}/decision",
+                    request["requestId"].as_str().unwrap()
+                );
+                owner.call(
+                    &decision,
+                    Some(json!({"approve":true,"code":code,"approvedProjectIds":[project]})),
+                );
+                enrolling.join().unwrap().unwrap();
+            });
+            let saved: Value =
+                serde_json::from_slice(&fs::read(profile_path(&state, id)).unwrap()).unwrap();
+            saved
+        };
+        let first = approved();
+        assert_eq!(first["publicUrl"], url);
+
+        edit_profile(&state, id, |saved| {
+            saved["publicUrl"] = json!("http://127.0.0.1:1");
+        });
+        assert_eq!(enroll().unwrap(), "workflow_publisher");
+        assert!(owner.pending(0).is_empty());
+        let moved: Value =
+            serde_json::from_slice(&fs::read(profile_path(&state, id)).unwrap()).unwrap();
+        assert_eq!(moved["publicUrl"], url);
+        assert_eq!(moved["token"], first["token"]);
+
+        let revoke = format!(
+            "/v1/credentials/{}/revoke",
+            first["credentialId"].as_str().unwrap()
+        );
+        owner.call(&revoke, Some(json!({})));
+        let replaced = approved();
+        assert_ne!(replaced["token"], first["token"]);
+        assert_eq!(replaced["credentialKind"], "publisher");
+
+        for (field, value) in [
+            ("publicKeyEd25519", json!("other")),
+            ("credentialKind", json!("owner_device")),
+            ("manages", json!(true)),
+        ] {
+            let original = replaced[field].clone();
+            edit_profile(&state, id, |saved| saved[field] = value);
+            assert!(enroll().is_err());
+            assert!(owner.pending(0).is_empty());
+            edit_profile(&state, id, |saved| saved[field] = original);
+        }
+        server.abort();
+    }
 
     #[test]
     fn comparison_code_is_derived_from_the_local_proposal() {

@@ -266,6 +266,11 @@ impl Database {
                             "public URL conflicts with saved account, use endpoint-migrate".into(),
                         );
                     }
+                    tx.execute(
+                        "UPDATE accounts SET public_url_explicit=1,config_version=config_version+1
+                        WHERE public_url_explicit=0",
+                        [],
+                    )?;
                 }
                 None => {
                     tx.execute(

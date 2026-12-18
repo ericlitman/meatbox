@@ -125,6 +125,18 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
     assert!(verify(&sign(&migration, false), "example", from, 0, now));
 }
 
+#[test]
+fn loopback_targets_match_the_app_allowlist() {
+    for (target, allowed) in [
+        ("http://127.0.0.1:7420", true),
+        ("http://localhost:7420", true),
+        ("http://[::1]:7420", true),
+        ("http://127.0.0.2:7420", false),
+    ] {
+        assert_eq!(endpoint::valid_target(target), allowed, "{target}");
+    }
+}
+
 #[tokio::test]
 async fn owner_can_reverse_https_only_to_loopback() {
     let dir = tempfile::tempdir().unwrap();
@@ -174,6 +186,20 @@ async fn inferred_endpoint_follows_the_bind_address() {
             .await
             .unwrap();
         assert_eq!(*service.endpoints().borrow(), format!("http://{addr}"));
+    }
+}
+
+#[tokio::test]
+async fn a_matching_startup_url_is_saved_as_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let confirmed = "http://127.0.0.1:7420";
+    for (url, port) in [(None, 7420), (Some(confirmed), 7420), (None, 7421)] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let url = url.map(Into::into);
+        let service = Service::listen_at(dir.path().into(), url, addr, true, Webhooks::PublicOnly)
+            .await
+            .unwrap();
+        assert_eq!(*service.endpoints().borrow(), confirmed);
     }
 }
 

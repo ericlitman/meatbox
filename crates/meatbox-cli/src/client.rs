@@ -179,6 +179,21 @@ impl Profile {
         Ok(profile)
     }
 
+    fn publisher(saved: Option<Self>, id: &str, key: &str) -> Result<Option<Self>> {
+        match saved {
+            Some(saved)
+                if saved.account_id != id
+                    || saved.public_key_ed25519 != key
+                    || saved.credential_kind != "publisher"
+                    || saved.manages
+                    || !saved.token.starts_with("mbx_publisher_") =>
+            {
+                Err("profile exists, use a separate --state-dir".into())
+            }
+            saved => Ok(saved),
+        }
+    }
+
     fn locked(
         state: &Path,
         account_id: &str,
@@ -551,6 +566,7 @@ impl Client {
                 &saved.token,
                 &saved.account_id,
                 &saved.public_key_ed25519,
+                &migration.to_endpoint,
             )?;
         }
         if changed || moved.is_some() {
@@ -610,6 +626,7 @@ impl Client {
         token: &str,
         account: &str,
         key: &str,
+        advertised: &str,
     ) -> Result<Value> {
         let request = Request::get(format!("{url}/v1/session"))
             .header("x-meatbox-schema-version", "1")
@@ -618,7 +635,7 @@ impl Client {
         let session = read(&mut self.send(request)?)?;
         if session["accountId"] != account
             || session["publicKeyEd25519"] != key
-            || session["publicUrl"] != url
+            || session["publicUrl"] != advertised
         {
             return Err("destination session mismatch".into());
         }
@@ -627,10 +644,21 @@ impl Client {
 
     pub fn migrate(&self, url: String, ttl: u64) -> Result<Value> {
         let url = endpoint::normalize(&url).ok_or("invalid URL")?;
+        let saved_url = {
+            let profile = self.profile()?;
+            let profile = profile.as_ref().unwrap();
+            profile
+                .env_cache
+                .is_none()
+                .then(|| profile.public_url.clone())
+        };
         let session = self.get("/v1/session")?;
         let account = field(&session, "accountId")?;
         let key = field(&session, "publicKeyEd25519")?;
-        let current = field(&session, "publicUrl")?;
+        let live = field(&session, "publicUrl")?;
+        let live_seq = session["migrationSeq"]
+            .as_u64()
+            .ok_or("missing migrationSeq")?;
         {
             let profile = self.profile()?;
             let profile = profile.as_ref().unwrap();
@@ -640,23 +668,33 @@ impl Client {
                 return Err("account pin mismatch".into());
             }
         }
-        self.identity(&url, account, key, current)?;
+        let (current, seq) = match saved_url {
+            Some(saved) if saved != url && live == url => (
+                saved,
+                live_seq.checked_sub(1).ok_or("invalid migrationSeq")?,
+            ),
+            Some(saved) if saved != url && live != saved => {
+                return Err("endpoint changed since this profile was saved".into());
+            }
+            _ => (live.to_owned(), live_seq),
+        };
+        let advertised = if live == url { &url } else { &current };
+        let token = self.profile()?.as_ref().unwrap().token.clone();
+        self.identity(&url, account, key, advertised)?;
+        self.destination_session(&url, &token, account, key, advertised)?;
         let result = self.post(
             "/v1/endpoint-migration",
             json!({"toEndpoint":url,"ttlSeconds":ttl,
-            "expectedPublicUrl":current,"migrationSeq":session["migrationSeq"]}),
+            "expectedPublicUrl":current,"migrationSeq":seq}),
         )?;
         self.identity(&url, account, key, &url)?;
-        let token = self.profile()?.as_ref().unwrap().token.clone();
-        self.destination_session(&url, &token, account, key)?;
+        self.destination_session(&url, &token, account, key, &url)?;
         let migration = endpoint::verify(
             field(&result, "signedHeaderValue")?,
             key,
             account,
-            current,
-            session["migrationSeq"]
-                .as_u64()
-                .ok_or("missing migrationSeq")?,
+            &current,
+            seq,
             OffsetDateTime::now_utc(),
         )
         .filter(|migration| migration.to_endpoint == url)
@@ -670,12 +708,34 @@ impl Client {
         Ok(result)
     }
 
+    pub fn saved_publisher_token(&self, id: &str, key: &str) -> Result<Option<String>> {
+        let (_lock, saved) = Profile::locked(&self.state, id, None)?;
+        Ok(Profile::publisher(saved, id, key)?.map(|profile| profile.token))
+    }
+
+    pub fn refresh_publisher(&self, session: &Value, token: &str) -> Result<()> {
+        let id = field(session, "accountId")?;
+        let (_lock, saved) = Profile::locked(&self.state, id, None)?;
+        let mut profile = Profile::publisher(saved, id, field(session, "publicKeyEd25519")?)?
+            .filter(|profile| profile.token == token)
+            .ok_or("publisher profile changed")?;
+        profile.public_url = field(session, "publicUrl")?.to_owned();
+        profile.last_migration_seq = session["migrationSeq"]
+            .as_u64()
+            .ok_or("missing migrationSeq")?;
+        profile.stale = true;
+        profile.etag = None;
+        if profile.config.is_object() {
+            profile.config["publicUrl"] = json!(profile.public_url);
+        }
+        profile.save(&self.state)?;
+        Ok(())
+    }
+
     pub fn save_publisher(&self, session: Value, token: String) -> Result<()> {
         let id = field(&session, "accountId")?;
         let (_lock, saved) = Profile::locked(&self.state, id, None)?;
-        if saved.is_some() {
-            return Err("profile exists, use a separate --state-dir".into());
-        }
+        Profile::publisher(saved, id, field(&session, "publicKeyEd25519")?)?;
         let mut data = session.clone();
         data["manages"] = json!(false);
         data["config"] = Value::Null;

@@ -182,14 +182,21 @@ async fn publisher_is_bound_to_approved_purpose_environment_and_projects() {
     let mut proposal = json!({
         "deviceName":"Workflow publisher","purpose":"publisher","proposedCredentialId":id,
         "proposedTokenHash":hex::encode(Sha256::digest(&token)),
-        "pollSecretHash":hex::encode(Sha256::digest("proof")),
-        "approvedProjectIds":["ignored"],"workflowEnvironmentId":"ignored"
+        "pollSecretHash":hex::encode(Sha256::digest("proof"))
     });
     assert_eq!(
         post(router.clone(), PATH, None, proposal.clone()).await.0,
         400
     );
     proposal["environmentId"] = json!("env-demo");
+    for (field, value) in [
+        ("approvedProjectIds", json!([allowed])),
+        ("workflowEnvironmentId", json!("env-demo")),
+    ] {
+        let mut extra = proposal.clone();
+        extra[field] = value;
+        assert_eq!(post(router.clone(), PATH, None, extra).await.0, 422);
+    }
     let (status, pending) = post(router.clone(), PATH, None, proposal.clone()).await;
     assert_eq!(status, 201);
     let rid = pending["requestId"].as_str().unwrap();

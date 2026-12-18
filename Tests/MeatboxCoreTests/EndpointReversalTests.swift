@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 @testable import MeatboxCore
+import os
 import Testing
 
 @Test func signedReversalVerifiesLoopbackIdentity() async throws {
@@ -42,4 +43,52 @@ import Testing
                                           publicKeyEd25519: key.base64URL, credentials: credentials)
     #expect(await restored.migrationSeq == 2)
     #expect(await restored.endpoint == local)
+}
+
+@Test(arguments: [false, true])
+func migrationChecksAuthenticatedAccessThroughTheTarget(authorized: Bool) async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let current = OSAllocatedUnfairLock(initialState: "")
+    let committed = OSAllocatedUnfairLock(initialState: false)
+    let key = serverSigningKey.publicKey.rawRepresentation.base64URL
+    let respond: @Sendable (String, Data) -> String? = { line, _ in
+        let session = """
+        {"accountId":"synthetic","accountDisplayName":"Example","credentialId":"device",
+        "publicKeyEd25519":"\(key)","publicUrl":"\(current.withLock { $0 })","migrationSeq":0,
+        "credentialKind":"owner_device","label":"Mac","allowAllProjects":true,
+        "allowedProjectIds":[],"allowedOperations":["*"],"configVersion":1,
+        "serverTime":"2026-01-01T00:00:00Z"}
+        """
+        let (status, body): (String, String)
+        if line.hasPrefix("GET /v1/session ") {
+            (status, body) = ("200 OK", session)
+        } else if line.hasPrefix("GET /moved/v1/session ") {
+            (status, body) = authorized ? ("200 OK", session)
+                : ("401 Unauthorized", #"{"code":"unauthorized"}"#)
+        } else if line.hasPrefix("POST /v1/endpoint-migration ") {
+            committed.withLock { $0 = true }
+            (status, body) = ("409 Conflict", #"{"code":"stale_endpoint"}"#)
+        } else {
+            return nil
+        }
+        return "HTTP/1.1 \(status)\r\nX-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n"
+            + "Content-Length: \(body.utf8.count)\r\n\r\n" + body
+    }
+    let server = try RoutingServer(advertising: { _ in current.withLock { $0 } },
+                                   respond: respond)
+    defer { withExtendedLifetime(server) {} }
+    let endpoint = try await server.start()
+    current.withLock { $0 = endpoint.absoluteString }
+    let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("mbx_owner_device_device.synthetic", for: account.accountId)
+    let transport = try HTTPInboxTransport(endpoint: endpoint, account: account,
+                                           publicKeyEd25519: key, credentials: credentials)
+    let rejection = authorized ? InboxError.rejected(409, "stale_endpoint")
+        : InboxError.rejected(401, "unauthorized")
+    await #expect(throws: rejection) {
+        try await transport.migrate(to: endpoint.appending(path: "moved"))
+    }
+    #expect(committed.withLock { $0 } == authorized)
 }

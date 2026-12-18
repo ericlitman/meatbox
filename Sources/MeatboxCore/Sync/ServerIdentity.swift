@@ -84,6 +84,7 @@ public extension HTTPInboxTransport {
         if current.endpoint != target {
             let probe = try HTTPInboxTransport(endpoint: target)
             try await probe.preflight(current)
+            try await destinationSession(at: target, current)
             struct Move: Encodable {
                 let expectedPublicUrl: URL
                 let migrationSeq: UInt64
@@ -107,6 +108,14 @@ public extension HTTPInboxTransport {
         guard verified.endpoint == target, try await sessionInfo().publicUrl == target
         else { throw PairingProblem.changed }
         return verified
+    }
+
+    private func destinationSession(at target: URL, _ current: ServerAccount) async throws {
+        var call = try await request("v1/session")
+        call.url = target.appending(path: "v1/session")
+        let session: AccountSession = try await read(call)
+        guard session.accountId == current.id, session.publicKeyEd25519 == current.key,
+              session.publicUrl == current.endpoint else { throw PairingProblem.changed }
     }
 
     private func preflight(_ current: ServerAccount) async throws {

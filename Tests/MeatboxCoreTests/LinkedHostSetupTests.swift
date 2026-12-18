@@ -231,18 +231,20 @@
             let server = try server()
             defer { withExtendedLifetime(server) {} }
             let client = try await client(server.start())
-            func setup(_ endpoint: String) throws -> LinkedHostSetup {
+            func setup(_ endpoint: String, _ migrationSeq: UInt64) throws -> LinkedHostSetup {
                 let account = try ServerAccount(id: AccountId("synthetic"), name: "",
                                                 endpoint: #require(URL(string: endpoint)),
                                                 key: "key")
-                return LinkedHostSetup(host: host,
-                                       purpose: LinkedHostSetup.publisherPurpose(for: account),
-                                       client: client)
+                let purpose = LinkedHostSetup.publisherPurpose(for: account,
+                                                               migrationSeq: migrationSeq)
+                return LinkedHostSetup(host: host, purpose: purpose, client: client)
             }
-            let old = try setup("https://old.example")
-            let moved = try setup("https://new.example")
+            let old = try setup("https://old.example", 0)
+            let moved = try setup("https://new.example", 1)
+            let returned = try setup("https://old.example", 2)
+            #expect(returned.purpose != old.purpose)
             defer {
-                for item in [old, moved] {
+                for item in [old, moved, returned] {
                     UserDefaults.standard.removeObject(forKey: item.key)
                 }
             }
@@ -250,7 +252,8 @@
             try await old.waitForPublisher(enrolled)
             #expect(try await launch(old).run == enrolled.run)
             #expect(try await launch(moved).run != enrolled.run)
-            #expect(peer.withLock { $0.launches.count } == 2)
+            #expect(try await launch(returned).run != enrolled.run)
+            #expect(peer.withLock { $0.launches.count } == 3)
         }
 
         @Test func registrationAndPublisherFailuresAreIndependent() async throws {
