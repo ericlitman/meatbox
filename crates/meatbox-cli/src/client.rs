@@ -649,6 +649,24 @@ impl Client {
         self.identity(&url, account, key, &url)?;
         let token = self.profile()?.as_ref().unwrap().token.clone();
         self.destination_session(&url, &token, account, key)?;
+        let migration = endpoint::verify(
+            field(&result, "signedHeaderValue")?,
+            key,
+            account,
+            current,
+            session["migrationSeq"]
+                .as_u64()
+                .ok_or("missing migrationSeq")?,
+            OffsetDateTime::now_utc(),
+        )
+        .filter(|migration| migration.to_endpoint == url)
+        .ok_or("invalid migration receipt")?;
+        let mut profile = self.profile()?;
+        let saved = profile.as_mut().unwrap();
+        if saved.env_cache.is_none() {
+            let deadline = self.deadline.lock().unwrap().map(|_| Instant::now());
+            saved.persist(&self.state, Some(migration), deadline)?;
+        }
         Ok(result)
     }
 
@@ -669,9 +687,7 @@ impl Client {
             return Err("configuration account mismatch".into());
         }
         let hash = profile.save(&self.state)?;
-        if !self.state.join("active").exists() {
-            save_file(&self.state, "active", hash.as_bytes())?;
-        }
+        save_file(&self.state, "active", hash.as_bytes())?;
         Ok(())
     }
 
@@ -781,8 +797,37 @@ fn read(response: &mut Response<Body>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{http::HeaderMap, routing::post, Json, Router};
+    use axum::{
+        http::HeaderMap,
+        routing::{get, post},
+        Json, Router,
+    };
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publisher_enrollment_activates_the_new_account_and_keeps_the_old_profile() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/config",
+            get(|| async { Json(json!({"accountId":"acct_b"})) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (previous, account) = account_dir(dir.path(), "acct_a").unwrap();
+        save_file(&account, "profile.json", b"{}").unwrap();
+        save_file(dir.path(), "active", previous.as_bytes()).unwrap();
+        let client = Client::new(dir.path().into(), None, Default::default());
+        let session = json!({"accountId":"acct_b","publicKeyEd25519":"key","publicUrl":url,
+            "credentialKind":"publisher","credentialId":"cred_b","migrationSeq":0});
+        client.save_publisher(session, "token".into()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("active")).unwrap(),
+            hex::encode(Sha256::digest("acct_b"))
+        );
+        assert_eq!(fs::read(account.join("profile.json")).unwrap(), b"{}");
+        server.abort();
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn preflight_checks_a_fresh_unauthenticated_challenge_and_the_advertised_pin() {

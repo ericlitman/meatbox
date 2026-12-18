@@ -316,11 +316,22 @@ pub(super) fn acknowledge(
 ) -> Result<Value> {
     let event = authorize(conn, account, caller, eid, false)?;
     let mut input = input;
-    if let Some(env) = caller.workflow(conn)? {
-        let proof = input.as_object_mut().ok_or(INVALID)?;
-        let lease = proof.remove("leaseId").ok_or(FORBIDDEN)?;
-        let revision = proof.remove("routeRevision").ok_or(FORBIDDEN)?;
-        let delivery = proof.remove("workflowDelivery").ok_or(FORBIDDEN)?;
+    let workflow = match caller.workflow(conn)? {
+        Some(env) => {
+            let proof = input.as_object_mut().ok_or(INVALID)?;
+            let mut take = |key| proof.remove(key).ok_or(FORBIDDEN);
+            Some((
+                env,
+                take("leaseId")?,
+                take("routeRevision")?,
+                take("workflowDelivery")?,
+            ))
+        }
+        None => None,
+    };
+    let receipt: EventAcknowledgement =
+        meatbox_core::decode_write(&input).map_err(Error::validation)?;
+    if let Some((env, lease, revision, delivery)) = workflow {
         let current: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM delivery_events e
             JOIN conversation_routes c USING(account_id,conversation_id)
@@ -359,8 +370,6 @@ pub(super) fn acknowledge(
             return Err(INVALID);
         }
     }
-    let receipt: EventAcknowledgement =
-        meatbox_core::decode_write(&input).map_err(Error::validation)?;
     let mut envelope: EventEnvelope = serde_json::from_value(event)?;
     envelope
         .acknowledge(&receipt)

@@ -98,9 +98,24 @@ fn code(
     purpose: &str,
     environment: Option<&str>,
 ) -> String {
+    let pins = [
+        account.account_id.as_str(),
+        &account.public_key_ed25519,
+        &account.public_url,
+    ];
+    request_code(request, pins, credential, hash, purpose, environment)
+}
+
+pub fn request_code(
+    request: &str,
+    [account, key, url]: [&str; 3],
+    credential: &str,
+    hash: &str,
+    purpose: &str,
+    environment: Option<&str>,
+) -> String {
     let mut message = format!(
-        "meatbox-pair-request-v1\n{request}\n{}\n{}\n{}\n{credential}\n{hash}",
-        account.account_id, account.public_key_ed25519, account.public_url
+        "meatbox-pair-request-v1\n{request}\n{account}\n{key}\n{url}\n{credential}\n{hash}"
     );
     if let Some(env) = environment {
         message.push_str(&format!("\n{purpose}\n{env}"));

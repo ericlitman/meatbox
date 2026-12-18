@@ -24,11 +24,15 @@ public struct OwnerEnrollment: Sendable {
         guard try pending.token(for: account.id) == data else { throw PairingProblem.save }
     }
 
+    func staged(_ id: AccountId) throws -> SyncedEnrollment? {
+        guard let value = try pending.token(for: id),
+              let data = Data(base64Encoded: value) else { return nil }
+        return try JSONDecoder().decode(SyncedEnrollment.self, from: data)
+    }
+
     public func resume(_ account: ServerAccount) async throws -> Bool {
         guard !SyncedEnrollmentStore.dismissed(account.id),
-              let value = try pending.token(for: account.id),
-              let data = Data(base64Encoded: value) else { return false }
-        let record = try JSONDecoder().decode(SyncedEnrollment.self, from: data)
+              let record = try staged(account.id) else { return false }
         guard record.account.key == account.key, record.account.id == account.id,
               record.account.endpoint == account.endpoint else { throw PairingProblem.changed }
         try await authorize(account, credentialId: record.credentialId, token: record.token)

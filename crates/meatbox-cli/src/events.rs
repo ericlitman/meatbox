@@ -194,7 +194,7 @@ impl Listen {
     ) -> Result<()> {
         let event = &fetched.event;
         let (record, adapter) = actor(client, store, event)?;
-        if record.t3_workflow.is_some() != self.t3_workflow {
+        if self.t3_workflow && record.t3_workflow.is_none() {
             return Err(invalid("use --t3-workflow only for workflow routes"));
         }
         let request = request_of(event)?;
@@ -213,17 +213,19 @@ impl Listen {
                 Ok(())
             });
             if self.t3_workflow {
-                let result = workflow_signal::deliver(
+                let delivery = workflow_signal::deliver(
                     client,
                     store,
                     &record,
                     event,
                     self.t3_mcp_grant.as_deref(),
                     lease,
+                    self.lease_seconds,
                 );
                 drop(done);
                 heartbeat.join().unwrap()?;
-                println!("{}", result?);
+                let result = workflow_signal::finish(client, &record, event, lease, delivery?)?;
+                println!("{result}");
                 return Ok(None);
             }
             let receipt =
@@ -272,12 +274,17 @@ impl Listen {
             }
             owner = Some(record.route.owner_consumer_id);
         }
-        if self.t3_workflow {
-            let session = client.get("/v1/session")?;
-            let env = field(&session, "workflowEnvironmentId")?;
+        let session = client.get("/v1/session")?;
+        let workflow = session["workflowEnvironmentId"].as_str();
+        if workflow.is_some() != self.t3_workflow {
+            return Err(invalid(
+                "use --t3-workflow exactly for a workflow credential",
+            ));
+        }
+        if let Some(env) = workflow {
             let expected: ConsumerId = format!("t3-workflow-{env}").parse()?;
-            if self.lease_seconds != 30 || owner.as_ref().is_some_and(|v| v != &expected) {
-                return Err(invalid("workflow owner or lease mismatch"));
+            if owner.as_ref().is_some_and(|v| v != &expected) {
+                return Err(invalid("workflow owner mismatch"));
             }
             owner = Some(expected);
         }

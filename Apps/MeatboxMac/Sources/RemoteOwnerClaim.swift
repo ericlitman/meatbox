@@ -110,7 +110,8 @@ extension SetupSession {
             do {
                 account = try await claim.complete(
                     installation: proposal.installation, key: proposal.key(),
-                    endpoint: proposal.endpoint, enrollment: workspace.enrollment
+                    endpoint: proposal.endpoint, enrollment: workspace.enrollment,
+                    saved: workspace.accounts
                 )
             } catch PairingProblem.expired {
                 try await workspace.t3Integration.connected { client in

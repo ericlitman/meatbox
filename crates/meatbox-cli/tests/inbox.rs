@@ -2567,6 +2567,13 @@ async fn t3_workflow_submission_delivery_and_closeout() {
             Err(ureq::Error::StatusCode(409))
         ));
     }
+    let mut unknown = ack.clone();
+    unknown["workflowDelivery"] = json!("buffered");
+    unknown["unknown"] = json!(true);
+    assert!(matches!(
+        event_call(&format!("{event_id}/ack"), unknown),
+        Err(ureq::Error::StatusCode(422))
+    ));
     event_call(
         &format!("{event_id}/nack"),
         json!({"leaseId":leased["leaseId"]}),
@@ -2591,6 +2598,8 @@ echo 'Already delivered.'
                 "listen",
                 "--once",
                 "--t3-workflow",
+                "--lease-seconds",
+                "60",
             ]),
             code,
         )
@@ -2663,11 +2672,23 @@ echo 'Already delivered.'
     );
     fs::write(
         &script,
-        "#!/bin/sh\necho 'Kept until a run waits for it.'\n",
+        format!(
+            "#!/bin/sh\nfor id; do :; done\n({} ack \"$id\" >confirming 2>&1; \
+             /bin/mv confirming confirmed) </dev/null >/dev/null 2>&1 &\necho 'Kept until a run waits for it.'\n",
+            env!("CARGO_BIN_EXE_meatbox")
+        ),
     )
     .unwrap();
     let buffered = listen(0);
     assert_eq!(buffered["delivery"], "transportAccepted");
+    let confirmed = root.join("confirmed");
+    let start = Instant::now();
+    while !confirmed.exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let confirmed: Value = serde_json::from_slice(&fs::read(confirmed).unwrap()).unwrap();
+    assert_eq!(confirmed["delivery"], "acknowledged");
     assert_eq!(listen(0)["events"], json!([]));
     assert_eq!(
         call(&["ack", buffered["eventId"].as_str().unwrap()])["delivery"],
@@ -2676,7 +2697,8 @@ echo 'Already delivered.'
     let mut nullable = manifest.clone();
     nullable["conversationId"] = Value::Null;
     fs::write(&file, nullable.to_string()).unwrap();
-    assert_eq!(call(&["ask", "--file", "workflow.json"])["state"], "open");
+    let open = call(&["ask", "--file", "workflow.json"]);
+    assert_eq!(open["state"], "open");
 
     fs::write(&file, manifest.to_string()).unwrap();
     let explicit = run(
@@ -2709,7 +2731,66 @@ echo 'Already delivered.'
     let issue = &run(cli(root).args(check), 2)["issues"][0];
     assert_eq!(issue["code"], "invalid_t3_workflow");
     assert_eq!(issue["path"], "/t3Workflow");
+
+    let id = open["requestId"].as_str().unwrap();
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let legacy = [
+        "listen",
+        "--once",
+        "--jsonl",
+        "--owner",
+        "t3-workflow-env-demo",
+    ];
+    assert_eq!(run(cli(root).args(legacy), 2)["code"], "invalid_args");
+    rusqlite::Connection::open(root.join("server/meatbox.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE credentials SET workflow_environment_id=NULL WHERE credential_id=?",
+            [proposed],
+        )
+        .unwrap();
+    let wake = call(&legacy);
+    assert_eq!(wake["t3Workflow"]["environmentId"], "env-demo");
     task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migrate_saves_the_new_endpoint_without_a_moved_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", old.local_addr().unwrap());
+    let target = format!("http://{}", new.local_addr().unwrap());
+    let service = Service::open(
+        root.join("server"),
+        url.clone(),
+        true,
+        Webhooks::AllowPrivate,
+    )
+    .await
+    .unwrap();
+    let token = service.bootstrap_token.clone().unwrap();
+    let hidden = service.router().layer(axum::middleware::map_response(
+        |mut response: axum::response::Response| async move {
+            response.headers_mut().remove("x-meatbox-endpoint-moved");
+            response
+        },
+    ));
+    for (listener, app) in [(old, hidden), (new, service.router())] {
+        let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    join(root, &url, &token);
+    run(cli(root).args(["endpoint-migrate", &target]), 0);
+    let active = fs::read_to_string(root.join("active")).unwrap();
+    let profile = root.join("accounts").join(active).join("profile.json");
+    let saved: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+    assert_eq!(saved["publicUrl"], target);
+    assert_eq!(saved["lastMigrationSeq"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

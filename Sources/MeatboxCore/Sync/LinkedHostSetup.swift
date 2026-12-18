@@ -29,6 +29,10 @@
             "setup.\(purpose).\(host)"
         }
 
+        public static func publisherPurpose(for account: ServerAccount) -> String {
+            "publisher.\(account.id.stringValue).\(account.endpoint.absoluteString)"
+        }
+
         public static func finishInstallation(on host: String) {
             UserDefaults.standard.removeObject(forKey: "setup.inspect.\(host)")
             UserDefaults.standard.removeObject(forKey: "setup.server.\(host)")

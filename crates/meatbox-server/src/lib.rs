@@ -35,6 +35,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use credentials::{Credential, Grants};
 use db::{Access, Account, Database};
 use meatbox_core::{APP_NAME, SCHEMA_VERSION};
+pub use pair_requests::request_code;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

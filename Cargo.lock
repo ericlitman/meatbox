@@ -1157,6 +1157,7 @@ dependencies = [
  "meatbox-core",
  "meatbox-harness",
  "meatbox-server",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

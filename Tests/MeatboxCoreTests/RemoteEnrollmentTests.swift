@@ -37,6 +37,40 @@ import Testing
     }
 }
 
+@Test func claimRetryReusesItsStagedOwnerAndRespectsPins() async throws {
+    let server = Curve25519.Signing.PrivateKey()
+    let key = Curve25519.Signing.PrivateKey().rawRepresentation
+    let url = try #require(URL(string: "https://node.example:7443"))
+    let account = try AccountId("acct_sample")
+    func enrollment(_ proposal: String) throws -> RemoteEnrollment {
+        let claim = try RemoteEnrollment.Claim(
+            accountId: account, publicKeyEd25519: server.publicKey.rawRepresentation.base64URL,
+            publicUrl: url, installationId: "install", proposalId: proposal,
+            claimPublicKey: RemoteEnrollment.publicKey(key), expiresAt: 123_456_789
+        )
+        return RemoteEnrollment(claim: claim, signature: "", code: "", service: "")
+    }
+    let first = try enrollment("first").owner(reusing: nil)
+    let staged = SyncedEnrollment(
+        account: ServerAccount(id: account, name: "", endpoint: url, key: "key"),
+        credentialId: first.credential, token: first.token, migrationSeq: 0
+    )
+    let retry = try enrollment("first").owner(reusing: staged)
+    #expect(retry.credential == first.credential && retry.token == first.token)
+    let next = try enrollment("second").owner(reusing: staged)
+    #expect(next.credential != first.credential && next.token != first.token)
+    let pinned = ServerAccount(id: account, name: "", endpoint: url,
+                               key: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+                                   .base64URL)
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    await #expect(throws: PairingProblem.changed) {
+        try await enrollment("first").complete(installation: "install", key: key, endpoint: url,
+                                               enrollment: OwnerEnrollment(root: root),
+                                               saved: [pinned])
+    }
+}
+
 @Test func identityChallengeRejectsReplayAndPublisherCodeBindsAuthority() throws {
     let server = Curve25519.Signing.PrivateKey()
     let url = try #require(URL(string: "https://node.example:7443"))

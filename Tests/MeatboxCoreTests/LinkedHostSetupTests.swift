@@ -227,6 +227,32 @@
             try await setup.waitForPublisher(next)
         }
 
+        @Test func movedEndpointStartsAFreshPublisherRollout() async throws {
+            let server = try server()
+            defer { withExtendedLifetime(server) {} }
+            let client = try await client(server.start())
+            func setup(_ endpoint: String) throws -> LinkedHostSetup {
+                let account = try ServerAccount(id: AccountId("synthetic"), name: "",
+                                                endpoint: #require(URL(string: endpoint)),
+                                                key: "key")
+                return LinkedHostSetup(host: host,
+                                       purpose: LinkedHostSetup.publisherPurpose(for: account),
+                                       client: client)
+            }
+            let old = try setup("https://old.example")
+            let moved = try setup("https://new.example")
+            defer {
+                for item in [old, moved] {
+                    UserDefaults.standard.removeObject(forKey: item.key)
+                }
+            }
+            let enrolled = try await launch(old)
+            try await old.waitForPublisher(enrolled)
+            #expect(try await launch(old).run == enrolled.run)
+            #expect(try await launch(moved).run != enrolled.run)
+            #expect(peer.withLock { $0.launches.count } == 2)
+        }
+
         @Test func registrationAndPublisherFailuresAreIndependent() async throws {
             let server = try server()
             defer { withExtendedLifetime(server) {} }

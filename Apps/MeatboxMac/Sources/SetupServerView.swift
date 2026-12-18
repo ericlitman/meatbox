@@ -235,7 +235,7 @@ struct SetupServerView: View {
         }
     }
 
-    static let installer = """
+    private static let install = """
     file=$(mktemp) && \\
     curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
     147111f0f55b6714fcc10a7d6a8230054ca206b0/scripts/install.sh && \\
@@ -244,7 +244,11 @@ struct SetupServerView: View {
     test "${sum%% *}" = \
     6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
     sh "$file" --version v0.1.0 --install-dir "$HOME/.local/share/meatbox/bin" && \\
-    "$HOME/.local/share/meatbox/bin/meatbox" setup
+    "$HOME/.local/share/meatbox/bin/meatbox"
     """
-    private static let command = installer + " inspect"
+    static let installer = install + " setup"
+    private static let command = """
+    : "${MEATBOX_PUBLIC_URL:?Set MEATBOX_PUBLIC_URL to the HTTPS URL of this host}" && \\
+    \(install) serve --bootstrap-owner --public-url "$MEATBOX_PUBLIC_URL"
+    """
 }

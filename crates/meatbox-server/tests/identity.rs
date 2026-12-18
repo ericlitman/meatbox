@@ -119,6 +119,8 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
     ));
     migration.to_endpoint = "http://new.example".into();
     assert!(!verify(&sign(&migration, false), "example", from, 0, now));
+    migration.to_endpoint = "https://old.example/next".into();
+    assert!(!verify(&sign(&migration, false), "example", from, 0, now));
     migration.to_endpoint = "http://127.0.0.1:7420".into();
     assert!(verify(&sign(&migration, false), "example", from, 0, now));
 }
@@ -160,6 +162,18 @@ async fn owner_can_reverse_https_only_to_loopback() {
         )
         .unwrap();
         assert_eq!((signed.seq, signed.to_endpoint.as_str()), (seq + 1, to));
+    }
+}
+
+#[tokio::test]
+async fn inferred_endpoint_follows_the_bind_address() {
+    let dir = tempfile::tempdir().unwrap();
+    for port in [7420, 7421] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let service = Service::listen_at(dir.path().into(), None, addr, true, Webhooks::PublicOnly)
+            .await
+            .unwrap();
+        assert_eq!(*service.endpoints().borrow(), format!("http://{addr}"));
     }
 }
 

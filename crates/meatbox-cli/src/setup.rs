@@ -1,6 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use serve_config::{Mapping, Proposal, BACKEND};
+use serve_config::{Mapping, Proposal, BACKEND, RECEIPT};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -60,7 +60,7 @@ impl Setup {
             .mode(0o600)
             .open(state.join("setup.lock"))?;
         lock.try_lock()?;
-        let receipt = state.join("serve.json");
+        let receipt = state.join(RECEIPT);
         match self {
             Self::Inspect => {
                 let plan = Proposal::discover()?;
@@ -179,20 +179,12 @@ fn apply(
     current: &str,
 ) -> Result<()> {
     let owned = !plan.reuse;
-    let file = client.state.join("serve.json");
+    let file = client.state.join(RECEIPT);
     if owned && file.exists() {
         return Err("reconcile the previous Serve receipt first".into());
     }
     client.verify_backend(id, key, current)?;
-    let mapping = plan.apply(url)?;
-    if owned {
-        if let Err(error) =
-            client::save_file(&client.state, "serve.json", &serde_json::to_vec(&mapping)?)
-        {
-            serve_config::remove(&mapping)?;
-            return Err(error);
-        }
-    }
+    let mapping = plan.apply(url, &client.state)?;
     if let Err(error) = client.identity(url, id, key, current) {
         if owned {
             serve_config::remove(&mapping)?;
@@ -234,6 +226,7 @@ fn enroll(
             .map_err(|_| "secret generation failed")
     };
     let token = format!("mbx_publisher_{credential}.{}", secret()?);
+    let hash = hex::encode(Sha256::digest(&token));
     let poll = secret()?;
     let request = client.public_post(
         url,
@@ -243,13 +236,21 @@ fn enroll(
             "purpose": purpose,
             "environmentId": environment,
             "proposedCredentialId": credential,
-            "proposedTokenHash": hex::encode(Sha256::digest(&token)),
+            "proposedTokenHash": hash,
             "pollSecretHash": hex::encode(Sha256::digest(&poll))
         }),
     )?;
+    let code = comparison(
+        &request,
+        [id, key, url],
+        &credential,
+        &hash,
+        purpose,
+        environment,
+    )?;
     println!(
         "{}",
-        json!({"requestId":request["requestId"],"code":request["code"],"purpose":purpose,"environmentId":environment})
+        json!({"requestId":request["requestId"],"code":code,"purpose":purpose,"environmentId":environment})
     );
     io::stdout().flush()?;
     let path = format!(
@@ -286,4 +287,50 @@ fn enroll(
         install::apply(false)?;
     }
     Ok(json!({"enrolled":true,"environmentId":environment,"purpose":purpose}))
+}
+
+fn comparison(
+    request: &Value,
+    pins: [&str; 3],
+    credential: &str,
+    hash: &str,
+    purpose: &str,
+    environment: &str,
+) -> Result<String> {
+    let code = meatbox_server::request_code(
+        field(request, "requestId")?,
+        pins,
+        credential,
+        hash,
+        purpose,
+        Some(environment),
+    );
+    if request["code"] != code {
+        return Err("publisher comparison code mismatch".into());
+    }
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_code_is_derived_from_the_local_proposal() {
+        let pins = ["acct_example", "key", "https://example.invalid"];
+        let hash = "0".repeat(64);
+        let code = meatbox_server::request_code(
+            "pair_example",
+            pins,
+            "cred_example",
+            &hash,
+            "publisher",
+            Some("env"),
+        );
+        for (served, accepted) in [(code.as_str(), true), ("RFR9G7QM", false)] {
+            let request = json!({"requestId":"pair_example","code":served});
+            let result = comparison(&request, pins, "cred_example", &hash, "publisher", "env");
+            assert_eq!(result.ok(), accepted.then(|| code.clone()));
+        }
+    }
 }

@@ -77,12 +77,12 @@ WantedBy=default.target
         let parent = self.path.parent().ok_or("invalid service path")?;
         fs::create_dir_all(parent)?;
         if !self.path.exists() {
+            client::save_file(state, "service-receipt", self.content.as_bytes())?;
             let mut file = tempfile::NamedTempFile::new_in(parent)?;
             use io::Write;
             file.write_all(self.content.as_bytes())?;
             file.as_file().sync_all()?;
             file.persist_noclobber(&self.path)?;
-            client::save_file(state, "service-receipt", self.content.as_bytes())?;
         }
         if cfg!(target_os = "macos") {
             let domain = format!("gui/{}", self.uid);

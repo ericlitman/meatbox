@@ -352,7 +352,8 @@ extension IOSAppCoordinator {
     }
 
     func replaceEndpoint(_ account: InboxAccount) {
-        accounts[0] = account
+        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        accounts[index] = account
         do { try persist() } catch { self.error = PairingProblem.save.message }
     }
 

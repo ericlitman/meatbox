@@ -4,10 +4,23 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     io::Write,
+    path::Path,
     process::{Command, Stdio},
 };
 
 pub const BACKEND: &str = "http://127.0.0.1:7420";
+pub const RECEIPT: &str = "serve.json";
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 enum Local {
     Socket(PathBuf),
@@ -129,15 +142,18 @@ impl Local {
                 (status, tag.to_owned(), body.as_bytes().to_vec())
             }
         };
-        match status {
-            412 => return Err("Serve configuration changed. Rediscover before applying.".into()),
-            200..=299 => (),
-            _ => {
-                return Err(format!(
-                    "Tailscale LocalAPI denied ({status}). Rediscover before applying."
-                )
-                .into())
-            }
+        let refusal = match status {
+            200..=299 => None,
+            412 => Some("Serve configuration changed. Rediscover before applying.".to_owned()),
+            _ => Some(format!(
+                "Tailscale LocalAPI denied ({status}). Rediscover before applying."
+            )),
+        };
+        if let Some(message) = refusal {
+            return Err(match write {
+                Some(_) => Box::new(Refused(message)) as ServiceError,
+                None => message.into(),
+            });
         }
         if write.is_some() {
             return Ok((tag, Value::Null));
@@ -311,14 +327,20 @@ impl Proposal {
             reuse,
         })
     }
-    pub fn apply(mut self, approved: &str) -> Result<Mapping> {
+    pub fn apply(mut self, approved: &str, state: &Path) -> Result<Mapping> {
         if self.mapping.url() != approved {
             return Err("Serve proposal changed, review again".into());
         }
         if !self.reuse {
+            client::save_file(state, RECEIPT, &serde_json::to_vec(&self.mapping)?)?;
             self.config["TCP"][self.mapping.port.to_string()] = self.mapping.tcp.clone();
             self.config["Web"][self.mapping.address()] = self.mapping.web.clone();
-            commit(&self.local, &self.tag, &self.config)?;
+            if let Err(error) = commit(&self.local, &self.tag, &self.config) {
+                if error.is::<Refused>() {
+                    std::fs::remove_file(state.join(RECEIPT))?;
+                }
+                return Err(error);
+            }
         }
         Ok(self.mapping)
     }
@@ -335,6 +357,11 @@ fn commit(local: &Local, tag: &str, config: &Value) -> Result<()> {
 pub fn remove(mapping: &Mapping) -> Result<()> {
     let local = Local::discover()?;
     let (tag, mut config) = local.config()?;
+    if config["TCP"][mapping.port.to_string()].is_null()
+        && config["Web"][mapping.address()].is_null()
+    {
+        return Ok(());
+    }
     mapping.remove(&mut config)?;
     commit(&local, &tag, &config)
 }
@@ -369,6 +396,54 @@ mod tests {
         mapping.remove(&mut config).unwrap();
         assert_eq!(config, base);
         assert!(Mapping::choose(host, &json!({"Unknown":{"7443":true}})).is_err());
+    }
+
+    #[test]
+    fn serve_receipt_survives_every_write_tailscale_did_not_refuse() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        for (status, kept) in [(200, true), (412, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let local = Local::Mac(listener.local_addr().unwrap().port(), "fixture".into());
+            let replies = if status == 200 {
+                vec![200, 200]
+            } else {
+                vec![status]
+            };
+            let server = thread::spawn(move || {
+                for code in replies {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                    }
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    write!(reader.into_inner(), "HTTP/1.1 {code} response\r\nETag: \"next\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+                }
+            });
+            let state = tempfile::tempdir().unwrap();
+            let proposal = Proposal {
+                local,
+                tag: "\"snapshot\"".into(),
+                config: json!({}),
+                mapping: Mapping::new("node.example", 7443),
+                reuse: false,
+            };
+            let url = proposal.mapping.url();
+            assert!(proposal.apply(&url, state.path()).is_err());
+            server.join().unwrap();
+            assert_eq!(state.path().join(RECEIPT).exists(), kept);
+        }
     }
 
     #[test]

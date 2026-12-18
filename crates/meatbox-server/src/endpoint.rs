@@ -29,7 +29,9 @@ pub fn inferred(mut addr: SocketAddr) -> String {
 }
 
 fn valid_move(from: &str, to: &str) -> bool {
-    from != to && valid_target(to)
+    valid_target(to)
+        && Url::parse(from)
+            .is_ok_and(|from| Url::parse(to).is_ok_and(|to| from.origin() != to.origin()))
 }
 
 pub fn valid_target(to: &str) -> bool {

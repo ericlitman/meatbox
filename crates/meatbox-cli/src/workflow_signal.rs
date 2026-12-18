@@ -95,7 +95,8 @@ pub fn deliver(
     event: &EventEnvelope,
     grant: Option<&Path>,
     lease: &Value,
-) -> Result<Value> {
+    lease_seconds: u64,
+) -> Result<&'static str> {
     let request = validate(client, record, event)?;
     let route = record.t3_workflow.as_ref().ok_or("missing workflow")?;
     let input = json!({"action":"signal","runId":route.run_id,"wait":route.wait_name,"signalId":event.event_id,
@@ -110,22 +111,16 @@ pub fn deliver(
                 client,
                 event,
                 "renew",
-                json!({"leaseId":lease,"leaseSeconds":30}),
+                json!({"leaseId":lease,"leaseSeconds":lease_seconds}),
             )
             .map_err(io::Error::other)?;
             signal(saved, &route.environment_id, grant).map_err(io::Error::other)
         },
     )?;
-    finish(
-        client,
-        record,
-        event,
-        lease,
-        if delivered { "delivered" } else { "buffered" },
-    )
+    Ok(if delivered { "delivered" } else { "buffered" })
 }
 
-fn finish(
+pub fn finish(
     client: &Client,
     record: &RouteRecord,
     event: &EventEnvelope,
@@ -141,16 +136,24 @@ fn finish(
 
 pub fn confirm(client: &Client, record: &RouteRecord, event: &EventEnvelope) -> Result<Value> {
     let request = validate(client, record, event)?;
+    let path = format!("/v1/events/{}", segment(event.event_id.as_str()));
+    let acknowledged = || -> Result<Option<Value>> {
+        let current = client.get(&path)?;
+        Ok((current["delivery"] == "acknowledged").then_some(current))
+    };
+    if let Some(current) = acknowledged()? {
+        return Ok(current);
+    }
     let result = client.post(
         "/v1/events/pull",
         json!({
             "workflowAnswers":true, "requestId":request, "state":"transportAccepted",
-            "leaseSeconds":30, "limit":1
+            "leaseSeconds":30, "limit":1, "waitSeconds":25
         }),
     )?;
     let raw = &result["events"][0];
-    if raw["eventId"] != json!(event.event_id) {
-        return Err("buffered workflow signal unavailable".into());
+    if raw["eventId"] == json!(event.event_id) {
+        return finish(client, record, event, &raw["leaseId"], "confirmed");
     }
-    finish(client, record, event, &raw["leaseId"], "confirmed")
+    acknowledged()?.ok_or_else(|| "buffered workflow signal unavailable".into())
 }

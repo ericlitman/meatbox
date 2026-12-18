@@ -256,13 +256,24 @@ impl Database {
                     params![account_id, proposal, install, now()],
                 )?;
             }
-        } else if let Some(url) =
-            public_url.filter(|_| !matches!(bootstrap, bootstrap::Mode::Local(_)))
-        {
-            if !tx.query_row("SELECT public_url=? FROM accounts", [url], |r| {
-                r.get::<_, bool>(0)
-            })? {
-                return Err("public URL conflicts with saved account, use endpoint-migrate".into());
+        } else if !matches!(bootstrap, bootstrap::Mode::Local(_)) {
+            match public_url {
+                Some(url) => {
+                    if !tx.query_row("SELECT public_url=? FROM accounts", [url], |r| {
+                        r.get::<_, bool>(0)
+                    })? {
+                        return Err(
+                            "public URL conflicts with saved account, use endpoint-migrate".into(),
+                        );
+                    }
+                }
+                None => {
+                    tx.execute(
+                        "UPDATE accounts SET public_url=?1,config_version=config_version+1
+                        WHERE public_url_explicit=0 AND public_url<>?1",
+                        [endpoint::normalize(&default_url).ok_or("invalid default URL")?],
+                    )?;
+                }
             }
         }
         let account = Account::read(&tx, blobs, webhooks)?;

@@ -53,9 +53,24 @@ public struct RemoteEnrollment: Decodable, Sendable {
         return account
     }
 
+    func owner(reusing staged: SyncedEnrollment?) throws -> (credential: String, token: String) {
+        let credential = "cred_" + Data(SHA256.hash(data: Data(claim.canonical.utf8)).prefix(16))
+            .base64URL
+        if let staged, staged.credentialId == credential {
+            return (credential, staged.token)
+        }
+        return try (credential, "mbx_owner_device_\(credential)." + Data.randomSecret(count: 32)
+            .base64URL)
+    }
+
     public func complete(
-        installation: String, key: Data, endpoint: URL, enrollment: OwnerEnrollment
+        installation: String, key: Data, endpoint: URL, enrollment: OwnerEnrollment,
+        saved: [ServerAccount]
     ) async throws -> ServerAccount {
+        let pinned = ServerAccount(id: claim.accountId, name: "", endpoint: endpoint,
+                                   key: claim.publicKeyEd25519)
+        guard try ServerDiscovery.matchesPins(pinned, saved: saved)
+        else { throw PairingProblem.changed }
         let account = try await verify(installation: installation, key: key, endpoint: endpoint)
         do {
             if try await enrollment.resume(account) {
@@ -64,9 +79,11 @@ public struct RemoteEnrollment: Decodable, Sendable {
         } catch InboxError.rejected(401, _) {}
         guard Double(claim.expiresAt) > Date().timeIntervalSince1970
         else { throw PairingProblem.expired }
-        let credential = try "cred_" + Data.randomSecret(count: 16).base64URL
-        let token = try "mbx_owner_device_\(credential)." + Data.randomSecret(count: 32).base64URL
-        try enrollment.stage(account, credentialId: credential, token: token)
+        let staged = try enrollment.staged(account.id)
+        let (credential, token) = try owner(reusing: staged)
+        if staged?.token != token {
+            try enrollment.stage(account, credentialId: credential, token: token)
+        }
         let hash = SHA256.hash(data: Data(token.utf8)).hex
         let message = [claim.canonical, credential, hash].joined(separator: "\n")
         let signer = try Curve25519.Signing.PrivateKey(rawRepresentation: key)

@@ -24,7 +24,7 @@ extension MacT3Integration {
                 provider = instance
             }
             let setup = LinkedHostSetup(host: host,
-                                        purpose: "publisher.\(account.id.stringValue)",
+                                        purpose: LinkedHostSetup.publisherPurpose(for: account),
                                         client: client)
             do {
                 let receipt = try await setup.launch(command, output: LinkedHostSetup.schema([
