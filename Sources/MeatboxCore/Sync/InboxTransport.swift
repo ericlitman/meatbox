@@ -12,6 +12,7 @@ public enum InboxError: Error, Equatable {
 }
 
 public struct AccountSession: Decodable, Sendable {
+    public let migrationSeq: UInt64?
     public let accountId: AccountId
     public let accountDisplayName: String
     public let publicUrl: URL

@@ -11,15 +11,24 @@ pub(super) fn routes() -> Router<App> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     proposed_credential_id: String,
     proposed_token_hash: String,
     poll_secret_hash: String,
     device_name: String,
+    purpose: Option<String>,
+    environment_id: Option<String>,
 }
 
-fn hash(value: &str) -> Result<[u8; 32]> {
+pub(super) fn valid_id(value: &str) -> bool {
+    value
+        .strip_prefix("cred_")
+        .and_then(|s| B64.decode(s).ok())
+        .is_some_and(|v| v.len() == 16)
+}
+
+pub(super) fn hash(value: &str) -> Result<[u8; 32]> {
     let mut bytes = [0; 32];
     hex::decode_to_slice(value, &mut bytes).map_err(|_| INVALID)?;
     Ok(bytes)
@@ -31,13 +40,18 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Result<Response> {
     pairing::charge(&db.pair_request_creations, addr)?;
-    let credential = &input.proposed_credential_id;
-    if input.device_name.trim().is_empty()
-        || credential
-            .strip_prefix("cred_")
-            .and_then(|s| B64.decode(s).ok())
-            .is_none_or(|v| v.len() != 16)
-    {
+    let purpose = input.purpose.as_deref().unwrap_or("owner_device");
+    match (purpose, input.environment_id.as_deref()) {
+        ("owner_device", None) => (),
+        ("publisher" | "workflow_publisher", Some(env))
+            if !env.is_empty()
+                && env
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) => {}
+        _ => return Err(INVALID),
+    }
+    let purpose = purpose.to_string();
+    if input.device_name.trim().is_empty() || !valid_id(&input.proposed_credential_id) {
         return Err(INVALID);
     }
     let token = hash(&input.proposed_token_hash)?;
@@ -49,8 +63,8 @@ async fn create(
         conn.execute("DELETE FROM pair_requests WHERE expires_at<=?", [start])?;
         conn.execute(
             "INSERT INTO pair_requests(request_id,account_id,proposed_credential_id,
-            proposed_token_hash,poll_secret_hash,device_name,status,created_at,expires_at)
-            VALUES (?,?,?,?,?,?,'pending',?,?)",
+            proposed_token_hash,poll_secret_hash,device_name,status,created_at,expires_at,purpose,environment_id)
+            VALUES (?,?,?,?,?,?,'pending',?,?,?,?)",
             params![
                 request,
                 account.account_id,
@@ -59,14 +73,15 @@ async fn create(
                 poll,
                 input.device_name.trim(),
                 start,
-                expires
+                expires, purpose, input.environment_id
             ],
         )?;
         Ok((
             (
                 StatusCode::CREATED,
                 Json(json!({"requestId":request,
-            "expiresAt":timestamp(expires)?})),
+            "expiresAt":timestamp(expires)?,
+            "code":code(&request,account,&input.proposed_credential_id,&hex::encode(token),&purpose,input.environment_id.as_deref())})),
             )
                 .into_response(),
             true,
@@ -77,15 +92,39 @@ async fn create(
 
 fn code(
     request: &str,
-    account: &str,
-    key: &str,
-    url: &str,
+    account: &Account,
     credential: &str,
     hash: &str,
+    purpose: &str,
+    environment: Option<&str>,
 ) -> String {
-    let bytes = Sha256::digest(format!(
+    let pins = [
+        account.account_id.as_str(),
+        &account.public_key_ed25519,
+        &account.public_url,
+    ];
+    request_code(request, pins, credential, hash, purpose, environment)
+}
+
+pub fn request_code(
+    request: &str,
+    [account, key, url]: [&str; 3],
+    credential: &str,
+    hash: &str,
+    purpose: &str,
+    environment: Option<&str>,
+) -> String {
+    let mut message = format!(
         "meatbox-pair-request-v1\n{request}\n{account}\n{key}\n{url}\n{credential}\n{hash}"
-    ));
+    );
+    if let Some(env) = environment {
+        message.push_str(&format!("\n{purpose}\n{env}"));
+    }
+    comparison(&message)
+}
+
+pub(super) fn comparison(message: &str) -> String {
+    let bytes = Sha256::digest(message);
     let bits = bytes[..5].iter().fold(0u64, |n, b| n << 8 | *b as u64);
     (0..8)
         .rev()
@@ -116,7 +155,7 @@ async fn list(auth: Auth, Query(wait): Query<Wait>) -> Result<Response> {
                 caller.require_owner()?;
                 let mut stmt = conn.prepare(
                     "SELECT request_id,device_name,proposed_credential_id,
-                proposed_token_hash,expires_at FROM pair_requests WHERE account_id=?
+                proposed_token_hash,expires_at,purpose,environment_id FROM pair_requests WHERE account_id=?
                 AND status='pending' AND expires_at>? ORDER BY rowid",
                 )?;
                 let mut rows = stmt.query(params![account.account_id, now()])?;
@@ -126,7 +165,7 @@ async fn list(auth: Auth, Query(wait): Query<Wait>) -> Result<Response> {
                         "requestId":row.get::<_,String>(0)?, "deviceName":row.get::<_,String>(1)?,
                         "proposedCredentialId":row.get::<_,String>(2)?,
                         "proposedTokenHash":hex::encode(row.get::<_,Vec<u8>>(3)?),
-                        "expiresAt":timestamp(row.get(4)?)?,
+                        "expiresAt":timestamp(row.get(4)?)?, "purpose":row.get::<_,String>(5)?, "environmentId":row.get::<_,Option<String>>(6)?,
                     }));
                 }
                 let mut response = Json(json!({"requests":requests})).into_response();
@@ -147,6 +186,8 @@ async fn list(auth: Auth, Query(wait): Query<Wait>) -> Result<Response> {
 struct Decision {
     approve: bool,
     code: Option<String>,
+    #[serde(rename = "approvedProjectIds")]
+    projects: Option<Vec<String>>,
 }
 
 async fn decide(
@@ -158,31 +199,46 @@ async fn decide(
         caller.require_owner()?;
         let expected = conn
             .query_row(
-                "SELECT proposed_credential_id,proposed_token_hash
+                "SELECT proposed_credential_id,proposed_token_hash,purpose,environment_id
             FROM pair_requests WHERE request_id=? AND account_id=? AND status='pending'
             AND expires_at>?",
                 params![id, account.account_id, now()],
                 |r| {
-                    Ok(code(
-                        &id,
-                        &account.account_id,
-                        &account.public_key_ed25519,
-                        &account.public_url,
-                        &r.get::<_, String>(0)?,
-                        &hex::encode(r.get::<_, Vec<u8>>(1)?),
-                    ))
+                    let purpose: String = r.get(2)?;
+                    let environment: Option<String> = r.get(3)?;
+                    let expected = code(
+                        &id, account, &r.get::<_, String>(0)?,
+                        &hex::encode(r.get::<_, Vec<u8>>(1)?), &purpose, environment.as_deref(),
+                    );
+                    Ok((expected, purpose))
                 },
             )
             .optional()?
             .ok_or(MISSING)?;
-        if input.approve && input.code.as_ref() != Some(&expected) {
+        if input.approve && input.code.as_ref() != Some(&expected.0) {
             return Err(INVALID);
         }
+        let projects = if input.approve && expected.1 != "owner_device" {
+            let ids = input.projects.filter(|ids| !ids.is_empty()).ok_or(INVALID)?;
+            let mut unique = std::collections::HashSet::new();
+            for id in &ids {
+                if !unique.insert(id) {
+                    return Err(INVALID);
+                }
+                projects::exists(conn, account, id)?;
+            }
+            Some(serde_json::to_string(&ids)?)
+        } else {
+            if input.projects.is_some() {
+                return Err(INVALID);
+            }
+            None
+        };
         let status = if input.approve { "approved" } else { "denied" };
         conn.execute(
-            "UPDATE pair_requests SET status=?,decided_at=?,deciding_credential_id=?
+            "UPDATE pair_requests SET approved_project_ids_json=?,status=?,decided_at=?,deciding_credential_id=?
             WHERE request_id=?",
-            params![status, now(), caller.credential_id, id],
+            params![projects, status, now(), caller.credential_id, id],
         )?;
         Ok(Json(json!({"status":status})).into_response())
     })
@@ -205,13 +261,16 @@ struct Request {
     device: String,
     status: String,
     expires: i64,
+    purpose: String,
+    environment: Option<String>,
+    projects: Option<String>,
 }
 
 fn poll(conn: &Connection, account: &Account, id: &str, proof: &Poll) -> Result<(String, i64)> {
     let request = conn
         .query_row(
             "SELECT proposed_credential_id,proposed_token_hash,
-        poll_secret_hash,device_name,status,expires_at FROM pair_requests
+        poll_secret_hash,device_name,status,expires_at,purpose,environment_id,approved_project_ids_json FROM pair_requests
         WHERE request_id=? AND account_id=?",
             params![id, account.account_id],
             |r| {
@@ -222,6 +281,9 @@ fn poll(conn: &Connection, account: &Account, id: &str, proof: &Poll) -> Result<
                     device: r.get(3)?,
                     status: r.get(4)?,
                     expires: r.get(5)?,
+                    purpose: r.get(6)?,
+                    environment: r.get(7)?,
+                    projects: r.get(8)?,
                 })
             },
         )
@@ -239,7 +301,9 @@ fn poll(conn: &Connection, account: &Account, id: &str, proof: &Poll) -> Result<
     }
     if request.status == "approved" {
         if let Some(token) = &proof.proposed_token {
-            let prefix = format!("mbx_owner_device_{}.", request.credential);
+            let owner = request.purpose == "owner_device";
+            let kind = if owner { "owner_device" } else { "publisher" };
+            let prefix = format!("mbx_{kind}_{}.", request.credential);
             if !bool::from(request.token_hash.ct_eq(&Sha256::digest(token)[..]))
                 || token
                     .strip_prefix(&prefix)
@@ -248,11 +312,27 @@ fn poll(conn: &Connection, account: &Account, id: &str, proof: &Poll) -> Result<
             {
                 return Err(FORBIDDEN);
             }
-            Grants {
-                label: request.device,
-                ..Grants::owner()
+            let grants = if owner {
+                Grants {
+                    label: request.device,
+                    ..Grants::owner()
+                }
+            } else {
+                Grants {
+                    label: request.device,
+                    credential_kind: kind.into(),
+                    allow_all_projects: false,
+                    allowed_operations: vec!["publish".into()],
+                    allowed_project_ids: serde_json::from_str(&request.projects.ok_or(INVALID)?)?,
+                }
+            };
+            grants.insert(conn, account, request.credential.clone(), token)?;
+            if request.purpose == "workflow_publisher" {
+                conn.execute(
+                    "UPDATE credentials SET workflow_environment_id=? WHERE credential_id=?",
+                    params![request.environment.ok_or(INVALID)?, request.credential],
+                )?;
             }
-            .insert(conn, account, request.credential, token)?;
             conn.execute(
                 "UPDATE pair_requests SET status='completed' WHERE request_id=?",
                 [id],
@@ -306,14 +386,7 @@ mod tests {
     fn codes() {
         for (request, expected) in [("pair_example", "RFR9G7QM"), ("pair_second", "R2CMN0RX")] {
             assert_eq!(
-                super::code(
-                    request,
-                    "acct_example",
-                    "key",
-                    "https://example.invalid",
-                    "cred_example",
-                    &"0".repeat(64)
-                ),
+                super::comparison(&format!("meatbox-pair-request-v1\n{request}\nacct_example\nkey\nhttps://example.invalid\ncred_example\n{}", "0".repeat(64))),
                 expected
             );
         }

@@ -1,4 +1,6 @@
 use super::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use ed25519_dalek::{Signature, VerifyingKey};
 use meatbox_core::{migration::Migration, routing::Directory, IdempotencyKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -177,6 +179,21 @@ impl Profile {
         Ok(profile)
     }
 
+    fn publisher(saved: Option<Self>, id: &str, key: &str) -> Result<Option<Self>> {
+        match saved {
+            Some(saved)
+                if saved.account_id != id
+                    || saved.public_key_ed25519 != key
+                    || saved.credential_kind != "publisher"
+                    || saved.manages
+                    || !saved.token.starts_with("mbx_publisher_") =>
+            {
+                Err("profile exists, use a separate --state-dir".into())
+            }
+            saved => Ok(saved),
+        }
+    }
+
     fn locked(
         state: &Path,
         account_id: &str,
@@ -217,6 +234,8 @@ impl Profile {
         if let Some(moved) = moved.filter(|moved| moved.seq > latest.last_migration_seq) {
             latest.public_url = moved.to_endpoint;
             latest.last_migration_seq = moved.seq;
+            latest.stale = true;
+            latest.etag = None;
         }
         if latest.config.is_object() {
             latest.config["publicUrl"] = json!(latest.public_url);
@@ -247,10 +266,12 @@ pub fn idempotency_key() -> Result<IdempotencyKey> {
     Ok(format!("key_{}", hex::encode(bytes)).parse()?)
 }
 
-fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+pub fn save_file(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(data)?;
+    file.as_file().sync_all()?;
     file.persist(dir.join(name))?;
+    fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
@@ -533,6 +554,21 @@ impl Client {
                     OffsetDateTime::now_utc(),
                 )
             });
+        if let Some(migration) = &moved {
+            self.identity(
+                &migration.to_endpoint,
+                &saved.account_id,
+                &saved.public_key_ed25519,
+                &migration.to_endpoint,
+            )?;
+            self.destination_session(
+                &migration.to_endpoint,
+                &saved.token,
+                &saved.account_id,
+                &saved.public_key_ed25519,
+                &migration.to_endpoint,
+            )?;
+        }
         if changed || moved.is_some() {
             let deadline = self.deadline.lock().unwrap().map(|_| Instant::now());
             if let Err(error) = saved.persist(&self.state, moved, deadline) {
@@ -540,6 +576,179 @@ impl Client {
             }
         }
         data
+    }
+
+    pub fn identity(&self, url: &str, account: &str, key: &str, advertised: &str) -> Result<Value> {
+        if !endpoint::valid_target(url) {
+            return Err(invalid(
+                "a normalized HTTPS or loopback endpoint is required",
+            ));
+        }
+        self.challenge(url, account, key, advertised)
+    }
+
+    pub fn verify_backend(&self, account: &str, key: &str, advertised: &str) -> Result<()> {
+        self.challenge(crate::serve_config::BACKEND, account, key, advertised)?;
+        Ok(())
+    }
+
+    fn challenge(&self, url: &str, account: &str, key: &str, advertised: &str) -> Result<Value> {
+        let challenge =
+            B64.encode(secret_bytes::<32>().map_err(|_| "challenge generation failed")?);
+        let data = self.public_post(url, "/v1/identity", json!({"challenge":challenge}))?;
+        if data["accountId"] != account
+            || data["publicKeyEd25519"] != key
+            || data["publicUrl"] != advertised
+            || data["challenge"] != challenge
+        {
+            return Err("endpoint identity mismatch".into());
+        }
+        let verifier =
+            VerifyingKey::from_bytes(&B64.decode(key)?.try_into().map_err(|_| "invalid pin")?)?;
+        let message = format!("meatbox-identity-v1\n{account}\n{key}\n{advertised}\n{challenge}");
+        verifier.verify_strict(
+            message.as_bytes(),
+            &Signature::from_slice(&B64.decode(field(&data, "signature")?)?)?,
+        )?;
+        Ok(data)
+    }
+
+    pub fn public_post(&self, url: &str, path: &str, body: Value) -> Result<Value> {
+        let request = Request::post(format!("{url}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())?;
+        read(&mut self.send(request)?)
+    }
+
+    pub fn destination_session(
+        &self,
+        url: &str,
+        token: &str,
+        account: &str,
+        key: &str,
+        advertised: &str,
+    ) -> Result<Value> {
+        let request = Request::get(format!("{url}/v1/session"))
+            .header("x-meatbox-schema-version", "1")
+            .header("authorization", format!("Bearer {token}"))
+            .body(())?;
+        let session = read(&mut self.send(request)?)?;
+        if session["accountId"] != account
+            || session["publicKeyEd25519"] != key
+            || session["publicUrl"] != advertised
+        {
+            return Err("destination session mismatch".into());
+        }
+        Ok(session)
+    }
+
+    pub fn migrate(&self, url: String, ttl: u64) -> Result<Value> {
+        let url = endpoint::normalize(&url).ok_or("invalid URL")?;
+        let saved_url = {
+            let profile = self.profile()?;
+            let profile = profile.as_ref().unwrap();
+            profile
+                .env_cache
+                .is_none()
+                .then(|| profile.public_url.clone())
+        };
+        let session = self.get("/v1/session")?;
+        let account = field(&session, "accountId")?;
+        let key = field(&session, "publicKeyEd25519")?;
+        let live = field(&session, "publicUrl")?;
+        let live_seq = session["migrationSeq"]
+            .as_u64()
+            .ok_or("missing migrationSeq")?;
+        {
+            let profile = self.profile()?;
+            let profile = profile.as_ref().unwrap();
+            if profile.env_cache.is_none()
+                && (profile.public_key_ed25519 != key || profile.account_id != account)
+            {
+                return Err("account pin mismatch".into());
+            }
+        }
+        let (current, seq) = match saved_url {
+            Some(saved) if saved != url && live == url => (
+                saved,
+                live_seq.checked_sub(1).ok_or("invalid migrationSeq")?,
+            ),
+            Some(saved) if saved != url && live != saved => {
+                return Err("endpoint changed since this profile was saved".into());
+            }
+            _ => (live.to_owned(), live_seq),
+        };
+        let advertised = if live == url { &url } else { &current };
+        let token = self.profile()?.as_ref().unwrap().token.clone();
+        self.identity(&url, account, key, advertised)?;
+        self.destination_session(&url, &token, account, key, advertised)?;
+        let result = self.post(
+            "/v1/endpoint-migration",
+            json!({"toEndpoint":url,"ttlSeconds":ttl,
+            "expectedPublicUrl":current,"migrationSeq":seq}),
+        )?;
+        self.identity(&url, account, key, &url)?;
+        self.destination_session(&url, &token, account, key, &url)?;
+        let migration = endpoint::verify(
+            field(&result, "signedHeaderValue")?,
+            key,
+            account,
+            &current,
+            seq,
+            OffsetDateTime::now_utc(),
+        )
+        .filter(|migration| migration.to_endpoint == url)
+        .ok_or("invalid migration receipt")?;
+        let mut profile = self.profile()?;
+        let saved = profile.as_mut().unwrap();
+        if saved.env_cache.is_none() {
+            let deadline = self.deadline.lock().unwrap().map(|_| Instant::now());
+            saved.persist(&self.state, Some(migration), deadline)?;
+        }
+        Ok(result)
+    }
+
+    pub fn saved_publisher_token(&self, id: &str, key: &str) -> Result<Option<String>> {
+        let (_lock, saved) = Profile::locked(&self.state, id, None)?;
+        Ok(Profile::publisher(saved, id, key)?.map(|profile| profile.token))
+    }
+
+    pub fn refresh_publisher(&self, session: &Value, token: &str) -> Result<()> {
+        let id = field(session, "accountId")?;
+        let (_lock, saved) = Profile::locked(&self.state, id, None)?;
+        let mut profile = Profile::publisher(saved, id, field(session, "publicKeyEd25519")?)?
+            .filter(|profile| profile.token == token)
+            .ok_or("publisher profile changed")?;
+        profile.public_url = field(session, "publicUrl")?.to_owned();
+        profile.last_migration_seq = session["migrationSeq"]
+            .as_u64()
+            .ok_or("missing migrationSeq")?;
+        profile.stale = true;
+        profile.etag = None;
+        if profile.config.is_object() {
+            profile.config["publicUrl"] = json!(profile.public_url);
+        }
+        profile.save(&self.state)?;
+        Ok(())
+    }
+
+    pub fn save_publisher(&self, session: Value, token: String) -> Result<()> {
+        let id = field(&session, "accountId")?;
+        let (_lock, saved) = Profile::locked(&self.state, id, None)?;
+        Profile::publisher(saved, id, field(&session, "publicKeyEd25519")?)?;
+        let mut data = session.clone();
+        data["manages"] = json!(false);
+        data["config"] = Value::Null;
+        data["token"] = json!(token);
+        data["lastMigrationSeq"] = data["migrationSeq"].clone();
+        let mut profile: Profile = serde_json::from_value(data)?;
+        profile.config = read(&mut self.send(profile.request("GET", "/v1/config").body(())?)?)?;
+        if profile.config["accountId"] != id {
+            return Err("configuration account mismatch".into());
+        }
+        let hash = profile.save(&self.state)?;
+        save_file(&self.state, "active", hash.as_bytes())?;
+        Ok(())
     }
 
     pub fn pair(&self, input: &str, device: Option<String>) -> Result<Value> {
@@ -643,4 +852,88 @@ fn read(response: &mut Response<Body>) -> Result<Value> {
         return Ok(Value::Null);
     }
     Ok(response.body_mut().read_json()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        http::HeaderMap,
+        routing::{get, post},
+        Json, Router,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publisher_enrollment_activates_the_new_account_and_keeps_the_old_profile() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/config",
+            get(|| async { Json(json!({"accountId":"acct_b"})) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (previous, account) = account_dir(dir.path(), "acct_a").unwrap();
+        save_file(&account, "profile.json", b"{}").unwrap();
+        save_file(dir.path(), "active", previous.as_bytes()).unwrap();
+        let client = Client::new(dir.path().into(), None, Default::default());
+        let session = json!({"accountId":"acct_b","publicKeyEd25519":"key","publicUrl":url,
+            "credentialKind":"publisher","credentialId":"cred_b","migrationSeq":0});
+        client.save_publisher(session, "token".into()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("active")).unwrap(),
+            hex::encode(Sha256::digest("acct_b"))
+        );
+        assert_eq!(fs::read(account.join("profile.json")).unwrap(), b"{}");
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preflight_checks_a_fresh_unauthenticated_challenge_and_the_advertised_pin() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let key = SigningKey::from_bytes(&[1; 32]);
+        let pin = B64.encode(key.verifying_key().to_bytes());
+        let first = Arc::new(std::sync::OnceLock::new());
+        let seen = first.clone();
+        let app = Router::new().route(
+            "/v1/identity",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                assert!(!headers.contains_key("authorization"));
+                let nonce = body["challenge"].as_str().unwrap();
+                assert_eq!(B64.decode(nonce).unwrap().len(), 32);
+                let saved = seen.get_or_init(|| nonce.to_owned());
+                let public = B64.encode(key.verifying_key().to_bytes());
+                let text =
+                    format!("meatbox-identity-v1\nacct\n{public}\nhttps://old.example\n{saved}");
+                let signature = B64.encode(key.sign(text.as_bytes()).to_bytes());
+                let value = json!({
+                    "accountId": "acct", "publicKeyEd25519": public,
+                    "publicUrl": "https://old.example", "challenge": nonce, "signature": signature
+                });
+                async move { Json(value) }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::new(dir.path().into(), None, Default::default());
+        assert!(client
+            .identity("http://remote.invalid", "acct", &pin, "https://old.example")
+            .is_err());
+        assert!(first.get().is_none());
+        client
+            .identity(&url, "acct", &pin, "https://old.example")
+            .unwrap();
+        assert!(client
+            .challenge(&url, "acct", &pin, "https://old.example")
+            .is_err());
+        assert!(client
+            .challenge(&url, "acct", &pin, "https://new.example")
+            .is_err());
+        assert!(client
+            .challenge(&url, "other", &pin, "https://old.example")
+            .is_err());
+        server.abort();
+    }
 }

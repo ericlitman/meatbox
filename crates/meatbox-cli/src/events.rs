@@ -43,6 +43,10 @@ pub enum Command {
 
 #[derive(Args)]
 pub struct Listen {
+    #[arg(long,conflicts_with_all=["exec","jsonl"])]
+    t3_workflow: bool,
+    #[arg(long, requires = "t3_workflow")]
+    t3_mcp_grant: Option<PathBuf>,
     #[arg(long, help = "Use this conversation ID")]
     conversation: Option<ConversationId>,
     #[arg(long, help = "Use this consumer ID")]
@@ -103,16 +107,21 @@ fn verify_actor(client: &Client, store: &AccountStore, event: &EventEnvelope) ->
     actor(client, store, event).map(drop)
 }
 
-fn change(client: &Client, event: &EventEnvelope, action: &str, body: Value) -> Result<Value> {
+pub fn change(client: &Client, event: &EventEnvelope, action: &str, body: Value) -> Result<Value> {
     client.post(
         &format!("/v1/events/{}/{action}", segment(event.event_id.as_str())),
         body,
     )
 }
 
-fn acknowledgement(event: &EventEnvelope) -> Value {
+pub fn acknowledgement(event: &EventEnvelope) -> Value {
     json!({"eventId":event.event_id,"conversationId":event.conversation_id,
         "ownerConsumerId":event.owner_consumer_id})
+}
+
+fn retired(client: &Client, event: &EventEnvelope) -> Result<bool> {
+    let current = client.get(&format!("/v1/events/{}", segment(event.event_id.as_str())))?;
+    Ok(current["delivery"] == "retired")
 }
 
 fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
@@ -190,6 +199,9 @@ impl Listen {
     ) -> Result<()> {
         let event = &fetched.event;
         let (record, adapter) = actor(client, store, event)?;
+        if self.t3_workflow && record.t3_workflow.is_none() {
+            return Err(invalid("use --t3-workflow only for workflow routes"));
+        }
         let request = request_of(event)?;
         let receipt = thread::scope(|scope| -> Result<_> {
             let (done, rx) = mpsc::channel::<()>();
@@ -205,6 +217,24 @@ impl Listen {
                 }
                 Ok(())
             });
+            if self.t3_workflow {
+                let delivery = workflow_signal::deliver(
+                    client,
+                    store,
+                    &record,
+                    event,
+                    self.t3_mcp_grant.as_deref(),
+                    lease,
+                    self.lease_seconds,
+                );
+                drop(done);
+                heartbeat.join().unwrap()?;
+                if let Some(delivery) = delivery? {
+                    let result = workflow_signal::finish(client, &record, event, lease, delivery)?;
+                    println!("{result}");
+                }
+                return Ok(None);
+            }
             let receipt =
                 store.deliver(adapter.as_ref(), &record, request, fetched, None, |wake| {
                     if let Some(cmd) = self.exec.first() {
@@ -215,8 +245,11 @@ impl Listen {
                 });
             drop(done);
             heartbeat.join().unwrap()?;
-            Ok(receipt?)
+            Ok(Some(receipt?))
         })?;
+        let Some(receipt) = receipt else {
+            return Ok(());
+        };
         let AckEligibility::Eligible(ack) = store.acknowledge(&receipt, fetched)? else {
             return Err(Failure(3, json!({"code":"stale_owner"})).into());
         };
@@ -248,10 +281,24 @@ impl Listen {
             }
             owner = Some(record.route.owner_consumer_id);
         }
+        let session = client.get("/v1/session")?;
+        let workflow = session["workflowEnvironmentId"].as_str();
+        if workflow.is_some() != self.t3_workflow {
+            return Err(invalid(
+                "use --t3-workflow exactly for a workflow credential",
+            ));
+        }
+        if let Some(env) = workflow {
+            let expected: ConsumerId = format!("t3-workflow-{env}").parse()?;
+            if owner.as_ref().is_some_and(|v| v != &expected) {
+                return Err(invalid("workflow owner mismatch"));
+            }
+            owner = Some(expected);
+        }
         if owner.is_none() {
             owner = Some(routes::default_owner(client, &account)?);
         }
-        let filter = json!({"conversationId":self.conversation,"ownerConsumerId":owner,
+        let filter = json!({"workflowAnswers":self.t3_workflow,"state":if self.t3_workflow{"saved"}else{"pending"},"conversationId":self.conversation,"ownerConsumerId":owner,
             "projectId":project,"leaseSeconds":self.lease_seconds,"limit":1,
             "waitSeconds":if self.once{0}else{25}});
         loop {
@@ -263,8 +310,11 @@ impl Listen {
                 };
                 let lease = &raw["leaseId"];
                 if let Err(error) = self.deliver(client, &store, &mut fetched, lease) {
-                    change(client, &fetched.event, "nack", json!({"leaseId":lease}))?;
-                    return Err(error);
+                    let nack = change(client, &fetched.event, "nack", json!({"leaseId":lease}));
+                    if nack.is_ok() || !self.t3_workflow || !retired(client, &fetched.event)? {
+                        nack?;
+                        return Err(error);
+                    }
                 }
             } else if self.once && !self.jsonl {
                 println!("{data}");
@@ -288,8 +338,17 @@ impl Command {
             Self::Ack { event_id } => {
                 let raw = client.get(&format!("/v1/events/{}", segment(event_id.as_str())))?;
                 let event: EventEnvelope = serde_json::from_value(raw)?;
-                verify_actor(client, &client.store()?, &event)?;
-                change(client, &event, "ack", acknowledgement(&event))?
+                let store = client.store()?;
+                verify_actor(client, &store, &event)?;
+                let workflow = client.get("/v1/session")?["workflowEnvironmentId"].is_string();
+                if let Some(record) = store
+                    .route(&event.conversation_id)?
+                    .filter(|r| workflow && r.t3_workflow.is_some())
+                {
+                    workflow_signal::confirm(client, &record, &event)?
+                } else {
+                    change(client, &event, "ack", acknowledgement(&event))?
+                }
             }
         };
         println!("{value}");

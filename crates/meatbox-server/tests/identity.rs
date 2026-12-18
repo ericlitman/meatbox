@@ -119,8 +119,88 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
     ));
     migration.to_endpoint = "http://new.example".into();
     assert!(!verify(&sign(&migration, false), "example", from, 0, now));
+    migration.to_endpoint = "https://old.example/next".into();
+    assert!(!verify(&sign(&migration, false), "example", from, 0, now));
     migration.to_endpoint = "http://127.0.0.1:7420".into();
     assert!(verify(&sign(&migration, false), "example", from, 0, now));
+}
+
+#[test]
+fn loopback_targets_match_the_app_allowlist() {
+    for (target, allowed) in [
+        ("http://127.0.0.1:7420", true),
+        ("http://localhost:7420", true),
+        ("http://[::1]:7420", true),
+        ("http://127.0.0.2:7420", false),
+    ] {
+        assert_eq!(endpoint::valid_target(target), allowed, "{target}");
+    }
+}
+
+#[tokio::test]
+async fn owner_can_reverse_https_only_to_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = "http://127.0.0.1:7420";
+    let public = "https://new.example";
+    let service = Service::open(dir.path().into(), local.into(), true, Webhooks::PublicOnly)
+        .await
+        .unwrap();
+    let owner = service.bootstrap_token.as_deref();
+    let (_, _, session) = send(
+        service.router(),
+        request("GET", "/v1/session", owner),
+        Value::Null,
+    )
+    .await;
+    for (seq, from, to) in [(0, local, public), (1, public, local)] {
+        let commit = |target: &str| {
+            post(
+                service.router(),
+                "/v1/endpoint-migration",
+                owner,
+                json!({"expectedPublicUrl":from,"migrationSeq":seq,"toEndpoint":target,"ttlSeconds":60}),
+            )
+        };
+        assert_eq!(commit("http://remote.invalid").await.0, 400);
+        let (status, receipt) = commit(to).await;
+        assert_eq!(status, 201);
+        let signed = endpoint::verify(
+            receipt["signedHeaderValue"].as_str().unwrap(),
+            session["publicKeyEd25519"].as_str().unwrap(),
+            session["accountId"].as_str().unwrap(),
+            from,
+            seq,
+            OffsetDateTime::now_utc(),
+        )
+        .unwrap();
+        assert_eq!((signed.seq, signed.to_endpoint.as_str()), (seq + 1, to));
+    }
+}
+
+#[tokio::test]
+async fn inferred_endpoint_follows_the_bind_address() {
+    let dir = tempfile::tempdir().unwrap();
+    for port in [7420, 7421] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let service = Service::listen_at(dir.path().into(), None, addr, true, Webhooks::PublicOnly)
+            .await
+            .unwrap();
+        assert_eq!(*service.endpoints().borrow(), format!("http://{addr}"));
+    }
+}
+
+#[tokio::test]
+async fn a_matching_startup_url_is_saved_as_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let confirmed = "http://127.0.0.1:7420";
+    for (url, port) in [(None, 7420), (Some(confirmed), 7420), (None, 7421)] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let url = url.map(Into::into);
+        let service = Service::listen_at(dir.path().into(), url, addr, true, Webhooks::PublicOnly)
+            .await
+            .unwrap();
+        assert_eq!(*service.endpoints().borrow(), confirmed);
+    }
 }
 
 #[tokio::test]
@@ -241,14 +321,67 @@ async fn owner_contracts() {
         );
     }
 
-    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60});
-    assert_eq!(
-        post(router.clone(), "/v1/endpoint-migration", owner, moved)
-            .await
-            .0,
-        201
-    );
+    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60,
+        "expectedPublicUrl":"https://inbox.example","migrationSeq":0});
+    let mut endpoints = service.endpoints();
+    let commit = |body| post(router.clone(), "/v1/endpoint-migration", owner, body);
+    let first = commit(moved.clone()).await;
+    assert_eq!(first.0, 201);
+    assert!(endpoints.has_changed().unwrap());
+    assert_eq!(*endpoints.borrow_and_update(), "https://new.example");
+    let second = commit(moved.clone()).await;
+    assert_eq!(second.0, 200);
+    assert_eq!(second.1, first.1);
+    let mut stale = moved.clone();
+    stale["toEndpoint"] = json!("https://other.example");
+    assert_eq!(commit(stale).await.0, 409);
+    assert!(!endpoints.has_changed().unwrap());
+    let current = send(
+        router.clone(),
+        request("GET", "/v1/session", owner),
+        Value::Null,
+    )
+    .await
+    .2;
+    assert_eq!(current["migrationSeq"], 1);
+    assert_eq!(current["publicUrl"], "https://new.example");
+    let health = send(router.clone(), request("GET", "/health", None), Value::Null)
+        .await
+        .2;
+    assert_eq!(health["endpoint"], current["publicUrl"]);
+    let config = send(
+        router.clone(),
+        request("GET", "/v1/config", owner),
+        Value::Null,
+    )
+    .await
+    .2;
+    assert_eq!(config["publicUrl"], current["publicUrl"]);
+    let offer = post(
+        router.clone(),
+        "/v1/pair/offers",
+        owner,
+        json!({
+            "credentialKind":"owner_device", "label":"phone", "ttlSeconds":300,
+            "includeShortCode":true, "allowedOperations":["*"], "allowAllProjects":true
+        }),
+    )
+    .await
+    .1;
+    assert!(offer["pairingUri"]
+        .as_str()
+        .unwrap()
+        .contains("https%3A%2F%2Fnew.example"));
+    assert_eq!(offer["shortCode"].as_str().unwrap().len(), 8);
     drop((router, service));
+    assert!(Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        false,
+        Webhooks::PublicOnly
+    )
+    .await
+    .is_err());
     let service = Service::open(
         dir.path().into(),
         "https://new.example".into(),

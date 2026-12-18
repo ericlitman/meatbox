@@ -2425,6 +2425,188 @@ fn check_rejects_invalid_t3_webhook() {
     assert_eq!(check("http://127.0.0.1:1/x", 0)["routeReady"], false);
 }
 
+const WORKFLOW_CREDENTIAL: &str = "cred_AAAAAAAAAAAAAAAAAAAAAA";
+const WORKFLOW_LINK: &str = "t3-thread://v2/env-demo/lane-demo";
+
+fn enroll_workflow_publisher(root: &Path, url: &str, token: &str, account: &str) -> String {
+    let project = run(cli(root).args(["project", "create", "demo"]), 0);
+    let proposed = WORKFLOW_CREDENTIAL;
+    let publisher = format!("mbx_publisher_{proposed}.{}", "A".repeat(43));
+    let hash = |s: &str| hex::encode(sha2::Sha256::digest(s));
+    let pending:Value=ureq::post(format!("{url}/v1/pair/requests")).send_json(json!({
+        "proposedCredentialId":proposed,"deviceName":"workflow","purpose":"workflow_publisher",
+        "environmentId":"env-demo","proposedTokenHash":hash(&publisher),"pollSecretHash":hash("proof")
+    })).unwrap().body_mut().read_json().unwrap();
+    let path = format!(
+        "{url}/v1/pair/requests/{}",
+        pending["requestId"].as_str().unwrap()
+    );
+    ureq::post(format!("{path}/decision"))
+        .header("x-meatbox-schema-version", "1")
+        .header("authorization", format!("Bearer {token}"))
+        .send_json(json!({"approve":true,"code":pending["code"],
+        "approvedProjectIds":[project["projectId"]]}))
+        .unwrap();
+    ureq::post(format!("{path}/status"))
+        .send_json(json!({"pollSecret":"proof","proposedToken":publisher}))
+        .unwrap();
+    let profile = root
+        .join("accounts")
+        .join(hash(account))
+        .join("profile.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    saved["credentialKind"] = json!("publisher");
+    saved["credentialId"] = json!(proposed);
+    saved["token"] = json!(publisher);
+    saved["manages"] = json!(false);
+    saved["stale"] = json!(true);
+    fs::write(profile, saved.to_string()).unwrap();
+    publisher
+}
+
+fn workflow_ask(root: &Path, wait: &str) -> Command {
+    let mut cmd = cli(root);
+    cmd.args([
+        "ask",
+        "--question",
+        "Ship?",
+        "--harness",
+        "t3-workflow",
+        "--wait-schema",
+        "requestId,eventId",
+        "--run-id",
+        "run-demo",
+        "--wait-name",
+        wait,
+        "--environment-id",
+        "env-demo",
+        "--thread-url",
+        WORKFLOW_LINK,
+        "--idempotency-key",
+        "run-demo/decision/release",
+    ]);
+    cmd
+}
+
+fn fake_t3(root: &Path, script: &str) {
+    fs::create_dir_all(root.join("userdata")).unwrap();
+    fs::write(root.join("userdata/environment-id"), "env-demo").unwrap();
+    let path = root.join("t3");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_listener_skips_a_corrected_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let service = Service::open(
+        root.join("server"),
+        url.clone(),
+        true,
+        Webhooks::AllowPrivate,
+    )
+    .await
+    .unwrap();
+    let token = service.bootstrap_token.clone().unwrap();
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let slot = pending.clone();
+    let (base, owner) = (url.clone(), token.clone());
+    let correcting = axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let (slot, base, owner) = (slot.clone(), base.clone(), owner.clone());
+            async move {
+                let pull = request.uri().path() == "/v1/events/pull";
+                let response = next.run(request).await;
+                if !pull {
+                    return response;
+                }
+                let (parts, body) = response.into_parts();
+                let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let data: Value = serde_json::from_slice(&bytes).unwrap();
+                let rid = slot.lock().unwrap().take();
+                if let (Some(rid), Some(event)) = (rid, data["events"][0]["eventId"].as_str()) {
+                    let body = json!({"supersedesEventId":event,"submission":{
+                        "requestId":rid,"baseRevision":1,"idempotencyKey":"correction",
+                        "answer":{"kind":"response","text":"Hold","wrapUp":false}}});
+                    tokio::task::spawn_blocking(move || {
+                        ureq::post(format!("{base}/v1/requests/{rid}/correct"))
+                            .header("x-meatbox-schema-version", "1")
+                            .header("authorization", format!("Bearer {owner}"))
+                            .send_json(body)
+                            .unwrap();
+                    })
+                    .await
+                    .unwrap();
+                }
+                axum::response::Response::from_parts(parts, axum::body::Body::from(bytes))
+            }
+        },
+    );
+    let app = service
+        .router()
+        .layer(correcting)
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let joined = join(root, &url, &token);
+    enroll_workflow_publisher(root, &url, &token, joined["accountId"].as_str().unwrap());
+    let asked = run(&mut workflow_ask(root, "decision/release"), 0);
+    let id = asked["requestId"].as_str().unwrap();
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let first = run(env_cli(root, &url, &token).args(["get", id]), 0)["outcome"]["eventId"].clone();
+    *pending.lock().unwrap() = Some(id.to_owned());
+    fake_t3(
+        root,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\necho 'Delivered.'\n",
+    );
+    let mut listen = cli(root)
+        .env("PATH", root)
+        .env("T3CODE_HOME", root)
+        .args(["listen", "--t3-workflow", "--lease-seconds", "60"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let get = |path: String| -> Value {
+        ureq::get(format!("{url}/v1/{path}"))
+            .header("x-meatbox-schema-version", "1")
+            .header("authorization", format!("Bearer {token}"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap()
+    };
+    let start = Instant::now();
+    let replacement = loop {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        let outcome = &get(format!("requests/{id}"))["outcome"]["eventId"];
+        if *outcome != first
+            && get(format!("events/{}", outcome.as_str().unwrap()))["delivery"] == "acknowledged"
+        {
+            break outcome.as_str().unwrap().to_owned();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(listen.try_wait().unwrap().is_none());
+    listen.kill().unwrap();
+    listen.wait().unwrap();
+    assert_eq!(
+        get(format!("events/{}", first.as_str().unwrap()))["delivery"],
+        "retired"
+    );
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].ends_with(&format!("--id {replacement}")));
+    task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn t3_workflow_submission_delivery_and_closeout() {
     let dir = tempfile::tempdir().unwrap();
@@ -2433,32 +2615,13 @@ async fn t3_workflow_submission_delivery_and_closeout() {
     let joined = join(root, &url, &token);
     let account = joined["accountId"].as_str().unwrap();
     let call = |args: &[&str]| run(cli(root).args(args), 0);
-    call(&["project", "create", "demo"]);
-    let link = "t3-thread://v2/env-demo/lane-demo";
+    let proposed = WORKFLOW_CREDENTIAL;
+    let publisher = enroll_workflow_publisher(root, &url, &token, account);
+    let link = WORKFLOW_LINK;
     let workflow = json!({
         "runId":"run-demo","waitName":"decision/release","environmentId":"env-demo"
     });
-    let ask = |wait: &str| {
-        let mut cmd = cli(root);
-        cmd.args([
-            "ask",
-            "--question",
-            "Ship?",
-            "--harness",
-            "t3-workflow",
-            "--run-id",
-            "run-demo",
-            "--wait-name",
-            wait,
-            "--environment-id",
-            "env-demo",
-            "--thread-url",
-            link,
-            "--idempotency-key",
-            "run-demo/decision/release",
-        ]);
-        cmd
-    };
+    let ask = |wait: &str| workflow_ask(root, wait);
     let first = run(&mut ask("decision/release"), 0);
     let id = first["requestId"].as_str().unwrap();
     let request = &first["request"];
@@ -2507,16 +2670,75 @@ async fn t3_workflow_submission_delivery_and_closeout() {
         env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
         0,
     );
-    let wake = call(&[
-        "listen",
-        "--once",
-        "--jsonl",
-        "--owner",
-        "t3-workflow-env-demo",
-    ]);
-    assert_eq!(wake["eventKind"], "answer");
-    assert_eq!(wake["requestId"], id);
-    assert_eq!(wake["t3Workflow"], workflow);
+    let event_call = |path: &str, body: Value| {
+        ureq::post(format!("{url}/v1/events/{path}"))
+            .header("x-meatbox-schema-version", "1")
+            .header("authorization", format!("Bearer {publisher}"))
+            .send_json(body)
+    };
+    let events: Value = event_call("pull", json!({"workflowAnswers":true,"leaseSeconds":30}))
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let leased = &events["events"][0];
+    let event_id = leased["eventId"].as_str().unwrap();
+    let ack = json!({"eventId":event_id,"ownerConsumerId":leased["ownerConsumerId"],
+        "conversationId":leased["conversationId"],"leaseId":leased["leaseId"],
+        "routeRevision":request["returnRoute"]["routeRevision"],"workflowDelivery":"delivered"});
+    for (key, value) in [
+        ("routeRevision", json!(999)),
+        ("leaseId", json!("lease_wrong")),
+    ] {
+        let mut stale = ack.clone();
+        stale[key] = value;
+        assert!(matches!(
+            event_call(&format!("{event_id}/ack"), stale),
+            Err(ureq::Error::StatusCode(409))
+        ));
+    }
+    let mut unknown = ack.clone();
+    unknown["workflowDelivery"] = json!("buffered");
+    unknown["unknown"] = json!(true);
+    assert!(matches!(
+        event_call(&format!("{event_id}/ack"), unknown),
+        Err(ureq::Error::StatusCode(422))
+    ));
+    event_call(
+        &format!("{event_id}/nack"),
+        json!({"leaseId":leased["leaseId"]}),
+    )
+    .unwrap();
+    fake_t3(
+        root,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> calls
+if [ ! -f accepted ]; then : > accepted; exit 1; fi
+echo 'Already delivered.'
+"#,
+    );
+    let script = root.join("t3");
+    let listen = |code| {
+        run(
+            cli(root).env("PATH", root).env("T3CODE_HOME", root).args([
+                "listen",
+                "--once",
+                "--t3-workflow",
+                "--lease-seconds",
+                "60",
+            ]),
+            code,
+        )
+    };
+    listen(1);
+    assert_eq!(listen(0)["delivery"], "acknowledged");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0].contains("--run run-demo --wait decision/release --id evt_"));
+    let mut workflow = workflow;
+    workflow["waitSchema"] = json!(["requestId", "eventId"]);
 
     let mut manifest = json!({"presentation":{"question":"Ship?", "threadUrl":link},
         "interaction":{"kind":"response"},"t3Workflow":workflow});
@@ -2570,10 +2792,40 @@ async fn t3_workflow_submission_delivery_and_closeout() {
     );
     let id = stage["requestId"].as_str().unwrap();
     assert_eq!(call(&["publish", id, "--revision", "1"])["state"], "open");
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Later"]),
+        0,
+    );
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor id; do :; done\n({} ack \"$id\" >confirming 2>&1; \
+             /bin/mv confirming confirmed) </dev/null >/dev/null 2>&1 &\necho 'Kept until a run waits for it.'\n",
+            env!("CARGO_BIN_EXE_meatbox")
+        ),
+    )
+    .unwrap();
+    let buffered = listen(0);
+    assert_eq!(buffered["delivery"], "transportAccepted");
+    let confirmed = root.join("confirmed");
+    let start = Instant::now();
+    while !confirmed.exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let confirmed: Value = serde_json::from_slice(&fs::read(confirmed).unwrap()).unwrap();
+    assert_eq!(confirmed["delivery"], "acknowledged");
+    assert_eq!(listen(0)["events"], json!([]));
+    assert_eq!(
+        call(&["ack", buffered["eventId"].as_str().unwrap()])["delivery"],
+        "acknowledged"
+    );
     let mut nullable = manifest.clone();
     nullable["conversationId"] = Value::Null;
     fs::write(&file, nullable.to_string()).unwrap();
-    assert_eq!(call(&["ask", "--file", "workflow.json"])["state"], "open");
+    let open = call(&["ask", "--file", "workflow.json"]);
+    assert_eq!(open["state"], "open");
+    let manual = call(&["ask", "--file", "workflow.json"]);
 
     fs::write(&file, manifest.to_string()).unwrap();
     let explicit = run(
@@ -2594,12 +2846,153 @@ async fn t3_workflow_submission_delivery_and_closeout() {
             "invalid_args"
         );
     }
+    let mut incompatible = manifest.clone();
+    incompatible["t3Workflow"]["waitSchema"] = json!(["answer"]);
+    fs::write(&file, incompatible.to_string()).unwrap();
+    assert_eq!(
+        run(cli(root).args(["ask", "--file", "workflow.json"]), 2)["code"],
+        "invalid_args"
+    );
     manifest["t3Workflow"]["waitName"] = json!(" ");
     fs::write(&file, manifest.to_string()).unwrap();
     let issue = &run(cli(root).args(check), 2)["issues"][0];
     assert_eq!(issue["code"], "invalid_t3_workflow");
     assert_eq!(issue["path"], "/t3Workflow");
+
+    let id = open["requestId"].as_str().unwrap();
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let legacy = [
+        "listen",
+        "--once",
+        "--jsonl",
+        "--owner",
+        "t3-workflow-env-demo",
+    ];
+    assert_eq!(run(cli(root).args(legacy), 2)["code"], "invalid_args");
+    rusqlite::Connection::open(root.join("server/meatbox.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE credentials SET workflow_environment_id=NULL WHERE credential_id=?",
+            [proposed],
+        )
+        .unwrap();
+    let wake = call(&legacy);
+    assert_eq!(wake["t3Workflow"]["environmentId"], "env-demo");
+    let id = manual["requestId"].as_str().unwrap();
+    run(
+        env_cli(root, &url, &token).args(["answer", id, "--text", "Ship"]),
+        0,
+    );
+    let pending = call(&["wait", id]);
+    assert_eq!(
+        call(&["ack", pending["eventId"].as_str().unwrap()])["delivery"],
+        "acknowledged"
+    );
     task.abort();
+}
+
+async fn moving_service(root: &Path, strip_target_auth: bool) -> (String, String, String) {
+    let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", old.local_addr().unwrap());
+    let target = format!("http://{}", new.local_addr().unwrap());
+    let service = Service::open(
+        root.join("server"),
+        url.clone(),
+        true,
+        Webhooks::AllowPrivate,
+    )
+    .await
+    .unwrap();
+    let token = service.bootstrap_token.clone().unwrap();
+    let hidden = service.router().layer(axum::middleware::map_response(
+        |mut response: axum::response::Response| async move {
+            response.headers_mut().remove("x-meatbox-endpoint-moved");
+            response
+        },
+    ));
+    let mut destination = service.router();
+    if strip_target_auth {
+        destination = destination.layer(axum::middleware::map_request(
+            |mut request: axum::extract::Request| async move {
+                request.headers_mut().remove("authorization");
+                request
+            },
+        ));
+    }
+    for (listener, app) in [(old, hidden), (new, destination)] {
+        let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    join(root, &url, &token);
+    (url, target, token)
+}
+
+fn saved_profile(root: &Path) -> Value {
+    let active = fs::read_to_string(root.join("active")).unwrap();
+    let profile = root.join("accounts").join(active).join("profile.json");
+    serde_json::from_slice(&fs::read(profile).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migrate_saves_the_new_endpoint_without_a_moved_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (_, target, _) = moving_service(root, false).await;
+    run(cli(root).args(["endpoint-migrate", &target]), 0);
+    let saved = saved_profile(root);
+    assert_eq!(saved["publicUrl"], target);
+    assert_eq!(saved["lastMigrationSeq"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migrate_requires_authenticated_access_through_the_target_before_committing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, target, token) = moving_service(root, true).await;
+    assert_eq!(
+        run(cli(root).args(["endpoint-migrate", &target]), 5)["status"],
+        401
+    );
+    let session: Value = ureq::get(format!("{url}/v1/session"))
+        .header("x-meatbox-schema-version", "1")
+        .header("authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(session["publicUrl"], url);
+    assert_eq!(session["migrationSeq"], 0);
+    assert_eq!(saved_profile(root)["publicUrl"], url);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migrate_recovers_a_move_that_committed_without_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, target, token) = moving_service(root, false).await;
+    let committed: Value = ureq::post(format!("{url}/v1/endpoint-migration"))
+        .header("x-meatbox-schema-version", "1")
+        .header("authorization", format!("Bearer {token}"))
+        .send_json(json!({"toEndpoint":target,"ttlSeconds":86400,
+            "expectedPublicUrl":url,"migrationSeq":0}))
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(saved_profile(root)["publicUrl"], url);
+    let recovered = run(cli(root).args(["endpoint-migrate", &target]), 0);
+    assert_eq!(
+        recovered["signedHeaderValue"],
+        committed["signedHeaderValue"]
+    );
+    let saved = saved_profile(root);
+    assert_eq!(saved["publicUrl"], target);
+    assert_eq!(saved["lastMigrationSeq"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

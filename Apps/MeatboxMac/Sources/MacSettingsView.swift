@@ -162,6 +162,16 @@ struct MacSettingsView: View {
                             Text("Unattended T3 outbound delivery unavailable")
                         }
                         ForEach(workspace.t3Integration.pending, id: \.self) { Text($0) }
+                        let integration = workspace.t3Integration
+                        ForEach(integration.publisherStatus.keys.sorted(), id: \.self) { host in
+                            Text("\(host) · \(integration.publisherStatus[host] ?? "")")
+                            if let command = integration.manualCommands[host] {
+                                Button("Copy publisher command") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(command, forType: .string)
+                                }
+                            }
+                        }
                         if workspace.t3Integration.operating {
                             Button("Cancel") { workspace.t3Integration.cancel() }
                         } else {
@@ -219,6 +229,9 @@ struct MacSettingsView: View {
             Text("Other devices on my network").tag(true)
         }.disabled(helper.running || occupied)
         if helper.running {
+            if !helper.network, workspace.transport != nil {
+                HTTPSSetup(workspace: workspace)
+            }
             Button("Stop") { Task { await helper.stop() } }
         } else if helper.available, !occupied {
             Button("Start") { Task { await helper.start() } }

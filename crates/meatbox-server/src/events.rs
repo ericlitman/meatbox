@@ -153,6 +153,7 @@ struct Filter {
     limit: Option<u32>,
     wait_seconds: Option<u64>,
     lease_seconds: Option<u64>,
+    workflow_answers: Option<bool>,
 }
 async fn list(auth: Auth, Query(filter): Query<Filter>) -> Result<Response> {
     poll(auth, filter, false).await
@@ -165,6 +166,7 @@ const MATCHING: &str = "FROM envelopes WHERE account_id=?1
     AND (?2 OR credential_id=?3) AND (?4 OR project_id IN (SELECT value FROM json_each(?5)))
     AND (?6 IS NULL OR conversation_id=?6) AND (?7 IS NULL OR request_id=?7)
     AND (?8 IS NULL OR owner_consumer_id=?8) AND (?9 IS NULL OR project_id=?9)
+    AND (NOT ?14 OR (json_extract(payload_json,\'$.kind\')=\'answer\' AND event_id IN (SELECT outcome_event_id FROM requests)))
     AND (delivery=?10 OR (?10='pending' AND delivery IN ('saved','transportAccepted')))";
 
 #[derive(Clone)]
@@ -252,7 +254,8 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                     state,
                     lease,
                     at,
-                    f.limit.unwrap_or(50)
+                    f.limit.unwrap_or(50),
+                    f.workflow_answers.unwrap_or(false)
                 ];
                 let mut items = sync::values(
                     conn,
@@ -263,8 +266,10 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                     args,
                 )?;
                 let lease_expires = conn.query_row(
-                    &format!("SELECT min(lease_until) {MATCHING} AND ?11 AND lease_until>?12"),
-                    &args[..12],
+                    &format!(
+                        "SELECT min(lease_until) {MATCHING} AND ?11 AND lease_until>?12 AND ?13>0"
+                    ),
+                    args,
                     |r| r.get(0),
                 )?;
                 if lease {
@@ -310,8 +315,61 @@ pub(super) fn acknowledge(
     input: Value,
 ) -> Result<Value> {
     let event = authorize(conn, account, caller, eid, false)?;
+    let mut input = input;
+    let workflow = match caller.workflow(conn)? {
+        Some(env) => {
+            let proof = input.as_object_mut().ok_or(INVALID)?;
+            let mut take = |key| proof.remove(key).ok_or(FORBIDDEN);
+            Some((
+                env,
+                take("leaseId")?,
+                take("routeRevision")?,
+                take("workflowDelivery")?,
+            ))
+        }
+        None => None,
+    };
     let receipt: EventAcknowledgement =
         meatbox_core::decode_write(&input).map_err(Error::validation)?;
+    if let Some((env, lease, revision, delivery)) = workflow {
+        let current: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_events e
+            JOIN conversation_routes c USING(account_id,conversation_id)
+            JOIN requests r USING(account_id,request_id,conversation_id)
+            WHERE e.event_id=? AND e.account_id=? AND e.lease_id=? AND e.lease_until>?
+            AND c.route_version=? AND c.credential_id=? AND c.owner_consumer_id=?
+            AND e.credential_id=c.credential_id AND e.owner_consumer_id=c.owner_consumer_id
+            AND c.transport='outboundConsumer' AND r.publisher_id=c.credential_id
+            AND r.outcome_event_id=e.event_id AND e.delivery IN ('saved','transportAccepted'))",
+            params![
+                eid,
+                account.account_id,
+                lease.as_str().ok_or(INVALID)?,
+                now_ms(),
+                revision.as_i64().ok_or(INVALID)?,
+                caller.credential_id,
+                format!("t3-workflow-{env}")
+            ],
+            |r| r.get(0),
+        )?;
+        if !current
+            || input["eventId"] != eid
+            || input["conversationId"] != event["conversationId"]
+            || input["ownerConsumerId"] != event["ownerConsumerId"]
+        {
+            return Err(Error::new(StatusCode::CONFLICT, "stale_workflow_lease"));
+        }
+        if delivery == "buffered" {
+            conn.execute("UPDATE delivery_events SET delivery='transportAccepted',lease_until=NULL,lease_id=NULL WHERE event_id=?",[eid])?;
+            delta(conn, eid)?;
+            return get_event(conn, eid);
+        }
+        if delivery != "delivered"
+            && !(delivery == "confirmed" && event["delivery"] == "transportAccepted")
+        {
+            return Err(INVALID);
+        }
+    }
     let mut envelope: EventEnvelope = serde_json::from_value(event)?;
     envelope
         .acknowledge(&receipt)
@@ -424,6 +482,41 @@ pub(super) fn consumer_active(
     })
 }
 
+pub(super) fn workflow_route(
+    conn: &Connection,
+    caller: &Credential,
+    cid: &str,
+    input: &Value,
+) -> Result<()> {
+    let owner = input["ownerConsumerId"].as_str().unwrap_or("");
+    let Some(env) = caller.workflow(conn)? else {
+        if cid.starts_with("t3-workflow-")
+            || owner.starts_with("t3-workflow-")
+            || ["t3Workflow", "workflow", "waitSchema", "runId", "waitName"]
+                .iter()
+                .any(|k| input.get(k).is_some())
+        {
+            return Err(FORBIDDEN);
+        }
+        return Ok(());
+    };
+    let route: meatbox_harness::T3WorkflowRoute =
+        serde_json::from_value(input["t3Workflow"].clone()).map_err(|_| FORBIDDEN)?;
+    route.validate().map_err(|_| INVALID)?;
+    if env != route.environment_id
+        || cid != route.conversation().as_str()
+        || owner != route.owner().as_str()
+        || input["transport"] != "outboundConsumer"
+        || input["waitSchema"] != json!(["requestId", "eventId"])
+        || !input["verifiedConversationLink"].is_null()
+        || !input["webhookUrl"].is_null()
+        || input["handoff"] == true
+    {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
 pub(super) fn route(
     conn: &Connection,
     account: &Account,
@@ -433,6 +526,7 @@ pub(super) fn route(
     register: bool,
     new_project: Option<&str>,
 ) -> Result<ReturnRoute> {
+    workflow_route(conn, caller, cid, input)?;
     cid.parse::<meatbox_core::ConversationId>()
         .map_err(|_| INVALID)?;
     let old = conn

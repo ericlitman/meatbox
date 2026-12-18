@@ -29,16 +29,22 @@ pub fn inferred(mut addr: SocketAddr) -> String {
 }
 
 fn valid_move(from: &str, to: &str) -> bool {
-    if normalize(to).as_deref() != Some(to) || from == to {
+    valid_target(to)
+        && Url::parse(from)
+            .is_ok_and(|from| Url::parse(to).is_ok_and(|to| from.origin() != to.origin()))
+}
+
+pub fn valid_target(to: &str) -> bool {
+    if normalize(to).as_deref() != Some(to) {
         return false;
     }
-    if from.starts_with("https://") && to.starts_with("http://") {
+    if to.starts_with("http://") {
         let Ok(url) = Url::parse(to) else {
             return false;
         };
         return match url.host() {
             Some(Host::Domain("localhost")) => true,
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
             _ => false,
         };
@@ -75,6 +81,8 @@ pub fn verify(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Move {
+    expected_public_url: String,
+    migration_seq: i64,
     to_endpoint: String,
     ttl_seconds: u64,
 }
@@ -85,6 +93,8 @@ pub(super) struct Record {
     pub to_endpoint: String,
     pub expires_at: i64,
     pub header: String,
+    #[serde(default)]
+    pub ttl_seconds: u64,
 }
 
 #[derive(Clone)]
@@ -126,21 +136,54 @@ impl Origin {
     }
 }
 
+impl Record {
+    fn receipt(&self, seq: i64) -> Result<Json<Value>> {
+        Ok(Json(json!({
+            "seq": seq,
+            "fromEndpoint": self.from_endpoint,
+            "toEndpoint": self.to_endpoint,
+            "expiresAt": timestamp(self.expires_at)?,
+            "signedHeaderValue": self.header
+        })))
+    }
+}
+
+fn resume(conn: &Connection, account: &Account, input: &Move, target: &str) -> Result<Response> {
+    let prior: Option<String> = conn.query_row(
+        "SELECT endpoint_migration_json FROM accounts WHERE account_id=?",
+        [&account.account_id],
+        |r| r.get(0),
+    )?;
+    if let Some(prior) = prior {
+        let record: Record = serde_json::from_str(&prior)?;
+        if input.migration_seq.checked_add(1) == Some(account.migration_seq)
+            && record.from_endpoint == input.expected_public_url
+            && record.to_endpoint == target
+            && account.public_url == target
+            && record.ttl_seconds == input.ttl_seconds
+            && record.expires_at > now()
+        {
+            return Ok(record.receipt(account.migration_seq)?.into_response());
+        }
+    }
+    Err(Error::new(StatusCode::CONFLICT, "stale_endpoint"))
+}
+
 pub(super) async fn migrate(auth: Auth, Json(input): Json<Move>) -> Result<Response> {
     auth.run(move |conn, account, owner| {
         owner.require_owner()?;
         let to_endpoint = normalize(&input.to_endpoint).ok_or(INVALID)?;
+        if account.public_url != input.expected_public_url
+            || account.migration_seq != input.migration_seq
+        {
+            return resume(conn, account, &input, &to_endpoint);
+        }
         if !valid_move(&account.public_url, &to_endpoint) {
             return Err(INVALID);
         }
         let issued = now();
         let expires = expires_at(issued, input.ttl_seconds)?;
-        let seq: i64 = conn.query_row(
-            "UPDATE accounts SET migration_seq=migration_seq+1 WHERE account_id=?
-             RETURNING migration_seq",
-            [&account.account_id],
-            |r| r.get(0),
-        )?;
+        let seq = account.migration_seq.checked_add(1).ok_or(INTERNAL)?;
         let migration = Migration {
             account_id: account.account_id.clone(),
             from_endpoint: account.public_url.clone(),
@@ -152,23 +195,23 @@ pub(super) async fn migrate(auth: Auth, Json(input): Json<Move>) -> Result<Respo
         let canonical = migration.canonical();
         let sig = account.key.sign(&Migration::message(canonical.as_bytes()));
         let record = Record {
-            from_endpoint: account.public_url.clone(),
-            to_endpoint: migration.to_endpoint.clone(),
+            ttl_seconds: input.ttl_seconds,
+            from_endpoint: migration.from_endpoint,
+            to_endpoint: migration.to_endpoint,
             expires_at: expires,
             header: format!("{}.{}", B64.encode(canonical), B64.encode(sig.to_bytes())),
         };
         conn.execute(
-            "UPDATE accounts SET endpoint_migration_json=? WHERE account_id=?",
-            params![serde_json::to_string(&record)?, account.account_id],
+            "UPDATE accounts SET public_url=?,public_url_explicit=1,migration_seq=?,
+             config_version=config_version+1,endpoint_migration_json=? WHERE account_id=?",
+            params![
+                record.to_endpoint,
+                seq,
+                serde_json::to_string(&record)?,
+                account.account_id
+            ],
         )?;
-        Ok((
-            StatusCode::CREATED,
-            Json(json!({
-                "seq":seq,"fromEndpoint":migration.from_endpoint,"toEndpoint":migration.to_endpoint,
-                "expiresAt":migration.expires_at,"signedHeaderValue":record.header,
-            })),
-        )
-            .into_response())
+        Ok((StatusCode::CREATED, record.receipt(seq)?).into_response())
     })
     .await
 }

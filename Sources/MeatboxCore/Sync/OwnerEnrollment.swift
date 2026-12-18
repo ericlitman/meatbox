@@ -24,11 +24,15 @@ public struct OwnerEnrollment: Sendable {
         guard try pending.token(for: account.id) == data else { throw PairingProblem.save }
     }
 
+    func staged(_ id: AccountId) throws -> SyncedEnrollment? {
+        guard let value = try pending.token(for: id),
+              let data = Data(base64Encoded: value) else { return nil }
+        return try JSONDecoder().decode(SyncedEnrollment.self, from: data)
+    }
+
     public func resume(_ account: ServerAccount) async throws -> Bool {
         guard !SyncedEnrollmentStore.dismissed(account.id),
-              let value = try pending.token(for: account.id),
-              let data = Data(base64Encoded: value) else { return false }
-        let record = try JSONDecoder().decode(SyncedEnrollment.self, from: data)
+              let record = try staged(account.id) else { return false }
         guard record.account.key == account.key, record.account.id == account.id,
               record.account.endpoint == account.endpoint else { throw PairingProblem.changed }
         try await authorize(account, credentialId: record.credentialId, token: record.token)
@@ -77,7 +81,7 @@ public struct OwnerEnrollment: Sendable {
             credentials: credentials, migrationSeq: current.migrationSeq
         )
         SyncedEnrollmentStore.dismiss(account.id, removed: false)
-        try? SyncedEnrollmentStore.export(current)
+        _ = try? SyncedEnrollmentStore.export(current)
     }
 
     public func finish(_ account: AccountId) {
@@ -110,7 +114,9 @@ public struct OwnerEnrollment: Sendable {
         return account
     }
 
-    public func export(_ transport: HTTPInboxTransport) async throws -> ServerAccount {
+    public func export(
+        _ transport: HTTPInboxTransport
+    ) async throws -> (account: ServerAccount, synchronized: Bool) {
         let session = try await transport.sessionInfo()
         let account = try await transport.verifyIdentity()
         guard let token = try credentials.token(for: account.id),
@@ -118,8 +124,7 @@ public struct OwnerEnrollment: Sendable {
         else { throw PairingProblem.changed }
         let record = await SyncedEnrollment(account: account, credentialId: session.credentialId,
                                             token: token, migrationSeq: transport.migrationSeq)
-        try? SyncedEnrollmentStore.export(record)
-        return account
+        return (account, (try? SyncedEnrollmentStore.export(record)) == true)
     }
 
     public func requestApproval(

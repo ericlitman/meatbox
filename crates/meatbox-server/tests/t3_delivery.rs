@@ -447,7 +447,13 @@ async fn migration_from_six_preserves_installations() {
         "DROP TABLE t3_delivery_attempts; DROP TABLE t3_return_bindings;
         DROP TABLE t3_binding_challenges; DROP INDEX request_account; DROP INDEX event_account;
         ALTER TABLE requests DROP COLUMN t3_project_id;
-        DELETE FROM schema_migrations WHERE version=7;
+        ALTER TABLE credentials DROP COLUMN workflow_environment_id;
+        ALTER TABLE pair_requests DROP COLUMN approved_project_ids_json;
+        ALTER TABLE pair_requests DROP COLUMN environment_id;
+        ALTER TABLE pair_requests DROP COLUMN purpose;
+        ALTER TABLE pending_bootstrap DROP COLUMN claim_expires_at;
+        ALTER TABLE pending_bootstrap DROP COLUMN claim_public_key;
+        DELETE FROM schema_migrations WHERE version>=7;
         INSERT INTO t3_installations SELECT account_id,'installation','env',credential_id,
         'now','now',NULL FROM credentials;",
     )
@@ -461,7 +467,7 @@ async fn migration_from_six_preserves_installations() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(state, (7, "installation".into()));
+    assert_eq!(state, (8, "installation".into()));
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
             .get::<_, i64>(

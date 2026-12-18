@@ -168,26 +168,52 @@ private webhook URL out of the presentation.
    acknowledgements from the earlier route. Retain the conversation and event IDs and use the
    new route owner.
 
+## Set up HTTPS and linked hosts
+
+In Mac Settings, open Advanced → Local Service. Keep the listener on this Mac only.
+Select **Set up Tailscale HTTPS**. Review the host, port and loopback backend before
+approving. The CLI reads the complete Serve configuration and conditionally adds one
+tailnet-only HTTPS proxy. It starts at port 7443 and skips occupied ports. On a configuration
+conflict, inspect again. Never reset Serve or enable Funnel. Use `meatbox setup remove-https`
+only after moving the account to another verified endpoint. Removal requires an unchanged
+mapping recorded by this installation.
+
+Keep the Mac awake and signed in. For an always-on host, choose **Use server on another host**
+and select **Install** on a linked Mac or Linux host. Review the HTTPS proposal and compare the
+eight-character claim code in T3 Code. The installer verifies the pinned script and archive.
+Only the requesting Mac can sign the five-minute owner claim. Never copy an owner credential
+into a thread. A Linux user service needs login or lingering.
+
+After cutover, choose **Add Device**. Scan the QR code or enter the displayed HTTPS address and
+short code on the phone. Both devices need access to the tailnet. Keep the old route available
+while other clients verify the signed move. QR pairing also works without iCloud Keychain.
+
+Full-access linked hosts use HTTP MCP. Enabled, runnable Muse Code or Pi instances also get
+one CLI publisher setup per host. Compare the code and approve specific projects on the Mac.
+The CLI saves a private publisher profile and links the skill. It starts no background service.
+For linked installs, use `"$HOME/.local/share/meatbox/bin/meatbox"` if the CLI is off PATH.
+For restricted or offline hosts, copy the publisher command from T3 Code settings and run it
+on the intended host after restoring access.
+
 ## Resume a T3 workflow
 
-Use a workflow route to publish without a T3 thread or webhook.
+Use a separate state directory and request a workflow publisher with `meatbox setup publisher
+--workflow`. Supply the public parameters in [formats](references/formats.md). Approve the
+workflow environment and projects on the Mac. Run these commands from the same state directory
+on the workflow host.
 
 ```sh
 meatbox ask --question 'Ship?' --harness t3-workflow --run-id run-demo \
-  --wait-name decision/release --environment-id env-demo \
-  --thread-url t3-thread://v2/env-demo/lane-demo
+  --wait-name decision/release --environment-id env-demo --wait-schema requestId,eventId
+meatbox listen --t3-workflow
 ```
 
-For a creation manifest, set
-`"t3Workflow":{"runId":"run-demo","waitName":"decision/release","environmentId":"env-demo"}`.
-Use `--thread-url` or `presentation.threadUrl` for **Talk it through**. Put the returned
-`cardUrl` in `T3.ask`’s `links` to open the Meatbox card.
-
-Run `meatbox listen --owner t3-workflow-<environmentId> --exec <hook>` with the same local
-route state that submitted the request. Meatbox reads the wake’s `t3Workflow` object from
-that state. Follow the wake checks above. Only for a verified `eventKind` of `answer`, use
-`t3 workflow signal` with the saved workflow values as literal arguments. Have the resumed
-workflow read the current answer with `meatbox get`. The listener acknowledges successful hooks.
+Declare a structured wait for `requestId` and `eventId`. A `T3.ask` choice wait is incompatible.
+Meatbox signals only the current answer and records the attempt before dispatch. A delivered
+signal is acknowledged after the receipt is durable. A buffered signal remains open as
+`transportAccepted`. The resumed workflow must run `meatbox get`, verify the current answer
+and event ID, deduplicate effects, and run `meatbox ack <eventId>` to confirm buffered delivery.
+Reconcile uncertain attempts after seven days before sending any new signal.
 
 If T3 already has the decision, run
 `meatbox cancel <id> --base-revision <n> --reason <text> --handled-elsewhere`.

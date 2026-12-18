@@ -53,7 +53,8 @@ struct SetupServer: Identifiable {
 
 @MainActor @Observable
 final class SetupSession {
-    private unowned let workspace: MacWorkspace
+    var remote: RemoteOwnerClaim?
+    unowned let workspace: MacWorkspace
     var step = SetupStep.launch
     var selected: SetupServer.ID?
     var verified: ServerAccount?
@@ -126,6 +127,7 @@ final class SetupSession {
     }
 
     func reset() {
+        remote = nil
         cancel()
         selected = nil
         verified = nil
@@ -163,7 +165,7 @@ final class SetupSession {
         }
     }
 
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+    func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy, !workspace.preview else { return }
         problem = nil
         operation = Task {
@@ -308,7 +310,7 @@ extension SetupSession {
         run { [self] in try await edit() }
     }
 
-    private func edit() async throws {
+    func edit() async throws {
         try Task.checkCancellation()
         guard let owner = workspace.transport, let current = workspace.current else {
             throw PairingProblem.unreachable

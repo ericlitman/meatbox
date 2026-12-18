@@ -304,14 +304,14 @@ fn pairing_migration_and_shutdown() {
     assert_eq!(meatbox(&state, &pairing, &join)["publicUrl"], url.as_str());
 
     let migrate = ["endpoint-migrate", "https://new.example"];
-    assert_eq!(meatbox(&state, &owner, &migrate)["seq"], 1);
+    assert!(meatbox(&state, &owner, &migrate)["code"].is_string());
     let missing = meatbox(&state, &[], &["token", "revoke", "cred_missing"]);
     assert_eq!(missing["status"], 404);
     let active = std::fs::read_to_string(state.join("active")).unwrap();
     let profile = state.join("accounts").join(active).join("profile.json");
     let saved = || serde_json::from_slice::<Value>(&std::fs::read(&profile).unwrap()).unwrap();
     let owned = saved();
-    assert_eq!(owned["publicUrl"], "https://new.example");
+    assert_eq!(owned["publicUrl"], url.as_str());
 
     for grant in [["--kind", "publisher"], ["-p", "alpha"]] {
         let offer = meatbox(&state, &owner, &[&["pair", "create"][..], &grant].concat());
@@ -344,8 +344,8 @@ fn pairing_migration_and_shutdown() {
     assert_eq!(saved()["lastMigrationSeq"], 0);
     meatbox(&state, &[], &["token", "revoke", "cred_missing"]);
     let migrated = saved();
-    assert_eq!(migrated["publicUrl"], "https://new.example");
-    assert_eq!(migrated["lastMigrationSeq"], 1);
+    assert_eq!(migrated["publicUrl"], url.as_str());
+    assert_eq!(migrated["lastMigrationSeq"], 0);
 
     let mut stalled = TcpStream::connect(&bind).unwrap();
     stalled

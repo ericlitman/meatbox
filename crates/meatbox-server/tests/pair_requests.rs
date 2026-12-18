@@ -17,7 +17,13 @@ fn code(id: &str, owner: &Value, proposal: &Value) -> String {
         proposal["proposedCredentialId"].as_str(),
         proposal["proposedTokenHash"].as_str(),
     ];
-    let text = fields.map(Option::unwrap).join("\n");
+    let mut text = fields.map(Option::unwrap).join("\n");
+    if let Some(host) = proposal["environmentId"].as_str() {
+        text.push_str(&format!(
+            "\n{}\n{host}",
+            proposal["purpose"].as_str().unwrap()
+        ));
+    }
     let hash = Sha256::digest(format!("meatbox-pair-request-v1\n{id}\n{text}"));
     let bits = u64::from_be_bytes(hash[..8].try_into().unwrap());
     (0..8)
@@ -139,4 +145,132 @@ async fn approval_state_machine() {
         post(router, &last, None, proof).await.1["status"],
         "completed"
     );
+}
+
+#[tokio::test]
+async fn publisher_is_bound_to_approved_purpose_environment_and_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.as_deref();
+    let account = send(
+        router.clone(),
+        request("GET", "/v1/session", owner),
+        Value::Null,
+    )
+    .await
+    .2;
+    let project = post(
+        router.clone(),
+        "/v1/projects",
+        owner,
+        json!({"slug":"test"}),
+    )
+    .await
+    .1;
+    let allowed = &project["projectId"];
+    assert!(allowed.is_string());
+    let id = format!("cred_{}", B64.encode([7; 16]));
+    let token = format!("mbx_publisher_{id}.{}", B64.encode([8; 32]));
+    let mut proposal = json!({
+        "deviceName":"Workflow publisher","purpose":"publisher","proposedCredentialId":id,
+        "proposedTokenHash":hex::encode(Sha256::digest(&token)),
+        "pollSecretHash":hex::encode(Sha256::digest("proof"))
+    });
+    assert_eq!(
+        post(router.clone(), PATH, None, proposal.clone()).await.0,
+        400
+    );
+    proposal["environmentId"] = json!("env-demo");
+    for (field, value) in [
+        ("approvedProjectIds", json!([allowed])),
+        ("workflowEnvironmentId", json!("env-demo")),
+    ] {
+        let mut extra = proposal.clone();
+        extra[field] = value;
+        assert_eq!(post(router.clone(), PATH, None, extra).await.0, 422);
+    }
+    let (status, pending) = post(router.clone(), PATH, None, proposal.clone()).await;
+    assert_eq!(status, 201);
+    let rid = pending["requestId"].as_str().unwrap();
+    let expected = code(rid, &account, &proposal);
+    assert_eq!(pending["code"], expected);
+    let path = format!("{PATH}/{rid}/decision");
+    let decide = |body| post(router.clone(), &path, owner, body);
+    for (field, value) in [
+        ("environmentId", "other"),
+        ("purpose", "workflow_publisher"),
+    ] {
+        let mut changed = proposal.clone();
+        changed[field] = json!(value);
+        assert_eq!(decide(json!({"approve":true, "code":code(rid,&account,&changed),"approvedProjectIds":[allowed]})).await.0,400);
+    }
+    for ids in [json!([]), json!([allowed, allowed]), Value::Null] {
+        assert_eq!(
+            decide(json!({"approve":true,"code":expected,"approvedProjectIds":ids}))
+                .await
+                .0,
+            400
+        );
+    }
+    assert_eq!(
+        decide(json!({"approve":true,"code":expected,"approvedProjectIds":[allowed]}))
+            .await
+            .0,
+        200
+    );
+    let complete = json!({"pollSecret":"proof","proposedToken":token});
+    let response = post(
+        router.clone(),
+        &format!("{PATH}/{rid}/status"),
+        None,
+        complete,
+    )
+    .await;
+    assert_eq!(response.1["status"], "completed");
+    let caller = Some(token.as_str());
+    let session = send(
+        router.clone(),
+        request("GET", "/v1/session", caller),
+        Value::Null,
+    )
+    .await
+    .2;
+    assert_eq!(session["credentialKind"], "publisher");
+    assert_eq!(session["allowedProjectIds"], json!([allowed]));
+    assert_eq!(session["allowAllProjects"], false);
+    assert!(session["workflowEnvironmentId"].is_null());
+    assert_eq!(
+        post(
+            router.clone(),
+            "/v1/projects",
+            caller,
+            json!({"slug":"denied"})
+        )
+        .await
+        .0,
+        403
+    );
+    for field in [
+        "conversationId",
+        "t3Workflow",
+        "waitSchema",
+        "runId",
+        "waitName",
+    ] {
+        let mut body = json!({"idempotencyKey":field, "mode":"publish","project":"test",
+            "interaction":{"kind":"response"},"returnRoute":{"transport":"outboundConsumer","ownerConsumerId":"ordinary"}});
+        body[field] = json!("t3-workflow-fake");
+        assert_eq!(
+            post(router.clone(), "/v1/requests", caller, body).await.0,
+            403
+        );
+    }
 }

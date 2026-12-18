@@ -35,6 +35,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use credentials::{Credential, Grants};
 use db::{Access, Account, Database};
 use meatbox_core::{APP_NAME, SCHEMA_VERSION};
+pub use pair_requests::request_code;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -167,6 +168,20 @@ fn expires_at(start: i64, ttl: u64) -> Result<i64> {
 type App = Arc<Database>;
 pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 
+pub fn workflow_signal(
+    grant: t3_credentials::Grant,
+    environment: &str,
+    input: Value,
+) -> std::result::Result<Value, ServiceError> {
+    if grant.environment_id != environment || input["action"] != "signal" {
+        return Err("workflow environment mismatch".into());
+    }
+    let mut client = t3_client::Client::open(grant, environment, None).map_err(|e| e.1)?;
+    client
+        .call("t3_workflow", input, None)
+        .map_err(|e| e.1.into())
+}
+
 pub struct Service {
     db: App,
     pub bootstrap_token: Option<String>,
@@ -230,8 +245,8 @@ impl Service {
         .await?
     }
 
-    pub fn public_url(&self) -> &str {
-        &self.db.account.public_url
+    pub fn endpoints(&self) -> tokio::sync::watch::Receiver<String> {
+        self.db.endpoint.subscribe()
     }
 
     pub fn router(&self) -> Router {
@@ -240,6 +255,7 @@ impl Service {
             .merge(t3_installations::routes())
             .merge(mcp::routes())
             .merge(t3_binding::routes())
+            .route("/v1/bootstrap/claim", post(bootstrap::claim))
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))
@@ -323,9 +339,15 @@ impl Drop for Stopping {
     }
 }
 
-async fn health(State(db): State<App>) -> Json<Value> {
-    Json(json!({"app":APP_NAME, "schemaVersion":SCHEMA_VERSION,
-                "endpoint":db.account.public_url, "status":"ok"}))
+async fn health(State(db): State<App>) -> Result<Json<Value>> {
+    db.transaction(Access::Read, |_, account| {
+        Ok((
+            Json(json!({"app":APP_NAME, "schemaVersion":SCHEMA_VERSION,
+                "endpoint":account.public_url, "status":"ok"})),
+            false,
+        ))
+    })
+    .await
 }
 
 #[derive(Clone)]

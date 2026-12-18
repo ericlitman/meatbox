@@ -11,6 +11,8 @@ final class PairingApproval {
     private var present: (() -> Void)?
     private var enrollment: OwnerEnrollment?
     var problem: String?
+    var projects: [String: String] = [:]
+    var selected: Set<String> = []
 
     func start(
         _ client: HTTPInboxTransport?, enrollment: OwnerEnrollment,
@@ -30,11 +32,16 @@ final class PairingApproval {
                 }
             }
             do {
-                let account = try await enrollment.export(client)
+                var account = try await enrollment.export(client).account
                 while !Task.isCancelled {
                     let requests = try await client.listPairingRequests()
                     try Task.checkCancellation()
+                    if await client.endpoint != account.endpoint {
+                        account = try await enrollment.export(client).account
+                    }
                     guard let next = requests.first else { continue }
+                    try await loadProjects(next, client: client)
+                    try Task.checkCancellation()
                     self.account = account
                     request = next
                     present()
@@ -48,6 +55,18 @@ final class PairingApproval {
                     return
                 }
             } catch {}
+        }
+    }
+
+    private func loadProjects(_ next: PairRequest, client: HTTPInboxTransport) async throws {
+        projects = [:]
+        selected = []
+        if next.environmentId != nil, let config = try await client.config()?.config {
+            for item in config.projects {
+                if let id = item["projectId"]?.string {
+                    projects[id] = item["displayName"]?.string ?? id
+                }
+            }
         }
     }
 
@@ -72,7 +91,12 @@ final class PairingApproval {
     func decide(_ approve: Bool) async {
         guard let transport, let request, let account else { return }
         do {
-            try await transport.decidePairingRequest(request, account: account, approve: approve)
+            try await transport.decidePairingRequest(
+                request,
+                account: account,
+                approve: approve,
+                projects: approve && request.environmentId != nil ? selected.sorted() : nil
+            )
         } catch InboxError.rejected(404, _) {
         } catch {
             problem = "Couldn’t update this request."
@@ -92,12 +116,29 @@ struct PairingPrompt: View {
         if let request = approval.request, let account = approval.account {
             VStack(spacing: 16) {
                 Text("Allow \(request.deviceName) to join \(account.name)?").font(.headline)
+                if let host = request.environmentId {
+                    Text(request.purpose == "workflow_publisher" ?
+                        "Workflow publisher · \(host)" : "Publisher · \(host)")
+                    ForEach(approval.projects.keys.sorted(), id: \.self) { id in
+                        Toggle(approval.projects[id] ?? id, isOn: Binding(
+                            get: { approval.selected.contains(id) },
+                            set: { enabled in
+                                if enabled {
+                                    approval.selected.insert(id)
+                                } else {
+                                    approval.selected.remove(id)
+                                }
+                            }
+                        ))
+                    }
+                }
                 Text("Approve only if this code matches the other device.")
                 Text(PairRequestCode.display(request.code(for: account)))
                     .font(.title.monospaced())
                 HStack {
                     Button("Deny", role: .destructive) { decide(false) }
                     Button("Approve") { decide(true) }
+                        .disabled(request.environmentId != nil && approval.selected.isEmpty)
                 }.disabled(deciding)
                 if let problem = approval.problem {
                     Text(problem)
