@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 
+let rasterPixelBudget = 4096 * 4096
+
 public protocol OrientedImage: Sendable {
     var orientedSize: PixelSize { get }
     func scaled(maxPixelSize: Int) -> Self
@@ -16,7 +18,7 @@ public final class VerifiedImageCache<Image: OrientedImage> {
     }
 
     private static var pixelBudget: Double {
-        4096 * 4096
+        Double(rasterPixelBudget)
     }
 
     private static var minimumShare: Double {

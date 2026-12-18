@@ -29,7 +29,7 @@ private struct BriefContent: View {
                 ScrollView {
                     VStack(alignment: .leading) {
                         if let item = attachments.first(where: { $0.id == attachment }) {
-                            let name = item.label ?? item.accessibleDescription
+                            let name = item.displayLabel
                             Text("Suggested pin · \(name)")
                         }
                         Text("(\(point.horizontal), \(point.vertical))")
@@ -81,12 +81,17 @@ private struct BriefWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
-        config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
-        config.userContentController.addUserScript(WKUserScript(
-            source: WebBriefPolicy.networkLockdown,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        ))
+        switch policy.mode {
+        case .legacyStatic:
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
+        case .declared:
+            config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+            config.userContentController.addUserScript(WKUserScript(
+                source: WebBriefPolicy.networkLockdown,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+        }
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -203,10 +208,10 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         guard loading != nil else { return }
         active.insert(id)
         defer { active.remove(id) }
-        guard view.policy.allows(task.request.url),
-              let response = HTTPURLResponse(url: view.policy.url, statusCode: 200,
+        guard let url = task.request.url, let resource = view.policy.resource(for: url),
+              let response = HTTPURLResponse(url: url, statusCode: 200,
                                              httpVersion: nil,
-                                             headerFields: view.policy.headers)
+                                             headerFields: resource.headers)
         else {
             if active.contains(id) {
                 task.didFailWithError(URLError(.unsupportedURL))
@@ -217,7 +222,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
             task.didReceive(response)
         }
         if active.contains(id) {
-            task.didReceive(view.policy.html)
+            task.didReceive(resource.data)
         }
         if active.contains(id) {
             task.didFinish()
@@ -233,51 +238,8 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
     ) {
         guard loading != nil, message.name == WebBriefPolicy.channel,
               message.frameInfo.isMainFrame, view.policy.allows(message.frameInfo.request.url),
-              let proposal = view.policy.validator.validate(message.body)
+              let proposal = view.policy.validator?.validate(message.body)
         else { return }
         view.propose(proposal)
-    }
-}
-
-struct MacBriefEvidence: View {
-    let request: DecisionRequest
-    let item: Attachment
-    let media: AttachmentStore
-    @State private var policy: WebBriefPolicy?
-    @State private var failed = false
-    @State private var context: WebBridgeProposal?
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text(item.label ?? item.accessibleDescription).font(Appearance.section)
-            if let context {
-                Label(context.summary, systemImage: "scope")
-            }
-            if let policy {
-                MacIsolatedWebBriefView(policy: policy, attachments: request.evidence.attachments,
-                                        accept: { context = $0 }, unwind: {
-                                            NSApp.keyWindow?.makeFirstResponder(nil)
-                                        })
-            } else if failed {
-                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
-            } else {
-                ProgressView()
-            }
-        }
-        .task(id: item.contentKey) {
-            policy = nil
-            failed = false
-            context = nil
-            guard case let .present(content) = item.availability else {
-                failed = true
-                return
-            }
-            do {
-                let file = try await media.file(for: content)
-                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file)
-            } catch {
-                failed = true
-            }
-        }
     }
 }

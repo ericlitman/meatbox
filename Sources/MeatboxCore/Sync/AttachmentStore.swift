@@ -50,6 +50,21 @@ public actor AttachmentStore {
         try await stored(media, progress: { _ in }, read: { try Data(contentsOf: $0) })
     }
 
+    public func brief(
+        for item: Attachment, request: DecisionRequest, byteLimit: UInt64 = .max
+    ) async throws -> WebBriefPolicy {
+        guard request.authority.recipientId == account.accountId
+        else { throw InboxError.wrongAccount }
+        guard request.evidence.attachments.contains(item), !request.blinded || item.blindSafe,
+              case let .present(media) = item.availability else { throw InboxError.invalidMedia }
+        guard media.byteSize.value <= byteLimit else { throw WebBriefPolicy.Failure.tooLarge }
+        let html = try await stored(media, progress: { _ in }, read: {
+            try WebBriefPolicy.read($0, byteLimit: byteLimit)
+        })
+        try Task.checkCancellation()
+        return try WebBriefPolicy(request: request, attachmentId: item.id, html: html)
+    }
+
     public func preview(
         for media: PresentMedia,
         byteLimit: Int = TextPreview.byteLimit,

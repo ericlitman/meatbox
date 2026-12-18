@@ -16,7 +16,7 @@ extension DecisionRequest {
             spec.choices.flatMap(\.attachmentIds)
                 + (spec.comparisonManifest?.pairs ?? []).flatMap {
                     [$0.beforeAttachmentId, $0.afterAttachmentId]
-                }.filter { viewable($0)?.mediaType.hasPrefix("image/") != false }
+                }.filter { viewable($0)?.isComparisonImage != false }
         default: []
         }
         let placed = Set(inline.compactMap(\.self))

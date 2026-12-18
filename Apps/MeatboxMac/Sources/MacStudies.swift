@@ -4,17 +4,30 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MacEvidenceView: View {
+    let request: DecisionRequest
     let item: Attachment
     let workspace: MacWorkspace
-    var blind = false
+    private var blind: Bool {
+        request.blinded
+    }
+
+    @State private var preview: TextPreview?
     @State private var file: URL?
     @State private var failure = false
     @State private var player: AVPlayer?
 
     var body: some View {
+        if item.usesBriefViewer {
+            BriefEvidence(request: request, item: item, files: workspace.media)
+        } else {
+            ordinary
+        }
+    }
+
+    private var ordinary: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !blind {
-                Text(item.label ?? item.accessibleDescription).font(Appearance.section)
+                Text(item.displayLabel).font(Appearance.section)
                 if let date = item.asOf {
                     Text("As of \(date.local)").font(Appearance.metadata).monospacedDigit()
                 }
@@ -37,7 +50,8 @@ struct MacEvidenceView: View {
             }
         }
         .onChange(of: workspace.manualRefreshes) { failure = false }
-        .onChange(of: item.contentKey) {
+        .onChange(of: item) {
+            preview = nil
             player?.pause()
             player = nil
             file = nil
@@ -48,9 +62,12 @@ struct MacEvidenceView: View {
 
     private func load(_ content: PresentMedia) async {
         do {
+            let type = BlindMetadataSanitizer.mimeType(item.mediaType)
+            let text = type.hasPrefix("text/") ? try await workspace.media?
+                .preview(for: content) : nil
             let location = try await workspace.media?.file(for: content)
             try Task.checkCancellation()
-            let type = item.mediaType
+            preview = text
             if let location, type.hasPrefix("audio/") || type.hasPrefix("video/") {
                 player = AVPlayer(url: location)
             }
@@ -66,11 +83,15 @@ struct MacEvidenceView: View {
         if item.mediaType.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
             Image(nsImage: image).resizable().scaledToFit()
                 .accessibilityLabel(blind ? "Sample" : item.accessibleDescription)
-        } else if item.mediaType.hasPrefix("text/"), let text = try? String(
-            contentsOf: file,
-            encoding: .utf8
-        ) {
-            Text(verbatim: text).readingText()
+        } else if let preview {
+            Text(verbatim: preview.text).readingText()
+            if preview.truncated {
+                Text("Showing the first \(TextPreview.byteLimit / 1024) KiB")
+                    .foregroundStyle(.secondary)
+                if !blind {
+                    Button("Open full file") { open(file) }
+                }
+            }
         } else if let player {
             if blind {
                 if item.mediaType.hasPrefix("video/") {
@@ -86,7 +107,9 @@ struct MacEvidenceView: View {
         } else {
             HStack {
                 Text("Preview unavailable")
-                Button("Open file") { open(file) }
+                if !blind {
+                    Button("Open file") { open(file) }
+                }
             }
         }
     }

@@ -7,7 +7,7 @@ struct VisualFrame: Equatable {
     let sources: [VisualSource]
 
     var media: PresentMedia? {
-        guard attachment?.mediaType.hasPrefix("image/") == true,
+        guard attachment?.isComparisonImage == true,
               case let .present(media) = attachment?.availability else { return nil }
         return media
     }
@@ -103,11 +103,11 @@ final class VisualReview {
             let ids = choice.attachmentIds.filter { id in
                 !paired.contains(id) && annotations.evidence.attachments.first {
                     $0.id == id
-                }?.mediaType.hasPrefix("image/") != false
+                }?.isComparisonImage != false
             }
             return ids.enumerated().compactMap { index, id -> VisualFrame? in
                 guard framed.insert(id).inserted else { return nil }
-                let owners = choices.filter { $0.attachmentIds.contains(id) }.map(\.label)
+                let owners = choices.filter { $0.attachmentIds.contains(id) }.map(\.displayLabel)
                 let suffix = ids.count == 1 ? "" : " · Image \(index + 1)"
                 return frame(owners.joined(separator: " / ") + suffix, id: id)
             }
@@ -137,7 +137,7 @@ final class VisualReview {
 
     var verified: Bool {
         let present = Set(annotations.evidence.attachments.compactMap { attachment in
-            if case .present = attachment.availability, attachment.mediaType.hasPrefix("image/") {
+            if case .present = attachment.availability, attachment.isComparisonImage {
                 attachment.id
             } else {
                 nil
@@ -333,7 +333,9 @@ extension VisualReview {
     }
 
     private func restore(_ saved: DraftViewport) {
-        annotations.manifest?.showingAll = saved.showingAllPairs == true
+        if let showingAll = saved.showingAllPairs {
+            annotations.manifest?.showingAll = showingAll
+        }
         let pairs = annotations.manifest?.visiblePairs ?? []
         let requested = saved.pairId.map { Data($0.utf8) }
         let restored = pairs.first { Data($0.id.utf8) == requested }

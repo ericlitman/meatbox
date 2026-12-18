@@ -17,10 +17,11 @@ public struct ComparisonManifestEngine: Sendable {
         pairs = manifest.pairs
         declaredItemCount = evidence.declaredItemCount
         present = Set(evidence.attachments.compactMap { item in
-            guard item.mediaType.hasPrefix("image/"), case .present = item.availability
+            guard item.isComparisonImage, case .present = item.availability
             else { return nil }
             return item.id
         })
+        showingAll = !pairs.contains { $0.isException || !hasBothImages($0) }
     }
 
     public var coverageStatus: CoverageStatus {

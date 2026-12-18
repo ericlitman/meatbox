@@ -1,6 +1,8 @@
 import Foundation
 
 public struct NotchGeometry: Equatable, Sendable {
+    public static let detailWidth: CGFloat = 620
+
     public enum PeekStyle: Equatable, Sendable {
         case status, row
     }
@@ -86,7 +88,7 @@ public struct NotchGeometry: Equatable, Sendable {
         case let .pairing(details): CGSize(width: 460, height: details ? 520 : 364)
         case .setup: CGSize(width: 536 + 2 * body.ear(flat: neck == nil), height: 280)
         case .inbox: CGSize(width: 520, height: 600)
-        case .detail: CGSize(width: 620, height: 680)
+        case .detail: CGSize(width: Self.detailWidth, height: 680)
         case .wide: CGSize(width: 1104, height: 800)
         }
         return frame(size: size)

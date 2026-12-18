@@ -51,6 +51,8 @@ pub enum Command {
         expected_revision: u32,
         #[arg(long, help = "Read JSON from a file or - for stdin")]
         file: PathBuf,
+        #[arg(long, help = "Send local HTML as plain text source")]
+        html_source: bool,
         #[arg(long, help = "Answer this clarification event with the revision")]
         reply_to_event: Option<EventId>,
     },
@@ -167,6 +169,7 @@ impl Command {
                 request_id,
                 expected_revision,
                 file,
+                html_source,
                 reply_to_event,
             } => {
                 let current = get(client, &request_id)?;
@@ -179,7 +182,7 @@ impl Command {
                     )
                     .into());
                 }
-                let replacement = submit::revision(client, &file, request)?;
+                let replacement = submit::revision(client, &file, request, html_source)?;
                 let mut body = json!({"requestId":request_id,"baseRevision":expected_revision,
                     "replacement":replacement});
                 if let Some(event) = reply_to_event {

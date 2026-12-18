@@ -4,10 +4,24 @@ import Foundation
 public struct WebBriefPolicy: Hashable, Sendable {
     public static let scheme = "meatbox-brief"
     public static let channel = "meatboxContext"
-    public static let contentSecurityPolicy = "default-src 'none'; img-src meatbox-brief:; "
-        + "style-src 'unsafe-inline' meatbox-brief:; "
-        + "script-src 'unsafe-inline' meatbox-brief:; connect-src 'none'; "
-        + "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    public enum Mode: Equatable, Sendable {
+        case declared(WebBriefMetadata)
+        case legacyStatic
+    }
+
+    public struct Resource: Equatable, Sendable {
+        public let data: Data
+        public let headers: [String: String]
+    }
+
+    private static func contentSecurityPolicy(_ mode: Mode) -> String {
+        let scripts = mode == .legacyStatic ? "'none'" : "'unsafe-inline' meatbox-brief:"
+        return "default-src 'none'; img-src meatbox-brief:; "
+            + "style-src 'unsafe-inline' meatbox-brief:; "
+            + "script-src \(scripts); connect-src 'none'; "
+            + "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+
     public static let rules = """
     [
       {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
@@ -31,8 +45,14 @@ public struct WebBriefPolicy: Hashable, Sendable {
 
     public let url: URL
     public let html: Data
-    public let metadata: WebBriefMetadata
-    public let validator: WebBridgeProposalValidator
+    private let images: [URL: Resource]
+    public let mode: Mode
+    public var metadata: WebBriefMetadata? {
+        guard case let .declared(value) = mode else { return nil }
+        return value
+    }
+
+    public let validator: WebBridgeProposalValidator?
     public let requestId: RequestId
     public let revision: UInt32
     public let account: AccountId
@@ -55,9 +75,15 @@ public struct WebBriefPolicy: Hashable, Sendable {
         } else {
             0
         }
+        guard declared <= byteLimit else { throw Failure.tooLarge }
+        try self.init(request: request, attachmentId: attachmentId,
+                      html: Self.read(file, byteLimit: byteLimit))
+    }
+
+    static func read(_ file: URL, byteLimit: UInt64) throws -> Data {
         let stored = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(UInt64.init)
-        guard declared <= byteLimit, stored ?? .max <= byteLimit else { throw Failure.tooLarge }
-        try self.init(request: request, attachmentId: attachmentId, html: Data(contentsOf: file))
+        guard stored ?? .max <= byteLimit else { throw Failure.tooLarge }
+        return try Data(contentsOf: file)
     }
 
     public init(request: DecisionRequest, attachmentId: AttachmentId, html: Data) throws {
@@ -65,7 +91,7 @@ public struct WebBriefPolicy: Hashable, Sendable {
         guard Set(attachments.map(\.id)).count == attachments.count,
               let brief = attachments.first(where: { $0.id == attachmentId }),
               !request.blinded || brief.blindSafe,
-              let metadata = brief.webBrief, case let .present(media) = brief.availability,
+              case let .present(media) = brief.availability,
               media.byteSize.value == html.count,
               media.digest.stringValue == "sha256:" + SHA256.hash(data: html).hex,
               ![".", ".."].contains(attachmentId.stringValue),
@@ -76,16 +102,22 @@ public struct WebBriefPolicy: Hashable, Sendable {
         else { throw InboxError.invalidMedia }
         let charset = try Self.charset(of: brief.mediaType)
         self.url = url
-        self.html = html
-        self.metadata = metadata
+        let response = try BriefImages(html: html, url: url)
+        self.html = response.html
+        images = response.images
+        mode = brief.webBrief.map(Mode.declared) ?? .legacyStatic
         requestId = request.identity.requestId
         revision = request.revision.revision
         account = request.authority.recipientId
         digest = media.digest
         headers = [
             "Content-Type": charset.map { "text/html; charset=\($0)" } ?? "text/html",
-            "Content-Security-Policy": Self.contentSecurityPolicy,
+            "Content-Security-Policy": Self.contentSecurityPolicy(mode),
         ]
+        guard case let .declared(metadata) = mode else {
+            validator = nil
+            return
+        }
         validator = WebBridgeProposalValidator(
             allowedFocusIds: metadata.allowedFocusIds,
             attachmentIds: attachments.compactMap {
@@ -108,7 +140,15 @@ public struct WebBriefPolicy: Hashable, Sendable {
     }
 
     public func needsDesktop(availableWidth: Double) -> Bool {
-        metadata.desktopPreferred || Double(metadata.minimumWidthPt ?? 0) > availableWidth
+        metadata?.desktopPreferred == true || Double(metadata?.minimumWidthPt ?? 0) > availableWidth
+    }
+
+    public func resource(for candidate: URL?) -> Resource? {
+        guard let candidate else { return nil }
+        if allows(candidate) {
+            return Resource(data: html, headers: headers)
+        }
+        return images[candidate]
     }
 
     private static func charset(of mediaType: String) throws -> String? {

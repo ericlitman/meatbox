@@ -9,6 +9,42 @@ private func detail(
                                   now: source.revision.receivedAt.date)
 }
 
+@Test func readerLabels() throws {
+    let labels = [("approve", "Approve"), ("reject", "Reject"), ("API", "API"),
+                  ("reTry", "reTry"), ("no thanks", "no thanks")]
+    for (label, display) in labels {
+        let item = choice(label, [])
+        #expect(item.displayLabel == display)
+        #expect(item.displayEffect == nil)
+        #expect(item.label == label)
+    }
+    let names = [("ui-brief-a12b34.html", "Design preview"),
+                 ("brief-f00.html", "Brief"), ("draft.html", "draft.html")]
+    for (name, display) in names {
+        let item = try image(name, type: "text/html; charset=")
+        #expect(item.isHTML && item.displayLabel == display)
+        #expect(item.detailFilename == (name == display ? nil : name))
+    }
+}
+
+@Test func readerSummaries() throws {
+    let source = try altered(mixedRequests()[1], field: "presentation", key: "lead", value: .null)
+    let token = String(repeating: "a", count: 142)
+    for (summary, lead) in [
+        ("Only a sentence.", "Only a sentence."),
+        ("First. More.", "First."),
+        ("Review the design. " + String(repeating: "x", count: 831), "Review the design."),
+        (token + " " + token, token + "…"),
+    ] {
+        let request = try altered(source, field: "presentation", key: "summary",
+                                  value: .string(summary))
+        #expect(request.overview == [lead])
+        if lead != summary {
+            #expect(request.backgroundText?.hasPrefix(summary) == true)
+        }
+    }
+}
+
 @Test func receiptMatchesSubmittedChoiceAndSearch() throws {
     let request = try mixedRequests()[0]
     guard case let .choice(spec) = request.interaction else { throw InboxError.invalidMedia }

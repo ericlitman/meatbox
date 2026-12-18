@@ -51,7 +51,7 @@ struct ComparisonCanvas: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView(
-                        frame.attachment?.mediaType.hasPrefix("image/") == false
+                        frame.attachment?.isComparisonImage == false
                             ? "Not an image" : "Image unavailable",
                         systemImage: "photo"
                     )
@@ -235,7 +235,7 @@ struct CandidatePicker: View {
                 }
             )) {
                 ForEach(frame.sources, id: \.key) { source in
-                    Text(review.choice(for: source)?.label ?? "Option unavailable")
+                    Text(review.choice(for: source)?.displayLabel ?? "Option unavailable")
                         .tag(Optional(source.key))
                 }
             }

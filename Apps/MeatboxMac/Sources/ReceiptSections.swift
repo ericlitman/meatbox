@@ -88,6 +88,15 @@ struct OptionsGroup: View {
             }
             .optionSurface()
         }
+        .background {
+            if select != nil {
+                GeometryReader { proxy in
+                    let bottom = proxy.frame(in: .named("readerContent")).maxY
+                    Color.clear.preference(key: ReaderMeasurements.self,
+                                           value: .init(decision: bottom))
+                }
+            }
+        }
     }
 
     private func row(_ option: RequestDetailPresentation.Option) -> some View {

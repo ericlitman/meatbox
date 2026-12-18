@@ -13,12 +13,7 @@ struct MacReceiptView: View {
                        files: workspace.media, change: change,
                        replace: { workspace.coordinator?.panel.visit(.review($0)) },
                        evidence: { original, item in
-                           if item.webBrief != nil, let media = workspace.media {
-                               MacBriefEvidence(request: original, item: item, media: media)
-                                   .containerRelativeFrame(.vertical)
-                           } else {
-                               MacEvidenceView(item: item, workspace: workspace)
-                           }
+                           MacEvidenceView(request: original, item: item, workspace: workspace)
                        })
     }
 }

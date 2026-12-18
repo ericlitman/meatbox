@@ -130,6 +130,7 @@ struct IdentityHeader: View {
                     .accessibilityAddTraits(.isHeader).textSelection(.enabled)
                 ForEach(request.overview, id: \.self) { line in
                     Text(verbatim: line).font(Appearance.effect).foregroundStyle(palette.detail)
+                        .lineLimit(request.generatedLead ? 2 : nil)
                 }
             }
             if let change = request.revision.changeSummary {
@@ -139,10 +140,10 @@ struct IdentityHeader: View {
                 DisclosureGroup("Background") {
                     VStack(alignment: .leading, spacing: 8) {
                         if let context = request.backgroundText {
-                            Text(verbatim: context)
+                            backgroundCopy(context)
                         }
                         if let waits = copy.legacyContext {
-                            Text(verbatim: waits).foregroundStyle(palette.detail)
+                            backgroundCopy(waits).foregroundStyle(palette.detail)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,6 +157,37 @@ struct IdentityHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+private func backgroundCopy(_ source: String) -> Text {
+    var result = AttributedString()
+    let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+    for (index, line) in lines.enumerated() {
+        if index > 0 {
+            result += AttributedString("\n")
+        }
+        var rest = line
+        if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
+            result += AttributedString("• ")
+            rest = rest.dropFirst(2)
+        }
+        let inline = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/
+        for match in rest.matches(of: inline) {
+            result += AttributedString(String(rest[..<match.range.lowerBound]))
+            if let code = match.1 {
+                var span = AttributedString(String(code))
+                span.font = Appearance.body.monospaced()
+                result += span
+            } else if let emphasis = match.2 ?? match.3 {
+                var span = AttributedString(String(emphasis))
+                span.font = match.2 != nil ? Appearance.body.bold() : Appearance.body.italic()
+                result += span
+            }
+            rest = rest[match.range.upperBound...]
+        }
+        result += AttributedString(String(rest))
+    }
+    return Text(result)
 }
 
 struct ProjectLine: View {

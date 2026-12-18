@@ -129,15 +129,48 @@ public extension Presentation {
 }
 
 public extension DecisionRequest {
-    var overview: [String] {
+    private var readerCopy: (overview: [String], background: String?) {
         let copy = presentation
-        let lead = copy.lead.flatMap { $0 == copy.question ? nil : $0 }
-        let summary = copy.summary.flatMap { [copy.question, copy.lead].contains($0) ? nil : $0 }
-        return [lead, summary].compactMap(visibleText)
+        let lead = visibleText(copy.lead).flatMap { $0 == copy.question ? nil : $0 }
+        let summary = visibleText(copy.summary).flatMap {
+            [copy.question, lead].contains($0) ? nil : $0
+        }
+        let context = visibleText(copy.context).flatMap {
+            [copy.question, lead, summary].contains($0) ? nil : $0
+        }
+        guard let summary else { return ([lead].compactMap(\.self), context) }
+        let end = summary.firstMatch(of: /[.!?]+(?=\s+\S)/)?.range.upperBound
+        guard summary.count > 240 || (lead == nil && end != nil) else {
+            return ([lead, summary].compactMap(\.self), context)
+        }
+        let background = [summary, context].compactMap(\.self).joined(separator: "\n\n")
+        if let lead {
+            return ([lead], background)
+        }
+        let sentence = summary[..<(end ?? summary.endIndex)]
+        let generated: String
+        if end != nil, sentence.count <= 140 {
+            generated = String(sentence)
+        } else {
+            let prefix = summary.prefix(141)
+            let stop = prefix.lastIndex(where: \.isWhitespace)
+                ?? summary.firstIndex(where: \.isWhitespace) ?? summary.endIndex
+            generated = String(summary[..<stop]) + (stop == summary.endIndex ? "" : "…")
+        }
+        return (generated == copy.question ? [] : [generated], background)
+    }
+
+    var overview: [String] {
+        readerCopy.overview
+    }
+
+    var generatedLead: Bool {
+        guard let summary = presentation.summary, let first = overview.first else { return false }
+        return first != presentation.lead && (first != summary || summary.count > 240)
     }
 
     var backgroundText: String? {
-        visibleText(presentation.context)
+        readerCopy.background
     }
 
     private func visibleText(_ text: String?) -> String? {
@@ -158,6 +191,50 @@ private extension PendingSubmission.Operation {
     }
 }
 
+public extension Choice {
+    var displayLabel: String {
+        switch label {
+        case "approve", "reject", "accept", "decline", "cancel", "continue", "retry", "skip",
+             "confirm", "deny", "allow", "block", "keep", "discard", "yes", "no":
+            label.prefix(1).uppercased() + label.dropFirst()
+        default: label
+        }
+    }
+
+    var displayEffect: String? {
+        effect == label || effect == displayLabel ? nil : effect
+    }
+}
+
+public extension Attachment {
+    var isHTML: Bool {
+        BlindMetadataSanitizer.mimeType(mediaType) == "text/html"
+    }
+
+    var usesBriefViewer: Bool {
+        webBrief != nil || isHTML
+    }
+
+    var isComparisonImage: Bool {
+        webBrief == nil && mediaType.hasPrefix("image/")
+    }
+
+    var detailFilename: String? {
+        guard usesBriefViewer else { return nil }
+        return [label, accessibleDescription].compactMap(\.self).first {
+            $0.wholeMatch(of: /(?:ui-)?brief-[a-fA-F0-9]+\.html/) != nil
+        }
+    }
+
+    var displayLabel: String {
+        if let label, label != detailFilename {
+            return label
+        }
+        guard let filename = detailFilename else { return accessibleDescription }
+        return filename.hasPrefix("ui-") ? "Design preview" : "Brief"
+    }
+}
+
 public extension ChoiceSpec {
     func options(selected: String?) -> [RequestDetailPresentation.Option] {
         orderedChoices.map { choice in
@@ -165,8 +242,8 @@ public extension ChoiceSpec {
                 [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff].compactMap(\.self)
             } ?? []
             return .init(
-                id: choice.id, label: choice.label,
-                effect: choice.effect,
+                id: choice.id, label: choice.displayLabel,
+                effect: choice.displayEffect ?? choice.displayLabel,
                 estimate: terms.isEmpty ? nil : terms.joined(separator: " · "),
                 selected: choice.id.sameBytes(selected),
                 recommended: choice.id.sameBytes(recommendedChoiceId)

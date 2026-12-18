@@ -37,6 +37,8 @@ pub enum Command {
         file: PathBuf,
         #[command(flatten)]
         target: ProjectArgs,
+        #[arg(long, help = "Send local HTML as plain text source")]
+        html_source: bool,
         #[arg(long, help = "Validate at this UTC timestamp")]
         now: Option<Timestamp>,
     },
@@ -179,6 +181,8 @@ pub struct Input {
     pr: Vec<String>,
     #[arg(long, help = "Upload a local file (repeatable)")]
     attach: Vec<PathBuf>,
+    #[arg(long, help = "Send local HTML as plain text source")]
+    html_source: bool,
     #[arg(long, help = "Reuse this key when retrying the same submission")]
     idempotency_key: Option<core::IdempotencyKey>,
     #[arg(long, help = "Save privately until explicitly published")]
@@ -393,7 +397,12 @@ fn issues(items: Value) -> ServiceError {
 }
 
 impl Files {
-    fn prepare(data: &mut Value, file: Option<&Path>, extra: &[PathBuf]) -> Result<Self> {
+    fn prepare(
+        data: &mut Value,
+        file: Option<&Path>,
+        extra: &[PathBuf],
+        html_source: bool,
+    ) -> Result<Self> {
         if data
             .get("mode")
             .is_some_and(|m| m != "staged" && m != "publish")
@@ -442,6 +451,34 @@ impl Files {
                     .as_str()
                     .ok_or_else(|| invalid("Expected an attachment path"))?,
             );
+            let mime = fields
+                .entry("mediaType")
+                .or_insert(json!(media_type(&path)));
+            let html = mime.as_str().is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("text/html")
+            });
+            if html_source && fields.contains_key("webBrief") {
+                errors.push(json!({"code":"html_source_conflict",
+                    "path":format!("/evidence/attachments/{index}/webBrief"),
+                    "message":"--html-source conflicts with explicit webBrief metadata"}));
+                continue;
+            }
+            if html {
+                if html_source {
+                    fields.insert("mediaType".into(), json!("text/plain"));
+                } else {
+                    fields.entry("webBrief").or_insert_with(|| {
+                        json!({
+                            "desktopPreferred": false, "allowedFocusIds": []
+                        })
+                    });
+                }
+            }
             let (copy, digest, size) = match copy(&path) {
                 Ok(v) => v,
                 Err(e) => {
@@ -478,9 +515,6 @@ impl Files {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Attachment")));
             fields.entry("blindSafe").or_insert(json!(false));
-            fields
-                .entry("mediaType")
-                .or_insert(json!(media_type(&path)));
             let mut spec = json!({"digest":digest,"byteSize":size,"mediaType":item["mediaType"]});
             for key in ["widthPx", "heightPx", "durationMs"] {
                 if let Some(value) = item.get(key) {
@@ -630,10 +664,10 @@ fn submission(mut data: Value) -> Result<Value> {
     Ok(data)
 }
 
-pub fn revision(client: &Client, file: &Path, request: &Value) -> Result<Value> {
+pub fn revision(client: &Client, file: &Path, request: &Value, html_source: bool) -> Result<Value> {
     let mut data = submission(read(file)?)?;
     data["project"] = request["identity"]["projectId"].clone();
-    let files = Files::prepare(&mut data, Some(file), &[])?;
+    let files = Files::prepare(&mut data, Some(file), &[], html_source)?;
     let mut replacement = request.clone();
     for key in [
         "presentation",
@@ -693,17 +727,22 @@ impl Command {
                 file,
                 target,
                 now: clock,
+                html_source,
             } => {
                 let mut data = read(&file).map_err(|e| {
                     issues(json!([{"code":"invalid_manifest",
                     "path":file.display().to_string(),"message":e.to_string()}]))
                 })?;
-                let files = Files::prepare(&mut data, Some(&file), &[])?;
+                let full = data.get("identity").is_some();
+                let files = if full {
+                    vec![]
+                } else {
+                    Files::prepare(&mut data, Some(&file), &[], html_source)?.specs
+                };
                 manifest_key(&data).map_err(|e| {
                     issues(json!([{"code":"invalid_idempotency_key",
                     "path":"/idempotencyKey","message":e.to_string()}]))
                 })?;
-                let full = data.get("identity").is_some();
                 let (explicit, name) = target.names(&data);
                 let workflow = routes::Routing::default().workflow(&data).map_err(|_| {
                     issues(json!([{"code":"invalid_t3_workflow","path":"/t3Workflow",
@@ -789,7 +828,7 @@ impl Command {
                 }
                 validate(&data, clock.unwrap_or(now()?))?;
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
-                    "files":files.specs,"routeReady":route_ready});
+                    "files":files,"routeReady":route_ready});
                 if !route_ready {
                     result["routeHint"] = json!(routes::WEBHOOK_HINT);
                 }
@@ -922,7 +961,12 @@ impl Command {
         if let Some(url) = input.thread_url {
             data["presentation"]["threadUrl"] = json!(url);
         }
-        let files = Files::prepare(&mut data, input.file.as_deref(), &input.attach)?;
+        let files = Files::prepare(
+            &mut data,
+            input.file.as_deref(),
+            &input.attach,
+            input.html_source,
+        )?;
         let workflow = input.routing.workflow(&data)?;
         data.as_object_mut().unwrap().remove("t3Workflow");
         if input.routing.conversation.is_none() {
@@ -1251,7 +1295,9 @@ mod tests {
         let mut data = json!({"presentation":{"question":"Which?"},
             "interaction":{"kind":"response"}});
         let path = PathBuf::from(OsString::from_vec(vec![b'p', 0xff]));
-        let error = Files::prepare(&mut data, None, &[path]).err().unwrap();
+        let error = Files::prepare(&mut data, None, &[path], false)
+            .err()
+            .unwrap();
         assert_eq!(error.downcast_ref::<Failure>().unwrap().0, 2);
     }
 

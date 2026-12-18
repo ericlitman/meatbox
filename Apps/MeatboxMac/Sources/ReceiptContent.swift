@@ -150,8 +150,15 @@ struct ReceiptContent<EvidenceView: View>: View {
         ForEach(samples.indices, id: \.self) { index in
             let sample = samples[index]
             Text(sample.label).font(Appearance.section)
-            ReviewSample(item: sample.item, sample: original.sample(for: sample.item),
-                         title: sample.label, store: files, session: nil, writable: false)
+            ReviewSample(
+                request: original,
+                item: sample.item,
+                sample: original.sample(for: sample.item),
+                title: sample.label,
+                store: files,
+                session: nil,
+                writable: false
+            )
         }
         if !original.blinded {
             let ids = Set(samples.map(\.item.attachmentId)).union(compared(original))
@@ -173,7 +180,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                         spec.orderedChoices.filter { $0.attachmentIds.contains(item.id) },
                         id: \.id
                     ) {
-                        Text($0.label).font(Appearance.section)
+                        Text($0.displayLabel).font(Appearance.section)
                     }
                 }
                 evidence(original, item).id(item.contentKey)
@@ -187,9 +194,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         let paired = spec.comparisonManifest?.pairs.flatMap {
             [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
         } ?? []
-        let images = Set(original.evidence.attachments.filter {
-            $0.mediaType.hasPrefix("image/")
-        }.map(\.id))
+        let images = Set(original.evidence.attachments.filter(\.isComparisonImage).map(\.id))
         return (paired + spec.orderedChoices.flatMap(\.attachmentIds)).filter(images.contains)
     }
 
@@ -246,7 +251,7 @@ extension ReceiptContent {
               let choice = spec.candidate(selected) else { return nil }
         for id in choice.attachmentIds {
             let item = original.evidence.attachments.first { $0.id == id }
-            guard let item, item.mediaType.hasPrefix("image/") else { continue }
+            guard let item, item.isComparisonImage else { continue }
             if case let .present(media) = item.availability {
                 return media
             }

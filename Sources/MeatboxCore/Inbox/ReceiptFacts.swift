@@ -34,7 +34,7 @@ private extension ChoiceAnswer {
             }) != true {
                 return "Previous image"
             }
-            return choice.label
+            return choice.displayLabel
         }
         var lines = [customResponse ?? selectedChoiceId.map { label($0) } ?? "Option unavailable"]
         if let selectedChoiceId, selectedChoiceId.sameBytes(spec?.wrapUpChoiceId) {

@@ -6,7 +6,8 @@ import Testing
 
 private func brief(
     _ html: Data, desktop: Bool = false, replacement: Data? = nil, base: Int = 0,
-    blindSafe: Bool = false, photos: [String: Bool] = [:], mediaType: String = "text/html"
+    declared: Bool = true, blindSafe: Bool = false, photos: [String: Bool] = [:],
+    mediaType: String = "text/html"
 ) throws -> WebBriefPolicy {
     let digest = "sha256:" + SHA256.hash(data: html).hex
     let attachment: JSONValue = .object([
@@ -16,10 +17,10 @@ private func brief(
             "kind": .string("present"), "digest": .string(digest),
             "byteSize": .number(Decimal(html.count)),
         ]),
-        "webBrief": .object([
+        "webBrief": declared ? .object([
             "allowedFocusIds": .array([.string("chart")]), "desktopPreferred": .bool(desktop),
             "minimumWidthPt": .number(600), "mobileSummary": .string("Chart summary"),
-        ]),
+        ]) : .null,
     ])
     let others: [JSONValue] = photos.sorted { $0.key < $1.key }.map { id, safe in
         .object([
@@ -54,7 +55,7 @@ private func brief(
     #expect(policy.needsDesktop(availableWidth: 375))
     #expect(!policy.needsDesktop(availableWidth: 600))
     #expect(try brief(html, desktop: true).needsDesktop(availableWidth: 1024))
-    #expect(policy.metadata.mobileSummary == "Chart summary")
+    #expect(policy.metadata?.mobileSummary == "Chart summary")
     #expect(policy.headers["Content-Security-Policy"]?.contains("connect-src 'none'") == true)
     #expect(policy.headers["Content-Type"] == "text/html")
     #expect(try JSONSerialization.jsonObject(with: Data(WebBriefPolicy.rules.utf8)) is [Any])
@@ -69,8 +70,8 @@ private func brief(
 @Test func blindedPinsOnlyTargetBlindSafeAttachments() throws {
     let html = Data("<h1>Report</h1>".utf8)
     let photos = ["safe": true, "unsafe": false]
-    let blinded = try brief(html, base: 5, blindSafe: true, photos: photos).validator
-    let open = try brief(html, photos: photos).validator
+    let blinded = try #require(brief(html, base: 5, blindSafe: true, photos: photos).validator)
+    let open = try #require(brief(html, photos: photos).validator)
     let point: [String: Any] = ["x": 0.5, "y": 0.5]
     for (id, allowed) in [("brief", true), ("safe", true), ("unsafe", false)] {
         let pin: [String: Any] = ["kind": "proposePinLabel", "attachmentId": id,
@@ -81,7 +82,7 @@ private func brief(
 }
 
 @Test func contextOnly() throws {
-    let validator = try brief(Data()).validator
+    let validator = try #require(brief(Data()).validator)
     let focus = ["kind": "proposeFocus", "focusId": "chart"]
     #expect(validator.validate(focus) == .focus("chart"))
     var pin: [String: Any] = ["kind": "proposePinLabel", "attachmentId": "brief",
@@ -103,7 +104,7 @@ private func brief(
 }
 
 @Test func rejectBridgeMutations() throws {
-    let validator = try brief(Data()).validator
+    let validator = try #require(brief(Data()).validator)
     let samples = Gen.tuple(.int(in: 1 ... 9999), .string(charset: .unicode))
     try checkProperty(samples, seed: 19) { check, sample in
         for kind in ["submit", "approve", "setChoice", "mutateOptions", sample.1] {
@@ -128,10 +129,11 @@ private func brief(
         " text/html": "text/html",
         "text/html": "text/html",
     ]
+    let csp = try brief(html).headers["Content-Security-Policy"]
     for (mediaType, contentType) in accepted {
         let policy = try brief(html, mediaType: mediaType)
         #expect(policy.headers["Content-Type"] == contentType)
-        #expect(policy.headers["Content-Security-Policy"] == WebBriefPolicy.contentSecurityPolicy)
+        #expect(policy.headers["Content-Security-Policy"] == csp)
     }
     let rejected = [
         "text/html; charset=\"utf-8;x=y\"", "text/html; charset=utf-8; charset=utf-8",
@@ -141,6 +143,50 @@ private func brief(
         "text/html; charset", "text/htmlx", "text/plain; charset=utf-8",
     ]
     for mediaType in rejected {
-        #expect(throws: InboxError.invalidMedia) { try brief(html, mediaType: mediaType) }
+        for declared in [true, false] {
+            #expect(throws: InboxError.invalidMedia) {
+                try brief(html, declared: declared, mediaType: mediaType)
+            }
+        }
+    }
+}
+
+@Test func embeddedBriefImages() throws {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        + "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    let image = "data:image/png;base64," + png
+    let markup = """
+    <img src="\(image)"><img src='\(image)'>
+    <style>body { background: url( \(image) ) }</style>
+    <div style="background-image: url('\(image)')"></div>
+    """
+    let blocked = """
+    src="\(image)" url(\(image)) <!-- <img src='\(image)'> -->
+    <script>let s = "<img src='\(image)'>";</script>
+    <img data-src='\(image)' alt="src='\(image)'">
+    <img src='\(image)#bad'><img src='data:image/jpeg;base64,\(png)'>
+    <img src='data:image/png;base64,not_base64'><img src='\(image.dropLast(8))'>
+    <img src='data:image/gif;base64,\(png)'><img src='data:image/svg+xml;base64,\(png)'>
+    <style>/* url(\(image)) */ a { content: "url(\(image))" }</style>
+    """
+    let prefix = Data([0x80, 0x93, 0x94]) + Data(repeating: 32, count: 450_000)
+    let original = prefix + Data((markup + blocked).utf8)
+    for declared in [true, false] {
+        let policy = try brief(original, declared: declared,
+                               mediaType: "TEXT/HTML;Charset=\"windows-1252\"")
+        let csp = try #require(policy.headers["Content-Security-Policy"])
+        #expect(!csp.contains("data:") && csp.contains("img-src meatbox-brief:"))
+        #expect(csp.contains("script-src 'none'") == !declared)
+        #expect((policy.validator != nil) == declared)
+        #expect((policy.metadata != nil) == declared)
+        let address = policy.url.appending(path: "images/0")
+        #expect(!policy.allows(address))
+        let resource = try #require(policy.resource(for: address))
+        #expect(resource.headers["Content-Type"] == "image/png")
+        #expect(resource.data == Data(base64Encoded: png))
+        #expect(policy.resource(for: policy.url.appending(path: "images/1")) == nil)
+        let rendered = markup.replacingOccurrences(of: image, with: address.absoluteString)
+        #expect(policy.html == prefix + Data((rendered + blocked).utf8))
+        #expect(policy.digest.stringValue == "sha256:" + SHA256.hash(data: original).hex)
     }
 }

@@ -89,7 +89,7 @@ struct BlindStudyView: View {
     @ViewBuilder private func sample(_ engine: BlindStudyEngine) -> some View {
         if let index = engine.current.variants.firstIndex(where: { $0.id == viewed }) {
             let item = engine.current.variants[index]
-            ReviewSample(item: item, sample: request.sample(for: item),
+            ReviewSample(request: request, item: item, sample: request.sample(for: item),
                          title: label(engine, index), store: store, session: session,
                          writable: writable)
                 .id(SampleIdentity(item))
