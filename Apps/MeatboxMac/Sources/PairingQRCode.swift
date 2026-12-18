@@ -17,20 +17,24 @@ struct PairingQRCode: View {
     @State private var generation = 0
     #if os(macOS)
         @State private var copied: Int?
+        private let spacing: CGFloat = 10
+    #else
+        private let spacing: CGFloat = 16
     #endif
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: spacing) {
             Text("Add Device").font(.title2.bold())
             if let image, let offer {
                 Image(decorative: image, scale: 1)
                     .interpolation(.none).resizable().scaledToFit()
                 #if os(macOS)
-                    .frame(width: 240, height: 240)
+                    .frame(width: 168, height: 168)
+                    .padding(10).background(.white, in: .rect(cornerRadius: 10))
                 #else
                     .frame(maxWidth: 260, maxHeight: 260)
-                #endif
                     .padding(20).background(.white)
+                #endif
                     .accessibilityLabel("Pairing QR code")
                 Text(PairRequestCode.display(offer.shortCode)).font(.title.monospaced())
                 Text(address).font(.body).textSelection(.enabled)
@@ -48,7 +52,11 @@ struct PairingQRCode: View {
                             UIPasteboard.general.string = offer.pairingUri.absoluteString
                         #endif
                     }
-                    ShareLink(item: offer.pairingUri).disabled(transport == nil)
+                    #if os(macOS)
+                        ShareLink("Share…", item: offer.pairingUri).disabled(transport == nil)
+                    #else
+                        ShareLink(item: offer.pairingUri)
+                    #endif
                 }
             } else if let problem {
                 Text(problem.message)
@@ -58,15 +66,21 @@ struct PairingQRCode: View {
             HStack {
                 Button("New Code") { generation += 1 }.disabled(offer == nil && problem == nil)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                #if os(macOS)
+                    .buttonStyle(ReaderButton(primary: true))
+                #endif
             }
         }
-        .padding(24)
         #if os(macOS)
-            .frame(width: 420).onDisappear(perform: clearOffer)
+        .buttonStyle(ReaderButton(height: 36))
+        .padding(16)
+        .frame(width: 420).onDisappear(perform: clearOffer)
+        #else
+        .padding(24)
         #endif
-            .task(id: OfferKey(account: transport?.accountId, generation: generation)) {
-                await generate()
-            }
+        .task(id: OfferKey(account: transport?.accountId, generation: generation)) {
+            await generate()
+        }
     }
 
     private func clearOffer() {

@@ -3,7 +3,9 @@ import SwiftUI
 
 struct SetupServerView: View {
     @Bindable var session: SetupSession
-    @Environment(\.colorScheme) private var scheme
+    @FocusState private var pairingFocused: Bool
+    @FocusState private var addressFocused: Bool
+    @State private var installTarget: String?
     @Environment(\.palette) private var palette
     @State private var input = ""
     @State private var address = ""
@@ -16,7 +18,8 @@ struct SetupServerView: View {
 
     var body: some View {
         if session.step == .otherHost {
-            otherHost.task { await session.loadHosts() }
+            VStack(alignment: .leading, spacing: 14) { otherHost }
+                .task { await session.loadHosts() }
         } else {
             launch
         }
@@ -64,7 +67,7 @@ struct SetupServerView: View {
             }
             HStack {
                 Button("Use server on another host…", action: session.openOtherHost)
-                    .buttonStyle(ReaderButton(link: true))
+                    .buttonStyle(ReaderButton.quiet)
                 Spacer()
                 if session.busy {
                     ProgressView().controlSize(.small)
@@ -83,31 +86,39 @@ struct SetupServerView: View {
 
     private func row(_ server: SetupServer, selected: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11)
-        let ready = scheme == .light ? Color(sRGB: 0x147348) : palette.received
         return Button { session.selected = server.id } label: {
             HStack(spacing: 11) {
                 Image(systemName: selected ? "circle.inset.filled" : "circle")
                     .font(.system(size: 16)).foregroundStyle(selected ? .meatbox : palette.metadata)
-                Image(systemName: server.id == .local ? "laptopcomputer" : "server.rack")
-                    .foregroundStyle(palette.detail).frame(width: 30, height: 30)
-                    .background(palette.well, in: .rect(cornerRadius: 8))
+                hostIcon(mac: server.id == .local, elevated: !selected)
                 name(server)
                 Spacer()
                 Text(server.status).font(Appearance.metadata)
-                    .foregroundStyle(server.ready ? ready : palette.detail)
+                    .foregroundStyle(server.ready ? palette.received : palette.detail)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .background(selected ? palette.selection : palette.well, in: shape)
-            .overlay { shape.strokeBorder(selected ? Color.meatbox.opacity(0.5) : .clear) }
+            .overlay {
+                shape.strokeBorder(selected ? Color.meatbox.opacity(0.48) : .clear)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focusable().focused($focused, equals: server.id)
         .focusEffectDisabled()
         .overlay {
-            if focused == server.id {
+            if !selected, focused == server.id {
                 shape.strokeBorder(Color.meatbox, lineWidth: 2)
             }
         }
+    }
+
+    private func hostIcon(mac: Bool, elevated: Bool = false) -> some View {
+        Image(systemName: mac ? "laptopcomputer" : "server.rack")
+            .font(.system(size: 16)).foregroundStyle(palette.detail)
+            .frame(width: 30, height: 30)
+            .background(elevated ? palette.text.opacity(0.07) : palette.well,
+                        in: .rect(cornerRadius: 8))
+            .accessibilityHidden(true)
     }
 
     private func name(_ server: SetupServer) -> some View {
@@ -124,21 +135,31 @@ struct SetupServerView: View {
         if found.isEmpty {
             Text("No other servers found.").foregroundStyle(palette.detail)
         }
-        ForEach(found) { server in
-            HStack {
-                name(server)
-                Spacer()
-                Button("Connect") { session.connect(server) }
-                    .buttonStyle(ReaderButton()).disabled(session.busy)
+        VStack(spacing: 0) {
+            ForEach(found) { server in
+                if server.id != found.first?.id {
+                    palette.separator.frame(height: 1)
+                }
+                HStack(spacing: 10) {
+                    hostIcon(mac: false)
+                    name(server)
+                    Spacer()
+                    Button("Connect") { session.connect(server) }
+                        .buttonStyle(ReaderButton(height: 32)).disabled(session.busy)
+                }.frame(minHeight: 50)
             }
         }
         ReaderDivider()
         Text("Connect to an existing server").font(Appearance.subject)
-        SecureField("Pairing link or short code", text: $input)
-            .textFieldStyle(.roundedBorder).controlSize(.large)
-        if !link {
-            TextField("Server address", text: $address)
-                .textFieldStyle(.roundedBorder).controlSize(.large)
+        VStack(spacing: 8) {
+            SecureField("Pairing link or short code", text: $input)
+                .focused($pairingFocused)
+                .setupField(icon: "link", focused: pairingFocused)
+            if !link {
+                TextField("Server address", text: $address)
+                    .focused($addressFocused)
+                    .setupField(focused: addressFocused)
+            }
         }
         HStack {
             Spacer()
@@ -154,8 +175,13 @@ struct SetupServerView: View {
             if hosts.isEmpty {
                 Text("No eligible linked hosts.").foregroundStyle(palette.detail)
             }
-            ForEach(hosts.indices, id: \.self) { index in
-                Label(hosts[index], systemImage: "desktopcomputer")
+            VStack(spacing: 0) {
+                ForEach(hosts) { host in
+                    if host.id != hosts.first?.id {
+                        palette.separator.frame(height: 1)
+                    }
+                    installRow(host)
+                }
             }
         } else {
             Button("Connect T3 Code to see linked hosts") {
@@ -164,14 +190,51 @@ struct SetupServerView: View {
             }.buttonStyle(ReaderButton(link: true)).disabled(session.busy)
         }
         DisclosureGroup("Another Linux or Mac host…") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(Self.command).font(.system(.caption, design: .monospaced))
-                Button(copied ? "Copied" : "Copy install command") {
-                    guard !SetupFixtures.enabled else { return }
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(Self.command, forType: .string)
-                }.buttonStyle(ReaderButton())
-            }.padding(.top, 8)
+            installCommand.padding(.top, 8)
+        }
+    }
+
+    private func installRow(_ host: LinkedHost) -> some View {
+        HStack(spacing: 10) {
+            hostIcon(mac: host.system == .mac)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(host.name).font(Appearance.action)
+                HStack(spacing: 5) {
+                    Circle().fill(palette.received).frame(width: 7, height: 7)
+                    Text(host.system?.rawValue ?? "Reachable")
+                        .font(Appearance.metadata).foregroundStyle(palette.metadata)
+                }
+            }
+            Spacer()
+            Button("Install on \(host.name)") {
+                copied = false
+                installTarget = host.id
+            }
+            .buttonStyle(ReaderButton(height: 32))
+            .popover(isPresented: Binding(
+                get: { installTarget == host.id },
+                set: {
+                    if !$0 {
+                        installTarget = nil
+                    }
+                }
+            )) {
+                VStack(alignment: .leading) {
+                    Text("Run on \(host.name)").font(Appearance.subject)
+                    installCommand
+                }.padding().frame(width: 360)
+            }
+        }.frame(minHeight: 50)
+    }
+
+    private var installCommand: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.command).font(.system(.caption, design: .monospaced))
+            Button(copied ? "Copied" : "Copy install command") {
+                guard !SetupFixtures.enabled else { return }
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(Self.command, forType: .string)
+            }.buttonStyle(ReaderButton())
         }
     }
 

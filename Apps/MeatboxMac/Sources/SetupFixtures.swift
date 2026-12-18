@@ -34,7 +34,10 @@ enum SetupFixtures {
                     session.approving = "Office Mac"
                 case "other-host":
                     session.step = .otherHost
-                    session.linkedHosts = ["Studio", "Travel Mac"]
+                    session.linkedHosts = [
+                        LinkedHost(id: "studio", name: "Studio", system: .linux),
+                        LinkedHost(id: "travel", name: "Travel Mac", system: .mac),
+                    ]
                 default: break
                 }
                 let panel = coordinator.panel

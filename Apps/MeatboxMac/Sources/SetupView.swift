@@ -1,6 +1,44 @@
 import MeatboxCore
 import SwiftUI
 
+extension ReaderPalette {
+    static func setupWindow(_ scheme: ColorScheme) -> ReaderPalette {
+        let dark = scheme == .dark
+        return ReaderPalette(
+            text: Color(sRGB: dark ? 0xF7F7FA : 0x1C1C20),
+            detail: Color(sRGB: dark ? 0xBFBFBF : 0x404048),
+            metadata: Color(sRGB: dark ? 0xA8A8B2 : 0x52525A),
+            well: Color(sRGB: dark ? 0x25252A : 0xF3F3F5),
+            selection: Color.meatbox.opacity(dark ? 0.14 : 0.12),
+            received: Color(sRGB: dark ? 0x73D9AC : 0x147348),
+            attention: Color(sRGB: dark ? 0xFFD17C : 0x905400),
+            problem: Color(sRGB: dark ? 0xFF938F : 0xC41E24)
+        )
+    }
+}
+
+private struct SetupField: ViewModifier {
+    let icon: String?
+    let focused: Bool
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        HStack(spacing: 7) {
+            if let icon {
+                Image(systemName: icon).foregroundStyle(palette.metadata).accessibilityHidden(true)
+            }
+            content.textFieldStyle(.plain).focusEffectDisabled().font(.system(size: 13))
+        }
+        .padding(.horizontal, 10).frame(height: 32)
+        .background(palette.well, in: .rect(cornerRadius: 9))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(focused ? Color.meatbox : palette.separator)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 struct SetupHeight: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -9,6 +47,10 @@ struct SetupHeight: PreferenceKey {
 }
 
 extension View {
+    func setupField(icon: String? = nil, focused: Bool) -> some View {
+        modifier(SetupField(icon: icon, focused: focused))
+    }
+
     func setupHeight() -> some View {
         background {
             GeometryReader { proxy in
@@ -22,7 +64,7 @@ struct SetupView<Handle: View>: View {
     @Bindable var surface: MacSurface
     @Bindable var session: SetupSession
     let handle: Handle
-    @Environment(\.colorScheme) private var scheme
+    @State private var sheetHeight: CGFloat = 0
     @Environment(\.palette) private var palette
     private var controller: NotchPanelController? {
         surface.workspace.coordinator?.panel
@@ -46,11 +88,13 @@ struct SetupView<Handle: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(18)
+                    .frame(minHeight: session.showingCode ? sheetHeight : nil, alignment: .top)
                     .setupHeight()
                 }
                 .id(session.step)
             }
         }
+        .foregroundStyle(palette.text)
         .onPreferenceChange(SetupHeight.self) { height in
             Task { @MainActor in
                 if height > 0 {
@@ -60,6 +104,7 @@ struct SetupView<Handle: View>: View {
         }
         .sheet(isPresented: $session.showingCode) {
             PairingQRCode(transport: surface.workspace.transport)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sheetHeight = $0 }
         }
     }
 
@@ -108,24 +153,43 @@ struct SetupView<Handle: View>: View {
         }
     }
 
+    private func color(_ status: InstallationOutcome) -> Color {
+        switch status {
+        case .configured: palette.received
+        case .offline: palette.metadata
+        case .restricted, .awaitingAuthorization: palette.attention
+        case .failed: palette.problem
+        }
+    }
+
     private var completion: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("T3 Code connected", systemImage: "checkmark.circle")
                 .font(Appearance.metadata)
-                .foregroundStyle(scheme == .light ? Color(sRGB: 0x147348) : palette.received)
+                .foregroundStyle(palette.received)
             Text("Meatbox is ready").font(Appearance.question)
             Text(session.selection.summary).foregroundStyle(palette.detail)
-            ForEach(InstallationOutcome.allCases, id: \.self) { status in
-                if let hosts = session.outcomes[status] {
-                    LabeledContent(status.rawValue, value: hosts.joined(separator: ", "))
-                        .font(Appearance.section)
+            VStack(spacing: 6) {
+                ForEach(InstallationOutcome.allCases, id: \.self) { status in
+                    if let hosts = session.outcomes[status] {
+                        HStack(spacing: 7) {
+                            Circle().fill(color(status)).frame(width: 7, height: 7)
+                            Text(status.rawValue).font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(palette.metadata)
+                            Spacer()
+                            Text(hosts.joined(separator: ", ")).font(.system(size: 13))
+                                .multilineTextAlignment(.trailing)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
             }
             HStack {
                 Button("Edit projects") { session.step = .projects }
-                    .buttonStyle(ReaderButton(link: true))
+                    .buttonStyle(ReaderButton.quiet)
                 Spacer()
-                Button("Add Device") { session.showingCode = true }.buttonStyle(ReaderButton())
+                Button("Add Device") { session.showingCode = true }
+                    .buttonStyle(ReaderButton(height: 36))
                 Button("Done") { controller?.visit(.inbox) }
                     .buttonStyle(ReaderButton(primary: true)).keyboardShortcut(.defaultAction)
             }

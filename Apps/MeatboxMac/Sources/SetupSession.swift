@@ -12,6 +12,17 @@ enum SetupStep: String {
     case complete = "Setup"
 }
 
+struct LinkedHost: Identifiable {
+    enum System: String {
+        case mac = "macOS"
+        case linux = "Linux"
+    }
+
+    let id: String
+    let name: String
+    let system: System?
+}
+
 struct SetupServer: Identifiable {
     enum Identity: Hashable {
         case local
@@ -43,7 +54,7 @@ final class SetupSession {
     var verified: ServerAccount?
     var selection = ProjectSelection()
     var outcomes: [InstallationOutcome: [String]] = [:]
-    var linkedHosts: [String]?
+    var linkedHosts: [LinkedHost]?
     var showingCode = false
     var code: String?
     var approving = ""

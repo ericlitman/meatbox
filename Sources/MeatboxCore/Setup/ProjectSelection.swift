@@ -122,16 +122,21 @@
         }
 
         public var summary: String {
+            let (main, detail) = summaryLabels
+            return "\(main) · \(detail)"
+        }
+
+        public var summaryLabels: (main: String, detail: String) {
             let total = projects.count
             let count = count
             let label = count == 1 ? "project" : "projects"
             if scope == .selected {
-                return "\(count) \(label) · Selected only"
+                return ("\(count) \(label)", "Selected only")
             }
             if count == total {
-                return "All \(count) \(label) · Future projects included"
+                return ("All \(count) \(label)", "Future projects included")
             }
-            return "\(count) of \(total) projects · \(total - count) excluded"
+            return ("\(count) of \(total) projects", "\(total - count) excluded")
         }
     }
 

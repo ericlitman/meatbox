@@ -39,6 +39,12 @@ struct ReaderButton: ButtonStyle {
     var link = false
     var tinted = false
     var square = false
+    var height: CGFloat?
+    var quietLink = false
+    static var quiet: Self {
+        ReaderButton(link: true, height: 30, quietLink: true)
+    }
+
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -68,9 +74,10 @@ struct ReaderButton: ButtonStyle {
             let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
         let tint = configuration.role == .destructive ? palette.problem : Color.meatbox
-        let label = link || tinted ? tint : palette.text
+        let label = quietLink ? palette.detail : link || tinted ? tint : palette.text
         configuration.label
-            .font(primary || tinted ? Appearance.action : Appearance.section)
+            .font(quietLink ? .system(size: 13, weight: .medium) :
+                primary || tinted ? Appearance.action : Appearance.section)
             .foregroundStyle(primary || !enabled ? ink : label)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +85,8 @@ struct ReaderButton: ButtonStyle {
             .padding(.vertical, row || square ? 0 : 4)
             .frame(width: square ? side : nil, height: square ? side : nil)
             .frame(minWidth: Appearance.target,
-                   minHeight: primary || tinted ? Appearance.actionHeight : Appearance.target)
+                   minHeight: height ??
+                       (primary || tinted ? Appearance.actionHeight : Appearance.target))
             .background(primary ? actionFill : fill, in: shape)
             .overlay {
                 if bordered {

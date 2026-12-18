@@ -171,13 +171,25 @@ extension MacT3Integration {
         }
     }
 
-    func linkedHosts() async throws -> [String] {
+    func linkedHosts() async throws -> [LinkedHost] {
         try await connected { client in
-            try await T3Integration.environments(client).compactMap { id, host in
+            var hosts: [LinkedHost] = []
+            for (id, host) in try await T3Integration.environments(client) {
                 guard id != client.server.environmentId,
-                      host["access"] == .string("full-access") else { return nil }
-                return host["label"]?.string ?? id
-            }.sorted()
+                      host["access"] == .string("full-access") else { continue }
+                try Task.checkCancellation()
+                let info = try? await client.call("t3_environment_read",
+                                                  ["environmentId": .string(id)])
+                let system: LinkedHost.System?
+                switch info?["platform"]?["os"]?.string {
+                case "darwin": system = .mac
+                case "linux": system = .linux
+                case "windows": continue
+                default: system = nil
+                }
+                hosts.append(LinkedHost(id: id, name: host["label"]?.string ?? id, system: system))
+            }
+            return hosts.sorted { $0.name < $1.name }
         }
     }
 

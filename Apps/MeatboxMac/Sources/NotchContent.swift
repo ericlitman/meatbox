@@ -51,6 +51,7 @@ struct NotchContent: View {
         case .peek: NotchPeekView(surface: surface)
         case .setup:
             SetupView(surface: surface, session: workspace.setup, handle: dragHandle)
+                .environment(\.palette, surface.detached ? .setupWindow(scheme) : .attached)
                 .padding(.horizontal, surface.attachedEar)
         case .pairing:
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }

@@ -3,7 +3,13 @@ import SwiftUI
 
 struct SetupApprovalView: View {
     @Bindable var session: SetupSession
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.palette) private var palette
+
+    private var spinner: some View {
+        ProgressView().controlSize(.small).colorScheme(scheme).tint(palette.detail)
+            .brightness(scheme == .dark ? 0.25 : -0.25)
+    }
 
     var body: some View {
         if session.step == .t3Approval {
@@ -12,13 +18,13 @@ struct SetupApprovalView: View {
                 .foregroundStyle(palette.detail)
             if session.busy {
                 HStack {
-                    ProgressView().controlSize(.small)
+                    spinner
                     Button("Cancel", action: session.cancel).buttonStyle(ReaderButton(link: true))
                 }
             } else {
                 HStack {
                     Button("Use a code from T3 Code") { session.authorize(copyCode: false) }
-                        .buttonStyle(ReaderButton(link: true))
+                        .buttonStyle(ReaderButton.quiet)
                     Spacer()
                     Button("Copy code and open T3") { session.authorize(copyCode: true) }
                         .buttonStyle(ReaderButton(primary: true))
@@ -36,7 +42,7 @@ struct SetupApprovalView: View {
                 .foregroundStyle(palette.detail)
             Text(code).font(.title.monospaced()).frame(maxWidth: .infinity)
             HStack {
-                ProgressView().controlSize(.small)
+                spinner
                 Text("Waiting for approval…").font(Appearance.metadata)
                 Spacer()
                 Button("Cancel", action: session.back).buttonStyle(ReaderButton())

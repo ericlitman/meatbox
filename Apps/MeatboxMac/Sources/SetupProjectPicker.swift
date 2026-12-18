@@ -5,6 +5,7 @@ struct SetupProjectPicker: View {
     @Bindable var surface: MacSurface
     @Bindable var session: SetupSession
     @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
     @FocusState private var search: Bool
     @FocusState private var focus: String?
     @State private var hover: String?
@@ -19,7 +20,7 @@ struct SetupProjectPicker: View {
                 controls.setupHeight()
             }
             ScrollView {
-                VStack(spacing: 0) {
+                VStack(spacing: 2) {
                     if surface.constrained {
                         controls
                     }
@@ -31,7 +32,8 @@ struct SetupProjectPicker: View {
                     ForEach(visible) { project in
                         row(project)
                     }
-                }.padding(.horizontal, 8)
+                }
+                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
             }
             .scrollPosition($surface.projectScroll)
             .background { Color.clear.preference(key: SetupHeight.self, value: 348) }
@@ -67,26 +69,33 @@ struct SetupProjectPicker: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
-            Picker("Project scope", selection: $session.selection.scope) {
-                Text("All projects").tag(ProjectSelection.Scope.all)
-                Text("Selected only").tag(ProjectSelection.Scope.selected)
+            HStack(spacing: 3) {
+                segment("All projects", .all)
+                segment("Selected only", .selected)
             }
-            .labelsHidden().pickerStyle(.segmented).controlSize(.large).tint(.secondary)
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.metadata)
-                TextField("Filter projects…", text: $session.query)
-                    .textFieldStyle(.plain).focused($search)
-                    .onKeyPress(.downArrow) {
-                        focus = visible.first?.id
-                        return .handled
-                    }
+            .padding(3)
+            .onMoveCommand { direction in
+                if direction == .left {
+                    session.selection.scope = .all
+                } else if direction == .right {
+                    session.selection.scope = .selected
+                }
             }
-            .padding(.horizontal, 10).frame(height: 32)
-            .background(palette.well, in: .rect(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(search ? Color.meatbox : palette.separator)
+            .background(palette.well, in: .rect(cornerRadius: 10))
+            .accessibilityRepresentation {
+                Picker("Project scope", selection: $session.selection.scope) {
+                    Text("All projects").tag(ProjectSelection.Scope.all)
+                    Text("Selected only").tag(ProjectSelection.Scope.selected)
+                }
+                .labelsHidden().pickerStyle(.radioGroup)
             }
+            TextField("Filter projects…", text: $session.query)
+                .focused($search)
+                .setupField(icon: "magnifyingglass", focused: search)
+                .onKeyPress(.downArrow) {
+                    focus = visible.first?.id
+                    return .handled
+                }
             ViewThatFits(in: .horizontal) {
                 HStack { filters; Spacer(); actions }
                 VStack { filters; actions }
@@ -94,6 +103,24 @@ struct SetupProjectPicker: View {
             .buttonStyle(.plain).font(Appearance.metadata)
         }
         .padding(.horizontal, 18).padding(.top, 11).padding(.bottom, 6)
+    }
+
+    private func segment(_ label: String, _ scope: ProjectSelection.Scope) -> some View {
+        let active = session.selection.scope == scope
+        let dark = palette.coloredStatus ? 0x24242B : 0x34343C
+        let chosen = scheme == .dark ? Color(sRGB: dark) : .white
+        return Button { session.selection.scope = scope } label: {
+            Text(label)
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? palette.text : palette.detail)
+                .frame(maxWidth: .infinity, minHeight: 26)
+                .background {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(active ? chosen : .clear)
+                        .shadow(color: .black.opacity(0.13), radius: 3, y: 1)
+                }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private var filters: some View {
@@ -142,7 +169,7 @@ struct SetupProjectPicker: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .toggleStyle(.checkbox).focusable().focused($focus, equals: project.id)
+        .toggleStyle(ProjectCheckbox()).focusable().focused($focus, equals: project.id)
         .focusEffectDisabled()
         .onKeyPress(.space) {
             session.selection.toggle(project)
@@ -185,7 +212,10 @@ struct SetupProjectPicker: View {
                 Text(problem).font(Appearance.metadata)
             }
             HStack {
-                Text(session.selection.summary).font(Appearance.section)
+                let labels = session.selection.summaryLabels
+                let detail = Text(" · \(labels.detail)").font(.system(size: 12.5))
+                    .foregroundColor(palette.metadata)
+                Text("\(Text(labels.main).font(Appearance.section))\(detail)")
                 Spacer()
                 Button("Install", action: session.install)
                     .buttonStyle(ReaderButton(primary: true))
@@ -193,6 +223,36 @@ struct SetupProjectPicker: View {
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 18).padding(.vertical, 11)
+        }
+    }
+}
+
+private struct ProjectCheckbox: ToggleStyle {
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 9) {
+                let box = RoundedRectangle(cornerRadius: 4.5)
+                box.fill(configuration.isOn ? Color.meatbox : .clear)
+                    .overlay {
+                        if configuration.isOn {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(scheme == .dark ? Color(sRGB: 0x1A1530) : .white)
+                        } else {
+                            box.strokeBorder(palette.metadata, lineWidth: 1.5)
+                        }
+                    }
+                    .frame(width: 15, height: 15)
+                    .accessibilityHidden(true)
+                configuration.label
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
         }
     }
 }
