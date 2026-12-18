@@ -563,8 +563,10 @@ impl Client {
     }
 
     pub fn identity(&self, url: &str, account: &str, key: &str, advertised: &str) -> Result<Value> {
-        if !url.starts_with("https://") || endpoint::normalize(url).as_deref() != Some(url) {
-            return Err(invalid("a normalized HTTPS endpoint is required"));
+        if !endpoint::valid_target(url) {
+            return Err(invalid(
+                "a normalized HTTPS or loopback endpoint is required",
+            ));
         }
         self.challenge(url, account, key, advertised)
     }
@@ -812,11 +814,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let client = Client::new(dir.path().into(), None, Default::default());
         assert!(client
-            .identity(&url, "acct", &pin, "https://old.example")
+            .identity("http://remote.invalid", "acct", &pin, "https://old.example")
             .is_err());
         assert!(first.get().is_none());
         client
-            .challenge(&url, "acct", &pin, "https://old.example")
+            .identity(&url, "acct", &pin, "https://old.example")
             .unwrap();
         assert!(client
             .challenge(&url, "acct", &pin, "https://old.example")

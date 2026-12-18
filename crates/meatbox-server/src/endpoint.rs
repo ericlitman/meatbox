@@ -29,10 +29,14 @@ pub fn inferred(mut addr: SocketAddr) -> String {
 }
 
 fn valid_move(from: &str, to: &str) -> bool {
-    if normalize(to).as_deref() != Some(to) || from == to {
+    from != to && valid_target(to)
+}
+
+pub fn valid_target(to: &str) -> bool {
+    if normalize(to).as_deref() != Some(to) {
         return false;
     }
-    if from.starts_with("https://") && to.starts_with("http://") {
+    if to.starts_with("http://") {
         let Ok(url) = Url::parse(to) else {
             return false;
         };
@@ -172,7 +176,7 @@ pub(super) async fn migrate(auth: Auth, Json(input): Json<Move>) -> Result<Respo
         {
             return resume(conn, account, &input, &to_endpoint);
         }
-        if !to_endpoint.starts_with("https://") || !valid_move(&account.public_url, &to_endpoint) {
+        if !valid_move(&account.public_url, &to_endpoint) {
             return Err(INVALID);
         }
         let issued = now();

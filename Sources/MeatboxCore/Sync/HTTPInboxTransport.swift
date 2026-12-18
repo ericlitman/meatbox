@@ -187,8 +187,6 @@ public extension HTTPInboxTransport {
                                                 current: origin, now: Date())
         guard move.seq > destination.sequence else { return }
         guard let url = URL(string: move.toEndpoint),
-              url.scheme == "https" || origin.url.scheme == "http" &&
-              url.host == origin.url.host && url.port == origin.url.port,
               try EndpointMigration.normalized(url) == url else { throw URLError(.badURL) }
         let probe = try HTTPInboxTransport(endpoint: url)
         let identity = try await probe.verifyIdentity()

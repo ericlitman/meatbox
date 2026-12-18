@@ -3,7 +3,12 @@
     import Foundation
 
     @MainActor public final class T3Integration {
-        public private(set) var publishers: [String: JSONValue] = [:]
+        public enum Publisher {
+            case ready(JSONValue)
+            case unavailable(InstallationOutcome)
+        }
+
+        public private(set) var publishers: [String: Publisher] = [:]
         public private(set) var outcomes: [String: InstallationOutcome] = [:]
         public private(set) var names: [String: String] = [:]
         let owner: HTTPInboxTransport
@@ -52,6 +57,7 @@
             let endpoint = try await owner.sessionInfo().publicUrl
             pending = Set(record.hosts.keys).subtracting(hosts.keys)
             outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
+            publishers = outcomes.mapValues { .unavailable($0) }
             names = hosts.mapValues { $0["label"]?.string ?? "" }
             names[client.server.environmentId] = "This Mac"
             if let setup {
@@ -65,25 +71,52 @@
             try save()
             for host in hosts.keys.sorted() {
                 try Task.checkCancellation()
+                let selection = selections[host] ?? record.selections[host] ?? .all(excluding: [])
+                try await syncHost(host, info: hosts[host], endpoint: endpoint,
+                                   selection: selection, localCapabilities: capabilities)
+            }
+        }
+    }
+
+    extension T3Integration {
+        private func syncHost(
+            _ host: String, info: JSONValue?, endpoint: URL, selection: T3Selection,
+            localCapabilities: JSONValue
+        ) async throws {
+            let local = host == client.server.environmentId
+            if !local {
                 do {
-                    if host != client.server.environmentId {
-                        try await checkRemote(host, info: hosts[host], endpoint: endpoint)
-                        let result = try await client.call("orchestrator_capabilities",
-                                                           ["environmentId": .string(host)])
-                        if result["providers"] != nil {
-                            publishers[host] = try HostProviders(result).publisher
-                        }
-                    }
-                    let selection = selections[host] ?? record
-                        .selections[host] ?? .all(excluding: [])
-                    if try await reconcile(host, endpoint: endpoint, selection: selection) {
-                        outcomes[host] = .configured
-                    }
+                    try await checkRemote(host, info: info, endpoint: endpoint)
                 } catch {
                     try Task.checkCancellation()
+                    let failure = try InstallationOutcome(failure: error)
                     pending.insert(host)
-                    outcomes[host] = try InstallationOutcome(failure: error)
+                    outcomes[host] = failure
+                    publishers[host] = .unavailable(failure)
+                    return
                 }
+            }
+            do {
+                if try await reconcile(host, endpoint: endpoint, selection: selection) {
+                    outcomes[host] = .configured
+                }
+            } catch {
+                try Task.checkCancellation()
+                pending.insert(host)
+                outcomes[host] = try InstallationOutcome(failure: error)
+            }
+            guard endpoint.scheme == "https" else { return }
+            do {
+                let result = local ? localCapabilities : try await client.call(
+                    "orchestrator_capabilities", ["environmentId": .string(host)]
+                )
+                if let provider = try HostProviders(result).publisher {
+                    publishers[host] = .ready(provider)
+                }
+            } catch {
+                try Task.checkCancellation()
+                let failure = (try? InstallationOutcome(failure: error)) ?? .awaitingAuthorization
+                publishers[host] = .unavailable(failure)
             }
         }
 

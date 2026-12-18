@@ -39,7 +39,8 @@ struct RemoteOwnerClaim {
         return bytes
     }
 
-    func finish() {
+    @MainActor func finish() {
+        LinkedHostSetup.finishInstallation(on: host)
         SecItemDelete(query as CFDictionary)
     }
 }
@@ -52,20 +53,22 @@ extension SetupSession {
                 let modes = try await client.call("orchestrator_capabilities",
                                                   ["environmentId": .string(host.id)])
                 let provider = try HostProviders(modes).runnable.first
+                try LinkedHostSetup.beginInstallation(on: host.id)
                 let setup = LinkedHostSetup(host: host.id, purpose: "inspect", client: client)
                 let receipt = try await setup.launch(SetupServerView.installer + " inspect",
                                                      output: LinkedHostSetup.schema([
                                                          "url": "string", "backend": "string",
                                                          "visibility": "string", "reuse": "boolean",
                                                      ]), provider: provider)
-                let value = try await setup.wait(receipt)
-                guard let thread = receipt.thread, let raw = value["url"]?.string,
-                      let url = URL(string: raw), url.scheme == "https", url.host != nil,
-                      value["backend"] == .string("http://127.0.0.1:7420"),
-                      value["visibility"] == .string("tailnet only")
-                else { throw T3Error.invalidResponse }
-                return RemoteOwnerClaim(host: host.id, thread: thread,
-                                        installation: receipt.request, endpoint: url)
+                return try await setup.wait(receipt) { value in
+                    guard let thread = receipt.thread, let raw = value["url"]?.string,
+                          let url = URL(string: raw), url.scheme == "https", url.host != nil,
+                          value["backend"] == .string("http://127.0.0.1:7420"),
+                          value["visibility"] == .string("tailnet only")
+                    else { throw T3Error.invalidResponse }
+                    return RemoteOwnerClaim(host: host.id, thread: thread,
+                                            installation: receipt.request, endpoint: url)
+                }
             }
         }
     }
@@ -74,7 +77,7 @@ extension SetupSession {
         run { [self] in
             let key = try proposal.key()
             let publicKey = try RemoteEnrollment.publicKey(key)
-            let output = try await workspace.t3Integration.connected { client in
+            let claim = try await workspace.t3Integration.connected { client in
                 let setup = LinkedHostSetup(host: proposal.host, purpose: "server", client: client)
                 let command = """
                 "$HOME/.local/share/meatbox/bin/meatbox" setup server --version 0.1.0 \
@@ -84,10 +87,14 @@ extension SetupSession {
                 let receipt = try await setup.launch(command, output: LinkedHostSetup.schema([
                     "code": "string", "signature": "string", "service": "string",
                 ], claim: true), thread: proposal.thread)
-                return try await setup.wait(receipt)
+                return try await setup.wait(receipt) { output in
+                    let enrollment = try JSONDecoder().decode(RemoteEnrollment.self,
+                                                              from: JSONEncoder().encode(output))
+                    try enrollment.validate(installation: proposal.installation, key: key,
+                                            endpoint: proposal.endpoint)
+                    return enrollment
+                }
             }
-            let claim = try JSONDecoder().decode(RemoteEnrollment.self,
-                                                 from: JSONEncoder().encode(output))
             _ = try await claim.verify(installation: proposal.installation, key: key,
                                        endpoint: proposal.endpoint)
             var verified = proposal

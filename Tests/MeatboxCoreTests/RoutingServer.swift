@@ -52,7 +52,11 @@ extension NWConnection {
 final class RoutingServer: Sendable {
     private let listener: NWListener
 
-    init(routing route: @escaping @Sendable (String) -> String?) throws {
+    convenience init(routing route: @escaping @Sendable (String) -> String?) throws {
+        try self.init { line, _ in route(line) }
+    }
+
+    init(respond: @escaping @Sendable (String, Data) -> String?) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -61,7 +65,9 @@ final class RoutingServer: Sendable {
             connection.receiveRequest { data in
                 let line = (String(data: data, encoding: .utf8) ?? "")
                     .prefix { $0 != "\r" && $0 != "\n" }
-                guard let response = route(String(line)) else {
+                guard let end = data.range(of: Data("\r\n\r\n".utf8)),
+                      let response = respond(String(line), data[end.upperBound...])
+                else {
                     connection.cancel()
                     return
                 }

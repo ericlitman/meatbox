@@ -211,6 +211,9 @@ fn enroll(
     environment: &str,
     workflow: bool,
 ) -> Result<Value> {
+    if !url.starts_with("https://") {
+        return Err(invalid("publisher enrollment requires HTTPS"));
+    }
     client.identity(url, id, key, url)?;
     let (_, dir) = client::account_dir(&client.state, id)?;
     if dir.join("profile.json").exists() {

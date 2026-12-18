@@ -28,7 +28,7 @@ public struct RemoteEnrollment: Decodable, Sendable {
             .base64URL
     }
 
-    func validate(installation: String, key: Data, endpoint: URL) throws {
+    public func validate(installation: String, key: Data, endpoint: URL) throws {
         let server = try Curve25519.Signing.PublicKey(
             rawRepresentation: Data(base64URL: claim.publicKeyEd25519)
         )

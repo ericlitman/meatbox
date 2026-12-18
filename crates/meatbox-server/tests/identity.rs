@@ -124,6 +124,46 @@ fn migration_requires_a_fresh_signed_move(seed: u8) {
 }
 
 #[tokio::test]
+async fn owner_can_reverse_https_only_to_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = "http://127.0.0.1:7420";
+    let public = "https://new.example";
+    let service = Service::open(dir.path().into(), local.into(), true, Webhooks::PublicOnly)
+        .await
+        .unwrap();
+    let owner = service.bootstrap_token.as_deref();
+    let (_, _, session) = send(
+        service.router(),
+        request("GET", "/v1/session", owner),
+        Value::Null,
+    )
+    .await;
+    for (seq, from, to) in [(0, local, public), (1, public, local)] {
+        let commit = |target: &str| {
+            post(
+                service.router(),
+                "/v1/endpoint-migration",
+                owner,
+                json!({"expectedPublicUrl":from,"migrationSeq":seq,"toEndpoint":target,"ttlSeconds":60}),
+            )
+        };
+        assert_eq!(commit("http://remote.invalid").await.0, 400);
+        let (status, receipt) = commit(to).await;
+        assert_eq!(status, 201);
+        let signed = endpoint::verify(
+            receipt["signedHeaderValue"].as_str().unwrap(),
+            session["publicKeyEd25519"].as_str().unwrap(),
+            session["accountId"].as_str().unwrap(),
+            from,
+            seq,
+            OffsetDateTime::now_utc(),
+        )
+        .unwrap();
+        assert_eq!((signed.seq, signed.to_endpoint.as_str()), (seq + 1, to));
+    }
+}
+
+#[tokio::test]
 async fn owner_contracts() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::open(

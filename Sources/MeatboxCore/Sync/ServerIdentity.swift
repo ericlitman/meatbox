@@ -79,7 +79,7 @@ public extension HTTPInboxTransport {
         let current = try await verifyIdentity()
         let session = try await sessionInfo()
         let target = try EndpointMigration.normalized(proposed)
-        guard target.scheme == "https", let sequence = session.migrationSeq,
+        guard let sequence = session.migrationSeq,
               current.endpoint == session.publicUrl else { throw PairingProblem.changed }
         if current.endpoint != target {
             let probe = try HTTPInboxTransport(endpoint: target)
