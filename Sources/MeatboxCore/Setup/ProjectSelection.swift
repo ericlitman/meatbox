@@ -8,6 +8,16 @@
         case restricted = "Restricted"
         case awaitingAuthorization = "Awaiting authorization"
         case failed = "Failed"
+
+        init(failure: Error) throws {
+            switch failure {
+            case T3Error.reconnect, T3Error.denied: throw failure
+            case T3Error.expiredLink: self = .awaitingAuthorization
+            case T3Error.restrictedLink, T3Error.remoteLoopback: self = .restricted
+            case T3Error.unreachable, is URLError: self = .offline
+            default: self = .failed
+            }
+        }
     }
 
     public struct ProjectSelection: Sendable {
@@ -29,13 +39,14 @@
         public enum Scope: Sendable { case all, selected }
         public private(set) var projects: [Project] = []
         public private(set) var archived: [String] = []
+        private(set) var knownIDs: Set<String> = []
         private(set) var rule: T3Selection = .all(excluding: [])
 
         public init() {}
 
         public init(
             inventory: [String: [String: JSONValue]], local: String, home: URL,
-            rule: T3Selection = .all(excluding: [])
+            rule: T3Selection = .all(excluding: []), knownIDs: Set<String> = []
         ) throws {
             self.rule = rule
             var unique: [String: Project] = [:]
@@ -57,6 +68,10 @@
                         unique[id] = Project(id: id, name: name, pinned: pinned, mark: mark)
                     }
                 }
+            }
+            self.knownIDs = knownIDs.union(unique.keys)
+            switch rule {
+            case let .all(ids), let .selected(ids): self.knownIDs.formUnion(ids)
             }
             projects = unique.values.sorted {
                 if $0.pinned != $1.pinned {
@@ -98,23 +113,31 @@
             }
             set {
                 guard scope != newValue else { return }
-                switch newValue {
-                case .all: rule = .all(excluding: Set(projects.filter { !checked($0) }.map(\.id)))
-                case .selected: rule = .selected(Set(projects.filter(checked).map(\.id)))
+                switch rule {
+                case let .all(excluded): rule = .selected(knownIDs.subtracting(excluded))
+                case let .selected(selected): rule = .all(excluding: knownIDs.subtracting(selected))
                 }
             }
         }
 
         public mutating func selectAll() {
-            rule = scope == .all ? .all(excluding: []) : .selected(Set(projects.map(\.id)))
+            let available = Set(projects.map(\.id))
+            switch rule {
+            case let .all(excluded): rule = .all(excluding: excluded.subtracting(available))
+            case let .selected(selected): rule = .selected(selected.union(available))
+            }
         }
 
         public mutating func pinnedOnly() {
-            rule = .selected(Set(projects.filter(\.pinned).map(\.id)))
+            rule = .selected(unavailableSelection.union(projects.filter(\.pinned).map(\.id)))
         }
 
         public mutating func clear() {
-            rule = .selected([])
+            rule = .selected(unavailableSelection)
+        }
+
+        private var unavailableSelection: Set<String> {
+            knownIDs.subtracting(projects.map(\.id)).filter(rule.includes)
         }
 
         public var count: Int {

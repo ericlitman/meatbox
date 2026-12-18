@@ -25,17 +25,22 @@ struct LinkedHost: Identifiable {
 
 struct SetupServer: Identifiable {
     enum Identity: Hashable {
-        case local
-        case remote(AccountId, String)
+        case install
+        case account(AccountId, String)
     }
 
-    let id: Identity
     let account: ServerAccount?
     let name: String
     let ready: Bool
+    var isThisMac = false
+
+    var id: Identity {
+        guard let account else { return .install }
+        return .account(account.id, account.key)
+    }
 
     var location: String {
-        id == .local ? "On this Mac" : account?.endpoint.serverHost ?? ""
+        isThisMac ? "On this Mac" : account?.endpoint.serverHost ?? ""
     }
 
     var status: String {
@@ -86,36 +91,37 @@ final class SetupSession {
             }
         #endif
         let managed = UserDefaults.standard.string(forKey: "managedAccount")
-        var known = workspace.accounts
-        for candidate in workspace.discoveredServers where !candidate.pinConflict {
-            let account = candidate.account
-            if !known.contains(where: { $0.id == account.id && $0.key == account.key }) {
-                known.append(account)
-            }
-        }
+        let discovered = workspace.discoveredServers.filter { !$0.pinConflict }.map(\.account)
+        var seen = Set<SetupServer.ID>()
         var local: ServerAccount?
         var rows: [SetupServer] = []
-        for account in known {
-            if managed == account.id.stringValue || T3Server.loopback(account.endpoint) {
+        for account in workspace.accounts + discovered {
+            guard seen.insert(.account(account.id, account.key)).inserted else { continue }
+            if local == nil, managed == account.id.stringValue {
                 local = account
             } else {
-                rows.append(SetupServer(id: .remote(account.id, account.key), account: account,
-                                        name: account.name, ready: verified == account))
+                rows.append(SetupServer(account: account, name: account.name,
+                                        ready: verified == account))
             }
         }
         let host = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        rows.append(SetupServer(id: .local, account: local, name: "This Mac (\(host))",
-                                ready: local != nil && local == verified))
+        rows.append(SetupServer(account: local, name: "This Mac (\(host))",
+                                ready: local != nil && local == verified, isThisMac: true))
         return rows
     }
 
     var choice: SetupServer? {
         let rows = servers
+        if selected == .install {
+            return rows.first(where: \.isThisMac)
+        }
         if let selected {
             return rows.first { $0.id == selected }
         }
-        return rows.first(where: { $0.account?.id == workspace.current?.id && $0.account != nil })
-            ?? rows.first
+        if let current = workspace.current {
+            return rows.first { $0.id == .account(current.id, current.key) }
+        }
+        return rows.first
     }
 
     func reset() {
@@ -204,13 +210,15 @@ extension SetupSession {
             return
         }
         run { [self] in
-            if server.id == .local {
+            if server.isThisMac {
                 try await workspace.bootstrap?.value
             } else {
                 _ = await workspace.bootstrap?.result
             }
             try Task.checkCancellation()
-            guard let target = choice, target.id == server.id else { throw PairingProblem.changed }
+            guard let target = choice,
+                  target.id == server.id || server.id == .install && target.isThisMac
+            else { throw PairingProblem.changed }
             if let account = target.account {
                 try await connect(account)
             } else {

@@ -15,6 +15,7 @@
     }
 
     struct T3ProjectSync: Codable {
+        var knownIDs: Set<String>?
         var repositories: [String: String] = [:]
         var instances: [String: [String: String]] = [:]
         var applied: [String: Set<JSONValue>] = [:]
@@ -151,8 +152,12 @@
             for (instance, item) in items.sorted(by: { $0.key < $1.key }) {
                 let path = try item.required("workspaceRoot")
                 guard
-                    selection.includes(instance), (item["archivedAt"] ?? .null) == .null,
+                    (item["archivedAt"] ?? .null) == .null,
                     !Self.scratch(path, home: home) else { continue }
+                knownIDs?.insert(ProjectSelection.Project.identity(
+                    item, host: environment, instance: instance
+                ))
+                guard selection.includes(instance) else { continue }
                 let bindings = try await Self.bindings(
                     item, environment: environment, local: home != nil
                 )

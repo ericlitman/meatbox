@@ -14,6 +14,37 @@
                      "repositoryIdentity": .object(["canonicalKey": .string(key)])])
         }
 
+        @Test(arguments: [false, true], ["scope", "all", "pinned", "clear"])
+        func unavailableChoices(included: Bool, action: String) throws {
+            let local = ["a": item("Atlas", "a", pinned: true), "b": item("Blue", "b")]
+            let remote = ["other": item("Other", "offline"), "new": item("New", "new")]
+            let saved: T3Selection = included ? .selected(["repo:offline", "repo:a"])
+                : .all(excluding: ["repo:offline", "repo:b"])
+            var selection = try ProjectSelection(inventory: ["home": local], local: "home",
+                                                 home: .temporaryDirectory, rule: saved)
+            switch action {
+            case "all": selection.selectAll()
+            case "pinned": selection.pinnedOnly()
+            case "clear": selection.clear()
+            default: break
+            }
+            #expect(selection.rule.includes("repo:offline") == included)
+            let original = selection.scope
+            selection.scope = original == .all ? .selected : .all
+            let installed = selection.rule.instances(remote, host: "office")
+            #expect(installed.includes("other") == included)
+            #expect(installed.includes("new") == (selection.scope == .all))
+            var reopened = try ProjectSelection(
+                inventory: ["home": local], local: "home", home: .temporaryDirectory,
+                rule: selection.rule, knownIDs: selection.knownIDs
+            )
+            reopened.scope = original
+            let reconnected = reopened.rule.instances(remote, host: "office")
+            #expect(reconnected.includes("other") == included)
+            #expect(reconnected.includes("new") == (original == .all))
+            #expect(reopened.count == (action == "clear" ? 0 : action == "all" ? 2 : 1))
+        }
+
         @Test(arguments: ["scope", "clear", "all", "pinned", "excluded"])
         func scopeAndFilters(action: String) throws {
             let home = URL.temporaryDirectory

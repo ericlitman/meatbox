@@ -217,8 +217,12 @@ extension MacT3Integration {
             try await integration.sync(selections)
             try Task.checkCancellation()
             pending = integration.pending.sorted()
-            state = .connected
-            try? LocalInstallation.skill("install", binary: MacServiceHelperController.binary)
+            if integration.outcomes.values.contains(.configured) {
+                state = .connected
+                try? LocalInstallation.skill("install", binary: MacServiceHelperController.binary)
+            } else {
+                state = .unavailable
+            }
             var results: [InstallationOutcome: [String]] = [:]
             for (host, outcome) in integration.outcomes {
                 let label = integration.names[host] ?? ""

@@ -47,6 +47,11 @@ struct SetupServerView: View {
                     row(server, selected: server.id == selected)
                 }
             }
+            .onChange(of: selected, initial: true) {
+                if let selected {
+                    session.selected = selected
+                }
+            }
             .onMoveCommand { direction in
                 guard let index = servers.firstIndex(where: { $0.id == selected }) else { return }
                 let next = index + (direction == .down || direction == .right ? 1 : -1)
@@ -90,7 +95,7 @@ struct SetupServerView: View {
             HStack(spacing: 11) {
                 Image(systemName: selected ? "circle.inset.filled" : "circle")
                     .font(.system(size: 16)).foregroundStyle(selected ? .meatbox : palette.metadata)
-                hostIcon(mac: server.id == .local, elevated: !selected)
+                hostIcon(mac: server.isThisMac, elevated: !selected)
                 name(server)
                 Spacer()
                 Text(server.status).font(Appearance.metadata)
@@ -130,7 +135,7 @@ struct SetupServerView: View {
     }
 
     @ViewBuilder private var otherHost: some View {
-        let found = session.servers.filter { $0.id != .local }
+        let found = session.servers.filter { !$0.isThisMac }
         Text("Servers found").font(Appearance.subject)
         if found.isEmpty {
             Text("No other servers found.").foregroundStyle(palette.detail)

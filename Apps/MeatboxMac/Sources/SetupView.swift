@@ -164,10 +164,19 @@ struct SetupView<Handle: View>: View {
 
     private var completion: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("T3 Code connected", systemImage: "checkmark.circle")
-                .font(Appearance.metadata)
-                .foregroundStyle(palette.received)
-            Text("Meatbox is ready").font(Appearance.question)
+            if session.outcomes[.configured] == nil {
+                Label("No hosts configured", systemImage: "xmark.circle")
+                    .font(Appearance.metadata).foregroundStyle(palette.problem)
+                Text("Setup failed").font(Appearance.question)
+            } else if session.outcomes.count > 1 {
+                Label("Some hosts need attention", systemImage: "exclamationmark.triangle")
+                    .font(Appearance.metadata).foregroundStyle(palette.attention)
+                Text("Setup partially complete").font(Appearance.question)
+            } else {
+                Label("T3 Code connected", systemImage: "checkmark.circle")
+                    .font(Appearance.metadata).foregroundStyle(palette.received)
+                Text("Meatbox is ready").font(Appearance.question)
+            }
             Text(session.selection.summary).foregroundStyle(palette.detail)
             VStack(spacing: 6) {
                 ForEach(InstallationOutcome.allCases, id: \.self) { status in

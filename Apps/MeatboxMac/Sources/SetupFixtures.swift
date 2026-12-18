@@ -12,10 +12,10 @@ enum SetupFixtures {
             let presentation = args.dropFirst().first ?? "attached"
             do {
                 let local = SetupServer(
-                    id: .local,
                     account: nil,
                     name: "This Mac (Laptop)",
-                    ready: false
+                    ready: false,
+                    isThisMac: true
                 )
                 let home = try server("home", name: "Home Server", ready: true)
                 let office = try server("office", name: "Office Mac", ready: false)
@@ -79,7 +79,6 @@ enum SetupFixtures {
                 key: host
             )
             return SetupServer(
-                id: .remote(account.id, host),
                 account: account,
                 name: name,
                 ready: ready

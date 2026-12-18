@@ -3,7 +3,7 @@
 
     public enum T3Error: Error, Equatable {
         case absent, stopped, mismatch, unreachable, invalidResponse, reconnect, denied
-        case foreignEntry, remoteLoopback, incompleteScan, expiredLink
+        case foreignEntry, remoteLoopback, incompleteScan, expiredLink, restrictedLink
     }
 
     public struct T3Server: Sendable {
@@ -153,6 +153,27 @@
             }
         }
 
+        static func scanProjects(
+            _ client: T3MCPClient
+        ) async throws -> [String: [String: JSONValue]] {
+            var items: [String: [String: JSONValue]] = [:]
+            for (host, info) in try await environments(client) {
+                let local = host == client.server.environmentId
+                guard local || info["access"] == .string("full-access") else { continue }
+                do {
+                    items[host] = try await T3ProjectSync.scan(client, environment: host)
+                } catch where !local {
+                    try Task.checkCancellation()
+                    let failure = error as? T3Error
+                    if failure == .denied || failure == .reconnect {
+                        throw error
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            return items
+        }
+
         public static func endpoints(_ client: T3MCPClient) async throws -> [URL] {
             var urls = Set<URL>()
             for host in try await environments(client).keys {
@@ -178,7 +199,7 @@
             }
             guard info?["status"] == .string("reachable") else { throw T3Error.unreachable }
             guard let access = info?["access"]?.string else { throw T3Error.expiredLink }
-            guard access == "full-access" else { throw T3Error.denied }
+            guard access == "full-access" else { throw T3Error.restrictedLink }
             guard !T3Server.loopback(endpoint) else { throw T3Error.remoteLoopback }
             let result = try await client.call(
                 "t3_environment_read",

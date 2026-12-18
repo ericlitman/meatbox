@@ -71,27 +71,26 @@
         }
 
         public func inventory() async throws -> ProjectSelection {
-            var items: [String: [String: JSONValue]] = [:]
             let server = client.server
-            for (host, info) in try await Self.environments(client) {
-                if host == server.environmentId {
-                    items[host] = try await T3ProjectSync.scan(client, environment: host)
-                } else if info["access"] == .string("full-access") {
-                    items[host] = try? await T3ProjectSync.scan(client, environment: host)
-                }
-            }
-            try Task.checkCancellation()
+            let items = try await Self.scanProjects(client)
             return try ProjectSelection(inventory: items, local: server.environmentId,
                                         home: server.home,
-                                        rule: record.projectRule ?? .all(excluding: []))
+                                        rule: record.projectRule ?? .all(excluding: []),
+                                        knownIDs: record.projects.knownIDs ?? [])
         }
 
         public func sync(_ selection: ProjectSelection) async throws {
-            record.projectRule = selection.rule
-            try await sync([:])
+            try await sync([:], setup: selection)
         }
 
         public func sync(_ selections: [String: T3Selection] = [:]) async throws {
+            try await sync(selections, setup: nil)
+        }
+
+        private func sync(
+            _ selections: [String: T3Selection],
+            setup: ProjectSelection?
+        ) async throws {
             let capabilities = try await client.call("orchestrator_capabilities")
             guard capabilities["runtimeMode"] == .string("full-access")
             else { throw T3Error.denied }
@@ -101,8 +100,12 @@
             outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
             names = hosts.mapValues { $0["label"]?.string ?? "" }
             names[client.server.environmentId] = "This Mac"
-            if !selections.isEmpty {
+            if let setup {
+                record.projectRule = setup.rule
+                record.projects.knownIDs = setup.knownIDs.union(record.projects.knownIDs ?? [])
+            } else if !selections.isEmpty {
                 record.projectRule = nil
+                record.projects.knownIDs = nil
             }
             try Task.checkCancellation()
             try save()
@@ -119,14 +122,8 @@
                 } catch {
                     try Task.checkCancellation()
                     pending.insert(host)
-                    switch error {
-                    case T3Error.reconnect,
-                         T3Error.expiredLink: outcomes[host] = .awaitingAuthorization
-                    case T3Error.denied, T3Error.remoteLoopback: outcomes[host] = .restricted
-                    case T3Error.unreachable, is URLError: outcomes[host] = .offline
-                    default: outcomes[host] = .failed
-                    }
-                    if host == client.server.environmentId || error as? T3Error == .reconnect {
+                    outcomes[host] = try InstallationOutcome(failure: error)
+                    if setup == nil, host == client.server.environmentId {
                         throw error
                     }
                 }
@@ -141,11 +138,7 @@
             let mapped: [String: String]
             do {
                 mapped = try await projects.sync(
-                    items,
-                    environment: host,
-                    home: home,
-                    selection: selection,
-                    owner: owner
+                    items, environment: host, home: home, selection: selection, owner: owner
                 )
             } catch {
                 record.projects = projects
