@@ -137,3 +137,36 @@ private final class BrowseProbe: Sendable {
     await second.value
     #expect(probe.state.withLock { $0.terminations } == 2)
 }
+
+@Test(.timeLimit(.minutes(1)))
+func bonjourBrowseStopsWhileUpdateIsSuspended() async throws {
+    let url = try #require(URL(string: "https://suspended.example.invalid"))
+    let release = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+    let (suspended, signalSuspended) = AsyncStream<Void>.makeStream()
+    let browse = Task {
+        await ServerDiscovery.browseBonjour(
+            body: .setup, choosingSetupServer: true, preview: false,
+            stream: {
+                AsyncStream { continuation in
+                    continuation.onTermination = { _ in
+                        release.withLock { held in
+                            defer { held = nil }
+                            return held
+                        }?.resume()
+                    }
+                    continuation.yield([url])
+                }
+            },
+            onUpdate: { _ in
+                await withCheckedContinuation { continuation in
+                    release.withLock { $0 = continuation }
+                    signalSuspended.yield()
+                }
+            }
+        )
+    }
+    var updates = suspended.makeAsyncIterator()
+    _ = await updates.next()
+    browse.cancel()
+    await browse.value
+}

@@ -145,17 +145,23 @@ public enum ServerDiscovery {
         choosingSetupServer: Bool,
         preview: Bool,
         stream: () -> AsyncStream<[URL]> = bonjour,
-        onUpdate: @Sendable ([URL]) async -> Void
+        onUpdate: @escaping @Sendable ([URL]) async -> Void
     ) async {
         guard !Task.isCancelled,
               shouldBrowseBonjour(
                   body: body, choosingSetupServer: choosingSetupServer, preview: preview
               )
         else { return }
+        var update: Task<Void, Never>?
         for await endpoints in stream() {
-            guard !Task.isCancelled else { return }
-            await onUpdate(endpoints)
+            guard !Task.isCancelled else { break }
+            update?.cancel()
+            update = Task { await onUpdate(endpoints) }
         }
+        if Task.isCancelled {
+            update?.cancel()
+        }
+        await update?.value
     }
 
     public static func bonjour() -> AsyncStream<[URL]> {

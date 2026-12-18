@@ -14,20 +14,19 @@ extension MacWorkspace {
         let known = try await ServerDiscovery.discover(
             saved: accounts, additionalEndpoints: t3Integration.discovered
         )
-        let scanning = !bonjour.isEmpty
-        if !scanning {
+        if bonjour.isEmpty {
             show(known)
+        } else {
+            refreshChooser()
         }
-        async let chooser: Void = scanning ? refreshServers() : ()
-        guard !joining, current == nil else { return try await chooser }
+        guard !joining, current == nil else { return }
         let owner = try await enrollment.automatic(known, device: "Meatbox for Mac")
-        guard !joining, current == nil else { return try await chooser }
+        guard !joining, current == nil else { return }
         if let owner {
             try await activate(owner, setupOwned: true)
         } else if known.isEmpty {
             try await installLocal(automatic: true)
         }
-        try await chooser
     }
 
     func installLocal(automatic: Bool = false) async throws {
@@ -48,14 +47,6 @@ extension MacWorkspace {
         try await activate(local, setupOwned: true)
     }
 
-    private func refreshServers() async throws {
-        let endpoints = bonjour + t3Integration.discovered
-        let candidates = try await ServerDiscovery.discover(saved: accounts,
-                                                            additionalEndpoints: endpoints)
-        guard endpoints == bonjour + t3Integration.discovered else { return }
-        show(candidates)
-    }
-
     private func show(_ candidates: [ServerCandidate]) {
         discoveredServers = candidates
         if candidates.contains(where: \.pinConflict) {
@@ -64,14 +55,17 @@ extension MacWorkspace {
     }
 
     func runServerDiscovery(body: NotchGeometry.Body, choosingSetupServer: Bool) async {
-        guard ServerDiscovery.shouldBrowseBonjour(
+        guard !Task.isCancelled, ServerDiscovery.shouldBrowseBonjour(
             body: body, choosingSetupServer: choosingSetupServer, preview: preview
         ) else { return }
         discoveryGeneration += 1
         let generation = discoveryGeneration
+        bonjour = []
+        chooserRefresh?.cancel()
         defer {
             if discoveryGeneration == generation {
                 bonjour = []
+                chooserRefresh?.cancel()
             }
         }
         async let initial: Void = refreshOnEntry(generation: generation)
@@ -86,13 +80,31 @@ extension MacWorkspace {
     private func refreshOnEntry(generation: Int) async {
         await t3Integration.discover()
         guard !Task.isCancelled, discoveryGeneration == generation else { return }
-        await refreshDiscoveredServers()
+        refreshChooser()
     }
 
-    private func applyBonjour(_ endpoints: [URL], generation: Int) async {
+    private func applyBonjour(_ endpoints: [URL], generation: Int) {
         guard !Task.isCancelled, discoveryGeneration == generation else { return }
         bonjour = endpoints
-        await refreshDiscoveredServers()
+        refreshChooser()
+    }
+
+    private func refreshChooser() {
+        chooserRefresh?.cancel()
+        chooserRefresh = Task {
+            let endpoints = bonjour + t3Integration.discovered
+            do {
+                let candidates = try await ServerDiscovery.discover(
+                    saved: accounts, additionalEndpoints: endpoints
+                )
+                guard !Task.isCancelled, endpoints == bonjour + t3Integration.discovered
+                else { return }
+                show(candidates)
+            } catch {
+                guard !Task.isCancelled else { return }
+                report(error)
+            }
+        }
     }
 
     func report(_ error: any Error) {
@@ -106,16 +118,5 @@ extension MacWorkspace {
             return
         }
         message = String(describing: error)
-    }
-
-    private func refreshDiscoveredServers() async {
-        do {
-            try await refreshServers()
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled else { return }
-            report(error)
-        }
     }
 }

@@ -20,6 +20,7 @@ final class MacWorkspace {
     var discoveredServers: [ServerCandidate] = []
     @ObservationIgnored var bonjour: [URL] = []
     @ObservationIgnored var discoveryGeneration = 0
+    @ObservationIgnored var chooserRefresh: Task<Void, Never>?
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
