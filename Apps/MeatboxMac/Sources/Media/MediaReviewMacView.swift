@@ -2,17 +2,13 @@ import AVFoundation
 import MeatboxCore
 import SwiftUI
 
-private struct LoadedTranscript {
-    let source: SampleTranscript
-    let text: String
-}
-
 private struct SampleLoad: Equatable {
     let sample: Sample?
     let attempt: Int
 }
 
 struct ReviewSample: View {
+    let request: DecisionRequest
     let item: StudyItem
     let sample: Sample?
     let title: String
@@ -22,7 +18,7 @@ struct ReviewSample: View {
     @AppStorage("playbackRate") private var rate = 1.0
     @State private var content: TextPreview?
     @State private var still: Image?
-    @State private var transcript: LoadedTranscript?
+    @State private var transcript: (source: SampleTranscript, text: String)?
     @State private var failed = false
     @State private var ready = false
     @State private var anchor: PlayheadAnchor?
@@ -38,8 +34,10 @@ struct ReviewSample: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let sample, store != nil {
-                if failed || controller.failure {
+            if let sample, let store {
+                if let attachment = sample.brief {
+                    BriefEvidence(request: request, item: attachment, files: store)
+                } else if failed || controller.failure {
                     Label("Couldn’t load this clip.", systemImage: "exclamationmark.triangle")
                     Button("Retry", systemImage: "arrow.clockwise") { attempt += 1 }
                         .buttonStyle(ReaderButton(tinted: true))
@@ -57,12 +55,16 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(sample.media.byteSize.value))
                 }
-                if let transcript, transcript.source == sample.transcript {
+                if let source = sample.transcript, source.attachment.isHTML {
+                    DisclosureGroup("Transcript") {
+                        BriefEvidence(request: request, item: source.attachment, files: store)
+                    }
+                } else if let transcript, transcript.source == sample.transcript {
                     DisclosureGroup("Transcript") {
                         Text(verbatim: transcript.text).readingText()
                     }
                 }
-                if ready || content != nil || still != nil {
+                if sample.presentation == .brief || ready || content != nil || still != nil {
                     notes
                 }
             } else {
@@ -115,15 +117,15 @@ struct ReviewSample: View {
             }
             let (text, image) = try await fetch(sample, from: store, progress: report)
             try Task.checkCancellation()
-            var loaded: LoadedTranscript?
-            if let source = sample.transcript {
-                loaded = await read(source)
+            if let source = sample.transcript, !source.attachment.isHTML {
+                let preview = try? await store.preview(for: source.media)
+                try Task.checkCancellation()
+                transcript = preview.map { (source, $0.text) }
             }
             try Task.checkCancellation()
-            transcript = loaded
             content = text
             still = image
-            guard text == nil, image == nil else { return }
+            guard sample.presentation == .playback else { return }
             let playback = try await MediaPlayerController.playback(sample, store: store,
                                                                     refresh: attempt > 0)
             try Task.checkCancellation()
@@ -146,6 +148,7 @@ struct ReviewSample: View {
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws -> (TextPreview?, Image?) {
         switch sample.presentation {
+        case .brief: return (nil, nil)
         case .text:
             guard let text = try await store.preview(for: sample.media, progress: progress)
             else { throw InboxError.invalidMedia }
@@ -159,12 +162,9 @@ struct ReviewSample: View {
             return (nil, nil)
         }
     }
+}
 
-    private func read(_ source: SampleTranscript) async -> LoadedTranscript? {
-        guard let preview = try? await store?.preview(for: source.media) else { return nil }
-        return LoadedTranscript(source: source, text: preview.text)
-    }
-
+extension ReviewSample {
     @ViewBuilder private func controls(_ sample: Sample) -> some View {
         if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("video/") {
             VideoSurface(player: controller.player) { point in
@@ -302,7 +302,7 @@ struct MediaReviewView: View {
             }.pickerStyle(.menu)
             if spec.items.indices.contains(position) {
                 let item = spec.items[position]
-                ReviewSample(item: item, sample: request.sample(for: item),
+                ReviewSample(request: request, item: item, sample: request.sample(for: item),
                              title: label(spec, position), store: store, session: session,
                              writable: writable)
                     .id(SampleIdentity(item))

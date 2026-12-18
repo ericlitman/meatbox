@@ -130,6 +130,7 @@ struct IdentityHeader: View {
                     .accessibilityAddTraits(.isHeader).textSelection(.enabled)
                 ForEach(request.overview, id: \.self) { line in
                     Text(verbatim: line).font(Appearance.effect).foregroundStyle(palette.detail)
+                        .lineLimit(request.generatedLead ? 2 : nil)
                 }
             }
             if let change = request.revision.changeSummary {
@@ -139,10 +140,10 @@ struct IdentityHeader: View {
                 DisclosureGroup("Background") {
                     VStack(alignment: .leading, spacing: 8) {
                         if let context = request.backgroundText {
-                            Text(verbatim: context)
+                            backgroundCopy(context)
                         }
                         if let waits = copy.legacyContext {
-                            Text(verbatim: waits).foregroundStyle(palette.detail)
+                            backgroundCopy(waits).foregroundStyle(palette.detail)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,6 +157,30 @@ struct IdentityHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+private func backgroundCopy(_ source: String) -> Text {
+    let runs = (try? BackgroundRun.runs(in: source)) ?? [.text(source)]
+    var result = AttributedString()
+    for run in runs {
+        switch run {
+        case let .text(text):
+            result += AttributedString(text)
+        case let .code(text):
+            result += styled(text, Appearance.body.monospaced())
+        case let .strong(text):
+            result += styled(text, Appearance.body.bold())
+        case let .emphasis(text):
+            result += styled(text, Appearance.body.italic())
+        }
+    }
+    return Text(result)
+}
+
+private func styled(_ text: String, _ font: Font) -> AttributedString {
+    var span = AttributedString(text)
+    span.font = font
+    return span
 }
 
 struct ProjectLine: View {

@@ -9,6 +9,86 @@ private func detail(
                                   now: source.revision.receivedAt.date)
 }
 
+@Test func readerLabels() throws {
+    let labels = [("approve", "Approve"), ("reject", "Reject"), ("API", "API"),
+                  ("reTry", "reTry"), ("no thanks", "no thanks")]
+    for (label, display) in labels {
+        let item = choice(label, [])
+        #expect(item.displayLabel == display)
+        #expect(item.displayEffect == nil)
+        #expect(item.label == label)
+    }
+    let names = [("ui-brief-a12b34.html", "Design preview"),
+                 ("brief-f00.html", "Brief"), ("draft.html", "draft.html")]
+    for (name, display) in names {
+        let item = try image(name, type: "text/html; charset=")
+        #expect(item.isHTML && item.displayLabel == display)
+        #expect(item.detailFilename == (name == display ? nil : name))
+    }
+}
+
+@Test func briefMetadataKeepsComparisonImages() throws {
+    let before = try image("before")
+    guard case var .object(raw) = try JSONValue(encoding: image("after")) else {
+        throw ContractError.invalid("after")
+    }
+    raw["webBrief"] = .object(["desktopPreferred": .bool(false), "allowedFocusIds": .array([])])
+    let after = try JSONDecoder().decode(MeatboxCore.Attachment.self,
+                                         from: JSONEncoder().encode(JSONValue.object(raw)))
+    let pair = ComparisonPair(id: "page", name: "Page", beforeAttachmentId: before.id,
+                              afterAttachmentId: after.id, isException: false,
+                              exceptionSummary: nil)
+    let options = spec([choice("approve", [], approval: true)], pairs: [pair])
+    let store = try annotations(
+        options,
+        Evidence(declaredItemCount: 1, attachments: [before, after])
+    )
+    #expect(store.manifest?.coverageStatus == .complete)
+}
+
+@Test func backgroundMarkdownFormatsOnlyDelimitedSpans() throws {
+    let literal = [
+        "Use 2 * 3, not 4 * 5", "4096 * 4096 px", "2*3*4", "data:image/* and image/*",
+        "*.swift and *.rs", "src/**/*.swift and **/*.md", "a/**/foo/**/b", "src/*test*/x",
+        "x**y**z", "*args, **kwargs", "HEAD~1 and HEAD~2", "a_b_c.swift and __tests__/x",
+        "call __init__ then __post_init__", "foo_bar_baz and _private_ name", #"C:\Users\a\_b"#,
+        "&amp; [docs](https://x.com) <b>x</b>", "1. first",
+    ]
+    let formatted: [(String, [BackgroundRun])] = [
+        ("**bold**", [.strong("bold")]),
+        ("*it*", [.emphasis("it")]),
+        ("(*note*)", [.text("("), .emphasis("note"), .text(")")]),
+        ("**a * b**", [.strong("a * b")]),
+        ("**path/to/x**", [.strong("path/to/x")]),
+        ("`a_b*c`", [.code("a_b*c")]),
+        ("- item\n* item\n1. first", [.text("• item\n• item\n1. first")]),
+    ]
+    for (source, runs) in literal.map({ ($0, [BackgroundRun.text($0)]) }) + formatted {
+        #expect(try BackgroundRun.runs(in: source) == runs, "\(source)")
+    }
+}
+
+@Test func readerSummaries() throws {
+    let source = try altered(mixedRequests()[1], field: "presentation", key: "lead", value: .null)
+    let token = String(repeating: "a", count: 142)
+    for (summary, lead) in [
+        ("Only a sentence.", "Only a sentence."),
+        ("First. More.", "First."),
+        ("Review the design. " + String(repeating: "X", count: 831), "Review the design."),
+        (token + " " + token, token + "…"),
+        ("Dr. Rivera recommends option A.", "Dr. Rivera recommends option A."),
+        ("Update e.g. the 404 copy.", "Update e.g. the 404 copy."),
+        ("Compare vs. the baseline.", "Compare vs. the baseline."),
+        ("First sentence. Second sentence.", "First sentence."),
+        ("1. First step\n2. Second step", "1. First step"),
+    ] {
+        let request = try altered(source, field: "presentation", key: "summary",
+                                  value: .string(summary))
+        #expect(request.overview == [lead])
+        #expect(request.backgroundText == (lead == summary ? nil : summary))
+    }
+}
+
 @Test func receiptMatchesSubmittedChoiceAndSearch() throws {
     let request = try mixedRequests()[0]
     guard case let .choice(spec) = request.interaction else { throw InboxError.invalidMedia }

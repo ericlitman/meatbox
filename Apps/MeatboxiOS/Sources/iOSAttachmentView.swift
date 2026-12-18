@@ -6,10 +6,6 @@ import MeatboxCore
 @preconcurrency import QuickLook
 import SwiftUI
 
-extension EnvironmentValues {
-    @Entry var attachmentRefreshes = 0
-}
-
 private struct AttachmentLoad: Equatable {
     let attachment: Attachment
     let attempt: Int
@@ -27,9 +23,11 @@ private enum AttachmentContent {
 }
 
 struct IOSAttachmentView: View {
+    let request: DecisionRequest
     let attachment: Attachment
     let files: AttachmentStore?
     let label: String
+    var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.displayScale) private var scale
     @State private var content = AttachmentContent.loading
@@ -50,6 +48,17 @@ struct IOSAttachmentView: View {
     }
 
     var body: some View {
+        if attachment.isHTML {
+            BriefEvidence(request: request, item: attachment, files: files, askBack: askBack)
+        } else {
+            if !request.blinded {
+                Text(label).font(Appearance.section)
+            }
+            ordinary
+        }
+    }
+
+    private var ordinary: some View {
         Group {
             if case let .missing(reason) = attachment.availability {
                 Label(reason.reason, systemImage: "exclamationmark.triangle")
@@ -67,7 +76,7 @@ struct IOSAttachmentView: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
-                        .accessibilityLabel(label)
+                        .accessibilityLabel(attachment.accessibleDescription)
                 case let .text(preview, file): text(preview, file: file)
                 case let .media(player, _): media(player)
                 case let .file(file): document(file)

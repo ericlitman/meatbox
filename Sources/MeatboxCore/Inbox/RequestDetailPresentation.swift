@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 public struct RequestDetailPresentation: Sendable {
     public struct Option: Sendable {
@@ -129,15 +130,58 @@ public extension Presentation {
 }
 
 public extension DecisionRequest {
-    var overview: [String] {
+    private var readerCopy: (overview: [String], background: String?) {
         let copy = presentation
-        let lead = copy.lead.flatMap { $0 == copy.question ? nil : $0 }
-        let summary = copy.summary.flatMap { [copy.question, copy.lead].contains($0) ? nil : $0 }
-        return [lead, summary].compactMap(visibleText)
+        let lead = visibleText(copy.lead).flatMap { $0 == copy.question ? nil : $0 }
+        let summary = visibleText(copy.summary).flatMap {
+            [copy.question, lead].contains($0) ? nil : $0
+        }
+        let context = visibleText(copy.context).flatMap {
+            [copy.question, lead, summary].contains($0) ? nil : $0
+        }
+        guard let summary else { return ([lead].compactMap(\.self), context) }
+        let sentence = firstSentence(of: summary)
+        guard summary.count > 240 || (lead == nil && sentence != nil) else {
+            return ([lead, summary].compactMap(\.self), context)
+        }
+        let background = [summary, context].compactMap(\.self).joined(separator: "\n\n")
+        if let lead {
+            return ([lead], background)
+        }
+        let generated: String
+        if let sentence, sentence.count <= 140 {
+            generated = sentence
+        } else {
+            let prefix = summary.prefix(141)
+            let stop = prefix.lastIndex(where: \.isWhitespace)
+                ?? summary.firstIndex(where: \.isWhitespace) ?? summary.endIndex
+            generated = String(summary[..<stop]) + (stop == summary.endIndex ? "" : "…")
+        }
+        return (generated == copy.question ? [] : [generated], background)
+    }
+
+    var overview: [String] {
+        readerCopy.overview
+    }
+
+    var generatedLead: Bool {
+        guard let summary = presentation.summary, let first = overview.first else { return false }
+        return first != presentation.lead && (first != summary || summary.count > 240)
     }
 
     var backgroundText: String? {
-        visibleText(presentation.context)
+        readerCopy.background
+    }
+
+    private func firstSentence(of text: String) -> String? {
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = text
+        let first = tokenizer.tokens(for: text.startIndex ..< text.endIndex)
+            .first { text[$0].contains(where: \.isLetter) }
+        guard let end = first?.upperBound, text[end...].contains(where: { !$0.isWhitespace }) else {
+            return nil
+        }
+        return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func visibleText(_ text: String?) -> String? {
@@ -158,6 +202,84 @@ private extension PendingSubmission.Operation {
     }
 }
 
+public extension Choice {
+    var displayLabel: String {
+        switch label {
+        case "approve", "reject", "accept", "decline", "cancel", "continue", "retry", "skip",
+             "confirm", "deny", "allow", "block", "keep", "discard", "yes", "no":
+            label.prefix(1).uppercased() + label.dropFirst()
+        default: label
+        }
+    }
+
+    var displayEffect: String? {
+        effect == label || effect == displayLabel ? nil : effect
+    }
+}
+
+public enum BackgroundRun: Equatable, Sendable {
+    case text(String)
+    case code(String)
+    case strong(String)
+    case emphasis(String)
+
+    public static func runs(in source: String) throws -> [BackgroundRun] {
+        let inline = try NSRegularExpression(pattern: #"`([^`\n]+)`|"#
+            + #"(?<![\w*/])\*\*(?=[^\s*/])([^\n]+?)(?<=[^\s*/])\*\*(?![\w*/])|"#
+            + #"(?<![\w*/])\*(?=[^\s*/])([^*\n]+?)(?<=[^\s*/])\*(?![\w*/])"#)
+        let kinds = [code, strong, emphasis]
+        var runs: [BackgroundRun] = []
+        func append(_ text: String) {
+            if case let .text(last)? = runs.last {
+                runs[runs.count - 1] = .text(last + text)
+            } else if !text.isEmpty {
+                runs.append(.text(text))
+            }
+        }
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() {
+            append(index > 0 ? "\n" : "")
+            var rest = line
+            if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
+                append("• ")
+                rest = rest.dropFirst(2)
+            }
+            let text = String(rest) as NSString
+            var cursor = 0
+            for match in inline.matches(in: text as String, range: NSRange(0 ..< text.length)) {
+                append(text.substring(with: NSRange(cursor ..< match.range.location)))
+                for (group, kind) in zip(1..., kinds) where match.range(at: group).length > 0 {
+                    runs.append(kind(text.substring(with: match.range(at: group))))
+                }
+                cursor = NSMaxRange(match.range)
+            }
+            append(text.substring(from: cursor))
+        }
+        return runs
+    }
+}
+
+public extension Attachment {
+    var isHTML: Bool {
+        BlindMetadataSanitizer.mimeType(mediaType) == "text/html"
+    }
+
+    var detailFilename: String? {
+        guard isHTML else { return nil }
+        return [label, accessibleDescription].compactMap(\.self).first {
+            $0.wholeMatch(of: /(?:ui-)?brief-[a-fA-F0-9]+\.html/) != nil
+        }
+    }
+
+    var displayLabel: String {
+        if let label, label != detailFilename {
+            return label
+        }
+        guard let filename = detailFilename else { return accessibleDescription }
+        return filename.hasPrefix("ui-") ? "Design preview" : "Brief"
+    }
+}
+
 public extension ChoiceSpec {
     func options(selected: String?) -> [RequestDetailPresentation.Option] {
         orderedChoices.map { choice in
@@ -165,8 +287,8 @@ public extension ChoiceSpec {
                 [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff].compactMap(\.self)
             } ?? []
             return .init(
-                id: choice.id, label: choice.label,
-                effect: choice.effect,
+                id: choice.id, label: choice.displayLabel,
+                effect: choice.displayEffect ?? choice.displayLabel,
                 estimate: terms.isEmpty ? nil : terms.joined(separator: " · "),
                 selected: choice.id.sameBytes(selected),
                 recommended: choice.id.sameBytes(recommendedChoiceId)

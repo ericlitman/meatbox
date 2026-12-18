@@ -15,7 +15,7 @@ struct IOSIsolatedWebBriefView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Full brief available on Mac").font(Appearance.section)
-                        if let summary = policy.metadata.mobileSummary {
+                        if let summary = policy.metadata?.mobileSummary {
                             Text(verbatim: summary).readingText()
                         }
                         Button("Continue on Mac", action: continueOnMac)
@@ -47,7 +47,7 @@ private struct BriefContent: View {
                 ScrollView {
                     VStack(alignment: .leading) {
                         if let item = attachments.first(where: { $0.id == attachment }) {
-                            let name = item.label ?? item.accessibleDescription
+                            let name = item.displayLabel
                             Text("Suggested pin · \(name)")
                         }
                         Text("(\(point.horizontal), \(point.vertical))")
@@ -87,12 +87,17 @@ private struct BriefWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
-        config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
-        config.userContentController.addUserScript(WKUserScript(
-            source: WebBriefPolicy.networkLockdown,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        ))
+        switch policy.mode {
+        case .legacyStatic:
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
+        case .declared:
+            config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+            config.userContentController.addUserScript(WKUserScript(
+                source: WebBriefPolicy.networkLockdown,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+        }
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -192,10 +197,10 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
         guard loading != nil else { return }
         active.insert(id)
         defer { active.remove(id) }
-        guard view.policy.allows(task.request.url),
-              let response = HTTPURLResponse(url: view.policy.url, statusCode: 200,
+        guard let url = task.request.url, let resource = view.policy.resource(for: url),
+              let response = HTTPURLResponse(url: url, statusCode: 200,
                                              httpVersion: nil,
-                                             headerFields: view.policy.headers)
+                                             headerFields: resource.headers)
         else {
             if active.contains(id) {
                 task.didFailWithError(URLError(.unsupportedURL))
@@ -206,7 +211,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
             task.didReceive(response)
         }
         if active.contains(id) {
-            task.didReceive(view.policy.html)
+            task.didReceive(resource.data)
         }
         if active.contains(id) {
             task.didFinish()
@@ -222,84 +227,8 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
     ) {
         guard loading != nil, message.name == WebBriefPolicy.channel,
               message.frameInfo.isMainFrame, view.policy.allows(message.frameInfo.request.url),
-              let proposal = view.policy.validator.validate(message.body)
+              let proposal = view.policy.validator?.validate(message.body)
         else { return }
         view.propose(proposal)
-    }
-}
-
-struct IOSBriefEvidence: View {
-    let request: DecisionRequest
-    let item: Attachment
-    let files: AttachmentStore
-    let askBack: (() -> Void)?
-    @State private var policy: WebBriefPolicy?
-    @State private var failed = false
-    @State private var tooLarge = false
-    @State private var context: WebBridgeProposal?
-    @State private var handoff: String?
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text(item.label ?? item.accessibleDescription).font(Appearance.section)
-            if let context {
-                Label(context.summary, systemImage: "scope")
-            }
-            if let handoff {
-                Label(handoff, systemImage: "laptopcomputer")
-            }
-            if let policy {
-                IOSIsolatedWebBriefView(policy: policy, attachments: request.evidence.attachments,
-                                        accept: { context = $0 }, askBack: askBack,
-                                        continueOnMac: continueOnMac)
-            } else if tooLarge {
-                Text("Full brief available on Mac").font(Appearance.section)
-                if let summary = item.webBrief?.mobileSummary {
-                    Text(summary).readingText()
-                }
-                Button("Continue on Mac", action: continueOnMac)
-                if let askBack {
-                    Button("Ask back", action: askBack)
-                }
-            } else if failed {
-                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
-            } else {
-                ProgressView()
-            }
-        }
-        .task(id: item.contentKey) {
-            policy = nil
-            failed = false
-            tooLarge = false
-            context = nil
-            guard case let .present(content) = item.availability else {
-                failed = true
-                return
-            }
-            guard item.webBrief?.desktopPreferred != true,
-                  content.byteSize.value <= WebBriefPolicy.mobileByteLimit
-            else {
-                tooLarge = true
-                return
-            }
-            do {
-                let file = try await files.file(for: content)
-                policy = try WebBriefPolicy(request: request, attachmentId: item.id, file: file,
-                                            byteLimit: WebBriefPolicy.mobileByteLimit)
-            } catch WebBriefPolicy.Failure.tooLarge {
-                tooLarge = true
-            } catch {
-                failed = true
-            }
-        }
-    }
-
-    private func continueOnMac() {
-        do {
-            UIPasteboard.general.url = try InboxActionController.copyLink(for: request)
-            handoff = "Link copied. Open it on your Mac."
-        } catch {
-            handoff = "Couldn’t create a link for this request."
-        }
     }
 }

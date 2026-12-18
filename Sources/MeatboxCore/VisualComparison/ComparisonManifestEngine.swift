@@ -8,7 +8,7 @@ public struct ComparisonManifestEngine: Sendable {
 
     public let pairs: [ComparisonPair]
     public let declaredItemCount: UInt32?
-    public var showingAll = false
+    public var showingAllChoice: Bool?
     public private(set) var flaggedPairIds: [String] = []
     private let present: Set<AttachmentId>
     private var unavailable: Set<AttachmentId> = []
@@ -21,6 +21,11 @@ public struct ComparisonManifestEngine: Sendable {
             else { return nil }
             return item.id
         })
+    }
+
+    public var showingAll: Bool {
+        get { showingAllChoice ?? !pairs.contains { $0.isException || !hasBothImages($0) } }
+        set { showingAllChoice = newValue }
     }
 
     public var coverageStatus: CoverageStatus {

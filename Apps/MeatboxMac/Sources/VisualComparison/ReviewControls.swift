@@ -116,9 +116,9 @@ struct ChoiceButton: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 let recommended = choice.id.sameBytes(review.annotations.spec.recommendedChoiceId)
-                OptionTitle(label: choice.label, recommended: recommended)
-                if choice.effect != choice.label {
-                    Text(choice.effect).font(Appearance.effect).foregroundStyle(palette.detail)
+                OptionTitle(label: choice.displayLabel, recommended: recommended)
+                if let effect = choice.displayEffect {
+                    Text(effect).font(Appearance.effect).foregroundStyle(palette.detail)
                 }
                 if let estimate = choice.nonBindingEstimate {
                     let terms = [estimate.priceRange, estimate.timeEstimate, estimate.tradeoff]

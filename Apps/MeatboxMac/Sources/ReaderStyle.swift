@@ -18,6 +18,7 @@ struct ReaderPalette {
 extension EnvironmentValues {
     @Entry var palette = ReaderPalette()
     @Entry var readerHeight: CGFloat = 0
+    @Entry var briefHeight: CGFloat = ReaderMeasurements.maximum
 }
 
 struct ReaderDivider: View {
@@ -164,20 +165,69 @@ extension AnswerPayload {
     }
 }
 
+struct ReaderMeasurements: PreferenceKey, Equatable {
+    static let defaultValue = ReaderMeasurements()
+    #if os(macOS)
+        static let maximum: CGFloat = 320
+    #else
+        static let maximum = Appearance.evidenceHeight
+    #endif
+    var decision: CGFloat?
+    var content: CGFloat?
+    var previews: [CGRect] = []
+
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        value.decision = next.decision ?? value.decision
+        value.content = next.content ?? value.content
+        value.previews += next.previews
+    }
+
+    func previewHeight(available: CGFloat) -> CGFloat {
+        guard let end = decision ?? content else { return Self.maximum }
+        let before = previews.filter { $0.minY < end }
+        guard !before.isEmpty else { return Self.maximum }
+        let reserved = end - before.reduce(0) { $0 + $1.height }
+        let share = (available - reserved) / CGFloat(before.count)
+        #if os(macOS)
+            return share >= 220 ? min(Self.maximum, share.rounded(.down)) : 0
+        #else
+            return share >= Self.maximum ? Self.maximum : 0
+        #endif
+    }
+}
+
+extension View {
+    func readerContent() -> some View {
+        coordinateSpace(name: "readerContent").background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ReaderMeasurements.self,
+                                       value: .init(content: proxy.size.height))
+            }
+        }
+    }
+}
+
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     var restore = true
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
+    @State private var measurements = ReaderMeasurements()
 
     func body(content: Content) -> some View {
         content
             .environment(\.readerHeight, height)
+            .environment(\.briefHeight, measurements.previewHeight(available: height))
+            .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
         #if os(macOS)
             .scrollIndicators(palette.coloredStatus ? .never : .automatic)
         #endif
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.containerSize.height - geometry.contentInsets.top
+                    - geometry.contentInsets.bottom
+            } action: { _, value in height = value }
             .scrollPosition($position)
             .onChange(of: viewport != nil, initial: true) {
                 if restore, let offset = viewport?.wrappedValue.scrollAnchor.flatMap(Double.init) {

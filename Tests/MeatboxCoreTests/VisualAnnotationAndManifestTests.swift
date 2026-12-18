@@ -159,6 +159,10 @@ func manifestReview(
 }
 
 @Test func manifestStartsWithExceptionsAndGuardsEveryApproval() throws {
+    var clean = try manifestReview(count: 2, declared: 2)
+    #expect(clean.manifest?.visiblePairs.map(\.id) == ["1", "2"])
+    try clean.manifest?.setUnavailable([AttachmentId("before-2")])
+    #expect(clean.manifest?.visiblePairs.map(\.id) == ["2"])
     var store = try manifestReview()
     #expect(store.manifest?.coverageStatus == .complete)
     #expect(store.manifest?.visiblePairs.map(\.id) == ["3"])

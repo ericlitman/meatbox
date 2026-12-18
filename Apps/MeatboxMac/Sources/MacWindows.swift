@@ -61,7 +61,8 @@ final class MacSurface {
         case .setup: .setup
         case .inbox: .inbox
         case let .review(request):
-            workspace.store?.cache.requests[request]?.wide == true ? .wide : .detail
+            workspace.store?.cache.requests[request]?
+                .wide(ear: attachedEar) == true ? .wide : .detail
         }
     }
 
@@ -174,10 +175,14 @@ extension DecisionRequest {
         }
     }
 
-    var wide: Bool {
+    func wide(ear: CGFloat) -> Bool {
         switch interaction {
-        case .rank, .rate: true
-        default: reviewsVisually || evidence.attachments.contains { $0.webBrief != nil }
+        case .rank, .rate: return true
+        default:
+            let width = NotchGeometry.detailWidth - 2 * (Appearance.inset + ear)
+            return reviewsVisually || evidence.attachments.contains {
+                CGFloat($0.webBrief?.minimumWidthPt ?? 0) > width
+            }
         }
     }
 }

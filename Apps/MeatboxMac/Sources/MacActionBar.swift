@@ -46,7 +46,10 @@ struct MacActionBar: View {
                 }
             }
         }
-        .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
+        .frame(
+            maxWidth: request.wide(ear: editor.surface.attachedEar) ? .infinity : 780,
+            alignment: .leading
+        )
         .frame(maxWidth: .infinity)
         .padding(.horizontal, inFlow ? 0 : Appearance.inset)
         .padding(.vertical, 10)

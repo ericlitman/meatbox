@@ -159,19 +159,13 @@ struct MacRequestReaderView: View {
                         MacDraftRecovery(editor: editor)
                     }
                     ForEach(request.supplementary, id: \.contentKey) { item in
-                        if item.webBrief != nil, let media = workspace.media {
-                            MacBriefEvidence(request: request, item: item, media: media)
-                                .containerRelativeFrame(.vertical)
-                        } else {
-                            MacEvidenceView(item: item, workspace: workspace,
-                                            blind: request.blinded)
-                        }
+                        MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
                     if editor.embedsSubmission {
                         embedded
                     } else {
-                        choiceEvidence(images: true)
                         interaction.disabled(!editor.writable)
+                        choiceEvidence(images: true)
                     }
                     clarifications
                 }
@@ -180,10 +174,14 @@ struct MacRequestReaderView: View {
                     bar
                 }
             }
-            .frame(maxWidth: request.wide ? .infinity : 780, alignment: .leading)
+            .frame(
+                maxWidth: request.wide(ear: editor.surface.attachedEar) ? .infinity : 780,
+                alignment: .leading
+            )
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .readerTypography(scheme)
+            .readerContent()
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
@@ -335,11 +333,11 @@ extension MacRequestReaderView {
                     images || request.viewable(id)?.mediaType.hasPrefix("image/") != true
                 }
                 if !ids.isEmpty {
-                    Text(choice.label).font(.headline)
+                    Text(choice.displayLabel).font(.headline)
                     ForEach(ids.indices, id: \.self) { row in
                         if let item = request.viewable(ids[row]) {
-                            MacEvidenceView(item: item, workspace: workspace,
-                                            blind: request.blinded)
+                            MacEvidenceView(request: request, item: item, workspace: workspace)
+                                .environment(\.briefHeight, ReaderMeasurements.maximum)
                         } else {
                             Label("Missing evidence", systemImage: "exclamationmark.triangle")
                         }

@@ -791,6 +791,113 @@ async fn t3_routing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_html_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    let call = |args: &[&str]| run(cli(root).args(args), 0);
+    call(&["project", "create", "demo"]);
+    let name = "ui-brief-a12b34.html";
+    let png = concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk",
+        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    );
+    let html = format!(
+        "<img src='data:image/png;base64,{png}'>{}<img src='data:image/png;base64,{png}'>",
+        " ".repeat(450_000)
+    );
+    fs::write(root.join(name), &html).unwrap();
+    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&html)));
+    let summary = format!("Review the design. {}", "x".repeat(831));
+    let ask = call(&[
+        "ask",
+        "-p",
+        "demo",
+        "--question",
+        "Ship?",
+        "--summary",
+        &summary,
+        "--choice",
+        "a:approve",
+        "--choice",
+        "b:reject",
+        "--attach",
+        name,
+    ]);
+    let request = &ask["request"];
+    let item = &request["evidence"]["attachments"][0];
+    assert_eq!(item["availability"]["digest"], digest);
+    assert_eq!(
+        item["webBrief"],
+        json!({"desktopPreferred":false,"allowedFocusIds":[]})
+    );
+    assert_eq!(request["presentation"]["summary"], summary);
+    assert_eq!(request["interaction"]["choices"][0]["label"], "approve");
+    let file = root.join("input.json");
+    fs::write(&file, request.to_string()).unwrap();
+    assert_eq!(
+        call(&["check", "--file", "input.json", "--html-source"])["files"],
+        json!([])
+    );
+    let mut full = request.clone();
+    full["evidence"]["attachments"][0]["path"] = json!(name);
+    fs::write(&file, full.to_string()).unwrap();
+    let verified = call(&["check", "--file", "input.json", "--html-source"]);
+    assert_eq!(verified["files"][0]["digest"], digest);
+    assert_eq!(verified["files"][0]["mediaType"], "text/html");
+    full["evidence"]["attachments"][0]["availability"]["digest"] =
+        json!(format!("sha256:{}", "0".repeat(64)));
+    fs::write(&file, full.to_string()).unwrap();
+    assert_eq!(
+        run(cli(root).args(["check", "--file", "input.json"]), 2)["issues"][0]["code"],
+        "digest_mismatch"
+    );
+    let mut data = json!({"project":"demo","presentation":{"question":"Ship?"},
+        "interaction":{"kind":"response"},"changeSummary":"Source",
+        "evidence":{"attachments":[{"localPath":name}]}});
+    let check = ["check", "--file", "input.json", "--html-source"];
+    for local in [
+        json!({"localPath":name}),
+        json!({"path":name}),
+        json!({"availability":{"path":name}}),
+    ] {
+        data["evidence"]["attachments"][0] = local;
+        fs::write(&file, data.to_string()).unwrap();
+        assert_eq!(call(&check[..3])["files"][0]["mediaType"], "text/html");
+        let source = call(&check);
+        assert_eq!(source["files"][0]["mediaType"], "text/plain");
+        assert_eq!(source["files"][0]["digest"], digest);
+    }
+    let revised = call(&[
+        "revise",
+        ask["requestId"].as_str().unwrap(),
+        "--file",
+        "input.json",
+        "--expected-revision",
+        "1",
+        "--html-source",
+    ]);
+    let source = &revised["request"]["evidence"]["attachments"][0];
+    assert_eq!(source["mediaType"], "text/plain");
+    assert!(source.get("webBrief").is_none());
+    assert_eq!(source["availability"]["digest"], digest);
+    data["evidence"]["attachments"][0]["webBrief"] =
+        json!({"desktopPreferred":true,"allowedFocusIds":["hero"]});
+    fs::write(&file, data.to_string()).unwrap();
+    assert_eq!(run(cli(root).args(check), 2)["code"], "validation_failed");
+    let declared = call(&["ask", "--file", "input.json"]);
+    assert_eq!(
+        declared["request"]["evidence"]["attachments"][0]["webBrief"]["desktopPreferred"],
+        true
+    );
+    data["evidence"]["attachments"][0] = json!({"path":name,"mediaType":"text/plain"});
+    fs::write(&file, data.to_string()).unwrap();
+    assert_eq!(call(&check[..3])["files"][0]["mediaType"], "text/plain");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_submission() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

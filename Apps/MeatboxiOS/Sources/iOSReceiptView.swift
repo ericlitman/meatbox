@@ -85,19 +85,8 @@ struct IOSReceiptView: View {
                        files: app.attachments,
                        change: change, replace: { app.path.append($0) },
                        evidence: { original, item in
-                           if item.webBrief != nil, let files = app.attachments {
-                               IOSBriefEvidence(
-                                   request: original,
-                                   item: item,
-                                   files: files,
-                                   askBack: nil
-                               )
-                               .containerRelativeFrame(.vertical)
-                           } else {
-                               Text(item.label ?? item.accessibleDescription).font(.headline)
-                               IOSAttachmentView(attachment: item, files: app.attachments,
-                                                 label: item.accessibleDescription)
-                           }
+                           IOSAttachmentView(request: original, attachment: item,
+                                             files: app.attachments, label: item.displayLabel)
                        })
                        .toolbar {
                            ToolbarItem(placement: .topBarTrailing) { actionsMenu }

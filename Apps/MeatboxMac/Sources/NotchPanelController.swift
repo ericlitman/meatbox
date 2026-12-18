@@ -171,11 +171,11 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             surface.trackReview(visible: false)
             return
         }
-        let next = surface.detached ? .collapsed : surface.body
         let geometry = target.notch
         surface.constrained = geometry.constrained
         surface.attachedEar = surface.detached ? 0 :
             NotchGeometry.Body.expandedEar(flat: geometry.neck == nil)
+        let next = surface.detached ? .collapsed : surface.body
         let updated = NotchLayout(mode: next, geometry: geometry,
                                   frame: targetFrame(for: next, geometry: geometry),
                                   hideCollapsed: hideCollapsed)

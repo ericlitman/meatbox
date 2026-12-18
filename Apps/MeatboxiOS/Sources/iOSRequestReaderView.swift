@@ -103,6 +103,7 @@ struct IOSRequestReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
                 .readerTypography(scheme)
+                .readerContent()
                 if inline, showsFooter {
                     footer
                 }
@@ -232,6 +233,10 @@ extension IOSRequestReaderView {
         }
     }
 
+    private var askBack: (() -> Void)? {
+        editable && !correcting ? { asking = true } : nil
+    }
+
     @ViewBuilder private var details: some View {
         if !request.blinded {
             let inline = request.inlineAttachments
@@ -240,22 +245,15 @@ extension IOSRequestReaderView {
                 !inline.contains($0.id) || comparing && !$0.mediaType.hasPrefix("image/")
             }
             ForEach(shown, id: \.id) { item in
-                if item.webBrief != nil, let files {
-                    IOSBriefEvidence(request: request, item: item, files: files) {
-                        asking = true
-                    }
-                    .containerRelativeFrame(.vertical)
-                } else {
-                    Text(item.accessibleDescription)
-                    IOSAttachmentView(attachment: item, files: files,
-                                      label: item.accessibleDescription)
-                }
+                IOSAttachmentView(request: request, attachment: item, files: files,
+                                  label: item.displayLabel, askBack: askBack)
             }
         }
         if embeds {
             embedded
         } else {
-            IOSDecisionControlsView(draft: draft, files: files, editable: editable)
+            IOSDecisionControlsView(draft: draft, files: files, editable: editable,
+                                    askBack: askBack)
         }
 
         if case let .choice(spec) = request.interaction {

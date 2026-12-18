@@ -5,6 +5,7 @@ struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
     let files: AttachmentStore?
     let editable: Bool
+    let askBack: (() -> Void)?
 
     var body: some View {
         switch draft.request.interaction {
@@ -27,8 +28,8 @@ struct IOSDecisionControlsView: View {
         ForEach(choices.indices, id: \.self) { index in
             let choice = choices[index]
             ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
-                Text(choice.label).font(.headline)
-                evidence(attachment, label: attachment.label ?? attachment.accessibleDescription)
+                Text(choice.displayLabel).font(.headline)
+                evidence(attachment, label: attachment.displayLabel)
             }
         }
         OptionalAddonsSection(scopes: spec.optionalScopes) { scope in
@@ -57,11 +58,16 @@ struct IOSDecisionControlsView: View {
         }
     }
 
-    @ViewBuilder private func evidence(_ attachment: Attachment, label: String) -> some View {
-        IOSAttachmentView(attachment: attachment, files: files, label: label)
-        if let transcript = shown(attachment.transcriptAttachmentId) {
-            IOSAttachmentView(attachment: transcript, files: files, label: "\(label) transcript")
+    private func evidence(_ attachment: Attachment, label: String) -> some View {
+        Group {
+            IOSAttachmentView(request: draft.request, attachment: attachment, files: files,
+                              label: label, askBack: askBack)
+            if let transcript = shown(attachment.transcriptAttachmentId) {
+                IOSAttachmentView(request: draft.request, attachment: transcript, files: files,
+                                  label: "\(label) transcript", askBack: askBack)
+            }
         }
+        .environment(\.briefHeight, ReaderMeasurements.maximum)
     }
 
     private func shown(_ id: AttachmentId?) -> Attachment? {

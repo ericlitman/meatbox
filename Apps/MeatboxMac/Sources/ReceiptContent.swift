@@ -150,8 +150,15 @@ struct ReceiptContent<EvidenceView: View>: View {
         ForEach(samples.indices, id: \.self) { index in
             let sample = samples[index]
             Text(sample.label).font(Appearance.section)
-            ReviewSample(item: sample.item, sample: original.sample(for: sample.item),
-                         title: sample.label, store: files, session: nil, writable: false)
+            ReviewSample(
+                request: original,
+                item: sample.item,
+                sample: original.sample(for: sample.item),
+                title: sample.label,
+                store: files,
+                session: nil,
+                writable: false
+            )
         }
         if !original.blinded {
             let ids = Set(samples.map(\.item.attachmentId)).union(compared(original))
@@ -173,7 +180,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                         spec.orderedChoices.filter { $0.attachmentIds.contains(item.id) },
                         id: \.id
                     ) {
-                        Text($0.label).font(Appearance.section)
+                        Text($0.displayLabel).font(Appearance.section)
                     }
                 }
                 evidence(original, item).id(item.contentKey)

@@ -68,7 +68,7 @@ public struct PlayheadAnchor: Equatable, Sendable {
 }
 
 public struct SampleTranscript: Equatable, Sendable {
-    public let attachmentId: AttachmentId
+    public let attachment: Attachment
     public let media: PresentMedia
 }
 
@@ -80,12 +80,17 @@ public struct Sample: Equatable, Sendable {
     public let transcript: SampleTranscript?
     public let blind: Bool
 
+    public internal(set) var brief: Attachment?
+
     public enum Presentation: Sendable {
-        case text, image, playback
+        case brief, text, image, playback
     }
 
     public var presentation: Presentation {
         let type = BlindMetadataSanitizer.mimeType(mediaType)
+        if type == "text/html" {
+            return .brief
+        }
         if type.hasPrefix("text/") {
             return .text
         }
@@ -103,9 +108,10 @@ public extension DecisionRequest {
         }
         var transcript: SampleTranscript?
         if let text, case let .present(source) = text.availability {
-            transcript = SampleTranscript(attachmentId: text.id, media: source)
+            transcript = SampleTranscript(attachment: text, media: source)
         }
         return Sample(attachmentId: attachment.id, media: media, mediaType: attachment.mediaType,
-                      peaks: attachment.peaks, transcript: transcript, blind: blind)
+                      peaks: attachment.peaks, transcript: transcript, blind: blind,
+                      brief: attachment.isHTML ? attachment : nil)
     }
 }
