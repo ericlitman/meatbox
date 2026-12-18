@@ -110,18 +110,22 @@ enum T3Browser {
         defer { connection.cancel() }
         var data = Data()
         while !data.contains(10) {
-            let chunk: Data = try await withCheckedThrowingContinuation { continuation in
-                connection
-                    .receive(
-                        minimumIncompleteLength: 1,
-                        maximumLength: 65536
-                    ) { bytes, _, _, error in
-                        if let bytes {
-                            continuation.resume(returning: bytes)
-                        } else {
-                            continuation.resume(throwing: error ?? NWError.posix(.ECONNRESET))
+            let chunk: Data = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    connection
+                        .receive(
+                            minimumIncompleteLength: 1,
+                            maximumLength: 65536
+                        ) { bytes, _, _, error in
+                            if let bytes {
+                                continuation.resume(returning: bytes)
+                            } else {
+                                continuation.resume(throwing: error ?? NWError.posix(.ECONNRESET))
+                            }
                         }
-                    }
+                }
+            } onCancel: {
+                connection.cancel()
             }
             data.append(chunk)
         }

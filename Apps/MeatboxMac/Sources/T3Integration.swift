@@ -14,9 +14,12 @@ final class MacT3Integration {
     }
 
     private(set) var state = State.disconnected
-    private(set) var operating = false
     private(set) var pending: [String] = []
     private var task: Task<Void, Never>?
+    var operating: Bool {
+        task != nil
+    }
+
     private let store: any T3GrantStore
 
     init(store: any T3GrantStore = T3Keychain()) {
@@ -51,13 +54,18 @@ final class MacT3Integration {
     }
 
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
-        guard !operating else { return }
-        operating = true
-        let task = Task { await execute(action, owner: owner, root: root) }
+        let prior = task
+        guard prior == nil || action == .uninstall else { return }
+        prior?.cancel()
+        let task = Task {
+            await prior?.value
+            await execute(action, owner: owner, root: root)
+        }
         self.task = task
         await task.value
-        self.task = nil
-        operating = false
+        if self.task == task {
+            self.task = nil
+        }
     }
 
     private func execute(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
@@ -127,7 +135,7 @@ final class MacT3Integration {
         }
         await client.stop()
         if remove {
-            if pending.isEmpty {
+            if pending.isEmpty, try !T3Integration.installed(in: file.deletingLastPathComponent()) {
                 try await grant.revoke()
                 try store.write(nil, for: server)
             }

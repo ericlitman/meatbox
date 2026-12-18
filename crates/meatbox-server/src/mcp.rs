@@ -137,9 +137,10 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
         agent(conn, account, &headers)?;
         Ok(((), false))
     })?;
-    if headers
-        .get("mcp-protocol-version")
-        .is_some_and(|v| !matches!(v.to_str(), Ok("2025-06-18" | "2025-11-25")))
+    let versions: Vec<_> = headers.get_all("mcp-protocol-version").iter().collect();
+    if versions
+        .iter()
+        .any(|v| !matches!(v.to_str(), Ok("2025-06-18" | "2025-11-25")) || *v != versions[0])
     {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
@@ -246,6 +247,17 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
+    fn t3_projects(&self, project: &str) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT t3_project_id FROM t3_installation_projects
+                 WHERE installation_id=? AND project_id=?",
+            )?
+            .query_map(params![self.installation, project], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
     fn task(&self, adapter: &T3HarnessAdapter, request: &str) -> Result<Value> {
         let rid = request.parse().map_err(|_| INTERNAL)?;
         let mut task = adapter.setup(&rid, 1).ok_or(INTERNAL)?["schedule_task"].take();
@@ -312,6 +324,30 @@ impl Session<'_> {
         }
         let ready = ready.and_then(|r| r.2).unwrap_or(false);
         let route = json!({"ownerConsumerId":cid,"verifiedConversationLink":link});
+        let owns = |id: &str| -> Result<bool> {
+            let r = inbox::load(conn, account, caller, id)?;
+            let still_mapped: bool = conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM t3_installation_requests q
+                WHERE q.installation_id=?1 AND q.request_id=?2 AND q.t3_project_id IS NOT NULL
+                AND (q.t3_project_id IS NOT coalesce(?3,q.t3_project_id) OR NOT EXISTS(
+                    SELECT 1 FROM t3_installation_projects p WHERE p.installation_id=?1
+                    AND p.t3_project_id=q.t3_project_id AND p.project_id=?4)))",
+                params![
+                    self.installation,
+                    id,
+                    ctx["projectId"].as_str(),
+                    r.identity.project_id.as_str()
+                ],
+                |row| row.get(0),
+            )?;
+            Ok(still_mapped
+                && r.authority.publisher_id.as_str() == caller.credential_id
+                && r.identity.conversation_id.as_str() == cid
+                && r.return_route.owner_consumer_id == owner
+                && mapped
+                    .as_ref()
+                    .is_none_or(|p| p == r.identity.project_id.as_str()))
+        };
         if matches!(name, "context" | "ask" | "check") {
             let mut input = args.get("manifest").cloned().unwrap_or(json!({}));
             let permission = input["interaction"]["kind"] == "permission";
@@ -343,6 +379,17 @@ impl Session<'_> {
                     "conversationId":cid,"consumerId":cid,"routeReady":ready}),
                 );
             }
+            let origin = match ctx["projectId"].as_str() {
+                Some(id) => Some(id.to_owned()),
+                None => {
+                    let resolved = project.as_ref().ok_or(INTERNAL)?;
+                    let mut ids = self.t3_projects(&resolved.project_id)?;
+                    if ids.len() > 1 {
+                        return Err(FORBIDDEN);
+                    }
+                    ids.pop()
+                }
+            };
             let check = name == "check";
             if !input["presentation"].is_object() {
                 return Err(INVALID);
@@ -373,18 +420,21 @@ impl Session<'_> {
                 "attachments":result["request"]["evidence"]["attachments"],"routeReady":ready}));
             }
             let rid = result["requestId"].as_str().ok_or(INTERNAL)?.to_owned();
+            if result["replayed"] == true && !owns(&rid)? {
+                return Err(FORBIDDEN);
+            }
             conn.execute(
                 "INSERT OR IGNORE INTO t3_installation_requests VALUES (?,?,?)",
-                params![self.installation, rid, ctx["projectId"].as_str()],
+                params![self.installation, rid, origin],
             )?;
             if result["published"] == false {
-                if inbox::load(conn, account, caller, &rid)?.revision.state
-                    == meatbox_core::RequestState::Staged
-                {
+                use meatbox_core::RequestState::{Cancelled, Staged};
+                let state = inbox::load(conn, account, caller, &rid)?.revision.state;
+                result["state"] = json!(state);
+                result["published"] = json!(!matches!(state, Staged | Cancelled));
+                if state == Staged {
                     result["setup"] = json!({"schedule_task":self.task(&adapter, &rid)?,
                         "next":"connect_return_route"});
-                } else {
-                    result["published"] = json!(true);
                 }
             }
             return Ok(result);
@@ -406,30 +456,6 @@ impl Session<'_> {
             request
         } else {
             args["requestId"].as_str().ok_or(INVALID)?.into()
-        };
-        let owns = |id: &str| -> Result<bool> {
-            let r = inbox::load(conn, account, caller, id)?;
-            let still_mapped: bool = conn.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM t3_installation_requests q
-                WHERE q.installation_id=?1 AND q.request_id=?2 AND q.t3_project_id IS NOT NULL
-                AND (q.t3_project_id IS NOT coalesce(?3,q.t3_project_id) OR NOT EXISTS(
-                    SELECT 1 FROM t3_installation_projects p WHERE p.installation_id=?1
-                    AND p.t3_project_id=q.t3_project_id AND p.project_id=?4)))",
-                params![
-                    self.installation,
-                    id,
-                    ctx["projectId"].as_str(),
-                    r.identity.project_id.as_str()
-                ],
-                |row| row.get(0),
-            )?;
-            Ok(still_mapped
-                && r.authority.publisher_id.as_str() == caller.credential_id
-                && r.identity.conversation_id.as_str() == cid
-                && r.return_route.owner_consumer_id == owner
-                && mapped
-                    .as_ref()
-                    .is_none_or(|p| p == r.identity.project_id.as_str()))
         };
         if !owns(&rid)? {
             return Err(FORBIDDEN);
@@ -478,13 +504,7 @@ impl Session<'_> {
                         expected["projectId"] = project.clone();
                     } else {
                         let project = result["projectId"].as_str().ok_or(INTERNAL)?;
-                        let projects = conn
-                            .prepare(
-                                "SELECT t3_project_id FROM t3_installation_projects
-                                 WHERE installation_id=? AND project_id=?",
-                            )?
-                            .query_map(params![self.installation, project], |r| r.get(0))?
-                            .collect::<rusqlite::Result<Vec<String>>>()?;
+                        let projects = self.t3_projects(project)?;
                         if let [only] = projects.as_slice() {
                             expected["projectId"] = json!(only);
                         } else {

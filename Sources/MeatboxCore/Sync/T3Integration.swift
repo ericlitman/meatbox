@@ -274,9 +274,9 @@
                 return
             }
             let stored = JSONValue.object(["stored": .bool(true)])
-            if server != .null, current["headers"]?["Authorization"] == stored {
-                guard server["url"] == current["url"], server["headers"]?["Authorization"] == stored
-                else { throw T3Error.foreignEntry }
+            let reused = [current, server].allSatisfy { $0["headers"]?["Authorization"] == stored }
+            if reused, server["url"] != current["url"] {
+                throw T3Error.foreignEntry
             }
             var args = arguments(host, project)
             args["name"] = .string("meatbox")
@@ -312,6 +312,12 @@
 
         var needsCleanup: Bool {
             record.hosts.values.contains(where: \.revoked)
+        }
+
+        static func installed(in folder: URL) throws -> Bool {
+            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .contains { try !T3Record.load($0).hosts.isEmpty }
         }
 
         private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {
@@ -363,13 +369,14 @@
             pending = []
             _ = try await Self.revoke(owner: owner, file: file)
             record = try T3Record.load(file)
-            for (host, prior) in record.hosts {
-                for project in prior.entries.keys.sorted().reversed() {
+            for host in Set(record.hosts.keys).union((record.projects.owned ?? [:]).keys) {
+                let prior = record.hosts[host]
+                for project in (prior?.entries.keys.sorted() ?? []).reversed() {
                     do {
                         try await change(host, project, server: .null)
                     } catch { pending.insert(host) }
                 }
-                for (identifier, expected) in prior.tasks {
+                for (identifier, expected) in prior?.tasks ?? [:] {
                     do {
                         try await removeTask(host, identifier, expected: expected)
                     } catch { pending.insert(host) }

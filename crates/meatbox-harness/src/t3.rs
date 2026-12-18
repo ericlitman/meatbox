@@ -108,10 +108,10 @@ impl T3HarnessAdapter {
     }
 
     pub fn home() -> Option<PathBuf> {
-        env::var_os("T3CODE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".t3")))
+        match env::var_os("T3CODE_HOME").filter(|s| !s.is_empty()) {
+            Some(home) => Some(env::current_dir().ok()?.join(home)),
+            None => Some(PathBuf::from(env::var_os("HOME")?).join(".t3")),
+        }
     }
 
     pub fn installation() -> Option<PathBuf> {
@@ -129,23 +129,19 @@ impl T3HarnessAdapter {
         Self {
             t3_thread_id: non_empty("T3CODE_THREAD_ID"),
             t3_project_id: non_empty("T3CODE_PROJECT_ID"),
-            t3_environment_id: non_empty("T3CODE_ENVIRONMENT_ID").or_else(|| {
-                let home = Self::home()?;
-                if let Some(data) = Self::installation()
-                    .and_then(|p| fs::read(p).ok())
-                    .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-                {
-                    if data["t3Home"].as_str().map(PathBuf::from).as_ref() == Some(&home) {
-                        if let Some(id) = data["environmentId"]
-                            .as_str()
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            return Some(id.to_owned());
-                        }
-                    }
-                }
-                Self::home_environment()
-            }),
+            t3_environment_id: non_empty("T3CODE_ENVIRONMENT_ID")
+                .or_else(Self::home_environment)
+                .or_else(|| {
+                    let home = Self::home()?;
+                    let data =
+                        serde_json::from_slice::<Value>(&fs::read(Self::installation()?).ok()?)
+                            .ok()?;
+                    (data["t3Home"].as_str().map(PathBuf::from)? == home)
+                        .then(|| data["environmentId"].as_str())
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                }),
             webhook_url: non_empty("MEATBOX_T3_WEBHOOK_URL")
                 .or_else(|| non_empty("T3CODE_WEBHOOK_URL")),
         }

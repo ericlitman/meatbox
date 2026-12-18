@@ -53,26 +53,22 @@
         static func remote(_ value: String) -> String? {
             guard !value.contains(where: \.isWhitespace) else { return nil }
             if !value.contains("://") {
-                let clean = value.prefix { $0 != "?" && $0 != "#" }
                 guard
-                    let colon = clean.firstIndex(of: ":"), !clean[..<colon].contains("/"),
-                    !clean[clean.index(after: colon)...].contains("@") else { return nil }
-                if clean.hasPrefix("git@") {
-                    return String(clean)
-                }
-                return String(clean.split(separator: "@", maxSplits: 1).last ?? "")
+                    let colon = value.firstIndex(of: ":"), !value[..<colon].contains("/"),
+                    !value[value.index(after: colon)...].contains("@") else { return nil }
+                return value
             }
             guard
                 var parts = URLComponents(string: value), let scheme = parts.scheme,
                 ["https", "http", "git", "ssh"].contains(scheme),
                 parts.host != nil else { return nil }
-            if scheme != "ssh" || parts.user != "git" {
+            if ["https", "http"].contains(scheme) {
                 parts.user = nil
             }
             parts.password = nil
             parts.query = nil
             parts.fragment = nil
-            return parts.string
+            return parts == URLComponents(string: value) ? value : parts.string
         }
 
         private static func commonDirectory(_ path: String) async -> String? {
@@ -163,10 +159,13 @@
                 let key = item["repositoryIdentity"]?["canonicalKey"]?.string
                 let bound = existing.first { $0["kind"] == .string("t3_project") &&
                     $0["environmentId"] == .string(environment) && $0["value"] == .string(instance)
+                    && ($0["subtreeRelPath"] ?? .null) == .null
                 }
                 let manual = bound.flatMap { owned?[environment]?.contains($0) == true ? nil : $0 }
+                let previous = (bound?["projectId"]?.string ?? instances[environment]?[instance])
+                    .flatMap { key != nil && repositories.values.contains($0) ? nil : $0 }
                 let known = manual?["projectId"]?.string ?? key.flatMap { repositories[$0] }
-                    ?? bound?["projectId"]?.string ?? instances[environment]?[instance]
+                    ?? previous
                 let project: String = if let known {
                     known
                 } else {
@@ -205,6 +204,7 @@
             environment: String,
             owner: HTTPInboxTransport
         ) async throws {
+            var existing = existing
             var hosts = owned ?? [:]
             var bindings = hosts.removeValue(forKey: environment) ?? []
             defer {
@@ -226,6 +226,7 @@
                         _ = try await owner.t3(
                             "projects/" + project + "/bindings/" + identifier, method: "DELETE"
                         )
+                        existing.remove(binding)
                     }
                     applied[project]?.remove(source)
                 }
@@ -233,6 +234,15 @@
             }
             for (project, sources) in desired {
                 for source in sources where applied[project]?.contains(source) != true {
+                    if source["kind"] == .string("git_common_dir"), existing.contains(where: {
+                        $0["projectId"] != .string(project) && $0["kind"] == source["kind"]
+                            && $0["value"] == source["value"]
+                            && ($0["subtreeRelPath"] ?? .null) == .null
+                            && [JSONValue.null, source["environmentId"] ?? .null]
+                            .contains($0["environmentId"] ?? .null)
+                    }) {
+                        continue
+                    }
                     if !existing.contains(where: {
                         $0["projectId"] == .string(project) && Self.source($0) == source
                     }) {
