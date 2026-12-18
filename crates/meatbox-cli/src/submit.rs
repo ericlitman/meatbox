@@ -1007,6 +1007,10 @@ impl Command {
                     data["expiresAt"] = json!(end.format(&Rfc3339).map_err(invalid)?);
                 }
                 validate(&data, now()?)?;
+                if let Some(workflow) = &record.t3_workflow {
+                    data["t3Workflow"] = json!(workflow);
+                    data["waitSchema"] = json!(["requestId", "eventId"]);
+                }
                 store.reserve_t3_webhook(&record)?;
                 if record.harness_kind == "t3" {
                     data["t3ProjectId"] = json!(client.t3.t3_project_id);

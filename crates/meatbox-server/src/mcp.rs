@@ -199,7 +199,19 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
             };
             let name = tool["name"].as_str().unwrap();
             let mut args = params["arguments"].clone();
-            if !valid(&args, &tool["inputSchema"]) {
+            let manifest = &args["manifest"];
+            if ["t3Workflow", "workflow", "waitSchema", "runId", "waitName"]
+                .iter()
+                .any(|k| manifest.get(k).is_some() || args.get(k).is_some())
+                || [
+                    manifest["conversationId"].as_str(),
+                    manifest["returnRoute"]["ownerConsumerId"].as_str(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|s| s.starts_with("t3-workflow-"))
+                || !valid(&args, &tool["inputSchema"])
+            {
                 return Ok(invalid());
             }
             let write = !matches!(name, "context" | "check" | "get");

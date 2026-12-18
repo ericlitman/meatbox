@@ -51,6 +51,15 @@ struct Handled {
     event_id: EventId,
     owner_consumer_id: ConsumerId,
     route_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signal: Option<Signal>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Signal {
+    input: serde_json::Value,
+    first_attempt: i64,
+    delivered: Option<bool>,
 }
 
 impl Handled {
@@ -59,6 +68,7 @@ impl Handled {
             event_id: receipt.acknowledgement.event_id.clone(),
             owner_consumer_id: receipt.acknowledgement.owner_consumer_id.clone(),
             route_revision: receipt.version,
+            signal: None,
         }
     }
 }
@@ -269,6 +279,67 @@ impl AccountStore {
         pending(event)?;
         event.owner_consumer_id = current.route.owner_consumer_id;
         Ok(())
+    }
+
+    pub fn workflow_signal(
+        &self,
+        record: &RouteRecord,
+        event: &EventEnvelope,
+        input: serde_json::Value,
+        now: i64,
+        send: impl FnOnce(&serde_json::Value) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        self.validate(record)?;
+        let cid = &record.conversation_id;
+        let _lock = self.lock_conversation(cid)?;
+        if self.route(cid)?.as_ref() != Some(record)
+            || record.t3_workflow.is_none()
+            || event.conversation_id != *cid
+            || record.route.owner_consumer_id != event.owner_consumer_id
+        {
+            return Err(invalid("stale workflow route"));
+        }
+        let mut log = self.handled(cid)?;
+        let index = match log.iter().position(|row| row.event_id == event.event_id) {
+            Some(index) => index,
+            None => {
+                log.push(Handled {
+                    event_id: event.event_id.clone(),
+                    owner_consumer_id: event.owner_consumer_id.clone(),
+                    route_revision: record.route_version(),
+                    signal: Some(Signal {
+                        input: input.clone(),
+                        first_attempt: now,
+                        delivered: None,
+                    }),
+                });
+                self.save_handled(cid, &log)?;
+                log.len() - 1
+            }
+        };
+        let row = &mut log[index];
+        if row.route_revision != record.route_version()
+            || row.owner_consumer_id != event.owner_consumer_id
+        {
+            return Err(invalid("workflow route changed"));
+        }
+        let signal = row
+            .signal
+            .as_mut()
+            .ok_or_else(|| invalid("missing signal attempt"))?;
+        if signal.input != input {
+            return Err(invalid("signal changed"));
+        }
+        if let Some(delivered) = signal.delivered {
+            return Ok(delivered);
+        }
+        if now < signal.first_attempt || now.saturating_sub(signal.first_attempt) >= 7 * 86400 {
+            return Err(invalid("reconcile signal outside T3 retention"));
+        }
+        let delivered = send(&signal.input)?;
+        signal.delivered = Some(delivered);
+        self.save_handled(cid, &log)?;
+        Ok(delivered)
     }
 
     fn handled(&self, conversation: &ConversationId) -> io::Result<Vec<Handled>> {

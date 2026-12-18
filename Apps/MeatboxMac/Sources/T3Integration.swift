@@ -36,6 +36,9 @@ final class MacT3Integration {
         return root.appending(path: "t3-installations").appending(component: slug + ".json")
     }
 
+    var publisherObservers: [String: Task<Void, Never>] = [:]
+    var publisherStatus: [String: String] = [:]
+    var manualCommands: [String: String] = [:]
     private(set) var discovered: [URL] = []
     func discover() async {
         discovered = await endpoints()
@@ -60,10 +63,14 @@ final class MacT3Integration {
     enum Action { case refresh, uninstall }
 
     func cancel() {
+        stopPublisherObservers()
         task?.cancel()
     }
 
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
+        if action == .uninstall {
+            stopPublisherObservers()
+        }
         let prior = task
         guard prior == nil || action == .uninstall else { return }
         prior?.cancel()
@@ -133,6 +140,7 @@ final class MacT3Integration {
                 try await integration.uninstall()
             } else {
                 try await integration.sync()
+                try await rollout(integration, client: client, owner: owner)
                 if let account = owner.accountId {
                     share(grant, server: server, account: account)
                 }
@@ -164,7 +172,7 @@ extension MacT3Integration {
         try store.write(grant, for: server)
     }
 
-    private func connected<Result>(
+    func connected<Result>(
         _ work: @MainActor (T3MCPClient) async throws -> Result
     ) async throws -> Result {
         let server = try await T3Discovery.discover()
@@ -227,6 +235,7 @@ extension MacT3Integration {
                                                 file: installationFile(id, root))
             guard !integration.needsCleanup else { throw T3Error.foreignEntry }
             try await integration.sync(selections)
+            try await rollout(integration, client: client, owner: owner)
             try Task.checkCancellation()
             pending = integration.pending.sorted()
             if integration.outcomes.values.contains(.configured) {

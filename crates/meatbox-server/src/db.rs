@@ -23,6 +23,7 @@ pub(super) type Attempts = Mutex<HashMap<IpAddr, Vec<Instant>>>;
 
 pub(super) struct Database {
     pub account: Account,
+    pub endpoint: tokio::sync::watch::Sender<String>,
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
     pub attempts: Attempts,
@@ -35,12 +36,13 @@ pub(super) struct Database {
     _lock: File,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
     pub account_id: String,
     pub account_display_name: String,
     pub public_url: String,
+    pub migration_seq: i64,
     pub public_key_ed25519: String,
     #[serde(skip)]
     pub key: SigningKey,
@@ -51,6 +53,26 @@ pub(super) struct Account {
 }
 
 impl Account {
+    pub fn read(conn: &Connection, blobs: PathBuf, webhooks: Webhooks) -> rusqlite::Result<Self> {
+        conn.query_row(
+            "SELECT account_id,display_name,signing_key,public_url,migration_seq FROM accounts",
+            [],
+            |row| {
+                let key = SigningKey::from_bytes(&row.get(2)?);
+                Ok(Account {
+                    account_id: row.get(0)?,
+                    account_display_name: row.get(1)?,
+                    public_url: row.get(3)?,
+                    migration_seq: row.get(4)?,
+                    public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
+                    key,
+                    blobs,
+                    webhooks,
+                })
+            },
+        )
+    }
+
     pub fn version(&self, conn: &Connection) -> Result<i64> {
         Ok(conn.query_row(
             "SELECT config_version FROM accounts WHERE account_id=?",
@@ -181,6 +203,13 @@ impl Database {
         )? {
             tx.execute_batch(include_str!("../migrations/0007_t3_return_delivery.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=8)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0008_remote_enrollment.sql"))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
@@ -205,43 +234,38 @@ impl Database {
                         public_url_explicit) VALUES (?,'Meatbox',?,?,?)",
                 params![account_id, seed, url, public_url.is_some()],
             )?;
+            if let bootstrap::Mode::Remote(install, key) = &bootstrap {
+                let start = now();
+                tx.execute(
+                    "INSERT INTO pending_bootstrap(account_id,proposal_id,managed_install_id,
+                created_at,claim_public_key,claim_expires_at) VALUES(?,?,?,?,?,?)",
+                    params![
+                        account_id,
+                        id("proposal").map_err(|e| e.1)?,
+                        install,
+                        start,
+                        key,
+                        start + 300
+                    ],
+                )?;
+            }
             if let bootstrap::Mode::Local(proposal) = &bootstrap {
                 let install = id("install").map_err(|e| e.1)?;
                 tx.execute(
-                    "INSERT INTO pending_bootstrap VALUES (?,?,?,?)",
+                    "INSERT INTO pending_bootstrap(account_id,proposal_id,managed_install_id,created_at) VALUES (?,?,?,?)",
                     params![account_id, proposal, install, now()],
                 )?;
             }
-        } else if !matches!(bootstrap, bootstrap::Mode::Local(_)) {
-            match public_url {
-                Some(url) => tx.execute(
-                    "UPDATE accounts SET public_url=?1,public_url_explicit=1,
-                        config_version=config_version+(public_url<>?1)",
-                    [&url],
-                )?,
-                None => tx.execute(
-                    "UPDATE accounts SET public_url=?1,config_version=config_version+1
-                        WHERE public_url_explicit=0 AND public_url<>?1",
-                    [endpoint::normalize(&default_url).ok_or("invalid default URL")?],
-                )?,
-            };
+        } else if let Some(url) =
+            public_url.filter(|_| !matches!(bootstrap, bootstrap::Mode::Local(_)))
+        {
+            if !tx.query_row("SELECT public_url=? FROM accounts", [url], |r| {
+                r.get::<_, bool>(0)
+            })? {
+                return Err("public URL conflicts with saved account, use endpoint-migrate".into());
+            }
         }
-        let account = tx.query_row(
-            "SELECT account_id,display_name,signing_key,public_url FROM accounts",
-            [],
-            |row| {
-                let key = SigningKey::from_bytes(&row.get(2)?);
-                Ok(Account {
-                    account_id: row.get(0)?,
-                    account_display_name: row.get(1)?,
-                    public_url: row.get(3)?,
-                    public_key_ed25519: B64.encode(key.verifying_key().as_bytes()),
-                    key,
-                    blobs,
-                    webhooks,
-                })
-            },
-        )?;
+        let account = Account::read(&tx, blobs, webhooks)?;
         blobs::remove_orphans(&tx, &account).map_err(|e| e.1)?;
         tx.commit()?;
         let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -252,6 +276,13 @@ impl Database {
             && !tx.query_row("SELECT EXISTS(SELECT 1 FROM credentials)", [], |r| {
                 r.get::<_, bool>(0)
             })? {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_bootstrap WHERE claim_expires_at>?)",
+                [now()],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err("remote owner claim pending".into());
+            }
             Some(Grants::owner().issue(&tx, &account).map_err(|e| e.1)?.1)
         } else {
             None
@@ -259,6 +290,7 @@ impl Database {
         tx.commit()?;
         Ok(Service {
             db: Arc::new(Self {
+                endpoint: tokio::sync::watch::channel(account.public_url.clone()).0,
                 account,
                 writer: Mutex::new(writer),
                 reader: Mutex::new(reader),
@@ -288,9 +320,31 @@ impl Database {
         let mut conn = conn.lock().map_err(|_| INTERNAL)?;
         let changes = conn.total_changes();
         let tx = conn.transaction_with_behavior(mode)?;
-        let (response, commit) = action(&tx, &self.account)?;
+        let mut account = self.account.clone();
+        (account.public_url, account.migration_seq) = tx.query_row(
+            "SELECT public_url,migration_seq FROM accounts WHERE account_id=?",
+            [&account.account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (response, commit) = action(&tx, &account)?;
         if commit {
+            let endpoint = if access == Access::Write && tx.total_changes() != changes {
+                Some(tx.query_row("SELECT public_url FROM accounts", [], |r| {
+                    r.get::<_, String>(0)
+                })?)
+            } else {
+                None
+            };
             tx.commit()?;
+            if let Some(url) = endpoint {
+                self.endpoint.send_if_modified(|current| {
+                    if current == &url {
+                        return false;
+                    }
+                    *current = url;
+                    true
+                });
+            }
             if access != Access::Read && changes != conn.total_changes() {
                 self.changed.notify_waiters();
             }

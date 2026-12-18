@@ -60,7 +60,7 @@ public extension HTTPInboxTransport {
         guard origin == endpoint else { throw PairingProblem.changed }
         let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved")
         if account != nil, let header, (try? reply.verify(nonce, at: origin)) == nil {
-            try follow(header, from: (origin, migrationSeq))
+            try await follow(header, from: (origin, migrationSeq))
             return try await verifyIdentity(expected)
         }
         let identity = try reply.verify(nonce, at: origin)
@@ -71,5 +71,52 @@ public extension HTTPInboxTransport {
             else { throw InboxError.wrongAccount }
         }
         return identity
+    }
+}
+
+public extension HTTPInboxTransport {
+    func migrate(to proposed: URL) async throws -> ServerAccount {
+        let current = try await verifyIdentity()
+        let session = try await sessionInfo()
+        let target = try EndpointMigration.normalized(proposed)
+        guard target.scheme == "https", let sequence = session.migrationSeq,
+              current.endpoint == session.publicUrl else { throw PairingProblem.changed }
+        if current.endpoint != target {
+            let probe = try HTTPInboxTransport(endpoint: target)
+            try await probe.preflight(current)
+            struct Move: Encodable {
+                let expectedPublicUrl: URL
+                let migrationSeq: UInt64
+                let toEndpoint: URL
+                let ttlSeconds = 86400
+            }
+            struct Receipt: Decodable {
+                let signedHeaderValue: String
+            }
+            let body = try JSONEncoder().encode(Move(expectedPublicUrl: current.endpoint,
+                                                     migrationSeq: sequence, toEndpoint: target))
+            guard endpoint == current.endpoint else { throw PairingProblem.changed }
+            let call = try await request("v1/endpoint-migration", method: "POST", body: body)
+            let (data, _) = try await send(call, accepting: [200, 201])
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if endpoint != target {
+                try await follow(receipt.signedHeaderValue, from: (current.endpoint, sequence))
+            }
+        }
+        let verified = try await verifyIdentity(current)
+        guard verified.endpoint == target, try await sessionInfo().publicUrl == target
+        else { throw PairingProblem.changed }
+        return verified
+    }
+
+    private func preflight(_ current: ServerAccount) async throws {
+        let nonce = try Data.randomSecret(count: 32).base64URL
+        let call = try await request("v1/identity", method: "POST",
+                                     body: JSONEncoder().encode(["challenge": nonce]),
+                                     authenticated: false)
+        let reply: ServerIdentity = try await read(call)
+        let identity = try reply.verify(nonce, at: current.endpoint)
+        guard identity.id == current.id, identity.key == current.key
+        else { throw PairingProblem.changed }
     }
 }

@@ -90,6 +90,8 @@ pub struct Routing {
     pub harness: Option<String>,
     #[arg(long, requires = "harness", help = "T3 workflow run ID")]
     run_id: Option<String>,
+    #[arg(long,requires="harness",value_parser=["requestId,eventId"])]
+    wait_schema: Option<String>,
     #[arg(long, requires = "harness", help = "T3 workflow wait name")]
     wait_name: Option<String>,
     #[arg(long, requires = "harness", help = "T3 workflow environment ID")]
@@ -149,7 +151,11 @@ impl Routing {
             None => manifest_workflow,
         };
         if !workflow {
-            if self.run_id.is_some() || self.wait_name.is_some() || self.environment_id.is_some() {
+            if self.run_id.is_some()
+                || self.wait_name.is_some()
+                || self.environment_id.is_some()
+                || self.wait_schema.is_some()
+            {
                 return Err(invalid(
                     "--run-id, --wait-name and --environment-id require --harness t3-workflow",
                 ));
@@ -179,6 +185,16 @@ impl Routing {
                     ))
                 })
         };
+        if data["t3Workflow"]
+            .get("waitSchema")
+            .is_some_and(|v| v != &json!(["requestId", "eventId"]))
+            || (self.wait_schema.is_none()
+                && data["t3Workflow"]["waitSchema"] != json!(["requestId", "eventId"]))
+        {
+            return Err(invalid(
+                "declare --wait-schema requestId,eventId for a structured workflow wait",
+            ));
+        }
         let route = T3WorkflowRoute {
             run_id: value(&self.run_id, "runId", "--run-id")?,
             wait_name: value(&self.wait_name, "waitName", "--wait-name")?,

@@ -6,7 +6,17 @@ mod local;
 mod project;
 mod requests;
 mod routes;
+mod serve_config;
+mod service;
+mod setup;
 mod submit;
+mod workflow_signal;
+
+fn secret_bytes<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes)?;
+    Ok(bytes)
+}
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use client::{field, Client};
@@ -64,6 +74,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(subcommand)]
+    Setup(setup::Setup),
     #[command(about = "Install the bundled Meatbox skill for local agents")]
     Install,
     #[command(about = "Remove unmodified local Meatbox skills and links")]
@@ -203,8 +215,16 @@ impl Serve {
             Some(grant) => service.with_t3_credentials(Arc::new(move |_| Ok(Some(grant.clone())))),
             None => service,
         };
-        row["endpoint"] = json!(service.public_url());
-        let _advertisement = local::Advertisement::start(service.public_url());
+        let mut endpoints = service.endpoints();
+        row["endpoint"] = json!(*endpoints.borrow());
+        tokio::spawn(async move {
+            loop {
+                let _advertisement = local::Advertisement::start(&endpoints.borrow_and_update());
+                if endpoints.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
         if self.json_startup {
             if let Some(token) = &service.bootstrap_token {
                 row["ownerToken"] = json!(token);
@@ -346,6 +366,7 @@ fn run(cli: Cli) -> Result<()> {
     t3.t3_environment_id = cli.t3_environment_id.or(t3.t3_environment_id);
     let client = Client::new(state.clone(), cli.account, t3);
     let output = match command {
+        Command::Setup(settings) => settings.execute(&client)?,
         Command::Install => install::apply(false)?,
         Command::Uninstall => install::apply(true)?,
         Command::Requests(cmd) => cmd.execute(&client)?,
@@ -398,10 +419,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::EndpointMigrate {
             to_endpoint,
             ttl_seconds,
-        } => client.post(
-            "/v1/endpoint-migration",
-            json!({"toEndpoint":to_endpoint,"ttlSeconds":ttl_seconds}),
-        )?,
+        } => client.migrate(to_endpoint, ttl_seconds)?,
     };
     println!("{output}");
     Ok(())

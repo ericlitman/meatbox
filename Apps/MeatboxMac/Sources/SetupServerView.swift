@@ -5,7 +5,6 @@ struct SetupServerView: View {
     @Bindable var session: SetupSession
     @FocusState private var pairingFocused: Bool
     @FocusState private var addressFocused: Bool
-    @State private var installTarget: String?
     @Environment(\.palette) private var palette
     @State private var input = ""
     @State private var address = ""
@@ -206,23 +205,21 @@ struct SetupServerView: View {
                 }
             }
             Spacer()
-            Button("Install on \(host.name)") {
-                copied = false
-                installTarget = host.id
-            }
-            .buttonStyle(ReaderButton(height: 32))
-            .popover(isPresented: Binding(
-                get: { installTarget == host.id },
-                set: {
-                    if !$0 {
-                        installTarget = nil
+            if let remote = session.remote, remote.host == host.id {
+                VStack(alignment: .trailing) {
+                    Text("Tailnet only · \(remote.endpoint.absoluteString) → 127.0.0.1:7420")
+                        .textSelection(.enabled)
+                    if let enrollment = remote.enrollment {
+                        Text(enrollment.service)
+                        Text("Compare \(PairRequestCode.display(enrollment.code)) in T3 Code.")
+                        Button("Codes match · Claim server") { session.claim(remote) }
+                    } else {
+                        Button("Approve HTTPS and install") { session.approve(remote) }
                     }
-                }
-            )) {
-                VStack(alignment: .leading) {
-                    Text("Run on \(host.name)").font(Appearance.subject)
-                    installCommand
-                }.padding().frame(width: 360)
+                }.disabled(session.busy)
+            } else {
+                Button("Install on \(host.name)") { session.prepare(host) }
+                    .buttonStyle(ReaderButton(height: 32)).disabled(session.busy)
             }
         }.frame(minHeight: 50)
     }
@@ -238,15 +235,16 @@ struct SetupServerView: View {
         }
     }
 
-    private static let command = """
-    : "${MEATBOX_PUBLIC_URL:?Set MEATBOX_PUBLIC_URL to the HTTPS URL of this host}" && \\
+    static let installer = """
     file=$(mktemp) && \\
     curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
     147111f0f55b6714fcc10a7d6a8230054ca206b0/scripts/install.sh && \\
     if command -v sha256sum >/dev/null; then sum=$(sha256sum "$file"); \
     else sum=$(shasum -a 256 "$file"); fi && \\
     test "${sum%% *}" = \
-    6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && sh "$file" && \\
-    "$HOME/.local/bin/meatbox" serve --bootstrap-owner --public-url "$MEATBOX_PUBLIC_URL"
+    6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
+    sh "$file" --version v0.1.0 --install-dir "$HOME/.local/share/meatbox/bin" && \\
+    "$HOME/.local/share/meatbox/bin/meatbox" setup
     """
+    private static let command = installer + " inspect"
 }

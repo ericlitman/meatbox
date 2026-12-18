@@ -16,21 +16,32 @@ public struct PairRequest: Decodable, Sendable, Identifiable {
     public let deviceName: String
     public let proposedCredentialId: String
     public let proposedTokenHash: String
+    public let purpose: String?
+    public let environmentId: String?
     public let expiresAt: Timestamp
 
     public func code(for account: ServerAccount) -> String {
         PairRequestCode.derive(requestId: requestId, account: account,
-                               credentialId: proposedCredentialId, tokenHash: proposedTokenHash)
+                               credentialId: proposedCredentialId, tokenHash: proposedTokenHash,
+                               purpose: purpose, environment: environmentId)
     }
 }
 
 public enum PairRequestCode {
     static func derive(
-        requestId: String, account: ServerAccount, credentialId: String, tokenHash: String
+        requestId: String, account: ServerAccount, credentialId: String, tokenHash: String,
+        purpose: String? = nil, environment: String? = nil
     ) -> String {
-        let message = ["meatbox-pair-request-v1", requestId, account.id.stringValue,
+        var message = ["meatbox-pair-request-v1", requestId, account.id.stringValue,
                        account.key, account.endpoint.absoluteString, credentialId, tokenHash]
             .joined(separator: "\n")
+        if let purpose, let environment {
+            message += "\n\(purpose)\n\(environment)"
+        }
+        return comparison(message)
+    }
+
+    static func comparison(_ message: String) -> String {
         let bits = SHA256.hash(data: Data(message.utf8)).prefix(5)
             .reduce(UInt64.zero) { $0 << 8 | UInt64($1) }
         let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
@@ -125,15 +136,17 @@ public extension HTTPInboxTransport {
     }
 
     func decidePairingRequest(
-        _ pending: PairRequest, account: ServerAccount, approve: Bool
+        _ pending: PairRequest, account: ServerAccount, approve: Bool, projects: [String]? = nil
     ) async throws {
         struct Decision: Encodable {
             let approve: Bool
             let code: String
+            let approvedProjectIds: [String]?
         }
         _ = try await verifyIdentity(account)
         let body = try JSONEncoder().encode(Decision(approve: approve,
-                                                     code: pending.code(for: account)))
+                                                     code: pending.code(for: account),
+                                                     approvedProjectIds: projects))
         _ = try await send(request("v1/pair/requests/\(pending.id)/decision", method: "POST",
                                    body: body))
     }

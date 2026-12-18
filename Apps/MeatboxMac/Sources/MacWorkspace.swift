@@ -22,7 +22,7 @@ final class MacWorkspace {
     let summaries = InboxRowSummaries()
     let shortcut = GlobalShortcutController()
     private(set) var accounts: [SavedAccount] = []
-    private(set) var current: SavedAccount?
+    var current: SavedAccount?
     private(set) var store: InboxStore?
     private(set) var media: AttachmentStore?
     private(set) var notifications: MacNotificationController?
@@ -128,6 +128,7 @@ final class MacWorkspace {
                 }
             }
             guard self.store === store else { return }
+            await reconcileEndpoint()
             do { try reloadReviews() } catch { report(error) }
             await notifications?.reconcile(store.cache, freshness: store.freshness)
         } else {
@@ -336,7 +337,7 @@ extension MacWorkspace {
         await refresh()
     }
 
-    private func save(_ list: [SavedAccount]) throws {
+    func save(_ list: [SavedAccount]) throws {
         try UserDefaults.standard.set(JSONEncoder().encode(list), forKey: "accounts")
         accounts = list
     }

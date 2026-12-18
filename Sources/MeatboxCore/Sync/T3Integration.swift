@@ -3,6 +3,7 @@
     import Foundation
 
     @MainActor public final class T3Integration {
+        public private(set) var publishers: [String: JSONValue] = [:]
         public private(set) var outcomes: [String: InstallationOutcome] = [:]
         public private(set) var names: [String: String] = [:]
         let owner: HTTPInboxTransport
@@ -67,6 +68,11 @@
                 do {
                     if host != client.server.environmentId {
                         try await checkRemote(host, info: hosts[host], endpoint: endpoint)
+                        let result = try await client.call("orchestrator_capabilities",
+                                                           ["environmentId": .string(host)])
+                        if result["providers"] != nil {
+                            publishers[host] = try HostProviders(result).publisher
+                        }
                     }
                     let selection = selections[host] ?? record
                         .selections[host] ?? .all(excluding: [])

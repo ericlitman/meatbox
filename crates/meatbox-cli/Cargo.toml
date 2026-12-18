@@ -9,6 +9,9 @@ name = "meatbox"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "=0.23.1"
+ed25519-dalek = "=3.0.0"
+getrandom = "=0.4.4"
 meatbox-harness = { path = "../meatbox-harness" }
 meatbox-core = { path = "../meatbox-core" }
 meatbox-server = { path = "../meatbox-server" }

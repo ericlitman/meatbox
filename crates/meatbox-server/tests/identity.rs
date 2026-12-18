@@ -241,14 +241,67 @@ async fn owner_contracts() {
         );
     }
 
-    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60});
-    assert_eq!(
-        post(router.clone(), "/v1/endpoint-migration", owner, moved)
-            .await
-            .0,
-        201
-    );
+    let moved = json!({"toEndpoint":"https://new.example","ttlSeconds":60,
+        "expectedPublicUrl":"https://inbox.example","migrationSeq":0});
+    let mut endpoints = service.endpoints();
+    let commit = |body| post(router.clone(), "/v1/endpoint-migration", owner, body);
+    let first = commit(moved.clone()).await;
+    assert_eq!(first.0, 201);
+    assert!(endpoints.has_changed().unwrap());
+    assert_eq!(*endpoints.borrow_and_update(), "https://new.example");
+    let second = commit(moved.clone()).await;
+    assert_eq!(second.0, 200);
+    assert_eq!(second.1, first.1);
+    let mut stale = moved.clone();
+    stale["toEndpoint"] = json!("https://other.example");
+    assert_eq!(commit(stale).await.0, 409);
+    assert!(!endpoints.has_changed().unwrap());
+    let current = send(
+        router.clone(),
+        request("GET", "/v1/session", owner),
+        Value::Null,
+    )
+    .await
+    .2;
+    assert_eq!(current["migrationSeq"], 1);
+    assert_eq!(current["publicUrl"], "https://new.example");
+    let health = send(router.clone(), request("GET", "/health", None), Value::Null)
+        .await
+        .2;
+    assert_eq!(health["endpoint"], current["publicUrl"]);
+    let config = send(
+        router.clone(),
+        request("GET", "/v1/config", owner),
+        Value::Null,
+    )
+    .await
+    .2;
+    assert_eq!(config["publicUrl"], current["publicUrl"]);
+    let offer = post(
+        router.clone(),
+        "/v1/pair/offers",
+        owner,
+        json!({
+            "credentialKind":"owner_device", "label":"phone", "ttlSeconds":300,
+            "includeShortCode":true, "allowedOperations":["*"], "allowAllProjects":true
+        }),
+    )
+    .await
+    .1;
+    assert!(offer["pairingUri"]
+        .as_str()
+        .unwrap()
+        .contains("https%3A%2F%2Fnew.example"));
+    assert_eq!(offer["shortCode"].as_str().unwrap().len(), 8);
     drop((router, service));
+    assert!(Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        false,
+        Webhooks::PublicOnly
+    )
+    .await
+    .is_err());
     let service = Service::open(
         dir.path().into(),
         "https://new.example".into(),

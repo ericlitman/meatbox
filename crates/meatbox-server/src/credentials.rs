@@ -25,6 +25,13 @@ pub(super) struct Credential {
 }
 
 impl Credential {
+    pub fn workflow(&self, conn: &Connection) -> Result<Option<String>> {
+        Ok(conn.query_row(
+            "SELECT workflow_environment_id FROM credentials WHERE credential_id=?",
+            [&self.credential_id],
+            |r| r.get(0),
+        )?)
+    }
     pub fn require_owner(&self) -> Result<()> {
         if self.grants.manages() {
             Ok(())
@@ -93,8 +100,17 @@ impl Grants {
         credential_id: String,
         token: &str,
     ) -> Result<Credential> {
+        self.insert_hash(conn, account, credential_id, Sha256::digest(token).into())
+    }
+
+    pub fn insert_hash(
+        self,
+        conn: &Connection,
+        account: &Account,
+        credential_id: String,
+        hash: [u8; 32],
+    ) -> Result<Credential> {
         self.validate(conn, account)?;
-        let hash = Sha256::digest(token);
         conn.execute(
             "INSERT INTO credentials(credential_id,account_id,kind,label,secret_hash,
                 allowed_operations_json,allow_all_projects) VALUES (?,?,?,?,?,?,?)",
@@ -189,6 +205,8 @@ pub(super) async fn session(auth: Auth) -> Result<Response> {
         if let (Value::Object(fields), Value::Object(identity)) = (&mut data, json!(credential)) {
             fields.extend(identity);
         }
+        let workflow = credential.workflow(conn)?;
+        data["workflowEnvironmentId"] = json!(workflow);
         data["configVersion"] = json!(account.version(conn)?);
         data["serverTime"] = json!(timestamp(now())?);
         Ok(Json(data).into_response())

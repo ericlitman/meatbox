@@ -14,6 +14,7 @@ pub struct T3HarnessAdapter {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct T3WorkflowRoute {
     pub run_id: String,
     pub wait_name: String,
@@ -22,6 +23,12 @@ pub struct T3WorkflowRoute {
 
 impl T3WorkflowRoute {
     pub fn validate(&self) -> io::Result<()> {
+        if self.run_id.starts_with('-') || self.wait_name.starts_with('-') {
+            return Err(invalid("invalid workflow argument"));
+        }
+        format!("t3-workflow-{}", self.environment_id)
+            .parse::<ConsumerId>()
+            .map_err(|_| invalid("invalid workflow consumer"))?;
         self.environment_id
             .parse::<ConsumerId>()
             .map_err(|_| invalid("invalid T3 workflow environmentId"))?;

@@ -77,7 +77,7 @@ public struct OwnerEnrollment: Sendable {
             credentials: credentials, migrationSeq: current.migrationSeq
         )
         SyncedEnrollmentStore.dismiss(account.id, removed: false)
-        try? SyncedEnrollmentStore.export(current)
+        _ = try? SyncedEnrollmentStore.export(current)
     }
 
     public func finish(_ account: AccountId) {
@@ -110,7 +110,9 @@ public struct OwnerEnrollment: Sendable {
         return account
     }
 
-    public func export(_ transport: HTTPInboxTransport) async throws -> ServerAccount {
+    public func export(
+        _ transport: HTTPInboxTransport
+    ) async throws -> (account: ServerAccount, synchronized: Bool) {
         let session = try await transport.sessionInfo()
         let account = try await transport.verifyIdentity()
         guard let token = try credentials.token(for: account.id),
@@ -118,8 +120,7 @@ public struct OwnerEnrollment: Sendable {
         else { throw PairingProblem.changed }
         let record = await SyncedEnrollment(account: account, credentialId: session.credentialId,
                                             token: token, migrationSeq: transport.migrationSeq)
-        try? SyncedEnrollmentStore.export(record)
-        return account
+        return (account, (try? SyncedEnrollmentStore.export(record)) == true)
     }
 
     public func requestApproval(

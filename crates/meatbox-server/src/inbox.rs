@@ -505,6 +505,24 @@ pub(super) fn create_request(
         .as_str()
         .or(input["standaloneOwnerId"].as_str())
         .unwrap_or(&rid);
+    let mut routing = input["returnRoute"].clone();
+    if routing.get("t3Workflow").is_some()
+        || ["workflow", "runId", "waitName"]
+            .iter()
+            .any(|key| input.get(key).is_some())
+    {
+        return Err(FORBIDDEN);
+    }
+    if let Some(workflow) = input.get("t3Workflow") {
+        if !routing.is_object() {
+            return Err(INVALID);
+        }
+        routing["t3Workflow"] = workflow.clone();
+        routing["waitSchema"] = input["waitSchema"].clone();
+    } else if input.get("waitSchema").is_some() {
+        return Err(FORBIDDEN);
+    }
+    events::workflow_route(conn, caller, conversation, &routing)?;
     let route = if check {
         events::consumer_active(conn, account, conversation, Some(&project.project_id))?;
         serde_json::from_value(input["returnRoute"].clone()).map_err(|_| INVALID)?
@@ -514,7 +532,7 @@ pub(super) fn create_request(
             account,
             caller,
             conversation,
-            &input["returnRoute"],
+            &routing,
             false,
             Some(&project.project_id),
         )?

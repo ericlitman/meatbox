@@ -283,6 +283,7 @@ extension IOSAppCoordinator {
 
     func synced(_ store: InboxStore) async {
         guard store === inbox else { return }
+        await refreshEndpoint()
         monitorApprovals()
         await notifications?.reconcile(store.cache, freshness: store.freshness)
         for request in store.cache.requests.values where request.revision.state.isTerminal {
@@ -350,12 +351,15 @@ extension IOSAppCoordinator {
         }
     }
 
+    func replaceEndpoint(_ account: InboxAccount) {
+        accounts[0] = account
+        do { try persist() } catch { self.error = PairingProblem.save.message }
+    }
+
     private func persist() throws {
         try UserDefaults.standard.set(JSONEncoder().encode(accounts), forKey: "accounts")
     }
-}
 
-extension IOSAppCoordinator {
     func discover(_ endpoints: [URL]) async throws {
         discoveredServers = try await ServerDiscovery.discover(saved: accounts,
                                                                additionalEndpoints: endpoints)
@@ -390,11 +394,5 @@ extension IOSAppCoordinator {
         if !starting {
             Task { await refresh() }
         }
-    }
-}
-
-extension Timestamp {
-    var instant: Date {
-        Date(timeIntervalSince1970: Double(unixSeconds) + Double(nanoseconds) / 1_000_000_000)
     }
 }

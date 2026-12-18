@@ -165,3 +165,34 @@ once per conversation. `publish --webhook-url` on a T3 conversation runs only in
 thread. If submission status is unknown, the error carries `idempotencyKey`. If a step fails
 after the server created the request, the error also carries `requestId`. Retry with
 `--idempotency-key <key>` and the same arguments to reconcile.
+
+## HTTPS and enrollment
+
+`meatbox setup inspect` returns a proposed HTTPS URL, backend, visibility and reuse flag.
+After consent, `meatbox setup https --approve <url> --account-id <id> --key <server-key>
+--current <old-url>` applies a conditional Serve update and checks the pinned identity.
+`meatbox endpoint-migrate <url>` uses the saved owner profile. An authenticated move includes
+`expectedPublicUrl`, `migrationSeq`, `toEndpoint` and `ttlSeconds`. Clients verify a fresh
+32-byte challenge before sending credentials to a signed destination.
+
+The linked server installer uses `meatbox setup server --version 0.1.0 --approve <url>
+--installation-id <id> --claim-key=<public-key>`. Only the public signed claim and service
+status may leave the host. The Mac signs the claim, credential ID and SHA-256 token hash.
+
+For a publisher, set `MEATBOX_STATE_DIR` to a private directory. Run `meatbox setup publisher
+--url <https-url> --account-id <id> --key <server-key> --environment-id <environment>`.
+Add `--workflow` in a different directory for a dedicated workflow publisher. Keep the CLI
+running while approving the eight-character code and project list. Preserve existing profiles.
+
+## Workflow waits
+
+```json
+{"t3Workflow":{"runId":"run-demo","waitName":"decision/release",
+ "environmentId":"env-demo","waitSchema":["requestId","eventId"]}}
+```
+
+Use this field in a creation manifest. The listener checks the local T3 home, saved route,
+publisher and current answer. `meatbox listen --t3-workflow --t3-mcp-grant <private-file>`
+uses a local authenticated T3 delivery grant instead of the CLI. The MCP operation is
+`t3_workflow` with `action` set to `signal`, `runId`, `wait`, `signalId` equal to the
+event ID, and `value` containing `requestId` and `eventId`. Never include the grant in a prompt.

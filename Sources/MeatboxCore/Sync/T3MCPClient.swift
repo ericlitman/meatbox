@@ -5,6 +5,7 @@
         private let session = URLSession(configuration: .ephemeral)
         public nonisolated let server: T3Server
         private let grant: T3Grant
+        public nonisolated let generation: UUID?
         private var sessionId: String?
         private var sequence = 0
 
@@ -14,6 +15,7 @@
                 grant.expiresAt > Date() else { throw T3Error.reconnect }
             self.server = server
             self.grant = grant
+            generation = grant.grantGeneration
         }
 
         public func start() async throws {

@@ -124,7 +124,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return token
     }
 
-    private func resource(
+    func resource(
         _ id: RequestId,
         _ operation: String,
         method: String = "GET",
@@ -156,7 +156,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         _ response: URLResponse,
         for request: URLRequest,
         sentTo origin: Destination
-    ) throws -> HTTPURLResponse {
+    ) async throws -> HTTPURLResponse {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard request.value(forHTTPHeaderField: "Authorization") != nil else { return http }
@@ -171,32 +171,48 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
             throw InboxError.wrongAccount
         }
         if let header = http.value(forHTTPHeaderField: "X-Meatbox-Endpoint-Moved") {
-            try follow(header, from: (origin.url, origin.sequence))
+            try await follow(header, from: (origin.url, origin.sequence))
         }
         if let version = http.value(forHTTPHeaderField: "X-Meatbox-Config-Version") {
             configVersion = UInt64(version)
         }
         return http
     }
+}
 
-    func follow(_ header: String, from origin: (url: URL, sequence: UInt64)) throws {
+public extension HTTPInboxTransport {
+    internal func follow(_ header: String, from origin: (url: URL, sequence: UInt64)) async throws {
         guard let account, let key, let token else { throw InboxError.wrongAccount }
+        let move = try EndpointMigration.verify(header, publicKey: key, account: account.accountId,
+                                                current: origin, now: Date())
+        guard move.seq > destination.sequence else { return }
+        guard let url = URL(string: move.toEndpoint),
+              url.scheme == "https" || origin.url.scheme == "http" &&
+              url.host == origin.url.host && url.port == origin.url.port,
+              try EndpointMigration.normalized(url) == url else { throw URLError(.badURL) }
+        let probe = try HTTPInboxTransport(endpoint: url)
+        let identity = try await probe.verifyIdentity()
+        guard identity.id == account.accountId, identity.key == key.base64URL
+        else { throw InboxError.wrongAccount }
         try account.access {
-            let move = try EndpointMigration.verify(header, publicKey: key,
-                                                    account: account.accountId,
-                                                    current: origin, now: Date())
-            guard let url = URL(string: move.toEndpoint) else { throw URLError(.badURL) }
-            if move.seq > destination.sequence {
-                let next = try Destination(url: EndpointMigration.normalized(url),
-                                           sequence: move.seq,
-                                           publicKeyEd25519: destination.publicKeyEd25519)
-                try account.write(next, to: account.endpointFile(for: token))
+            let file = account.endpointFile(for: token)
+            guard try credentials?.token(for: account.accountId) == token,
+                  move.seq > destination.sequence else { return }
+            let stored = try account.load(Destination.self, at: file)
+            if let saved = stored, saved.sequence >= move.seq {
+                guard saved.publicKeyEd25519 == identity.key else { throw InboxError.wrongAccount }
+                destination = saved
+            } else {
+                let next = Destination(url: url, sequence: move.seq, publicKeyEd25519: identity.key)
+                try account.write(next, to: file)
                 destination = next
             }
+            verifiedDestination = nil
+            configVersion = nil
         }
     }
 
-    func send(
+    internal func send(
         _ request: URLRequest, accepting: Set<Int> = [200], file: URL? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         let origin = destination
@@ -205,7 +221,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         } else {
             try await session.data(for: request, delegate: TransferDelegate())
         }
-        let http = try verified(response, for: request, sentTo: origin)
+        let http = try await verified(response, for: request, sentTo: origin)
         guard !accepting.contains(http.statusCode) else { return (data, http) }
         let failure = try? JSONDecoder().decode(FailureBody.self, from: data)
         switch (http.statusCode, failure?.code) {
@@ -221,16 +237,16 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         throw InboxError.rejected(http.statusCode, failure?.code ?? "http_error")
     }
 
-    func read<T: Decodable>(_ request: URLRequest) async throws -> T {
+    internal func read<T: Decodable>(_ request: URLRequest) async throws -> T {
         let (data, _) = try await send(request)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    public func health() async throws -> MeatboxRuntime.LocalHealth {
+    func health() async throws -> MeatboxRuntime.LocalHealth {
         try await read(request("health", authenticated: false))
     }
 
-    public func sessionInfo() async throws -> AccountSession {
+    func sessionInfo() async throws -> AccountSession {
         let result: AccountSession = try await read(request("v1/session"))
         guard result.accountId == accountId, result.publicKeyEd25519 == key?.base64URL,
               result.credentialKind == "owner_device", result.allowAllProjects,
@@ -240,7 +256,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return result
     }
 
-    public func config(etag: String? = nil) async throws -> (config: InboxConfig, etag: String)? {
+    func config(etag: String? = nil) async throws -> (config: InboxConfig, etag: String)? {
         var call = try await request("v1/config")
         call.setValue(etag, forHTTPHeaderField: "If-None-Match")
         let (data, http) = try await send(call, accepting: [200, 304])
@@ -254,18 +270,18 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return (config, tag)
     }
 
-    public func snapshot() async throws -> SyncSnapshot {
+    func snapshot() async throws -> SyncSnapshot {
         try await read(request("v1/sync/snapshot"))
     }
 
-    public func changes(cursor: UInt64) async throws -> SyncPage {
+    func changes(cursor: UInt64) async throws -> SyncPage {
         try await read(request("v1/sync", query: [
             URLQueryItem(name: "cursor", value: String(cursor)),
             URLQueryItem(name: "limit", value: "500"),
         ]))
     }
 
-    public func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
+    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
         var call = try await resource(
             pending.requestId,
             pending.route,
@@ -276,7 +292,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         return try await read(call)
     }
 
-    public func download(
+    func download(
         _ digest: ContentDigest,
         range: ClosedRange<UInt64>? = nil,
         progress: @escaping @Sendable (Int64) -> Void = { _ in }
@@ -292,7 +308,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         let origin = destination
         let (url, response) = try await session.download(for: call, delegate: delegate)
         do {
-            let http = try verified(response, for: call, sentTo: origin)
+            let http = try await verified(response, for: call, sentTo: origin)
             guard try http.delivers(range, to: url) else {
                 throw InboxError.rejected(http.statusCode, "blob")
             }
@@ -321,7 +337,7 @@ extension HTTPInboxTransport {
         guard case let .response(response)? = try await iterator.next() else {
             throw CancellationError()
         }
-        let http = try verified(response, for: call, sentTo: origin)
+        let http = try await verified(response, for: call, sentTo: origin)
         switch http.statusCode {
         case 206:
             return try BlobBody(start: offset, declaredLength: http.servedRange(from: offset),
@@ -356,44 +372,5 @@ public extension HTTPInboxTransport {
             try account.write(destination, to: account.endpointFile(for: token))
             try credentials.setToken(token, for: account.accountId)
         }
-    }
-}
-
-public extension HTTPInboxTransport {
-    func draft(_ id: RequestId, revision: UInt32) async throws -> RemoteDraft {
-        try await read(resource(id, "drafts", query: [
-            URLQueryItem(name: "baseRevision", value: String(revision)),
-        ]))
-    }
-
-    func putDraft(
-        _ draft: DraftDocument,
-        expectedVersion: UInt64
-    ) async throws -> RemoteDraft {
-        guard draft.accountId == account?.accountId else { throw InboxError.wrongAccount }
-        struct Update: Encodable {
-            let baseRevision: UInt32
-            let expectedVersion: UInt64
-            let draft: DraftDocument
-        }
-        let update = Update(baseRevision: draft.baseRevision, expectedVersion: expectedVersion,
-                            draft: draft.synced)
-        return try await read(resource(draft.requestId, "drafts", method: "PUT",
-                                       body: JSONEncoder().encode(update)))
-    }
-
-    func deleteDraft(
-        _ id: RequestId,
-        revision: UInt32,
-        branchId: String,
-        expectedVersion: UInt64? = nil
-    ) async throws {
-        let call = try await resource(id, "drafts", method: "DELETE", query: [
-            URLQueryItem(name: "baseRevision", value: String(revision)),
-            URLQueryItem(name: "branchId", value: branchId),
-        ] + (expectedVersion.map {
-            [URLQueryItem(name: "expectedVersion", value: String($0))]
-        } ?? []))
-        _ = try await send(call, accepting: [200, 204])
     }
 }
