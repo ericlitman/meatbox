@@ -83,6 +83,16 @@ enum LocalInstallation {
         throw PairingProblem.unreachable
     }
 
+    static func skill(_ command: String, binary: URL) throws {
+        let task = Process()
+        task.executableURL = binary
+        task.arguments = [command]
+        task.standardOutput = FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     private static func installCLI(_ source: URL) throws {
         let manager = FileManager.default
         let folder = URL.homeDirectory.appending(path: ".local/share/meatbox/bin")
@@ -105,6 +115,7 @@ enum LocalInstallation {
         } else {
             try manager.moveItem(at: staged, to: destination)
         }
+        try skill("install", binary: destination)
         let bin = URL.homeDirectory.appending(path: ".local/bin")
         guard ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":")
             .contains(Substring(bin.path)) == true else { return }

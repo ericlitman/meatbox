@@ -166,6 +166,13 @@ impl Database {
                 "../migrations/0005_bootstrap_and_pair_requests.sql"
             ))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=6)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0006_t3_installations.sql"))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;

@@ -4,6 +4,16 @@ The [examples](examples.md) are complete `DecisionRequest` records. Copy the rel
 into a new submission. Let the service assign identity, timestamps and authority. Omit absent
 optional fields. A question mark below marks an optional field and stays out of JSON.
 
+## HTTP MCP
+
+For `check` and `ask`, pass `context: { environmentId, threadId, projectId? }` and
+`manifest: { presentation, evidence, interaction, expiresAt? }`. Use `project` for the
+Meatbox slug. Add `idempotencyKey` to `ask`. For permissions, name the project and set
+`explicitProjectConfirmed` in the manifest. For each attachment include exactly one of
+`contentText` (UTF-8), `contentBase64` (standard base64) or an authorized `availability`.
+Optional `digest` and `byteSize` must match the bytes. The encoded request must fit in 8 MiB.
+Use the CLI for local paths and larger uploads.
+
 ## Request creation
 
 For `--file`, start with `presentation`, `evidence` and `interaction`. Put `expiresAt` at the

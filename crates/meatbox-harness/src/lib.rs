@@ -137,6 +137,8 @@ impl RouteRecord {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
     pub harness_kind: String,
     pub account_scope: AccountId,
     pub conversation_id: ConversationId,
@@ -243,6 +245,9 @@ pub trait HarnessAdapter {
     fn verify_deep_link(&self) -> Option<String> {
         None
     }
+    fn environment_id(&self) -> Option<String> {
+        self.workflow_route().map(|r| r.environment_id.clone())
+    }
     fn project_hints(&self) -> Vec<String> {
         vec![]
     }
@@ -262,6 +267,7 @@ pub trait HarnessAdapter {
             git(&workspace_path, &["remote", "get-url", "origin"]).and_then(public_remote);
         let branch = git(&workspace_path, &["branch", "--show-current"]);
         Ok(HarnessContext {
+            environment_id: self.environment_id(),
             harness_kind: self.kind().into(),
             account_scope,
             conversation_id: self

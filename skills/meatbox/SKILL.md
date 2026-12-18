@@ -15,6 +15,23 @@ Ask a direct question. Give the observation
 that changes the choice, its source and its date. For each option, say what happens if selected.
 Recommend an option when the evidence supports one. Keep blind comparisons neutral.
 
+## In a T3 thread
+
+Use the Meatbox HTTP MCP tools first. Pass the current `context` with `environmentId`,
+`threadId` and the T3 `projectId` when available. If missing, use `t3_environment_read {}`
+and `t3_thread_list { "limit": 1 }`. Verify the thread matches this conversation before use.
+Call `context` to resolve the project. Call `check` with the creation manifest, then `ask`
+with the same manifest and a stable `idempotencyKey`. Send bytes inline as `contentText`
+or `contentBase64`. See [formats](references/formats.md).
+
+If staged, use the returned `schedule_task` arguments in this thread and pass its private
+`webhookUrl`, `scheduledTaskId`, request ID and revision to `connect_return_route`.
+Keep the URL out of messages. Use `get` to read the current answer, `reply` for a
+clarification and `ack` after handling the event. If MCP is unavailable, use the CLI below.
+Pass `--t3-environment-id`, `--t3-thread-id` and `--t3-project-id` to override the local
+T3 identity. Run `meatbox install` to install this skill or `meatbox uninstall` to remove
+unmodified local copies and links.
+
 ## Choose the interaction
 
 Use the family to find an [example](references/examples.md). Write the wire kind in JSON.

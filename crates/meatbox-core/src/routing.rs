@@ -167,6 +167,8 @@ impl Directory {
                     if source.kind != observed.kind
                         || source.value != observed.value
                         || source.environment_id != observed.environment_id
+                            && !(source.kind == BindingKind::GitCommonDir
+                                && source.environment_id.is_none())
                     {
                         continue;
                     }

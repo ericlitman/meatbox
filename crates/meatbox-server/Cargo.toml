@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+meatbox-harness = { path = "../meatbox-harness" }
 meatbox-core = { path = "../meatbox-core" }
 axum = "=0.8.9"
 base64 = "=0.23.1"

@@ -1,0 +1,133 @@
+#if os(macOS)
+    import Foundation
+
+    public enum T3Error: Error, Equatable {
+        case absent, stopped, mismatch, unreachable, invalidResponse, reconnect, denied
+        case foreignEntry, remoteLoopback, incompleteScan
+    }
+
+    public struct T3Server: Sendable {
+        public let environmentId: String
+        public let endpoint: URL
+        public let home: URL
+
+        public var issuer: String {
+            String(endpoint.absoluteString.dropLast("/mcp".count))
+        }
+
+        func address(_ path: String) throws -> URL {
+            guard let url = URL(string: issuer + path) else { throw T3Error.mismatch }
+            return url
+        }
+
+        static func loopback(_ url: URL) -> Bool {
+            guard let host = url.host()?.lowercased() else { return false }
+            if ["localhost", "localhost.", "[::1]", "::1"].contains(host) {
+                return true
+            }
+            var address = in_addr()
+            return inet_aton(host, &address) != 0 && UInt32(bigEndian: address.s_addr) >> 24 == 127
+        }
+
+        static func valid(_ url: URL) -> Bool {
+            url.host()?.isEmpty == false && url.user == nil && url.password == nil
+                && url.query == nil && url.fragment == nil
+                && (url.scheme == "https" || url.scheme == "http" && loopback(url))
+        }
+    }
+
+    public enum T3Discovery {
+        public static var home: URL {
+            if let path = ProcessInfo.processInfo.environment["T3CODE_HOME"], !path.isEmpty {
+                return URL(filePath: path)
+            }
+            return URL.homeDirectory.appending(path: ".t3")
+        }
+
+        public static func command(_ arguments: [String], home: URL) async throws -> JSONValue {
+            try await Task.detached {
+                let task = Process()
+                let output = Pipe()
+                task.executableURL = URL(filePath: "/usr/bin/env")
+                task.arguments = ["t3"] + arguments
+                var environment = ProcessInfo.processInfo.environment
+                environment["T3CODE_HOME"] = home.path
+                task.environment = environment
+                task.standardOutput = output
+                task.standardError = FileHandle.nullDevice
+                try task.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                if task.terminationStatus == 127 {
+                    throw T3Error.absent
+                }
+                guard task.terminationStatus == 0 else { throw T3Error.unreachable }
+                return try JSONDecoder().decode(JSONValue.self, from: data)
+            }.value
+        }
+
+        private static func runtime(_ home: URL, failure: Error) throws -> URL {
+            struct Runtime: Decodable {
+                let pid: Int32
+                let origin: URL
+            }
+            let path = home.appending(path: "userdata/server-runtime.json")
+            guard let data = try? Data(contentsOf: path) else { throw failure }
+            let info = try JSONDecoder().decode(Runtime.self, from: data)
+            guard
+                info.pid > 0,
+                kill(info.pid, 0) == 0 || errno == EPERM else { throw T3Error.stopped }
+            return info.origin.appending(path: "mcp")
+        }
+
+        public static func discover(home: URL = home) async throws -> T3Server {
+            let endpoint: URL
+            do {
+                let result = try await command(["mcp", "url", "--json"], home: home)
+                guard let raw = result["url"]?.string, let url = URL(string: raw) else {
+                    throw T3Error.invalidResponse
+                }
+                endpoint = url
+            } catch {
+                endpoint = try runtime(home, failure: error)
+            }
+            guard T3Server.valid(endpoint), endpoint.path == "/mcp" else { throw T3Error.mismatch }
+            let descriptor = endpoint.deletingLastPathComponent()
+                .appending(path: ".well-known/t3/environment")
+            let info = try await fetch(URLRequest(url: descriptor))
+            guard let identifier = info["environmentId"]?.string, !identifier.isEmpty else {
+                throw T3Error.invalidResponse
+            }
+            let file = home.appending(path: "userdata/environment-id")
+            let expected = try? String(contentsOf: file, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let expected, expected != identifier {
+                throw T3Error.mismatch
+            }
+            return T3Server(environmentId: identifier, endpoint: endpoint, home: home)
+        }
+
+        static func fetch(_ request: URLRequest) async throws -> JSONValue {
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response): (Data, URLResponse)
+            do {
+                (data, response) = try await session.data(
+                    for: request,
+                    delegate: TransferDelegate()
+                )
+            } catch { throw T3Error.unreachable }
+            try validate(response)
+            return try data.isEmpty ? .null : JSONDecoder().decode(JSONValue.self, from: data)
+        }
+
+        static func validate(_ response: URLResponse) throws {
+            switch (response as? HTTPURLResponse)?.statusCode {
+            case 200, 201, 202, 204: return
+            case 401: throw T3Error.reconnect
+            case 403: throw T3Error.denied
+            default: throw T3Error.invalidResponse
+            }
+        }
+    }
+#endif

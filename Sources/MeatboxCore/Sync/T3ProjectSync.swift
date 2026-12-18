@@ -1,0 +1,201 @@
+#if os(macOS)
+    import CryptoKit
+    import Foundation
+
+    public enum T3Selection: Codable, Sendable {
+        case all(excluding: Set<String>)
+        case selected(Set<String>)
+
+        func includes(_ project: String) -> Bool {
+            switch self {
+            case let .all(excluded): !excluded.contains(project)
+            case let .selected(selected): selected.contains(project)
+            }
+        }
+    }
+
+    struct T3ProjectSync: Codable {
+        var repositories: [String: String] = [:]
+        var instances: [String: [String: String]] = [:]
+        var applied: [String: Set<JSONValue>] = [:]
+
+        static func scan(
+            _ client: T3MCPClient,
+            environment: String
+        ) async throws -> [String: JSONValue] {
+            var args = ["environmentId": JSONValue.string(environment)]
+            var result: [String: JSONValue] = [:]
+            var seen = Set<JSONValue>()
+            while true {
+                let page = try await client.call("t3_project_list", args)
+                for item in try page.items("projects") {
+                    try result[item.required("id")] = item
+                }
+                guard let cursor = page["nextCursor"] else { throw T3Error.incompleteScan }
+                if cursor == .null {
+                    return result.filter { ($0.value["deletedAt"] ?? .null) == .null }
+                }
+                guard seen.insert(cursor).inserted else { throw T3Error.incompleteScan }
+                args["cursor"] = cursor
+            }
+        }
+
+        static func scratch(_ path: String, home: URL?) -> Bool {
+            if let home {
+                let scratch = home.appending(path: "scratch").resolvingSymlinksInPath().path
+                let root = URL(filePath: path).resolvingSymlinksInPath().path
+                return root == scratch || root.hasPrefix(scratch + "/")
+            }
+            return path.hasSuffix("/.t3/scratch") || path.contains("/.t3/scratch/")
+        }
+
+        static func remote(_ value: String) -> String? {
+            guard !value.contains(where: \.isWhitespace) else { return nil }
+            if !value.contains("://") {
+                let clean = value.prefix { $0 != "?" && $0 != "#" }
+                guard
+                    let colon = clean.firstIndex(of: ":"), !clean[..<colon].contains("/"),
+                    !clean[clean.index(after: colon)...].contains("@") else { return nil }
+                if clean.hasPrefix("git@") {
+                    return String(clean)
+                }
+                return String(clean.split(separator: "@", maxSplits: 1).last ?? "")
+            }
+            guard
+                var parts = URLComponents(string: value), let scheme = parts.scheme,
+                ["https", "http", "git", "ssh"].contains(scheme),
+                parts.host != nil else { return nil }
+            if scheme != "ssh" || parts.user != "git" {
+                parts.user = nil
+            }
+            parts.password = nil
+            parts.query = nil
+            parts.fragment = nil
+            return parts.string
+        }
+
+        private static func commonDirectory(_ path: String) async -> String? {
+            await Task.detached {
+                let task = Process()
+                task.executableURL = URL(filePath: "/usr/bin/git")
+                task.arguments = [
+                    "-C",
+                    path,
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                ]
+                task.standardError = FileHandle.nullDevice
+                let output = Pipe()
+                task.standardOutput = output
+                do { try task.run() } catch { return nil }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                guard
+                    task.terminationStatus == 0,
+                    let raw = String(data: data, encoding: .utf8)?
+                    .trimmingCharacters(in: .newlines)
+                else { return nil }
+                return URL(filePath: raw).resolvingSymlinksInPath().path
+            }.value
+        }
+
+        private static func bindings(
+            _ item: JSONValue,
+            environment: String,
+            local: Bool
+        ) async throws -> [JSONValue] {
+            func binding(_ kind: String, _ value: String) -> JSONValue {
+                .object(["kind": .string(kind), "value": .string(value),
+                         "environmentId": kind == "git_remote" ? .null : .string(environment)])
+            }
+            var result = try [binding("t3_project", item.required("id"))]
+            let value = item["repositoryIdentity"]?["locator"]?["remoteUrl"]?.string
+            if let remote = value.flatMap(remote) {
+                result.append(binding("git_remote", remote))
+            }
+            if local {
+                let path = try item.required("workspaceRoot")
+                if let dir = await commonDirectory(path) {
+                    result.append(binding("git_common_dir", dir))
+                }
+            }
+            return result
+        }
+
+        private static func create(
+            _ identity: String,
+            title: String,
+            directory: JSONValue,
+            owner: HTTPInboxTransport
+        ) async throws -> String {
+            let slug = "t3-" + SHA256.hash(data: Data(identity.utf8)).hex
+            let projects = try directory.items("projects")
+            if let match = projects.first(where: { $0["slug"] == .string(slug) }) {
+                return try match.required("projectId")
+            }
+            let created = try await owner.t3("projects", method: "POST", body: .object([
+                "displayName": .string(title), "slug": .string(slug),
+            ]))
+            return try created.required("projectId")
+        }
+
+        mutating func sync(
+            _ items: [String: JSONValue],
+            environment: String,
+            home: URL?,
+            selection: T3Selection,
+            owner: HTTPInboxTransport
+        ) async throws -> [String: String] {
+            let directory = try await owner.t3("projects")
+            let existing = try directory.items("bindings")
+            var mapped: [String: String] = [:]
+            for (instance, item) in items.sorted(by: { $0.key < $1.key }) {
+                let path = try item.required("workspaceRoot")
+                guard
+                    selection.includes(instance), (item["archivedAt"] ?? .null) == .null,
+                    !Self.scratch(path, home: home) else { continue }
+                let bindings = try await Self.bindings(
+                    item, environment: environment, local: home != nil
+                )
+                let key = item["repositoryIdentity"]?["canonicalKey"]?.string
+                let bound = existing.first { $0["kind"] == .string("t3_project") &&
+                    $0["environmentId"] == .string(environment) && $0["value"] == .string(instance)
+                }
+                let known = bound?["projectId"]?.string ?? instances[environment]?[instance]
+                    ?? key.flatMap { repositories[$0] }
+                let project: String = if let known {
+                    known
+                } else {
+                    try await Self.create(
+                        key ?? (environment + "/" + instance),
+                        title: item.required("title"),
+                        directory: directory,
+                        owner: owner
+                    )
+                }
+                mapped[instance] = project
+                if let key {
+                    repositories[key] = project
+                }
+                for binding in bindings where applied[project]?.contains(binding) != true {
+                    let present = existing.contains {
+                        $0["projectId"] == .string(project) && $0["kind"] == binding["kind"]
+                            && $0["value"] == binding["value"]
+                            && ($0["environmentId"] ?? .null) == binding["environmentId"]
+                    }
+                    if !present {
+                        _ = try await owner.t3(
+                            "projects/" + project + "/bindings",
+                            method: "POST",
+                            body: binding
+                        )
+                    }
+                    applied[project, default: []].insert(binding)
+                }
+            }
+            instances[environment] = mapped
+            return mapped
+        }
+    }
+#endif

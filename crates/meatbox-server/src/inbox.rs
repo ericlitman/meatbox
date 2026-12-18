@@ -199,7 +199,7 @@ impl<'a> Replay<'a> {
             digest: Sha256::digest(core::canonical_json(input)).to_vec(),
         })
     }
-    fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Response>> {
+    fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
         let found = conn
             .query_row(
                 "SELECT project_id,digest,result_json FROM idempotency_keys WHERE
@@ -228,9 +228,9 @@ impl<'a> Replay<'a> {
         self.caller.project(&project)?;
         let mut data: Value = serde_json::from_str(&raw)?;
         data[flag] = json!(true);
-        Ok(Some(Json(data).into_response()))
+        Ok(Some(data))
     }
-    fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Response> {
+    fn save(&self, conn: &Connection, project: &str, result: Value) -> Result<Value> {
         conn.execute(
             "INSERT INTO idempotency_keys VALUES (?,?,?,?,?,?,?)",
             params![
@@ -243,7 +243,7 @@ impl<'a> Replay<'a> {
                 result.to_string()
             ],
         )?;
-        Ok(Json(result).into_response())
+        Ok(result)
     }
 }
 
@@ -438,25 +438,51 @@ fn check_key(auth: &Auth, input: &Value) -> Result<()> {
 async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     check_key(&auth, &input)?;
     auth.run(move |conn, account, caller| {
-        let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
-        let replay = Replay::new(account, caller, "create", key, &input)?;
+        Ok(Json(create_request(conn, account, caller, input, None, false)?).into_response())
+    })
+    .await
+}
+
+pub(super) fn create_request(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    input: Value,
+    inline: Option<Vec<blobs::Inline>>,
+    check: bool,
+) -> Result<Value> {
+    let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
+    let mut normalized;
+    let replay_input = if inline.is_some() {
+        normalized = input.clone();
+        normalized.as_object_mut().ok_or(INVALID)?.remove("mode");
+        &normalized
+    } else {
+        &input
+    };
+    let replay = Replay::new(account, caller, "create", key, replay_input)?;
+    if !check {
         if let Some(response) = replay.read(conn, "replayed")? {
             return Ok(response);
         }
-        let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
-        caller.operation(kind)?;
-        let project = resolve(conn, account, caller, &input, kind)?;
-        let state = match input["mode"].as_str() {
-            Some("staged") => RequestState::Staged,
-            Some("publish") => published_state(&input["interaction"]["kind"]),
-            _ => return Err(INVALID),
-        };
-        let rid = id("req")?;
-        let conversation = input["conversationId"]
-            .as_str()
-            .or(input["standaloneOwnerId"].as_str())
-            .unwrap_or(&rid);
-        let route = events::route(
+    }
+    let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
+    caller.operation(kind)?;
+    let project = resolve(conn, account, caller, &input, kind)?;
+    let state = match input["mode"].as_str() {
+        Some("staged") => RequestState::Staged,
+        Some("publish") => published_state(&input["interaction"]["kind"]),
+        _ => return Err(INVALID),
+    };
+    let rid = id("req")?;
+    let conversation = input["conversationId"]
+        .as_str()
+        .or(input["standaloneOwnerId"].as_str())
+        .unwrap_or(&rid);
+    let route = if check {
+        serde_json::from_value(input["returnRoute"].clone()).map_err(|_| INVALID)?
+    } else {
+        events::route(
             conn,
             account,
             caller,
@@ -464,35 +490,40 @@ async fn create(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
             &input["returnRoute"],
             false,
             Some(&project.project_id),
-        )?;
-        let at = clock()?;
-        let schema = input
-            .get("schemaVersion")
-            .cloned()
-            .unwrap_or(json!(SCHEMA_VERSION));
-        let raw = json!({"schemaVersion":schema,"identity":{"requestId":rid,
+        )?
+    };
+    let at = clock()?;
+    let schema = input
+        .get("schemaVersion")
+        .cloned()
+        .unwrap_or(json!(SCHEMA_VERSION));
+    let raw = json!({"schemaVersion":schema,"identity":{"requestId":rid,
             "workspaceId":account.account_id,"projectId":project.project_id,
             "conversationId":conversation},
             "revision":{"revision":1,"receivedAt":at,"state":state},
             "authority":{"recipientId":account.account_id,"publisherId":caller.credential_id},
             "presentation":{"projectDisplay":project.display_name},"returnRoute":route});
-        let request = build(raw, &input, at)?;
-        conn.execute(
-            "INSERT INTO
+    let request = build(raw, &input, at)?;
+    if let Some(files) = inline {
+        blobs::verify_inline(conn, account, &request, files, check)?;
+    }
+    if check {
+        return Ok(receipt(&request));
+    }
+    conn.execute(
+        "INSERT INTO
             requests(request_id,account_id,project_id,publisher_id,conversation_id,current_revision)
             VALUES (?,?,?,?,?,1)",
-            params![
-                rid,
-                account.account_id,
-                project.project_id,
-                caller.credential_id,
-                conversation
-            ],
-        )?;
-        store_revision(conn, &request)?;
-        replay.save(conn, &project.project_id, receipt(&request))
-    })
-    .await
+        params![
+            rid,
+            account.account_id,
+            project.project_id,
+            caller.credential_id,
+            conversation
+        ],
+    )?;
+    store_revision(conn, &request)?;
+    replay.save(conn, &project.project_id, receipt(&request))
 }
 
 async fn publish(
@@ -502,65 +533,88 @@ async fn publish(
 ) -> Result<Response> {
     let key = header_key(&auth)?;
     auth.run(move |conn, account, caller| {
-        let mut r = load(conn, account, caller, &rid)?;
-        caller.publisher(&r)?;
-        let scoped = json!({"requestId":rid,"body":input});
-        let replay = Replay::new(
-            account,
-            caller,
-            "publish",
-            key.as_deref().unwrap_or(&rid),
-            &scoped,
-        )?;
-        if let Some(response) = replay.read(conn, "replayed")? {
-            return Ok(response);
-        }
-        check_revision(&r, revision_number(&input["revision"])?)?;
-        if r.revision.state != RequestState::Staged {
-            return Err(conflict("not_staged", &r));
-        }
-        if input["returnRoute"].is_null() {
-            events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
-        } else {
-            r.return_route = events::route(
-                conn,
-                account,
-                caller,
-                r.identity.conversation_id.as_str(),
-                &input["returnRoute"],
-                false,
-                None,
-            )?;
-        }
-        r.revision.state = published_state(&json!(r.interaction)["kind"]);
-        r.revision.updated_at = clock()?;
-        let issues = r.validate(r.revision.updated_at);
-        if !issues.is_empty() {
-            return Err(Error::validation(issues));
-        }
-        save_publication(conn, &r)?;
-        let project = r.identity.project_id.as_str().to_owned();
-        replay.save(conn, &project, receipt(&r))
+        Ok(Json(publish_request(
+            conn, account, caller, rid, input, key, false,
+        )?)
+        .into_response())
     })
     .await
 }
 
+pub(super) fn publish_request(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: String,
+    input: Value,
+    key: Option<String>,
+    register: bool,
+) -> Result<Value> {
+    let mut r = load(conn, account, caller, &rid)?;
+    caller.publisher(&r)?;
+    let scoped = json!({"requestId":rid,"body":input});
+    let replay = Replay::new(
+        account,
+        caller,
+        "publish",
+        key.as_deref().unwrap_or(&rid),
+        &scoped,
+    )?;
+    if let Some(response) = replay.read(conn, "replayed")? {
+        return Ok(response);
+    }
+    check_revision(&r, revision_number(&input["revision"])?)?;
+    if r.revision.state != RequestState::Staged {
+        return Err(conflict("not_staged", &r));
+    }
+    if input["returnRoute"].is_null() {
+        events::consumer_active(conn, account, r.identity.conversation_id.as_str())?;
+    } else {
+        r.return_route = events::route(
+            conn,
+            account,
+            caller,
+            r.identity.conversation_id.as_str(),
+            &input["returnRoute"],
+            register,
+            None,
+        )?;
+    }
+    r.revision.state = published_state(&json!(r.interaction)["kind"]);
+    r.revision.updated_at = clock()?;
+    let issues = r.validate(r.revision.updated_at);
+    if !issues.is_empty() {
+        return Err(Error::validation(issues));
+    }
+    save_publication(conn, &r)?;
+    let project = r.identity.project_id.as_str().to_owned();
+    replay.save(conn, &project, receipt(&r))
+}
+
 async fn detail(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        let r = load(conn, account, caller, &rid)?;
-        let (delivery, replacement): (Option<String>, Option<String>) = conn.query_row(
-            "SELECT delivery_state,replacement_request_id FROM active_requests WHERE request_id=?",
-            [rid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
-        Ok(Json(
-            json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
-            "clarifications":r.clarifications,"replacementRequestId":replacement}),
-        )
-        .into_response())
+        Ok(Json(request_detail(conn, account, caller, rid)?).into_response())
     })
     .await
+}
+
+pub(super) fn request_detail(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: String,
+) -> Result<Value> {
+    let r = load(conn, account, caller, &rid)?;
+    let (delivery, replacement): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT delivery_state,replacement_request_id FROM active_requests WHERE request_id=?",
+        [rid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
+    Ok(
+        json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
+            "clarifications":r.clarifications,"replacementRequestId":replacement}),
+    )
 }
 
 async fn revisions(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
@@ -784,7 +838,7 @@ async fn commit_answer(
             &input,
         )?;
         if let Some(response) = replay.read(conn, "replay")? {
-            return Ok(response);
+            return Ok(Json(response).into_response());
         }
         let rev = r.revision.revision;
         if !correction && r.revision.state == RequestState::Answered {
@@ -857,12 +911,14 @@ async fn commit_answer(
             &json!(event.payload),
             event.supersedes_event_id.as_ref().map(|v| v.as_str()),
         )?;
-        replay.save(
-            conn,
-            r.identity.project_id.as_str(),
-            json!({"status":"committed","replay":false,"outcome":r.outcome,
+        replay
+            .save(
+                conn,
+                r.identity.project_id.as_str(),
+                json!({"status":"committed","replay":false,"outcome":r.outcome,
             "event":event,"currentRevision":rev}),
-        )
+            )
+            .map(|v| Json(v).into_response())
     })
     .await
 }
@@ -882,7 +938,7 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         let scoped = json!({"requestId":rid,"body":input});
         let replay = Replay::new(account, caller, "clarify", &key, &scoped)?;
         if let Some(response) = replay.read(conn, "replay")? {
-            return Ok(response);
+            return Ok(Json(response).into_response());
         }
         if input["requestId"].as_str().is_some_and(|v| v != rid) {
             return Err(Error::new(StatusCode::BAD_REQUEST, "request_mismatch"));
@@ -933,7 +989,9 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         save(conn, &r)?;
         let result = json!({"status":"committed","replay":false,
             "event":events::get_event(conn,&eid)?,"currentRevision":rev});
-        replay.save(conn, r.identity.project_id.as_str(), result)
+        replay
+            .save(conn, r.identity.project_id.as_str(), result)
+            .map(|v| Json(v).into_response())
     })
     .await
 }
@@ -971,17 +1029,28 @@ async fn reply(
     Json(input): Json<Value>,
 ) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        let mut r = load(conn, account, caller, &rid)?;
-        caller.publisher(&r)?;
-        if r.revision.state != RequestState::WaitingForReply {
-            return Err(conflict("not_waiting", &r));
-        }
-        check_expiry(&r)?;
-        record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
-        save_publication(conn, &r)?;
-        Ok(Json(json!({"request":r})).into_response())
+        Ok(Json(reply_to(conn, account, caller, rid, eid, input)?).into_response())
     })
     .await
+}
+
+pub(super) fn reply_to(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: String,
+    eid: String,
+    input: Value,
+) -> Result<Value> {
+    let mut r = load(conn, account, caller, &rid)?;
+    caller.publisher(&r)?;
+    if r.revision.state != RequestState::WaitingForReply {
+        return Err(conflict("not_waiting", &r));
+    }
+    check_expiry(&r)?;
+    record_reply(conn, &mut r, &eid, text(&input["text"])?)?;
+    save_publication(conn, &r)?;
+    Ok(json!({"request":r}))
 }
 
 async fn list(auth: Auth) -> Result<Response> {

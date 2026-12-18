@@ -9,6 +9,8 @@ for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meat
     if [ -x "$built" ] && "$built" serve --check --exit-on-stdin-eof >/dev/null 2>&1 &&
         "$built" local initialize --help >/dev/null 2>&1; then
         mkdir -p "$contents/Helpers" "$agents"
+        mkdir -p "$contents/Resources/skills"
+        ditto "$SRCROOT/../skills/meatbox" "$contents/Resources/skills/meatbox"
         install -m 755 "$built" "$helper"
         identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
         if [ -n "$identity" ] && [ "$identity" != - ]; then

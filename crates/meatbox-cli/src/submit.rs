@@ -724,7 +724,7 @@ impl Command {
                 let t3 = if workflow.is_some() {
                     T3HarnessAdapter::default()
                 } else {
-                    T3HarnessAdapter::from_env()
+                    client.t3.clone()
                 };
                 let use_t3 = t3.detect() && owner.is_null();
                 if let Some(url) = t3.webhook_url.as_deref().filter(|_| use_t3) {
@@ -956,7 +956,7 @@ impl Command {
             "path":hex::encode(Sha256::digest(ctx.workspace_path.as_os_str().as_encoded_bytes())),
             "repoRemote":ctx.repo_remote,"branch":ctx.branch,"projectHints":ctx.project_hints});
         let t3_webhook = (ctx.harness_kind == "t3" && !webhook_flag)
-            .then(|| T3HarnessAdapter::from_env().webhook_url)
+            .then(|| client.t3.webhook_url.clone())
             .flatten();
         let explicit_transport = explicit_transport || t3_webhook.is_some();
         intent["t3WebhookUrl"] = json!(t3_webhook);

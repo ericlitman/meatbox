@@ -143,6 +143,16 @@ struct MacSettingsView: View {
             }.disabled(workspace.switching || workspace.preview)
             Section("Advanced") {
                 DisclosureGroup("Local Service") { helperControls }
+                if workspace.transport != nil {
+                    DisclosureGroup("T3 Code") {
+                        Text(workspace.t3Integration.state.rawValue)
+                        ForEach(workspace.t3Integration.pending, id: \.self) { Text($0) }
+                        Button("Connect…") { Task { await workspace.updateT3(.connect) } }
+                        Button("Uninstall", role: .destructive) {
+                            Task { await workspace.updateT3(.uninstall) }
+                        }
+                    }.disabled(workspace.t3Integration.operating)
+                }
             }.disabled(workspace.preview)
         }
         .formStyle(.grouped).tint(.meatbox)
