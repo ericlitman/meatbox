@@ -33,15 +33,18 @@ private func detail(
     for (summary, lead) in [
         ("Only a sentence.", "Only a sentence."),
         ("First. More.", "First."),
-        ("Review the design. " + String(repeating: "x", count: 831), "Review the design."),
+        ("Review the design. " + String(repeating: "X", count: 831), "Review the design."),
         (token + " " + token, token + "…"),
+        ("Dr. Rivera recommends option A.", "Dr. Rivera recommends option A."),
+        ("Update e.g. the 404 copy.", "Update e.g. the 404 copy."),
+        ("Compare vs. the baseline.", "Compare vs. the baseline."),
+        ("First sentence. Second sentence.", "First sentence."),
+        ("1. First step\n2. Second step", "1. First step"),
     ] {
         let request = try altered(source, field: "presentation", key: "summary",
                                   value: .string(summary))
         #expect(request.overview == [lead])
-        if lead != summary {
-            #expect(request.backgroundText?.hasPrefix(summary) == true)
-        }
+        #expect(request.backgroundText == (lead == summary ? nil : summary))
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 public struct RequestDetailPresentation: Sendable {
     public struct Option: Sendable {
@@ -139,18 +140,17 @@ public extension DecisionRequest {
             [copy.question, lead, summary].contains($0) ? nil : $0
         }
         guard let summary else { return ([lead].compactMap(\.self), context) }
-        let end = summary.firstMatch(of: /[.!?]+(?=\s+\S)/)?.range.upperBound
-        guard summary.count > 240 || (lead == nil && end != nil) else {
+        let sentence = firstSentence(of: summary)
+        guard summary.count > 240 || (lead == nil && sentence != nil) else {
             return ([lead, summary].compactMap(\.self), context)
         }
         let background = [summary, context].compactMap(\.self).joined(separator: "\n\n")
         if let lead {
             return ([lead], background)
         }
-        let sentence = summary[..<(end ?? summary.endIndex)]
         let generated: String
-        if end != nil, sentence.count <= 140 {
-            generated = String(sentence)
+        if let sentence, sentence.count <= 140 {
+            generated = sentence
         } else {
             let prefix = summary.prefix(141)
             let stop = prefix.lastIndex(where: \.isWhitespace)
@@ -171,6 +171,17 @@ public extension DecisionRequest {
 
     var backgroundText: String? {
         readerCopy.background
+    }
+
+    private func firstSentence(of text: String) -> String? {
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = text
+        let first = tokenizer.tokens(for: text.startIndex ..< text.endIndex)
+            .first { text[$0].contains(where: \.isLetter) }
+        guard let end = first?.upperBound, text[end...].contains(where: { !$0.isWhitespace }) else {
+            return nil
+        }
+        return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func visibleText(_ text: String?) -> String? {
