@@ -55,7 +55,7 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(sample.media.byteSize.value))
                 }
-                if let source = sample.transcript, source.attachment.usesBriefViewer {
+                if let source = sample.transcript, source.attachment.isHTML {
                     DisclosureGroup("Transcript") {
                         BriefEvidence(request: request, item: source.attachment, files: store)
                     }
@@ -117,7 +117,7 @@ struct ReviewSample: View {
             }
             let (text, image) = try await fetch(sample, from: store, progress: report)
             try Task.checkCancellation()
-            if let source = sample.transcript, !source.attachment.usesBriefViewer {
+            if let source = sample.transcript, !source.attachment.isHTML {
                 let preview = try? await store.preview(for: source.media)
                 try Task.checkCancellation()
                 transcript = preview.map { (source, $0.text) }

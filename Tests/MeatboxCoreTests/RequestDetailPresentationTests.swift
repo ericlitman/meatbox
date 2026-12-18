@@ -27,6 +27,47 @@ private func detail(
     }
 }
 
+@Test func briefMetadataKeepsComparisonImages() throws {
+    let before = try image("before")
+    guard case var .object(raw) = try JSONValue(encoding: image("after")) else {
+        throw ContractError.invalid("after")
+    }
+    raw["webBrief"] = .object(["desktopPreferred": .bool(false), "allowedFocusIds": .array([])])
+    let after = try JSONDecoder().decode(MeatboxCore.Attachment.self,
+                                         from: JSONEncoder().encode(JSONValue.object(raw)))
+    let pair = ComparisonPair(id: "page", name: "Page", beforeAttachmentId: before.id,
+                              afterAttachmentId: after.id, isException: false,
+                              exceptionSummary: nil)
+    let options = spec([choice("approve", [], approval: true)], pairs: [pair])
+    let store = try annotations(
+        options,
+        Evidence(declaredItemCount: 1, attachments: [before, after])
+    )
+    #expect(store.manifest?.coverageStatus == .complete)
+}
+
+@Test func backgroundMarkdownFormatsOnlyDelimitedSpans() throws {
+    let literal = [
+        "Use 2 * 3, not 4 * 5", "4096 * 4096 px", "2*3*4", "data:image/* and image/*",
+        "*.swift and *.rs", "src/**/*.swift and **/*.md", "a/**/foo/**/b", "src/*test*/x",
+        "x**y**z", "*args, **kwargs", "HEAD~1 and HEAD~2", "a_b_c.swift and __tests__/x",
+        "call __init__ then __post_init__", "foo_bar_baz and _private_ name", #"C:\Users\a\_b"#,
+        "&amp; [docs](https://x.com) <b>x</b>", "1. first",
+    ]
+    let formatted: [(String, [BackgroundRun])] = [
+        ("**bold**", [.strong("bold")]),
+        ("*it*", [.emphasis("it")]),
+        ("(*note*)", [.text("("), .emphasis("note"), .text(")")]),
+        ("**a * b**", [.strong("a * b")]),
+        ("**path/to/x**", [.strong("path/to/x")]),
+        ("`a_b*c`", [.code("a_b*c")]),
+        ("- item\n* item\n1. first", [.text("• item\n• item\n1. first")]),
+    ]
+    for (source, runs) in literal.map({ ($0, [BackgroundRun.text($0)]) }) + formatted {
+        #expect(try BackgroundRun.runs(in: source) == runs, "\(source)")
+    }
+}
+
 @Test func readerSummaries() throws {
     let source = try altered(mixedRequests()[1], field: "presentation", key: "lead", value: .null)
     let token = String(repeating: "a", count: 142)

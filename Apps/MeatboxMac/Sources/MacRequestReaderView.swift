@@ -330,7 +330,7 @@ extension MacRequestReaderView {
             ForEach(choices.indices, id: \.self) { index in
                 let choice = choices[index]
                 let ids = choice.attachmentIds.filter { id in
-                    images || request.viewable(id)?.isComparisonImage != true
+                    images || request.viewable(id)?.mediaType.hasPrefix("image/") != true
                 }
                 if !ids.isEmpty {
                     Text(choice.displayLabel).font(.headline)

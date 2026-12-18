@@ -48,7 +48,7 @@ struct IOSAttachmentView: View {
     }
 
     var body: some View {
-        if attachment.usesBriefViewer {
+        if attachment.isHTML {
             BriefEvidence(request: request, item: attachment, files: files, askBack: askBack)
         } else {
             if !request.blinded {

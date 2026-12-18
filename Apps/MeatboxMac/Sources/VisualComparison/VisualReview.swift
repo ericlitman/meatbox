@@ -7,7 +7,7 @@ struct VisualFrame: Equatable {
     let sources: [VisualSource]
 
     var media: PresentMedia? {
-        guard attachment?.isComparisonImage == true,
+        guard attachment?.mediaType.hasPrefix("image/") == true,
               case let .present(media) = attachment?.availability else { return nil }
         return media
     }
@@ -103,7 +103,7 @@ final class VisualReview {
             let ids = choice.attachmentIds.filter { id in
                 !paired.contains(id) && annotations.evidence.attachments.first {
                     $0.id == id
-                }?.isComparisonImage != false
+                }?.mediaType.hasPrefix("image/") != false
             }
             return ids.enumerated().compactMap { index, id -> VisualFrame? in
                 guard framed.insert(id).inserted else { return nil }
@@ -137,7 +137,7 @@ final class VisualReview {
 
     var verified: Bool {
         let present = Set(annotations.evidence.attachments.compactMap { attachment in
-            if case .present = attachment.availability, attachment.isComparisonImage {
+            if case .present = attachment.availability, attachment.mediaType.hasPrefix("image/") {
                 attachment.id
             } else {
                 nil

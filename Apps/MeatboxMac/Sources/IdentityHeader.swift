@@ -160,34 +160,27 @@ struct IdentityHeader: View {
 }
 
 private func backgroundCopy(_ source: String) -> Text {
+    let runs = (try? BackgroundRun.runs(in: source)) ?? [.text(source)]
     var result = AttributedString()
-    let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
-    for (index, line) in lines.enumerated() {
-        if index > 0 {
-            result += AttributedString("\n")
+    for run in runs {
+        switch run {
+        case let .text(text):
+            result += AttributedString(text)
+        case let .code(text):
+            result += styled(text, Appearance.body.monospaced())
+        case let .strong(text):
+            result += styled(text, Appearance.body.bold())
+        case let .emphasis(text):
+            result += styled(text, Appearance.body.italic())
         }
-        var rest = line
-        if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
-            result += AttributedString("• ")
-            rest = rest.dropFirst(2)
-        }
-        let inline = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/
-        for match in rest.matches(of: inline) {
-            result += AttributedString(String(rest[..<match.range.lowerBound]))
-            if let code = match.1 {
-                var span = AttributedString(String(code))
-                span.font = Appearance.body.monospaced()
-                result += span
-            } else if let emphasis = match.2 ?? match.3 {
-                var span = AttributedString(String(emphasis))
-                span.font = match.2 != nil ? Appearance.body.bold() : Appearance.body.italic()
-                result += span
-            }
-            rest = rest[match.range.upperBound...]
-        }
-        result += AttributedString(String(rest))
     }
     return Text(result)
+}
+
+private func styled(_ text: String, _ font: Font) -> AttributedString {
+    var span = AttributedString(text)
+    span.font = font
+    return span
 }
 
 struct ProjectLine: View {

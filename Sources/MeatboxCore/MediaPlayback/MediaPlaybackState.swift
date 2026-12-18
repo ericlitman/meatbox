@@ -88,7 +88,7 @@ public struct Sample: Equatable, Sendable {
 
     public var presentation: Presentation {
         let type = BlindMetadataSanitizer.mimeType(mediaType)
-        if brief != nil || type == "text/html" {
+        if type == "text/html" {
             return .brief
         }
         if type.hasPrefix("text/") {
@@ -112,6 +112,6 @@ public extension DecisionRequest {
         }
         return Sample(attachmentId: attachment.id, media: media, mediaType: attachment.mediaType,
                       peaks: attachment.peaks, transcript: transcript, blind: blind,
-                      brief: attachment.usesBriefViewer ? attachment : nil)
+                      brief: attachment.isHTML ? attachment : nil)
     }
 }

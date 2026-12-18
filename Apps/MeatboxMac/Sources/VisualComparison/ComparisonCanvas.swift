@@ -51,7 +51,7 @@ struct ComparisonCanvas: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView(
-                        frame.attachment?.isComparisonImage == false
+                        frame.attachment?.mediaType.hasPrefix("image/") == false
                             ? "Not an image" : "Image unavailable",
                         systemImage: "photo"
                     )

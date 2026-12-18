@@ -219,3 +219,17 @@ private func revoking(_ request: DecisionRequest, _ safe: [Bool]) throws -> Deci
     review.setFeedback("shared")
     #expect(review.feedback == "shared" && review.document.generalNote == "private")
 }
+
+@Test func briefMetadataKeepsAudioPlayback() throws {
+    let request = try rateRequest()
+    var items = try request.evidence.attachments.map(JSONValue.init(encoding:))
+    guard case var .object(clip) = items[0] else { throw ContractError.invalid("clip") }
+    clip["webBrief"] = .object(["desktopPreferred": .bool(false), "allowedFocusIds": .array([])])
+    items[0] = .object(clip)
+    let tagged = try altered(request, field: "evidence", key: "attachments", value: .array(items))
+    let source = tagged.evidence.attachments[0]
+    guard case let .present(media) = source.availability else { throw InboxError.invalidMedia }
+    let item = StudyItem(id: "clip", displayLabel: "Clip", attachmentId: source.id,
+                         attachmentDigest: media.digest)
+    #expect(source.webBrief != nil && tagged.sample(for: item)?.presentation == .playback)
+}

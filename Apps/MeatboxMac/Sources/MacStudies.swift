@@ -17,7 +17,7 @@ struct MacEvidenceView: View {
     @State private var player: AVPlayer?
 
     var body: some View {
-        if item.usesBriefViewer {
+        if item.isHTML {
             BriefEvidence(request: request, item: item, files: workspace.media)
                 .environment(\.attachmentRefreshes, workspace.manualRefreshes)
         } else {

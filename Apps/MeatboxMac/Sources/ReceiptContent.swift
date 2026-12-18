@@ -194,7 +194,9 @@ struct ReceiptContent<EvidenceView: View>: View {
         let paired = spec.comparisonManifest?.pairs.flatMap {
             [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
         } ?? []
-        let images = Set(original.evidence.attachments.filter(\.isComparisonImage).map(\.id))
+        let images = Set(original.evidence.attachments.filter {
+            $0.mediaType.hasPrefix("image/")
+        }.map(\.id))
         return (paired + spec.orderedChoices.flatMap(\.attachmentIds)).filter(images.contains)
     }
 
@@ -251,7 +253,7 @@ extension ReceiptContent {
               let choice = spec.candidate(selected) else { return nil }
         for id in choice.attachmentIds {
             let item = original.evidence.attachments.first { $0.id == id }
-            guard let item, item.isComparisonImage else { continue }
+            guard let item, item.mediaType.hasPrefix("image/") else { continue }
             if case let .present(media) = item.availability {
                 return media
             }

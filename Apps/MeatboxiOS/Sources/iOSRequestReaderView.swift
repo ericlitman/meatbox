@@ -242,7 +242,7 @@ extension IOSRequestReaderView {
             let inline = request.inlineAttachments
             let comparing = embeds && kind == .choice
             let shown = request.evidence.attachments.filter {
-                !inline.contains($0.id) || comparing && !$0.isComparisonImage
+                !inline.contains($0.id) || comparing && !$0.mediaType.hasPrefix("image/")
             }
             ForEach(shown, id: \.id) { item in
                 IOSAttachmentView(request: request, attachment: item, files: files,
