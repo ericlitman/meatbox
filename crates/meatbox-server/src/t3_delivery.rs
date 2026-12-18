@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::Ordering;
+use std::{cell::Cell, sync::atomic::Ordering};
 use t3_binding::digest;
 use t3_client::{Client, DEADLINE, OFFLINE};
 
@@ -31,6 +31,8 @@ pub(super) fn authorized(conn: &Connection, event: &str, version: u32) -> Result
     )?)
 }
 
+const LEASE_MS: i64 = 30_000;
+
 struct Job {
     event: String,
     request: String,
@@ -43,6 +45,7 @@ struct Job {
     runtime: String,
     interaction: String,
     lease: String,
+    lease_until: Cell<i64>,
     generation: Option<String>,
     previous: Option<String>,
     direct: Option<bool>,
@@ -79,6 +82,7 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Job>> {
                     runtime: r.get(8)?,
                     interaction: r.get(9)?,
                     lease: lease.clone(),
+                    lease_until: Cell::new(events::now_ms() + LEASE_MS),
                     generation: r.get(10)?,
                     previous: r.get(11)?,
                     direct: r.get(12)?,
@@ -89,7 +93,7 @@ fn claim(conn: &Connection, account: &Account) -> Result<Option<Job>> {
     if let Some(j) = &job {
         conn.execute(
             "UPDATE delivery_events SET lease_id=?,lease_until=? WHERE event_id=?",
-            params![lease, events::now_ms() + 30000, j.event],
+            params![lease, j.lease_until.get(), j.event],
         )?;
     }
     Ok(job)
@@ -119,6 +123,28 @@ impl Job {
             ],
             |r| r.get(0),
         )?)
+    }
+
+    fn remaining(&self, db: &App) -> Result<Duration> {
+        if self.lease_until.get() - events::now_ms() < DEADLINE * 1000 {
+            let expiry = db.run(Access::Write, |conn, _| {
+                if !self.active(conn)? || !authorized(conn, &self.event, self.version)? {
+                    return Err(OFFLINE);
+                }
+                let expiry = events::now_ms() + LEASE_MS;
+                conn.execute(
+                    "UPDATE delivery_events SET lease_until=? WHERE event_id=?",
+                    params![expiry, self.event],
+                )?;
+                Ok((expiry, true))
+            })?;
+            self.lease_until.set(expiry);
+        }
+        let ms = self.lease_until.get() - events::now_ms();
+        if ms <= 0 {
+            return Err(OFFLINE);
+        }
+        Ok(Duration::from_millis(ms as u64))
     }
 
     fn finish(&self, conn: &Connection, outcome: Outcome) -> Result<()> {
@@ -206,9 +232,11 @@ impl Job {
                 return Ok(Outcome::Hold("uncertain_delivery"));
             }
         }
-        let mut client = Client::open(current, &self.environment, now() + DEADLINE)?;
+        let lease = || self.remaining(db);
+        let mut client = Client::open(current, &self.environment, Some(&lease))?;
         let thread = client.thread(&self.thread, &self.project)?;
-        if thread["runtimeMode"] != self.runtime || thread["interactionMode"] != self.interaction {
+        let limit = json!({"runtimeMode":self.runtime,"interactionMode":self.interaction});
+        if !t3_client::permitted(&thread, &limit) {
             return Ok(Outcome::Hold("mode_changed"));
         }
         if thread["pendingRequestCount"] != 0 {
@@ -221,7 +249,11 @@ impl Job {
             || latest.environment_id != client.grant.environment_id
             || latest.expires_at <= now()
         {
-            return Ok(Outcome::Hold("grant_changed"));
+            return Ok(if self.previous.is_some() {
+                Outcome::Hold("grant_changed")
+            } else {
+                Outcome::Defer
+            });
         }
         let key = digest(json!([account, self.environment, self.thread, self.event]).to_string());
         let send = json!({"environmentId":self.environment,"threadId":self.thread,"mode":"queue",
@@ -235,10 +267,11 @@ impl Job {
             {
                 return Ok((false, false));
             }
+            self.lease_until.set(events::now_ms() + LEASE_MS);
             conn.execute(
                 "UPDATE delivery_events SET lease_until=?,attempt_count=attempt_count+1
                 WHERE event_id=?",
-                params![events::now_ms() + 30000, self.event],
+                params![self.lease_until.get(), self.event],
             )?;
             conn.execute(
                 "INSERT INTO t3_delivery_attempts(account_id,event_id,conversation_id,
@@ -253,7 +286,6 @@ impl Job {
         if !ready {
             return Ok(Outcome::Defer);
         }
-        client.deadline = now() + DEADLINE;
         let receipt = client.call("t3_thread_send", send, Some(&modes));
         if let Ok(r) = &receipt {
             if let Some(accepted) = self.acceptance(r) {

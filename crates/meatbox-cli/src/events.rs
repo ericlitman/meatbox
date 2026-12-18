@@ -87,6 +87,22 @@ fn actor(
     Ok((record, adapter))
 }
 
+fn verify_actor(client: &Client, store: &AccountStore, event: &EventEnvelope) -> Result<()> {
+    if client.t3.detect() && store.route(&event.conversation_id)?.is_none() {
+        let request = requests::get(client, request_of(event)?)?;
+        let route = &request["request"]["returnRoute"];
+        if request["request"]["identity"]["conversationId"] == json!(event.conversation_id)
+            && route["ownerConsumerId"] == json!(event.owner_consumer_id)
+            && client.t3.resolve_identity()? == event.owner_consumer_id
+            && route["verifiedConversationLink"] == json!(client.t3.verify_deep_link())
+        {
+            return Ok(());
+        }
+        return Err(invalid("T3 conversation mismatch"));
+    }
+    actor(client, store, event).map(drop)
+}
+
 fn change(client: &Client, event: &EventEnvelope, action: &str, body: Value) -> Result<Value> {
     client.post(
         &format!("/v1/events/{}/{action}", segment(event.event_id.as_str())),
@@ -150,7 +166,7 @@ fn poll(client: &Client, id: &RequestId, deadline: Option<Instant>, ack: bool) -
             if identity["conversationId"] != json!(event.conversation_id) {
                 return Err("conversation mismatch".into());
             }
-            actor(client, &store, &event)?;
+            verify_actor(client, &store, &event)?;
             WakeEnvelope::new(&client.account()?, id, &event, None)?;
             return if ack {
                 change(client, &event, "ack", acknowledgement(&event))
@@ -272,7 +288,7 @@ impl Command {
             Self::Ack { event_id } => {
                 let raw = client.get(&format!("/v1/events/{}", segment(event_id.as_str())))?;
                 let event: EventEnvelope = serde_json::from_value(raw)?;
-                actor(client, &client.store()?, &event)?;
+                verify_actor(client, &client.store()?, &event)?;
                 change(client, &event, "ack", acknowledgement(&event))?
             }
         };

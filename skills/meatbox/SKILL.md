@@ -137,8 +137,10 @@ private webhook URL out of the presentation.
    With Connect off, run `meatbox connect t3 --publish <id> --revision <n> --challenge`.
    Create its disabled task. Replace `--challenge` with
    `--scheduled-task-id <task> --nonce <nonce>`.
-   If the credential lacks route permission, follow `setup.ownerArgv` then `setup.argv`.
-   A URL-only registration can publish, but automatic T3 wakes need a task binding.
+   If the credential lacks route permission, have an account owner run `setup.ownerArgv`
+   in this thread. With Connect off, the owner uses the same challenge and nonce steps.
+   The request stays staged until the original publisher runs `setup.argv`.
+   A saved webhook URL alone leaves the decision staged.
 4. For a decision, `state: "open"` confirms publication. A T3 wake contains only
    `account`, `requestId`, `eventId` and `threadUrl`. Transport acceptance leaves the
    event pending until acknowledgement. For standalone delivery use `wait` or `listen`.

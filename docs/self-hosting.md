@@ -191,7 +191,10 @@ Install T3 and map the originating project first. Follow the
 [thread setup](../skills/meatbox/SKILL.md#in-a-t3-thread) in the originating thread.
 MCP installation tokens work only at `/mcp`. A CLI publisher with route permission can
 use `POST /v1/t3/return-route/challenge` and `POST /v1/t3/return-route` with the same
-arguments as the corresponding MCP tools.
+arguments as the corresponding MCP tools. An account owner can also bind a staged
+request for another publisher. Only the original publisher can publish it. Meatbox checks
+the current server binding when you submit a decision. A saved webhook URL alone leaves
+the decision staged.
 
 With Connect on, Meatbox sends only account, request ID, event ID and thread link.
 The task queues a continuing session and deduplicates on event ID. When a T3 grant is

@@ -10,17 +10,21 @@ pub(super) const OFFLINE: Error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "t
 pub(super) const RECONNECT: Error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "t3_reconnect");
 pub(super) const DEADLINE: i64 = 10;
 
-pub(super) struct Client {
+pub(super) struct Client<'a> {
     pub grant: Grant,
     agent: Agent,
     session: Option<String>,
     sequence: u64,
     pub environment: String,
-    pub deadline: i64,
+    lease: Option<&'a dyn Fn() -> Result<Duration>>,
 }
 
-impl Client {
-    pub fn open(grant: Grant, environment: &str, deadline: i64) -> Result<Self> {
+impl<'a> Client<'a> {
+    pub fn open(
+        grant: Grant,
+        environment: &str,
+        lease: Option<&'a dyn Fn() -> Result<Duration>>,
+    ) -> Result<Self> {
         let agent = Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -38,7 +42,7 @@ impl Client {
             environment: environment.into(),
             session: None,
             sequence: 0,
-            deadline,
+            lease,
         };
         let hello = client.rpc(
             "initialize",
@@ -67,11 +71,15 @@ impl Client {
         Ok(client)
     }
 
+    fn timeout(&self) -> Result<Duration> {
+        let mut remaining = Duration::from_secs(DEADLINE as u64);
+        if let Some(lease) = self.lease {
+            remaining = remaining.min(lease()?);
+        }
+        Ok(remaining.min(until(self.grant.expires_at).ok_or(RECONNECT)?))
+    }
+
     fn rpc(&mut self, method: &str, params: Value, ceiling: Option<&str>) -> Result<Value> {
-        let remaining = until(self.grant.expires_at)
-            .ok_or(RECONNECT)?
-            .min(until(self.deadline).ok_or(OFFLINE)?)
-            .min(Duration::from_secs(DEADLINE as u64));
         self.sequence += 1;
         let notify = method == "notifications/initialized";
         let mut body = json!({"jsonrpc":"2.0","method":method,"params":params});
@@ -92,7 +100,7 @@ impl Client {
         }
         let mut response = request
             .config()
-            .timeout_global(Some(remaining))
+            .timeout_global(Some(self.timeout()?))
             .build()
             .send_json(&body)
             .map_err(|_| OFFLINE)?;
@@ -204,7 +212,7 @@ impl Client {
     }
 }
 
-fn permitted(thread: &Value, limit: &Value) -> bool {
+pub(super) fn permitted(thread: &Value, limit: &Value) -> bool {
     let within = |key: &str, allowed: &[&str]| {
         let rank = |mode: &Value| allowed.iter().position(|s| mode == s);
         rank(&thread[key])
@@ -222,9 +230,9 @@ fn permitted(thread: &Value, limit: &Value) -> bool {
     ) && within("interactionMode", &["plan", "default"])
 }
 
-impl Drop for Client {
+impl Drop for Client<'_> {
     fn drop(&mut self) {
-        if let Some(session) = &self.session {
+        if let (Some(session), Ok(remaining)) = (&self.session, self.timeout()) {
             let _ = self
                 .agent
                 .delete(&self.grant.endpoint)
@@ -232,7 +240,7 @@ impl Drop for Client {
                 .header("Mcp-Session-Id", session)
                 .header("MCP-Protocol-Version", "2025-06-18")
                 .config()
-                .timeout_global(Some(Duration::from_secs(DEADLINE as u64)))
+                .timeout_global(Some(remaining))
                 .build()
                 .call();
         }

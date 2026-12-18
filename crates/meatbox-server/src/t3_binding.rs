@@ -6,7 +6,60 @@ use t3_client::{Client, RECONNECT};
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/t3/return-route", post(connect))
+        .route("/v1/t3/return-route/status", post(status))
         .route("/v1/t3/return-route/challenge", post(challenge))
+}
+
+async fn status(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        let project = field(&args, "projectId")?;
+        caller.project(project)?;
+        let ready = ready(
+            conn,
+            account,
+            caller,
+            field(&args, "conversationId")?,
+            field(&args, "verifiedConversationLink")?,
+            project,
+            args["t3ProjectId"].as_str(),
+        )?;
+        Ok(Json(json!({"routeReady":ready})).into_response())
+    })
+    .await
+}
+
+pub(super) fn ready(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    conversation: &str,
+    link: &str,
+    project: &str,
+    t3_project: Option<&str>,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_routes c
+        JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
+        JOIN t3_installations i USING(account_id,installation_id)
+        JOIN t3_installation_projects p USING(account_id,installation_id,t3_project_id)
+        JOIN credentials a ON a.account_id=i.account_id AND a.credential_id=i.credential_id
+        WHERE c.account_id=?1 AND c.conversation_id=?2 AND c.credential_id=?3
+        AND c.owner_consumer_id=?4 AND c.verified_conversation_link=?5
+        AND p.project_id=?6 AND (?7 IS NULL OR p.t3_project_id=?7)
+        AND i.revoked_at IS NULL AND a.revoked_at IS NULL
+        AND (a.expires_at IS NULL OR a.expires_at>?8))",
+        params![
+            account.account_id,
+            conversation,
+            caller.credential_id,
+            owner_for(link).as_str(),
+            link,
+            project,
+            t3_project,
+            now()
+        ],
+        |r| r.get(0),
+    )?)
 }
 
 async fn connect(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
@@ -56,15 +109,20 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value) -> Result<Scope> {
-    caller.operation("route")?;
     let request = field(args, "requestId")?;
     let r = inbox::load(conn, account, caller, request)?;
+    let publisher = r.authority.publisher_id.as_str();
+    if caller.require_owner().is_err() {
+        caller.operation("route")?;
+        if publisher != caller.credential_id {
+            return Err(FORBIDDEN);
+        }
+    }
     let ctx = &args["context"];
     let environment = field(ctx, "environmentId")?;
     let thread = field(ctx, "threadId")?;
     let link = ThreadUrl::t3_route(environment, thread).ok_or(INVALID)?;
-    if r.authority.publisher_id.as_str() != caller.credential_id
-        || r.return_route.owner_consumer_id != owner_for(&link)
+    if r.return_route.owner_consumer_id != owner_for(&link)
         || r.return_route.verified_conversation_link.as_ref() != Some(&link)
         || args["revision"] != r.revision.revision
         || r.revision.state != RequestState::Staged
@@ -83,6 +141,8 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
         AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?4)
         AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id)
         AND (q.t3_project_id IS NULL OR q.t3_project_id=p.t3_project_id)
+        AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?2
+            AND c.conversation_id=?8 AND c.credential_id=?7 AND c.route_version=?9)
         AND (i.credential_id=?7 OR NOT EXISTS(SELECT 1 FROM t3_installations
         WHERE credential_id=?7))",
             params![
@@ -92,7 +152,9 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
                 now(),
                 meatbox_project,
                 ctx["projectId"].as_str(),
-                caller.credential_id
+                publisher,
+                r.identity.conversation_id.as_str(),
+                r.return_route.route_revision
             ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -108,7 +170,7 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
         thread: thread.into(),
         link,
         conversation: r.identity.conversation_id.as_str().into(),
-        publisher: caller.credential_id.clone(),
+        publisher: publisher.into(),
         meatbox_project: meatbox_project.into(),
     })
 }
@@ -368,7 +430,6 @@ pub(super) fn execute(
     }
     let (s, expected, replayed) = db.run(Access::Read, |conn, account| {
         let caller = authenticate(conn, account)?;
-        caller.operation("route")?;
         let replay = inbox::Replay::new(account, &caller, "connect_return_route", rid, args)?;
         if let Some(r) = replay.read(conn, "replayed")? {
             return Ok(((None, Value::Null, Some(r)), false));
@@ -391,10 +452,7 @@ pub(super) fn execute(
     let s = s.ok_or(INTERNAL)?;
     let mut client = (db.t3)(&db.account.account_id)
         .map_err(|_| RECONNECT)?
-        .map(|grant| {
-            let grant_expiry = grant.expires_at;
-            Client::open(grant, &s.environment, grant_expiry)
-        })
+        .map(|grant| Client::open(grant, &s.environment, None))
         .transpose()?;
     let task = if let Some(client) = client.as_mut() {
         client.task(task_id)?
@@ -443,19 +501,22 @@ pub(super) fn execute(
         if nonce.is_none() {
             route["webhookUrl"] = args["webhookUrl"].clone();
         }
-        let mut result = inbox::publish_request(
-            conn,
-            account,
-            &caller,
-            rid.into(),
-            json!({"revision":s.revision,"returnRoute":route}),
-            None,
-            true,
-        )?;
-        let version = result["request"]["returnRoute"]["routeRevision"]
-            .as_i64()
-            .ok_or(INTERNAL)?;
+        let registered =
+            events::route(conn, account, &caller, &s.conversation, &route, true, None)?;
+        let version = i64::from(registered.route_revision);
         proof.save(conn, account, &s, version, task_id, &fingerprint)?;
+        let mut result = if caller.credential_id == s.publisher {
+            inbox::publish_request(
+                conn,
+                account,
+                &caller,
+                rid.into(),
+                json!({"revision":s.revision}),
+                None,
+            )?
+        } else {
+            inbox::receipt(&inbox::load(conn, account, &caller, rid)?)
+        };
         result["routeRevision"] = json!(version);
         Ok((replay.save(conn, &s.meatbox_project, result)?, true))
     })?;

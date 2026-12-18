@@ -59,7 +59,7 @@ pub enum Command {
 pub enum Connect {
     #[command(
         about = "Register this T3 thread webhook before publishing",
-        after_help = "meatbox connect t3 --webhook-url \"$WEBHOOK_URL\" --publish req --revision 1"
+        after_help = "meatbox connect t3 --publish req --revision 1 --challenge"
     )]
     T3 {
         #[arg(long, help = "Register a private webhook URL for this conversation")]
@@ -69,7 +69,7 @@ pub enum Connect {
         #[arg(long, help = "Transfer this conversation to the current thread")]
         handoff: Option<ConversationId>,
         #[arg(long, requires = "revision")]
-        #[arg(help = "Publish this staged request after registration")]
+        #[arg(help = "Bind a staged request and publish only if you created it")]
         publish: Option<RequestId>,
         #[arg(long, requires = "publish", help = "Publish only this staged revision")]
         revision: Option<u32>,
@@ -451,7 +451,6 @@ impl Command {
                         t3.webhook_url = None;
                     } else {
                         t3.webhook_url = webhook_url.or(t3.webhook_url);
-                        args["webhookUrl"] = json!(t3.webhook_url);
                     }
                     let detail = requests::get(
                         client,
@@ -462,7 +461,16 @@ impl Command {
                     if conversation.as_ref().is_some_and(|v| v != &actual) {
                         return Err(invalid("conversation mismatch"));
                     }
-                    let mut record = t3.discover(client.account()?, Some(actual))?.into_record();
+                    let mut ctx = t3.discover(client.account()?, Some(actual))?;
+                    if !outbound {
+                        if ctx.webhook_url.is_none() {
+                            ctx.webhook_url =
+                                registered_t3(client, &ctx)?.and_then(|r| r.webhook_url);
+                        }
+                        args["webhookUrl"] = json!(ctx.webhook_url);
+                        ctx.route.transport = Transport::Webhook;
+                    }
+                    let mut record = ctx.into_record();
                     if outbound {
                         record.route.transport = Transport::OutboundConsumer;
                     }
