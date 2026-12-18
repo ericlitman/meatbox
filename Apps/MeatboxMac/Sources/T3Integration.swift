@@ -153,7 +153,7 @@ extension MacT3Integration {
     }
 
     private func connected<Result>(
-        _ work: (T3MCPClient) async throws -> Result
+        _ work: @MainActor (T3MCPClient) async throws -> Result
     ) async throws -> Result {
         let server = try await T3Discovery.discover()
         guard T3Server.loopback(server.endpoint) else { throw T3Error.denied }
