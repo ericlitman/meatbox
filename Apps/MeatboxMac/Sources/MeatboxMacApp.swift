@@ -1,8 +1,10 @@
 import AppKit
+import MeatboxCore
 
 @main @MainActor
 enum MeatboxMacApp {
     static func main() {
+        try? EnrollmentKeychain.migrateAll()
         let app = NSApplication.shared
         let delegate = MacAppCoordinator()
         app.delegate = delegate

@@ -13,6 +13,9 @@ final class MacServiceHelperController {
     }
 
     static let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/meatbox")
+    static let serviceBinary = Bundle.main.bundleURL.appending(
+        path: "Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox"
+    )
     private let preview: Bool
     private let agentPlist: String?
     @ObservationIgnored private var input: Pipe?
@@ -59,7 +62,9 @@ final class MacServiceHelperController {
     }
 
     var available: Bool {
-        !preview && FileManager.default.isExecutableFile(atPath: Self.binary.path)
+        !preview && [Self.binary, Self.serviceBinary].allSatisfy {
+            FileManager.default.isExecutableFile(atPath: $0.path)
+        }
     }
 
     var running: Bool {
@@ -89,6 +94,7 @@ final class MacServiceHelperController {
         let current = generation
         state = .starting
         do {
+            try EnrollmentKeychain.migrateAll()
             let bind = network ? Self.networkBind : "127.0.0.1:7420"
             try FileManager.default.createDirectory(at: Self.bindFile.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -136,6 +142,7 @@ final class MacServiceHelperController {
         await endForeground()
         guard current == generation else { return }
         do {
+            try EnrollmentKeychain.migrateAll()
             try await Self.unregisterAgent(agentPlist)
             guard current == generation else { return }
             try agent.register()
@@ -172,7 +179,7 @@ final class MacServiceHelperController {
 
     private func foreground(_ reason: String) throws {
         let child = Process()
-        child.executableURL = Self.binary
+        child.executableURL = Self.serviceBinary
         child.arguments = ["serve", "--managed", "--exit-on-stdin-eof"]
         let pipe = Pipe()
         child.standardInput = pipe

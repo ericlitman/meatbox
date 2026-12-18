@@ -10,27 +10,33 @@ protocol T3GrantStore {
 }
 
 struct T3Keychain: T3GrantStore {
-    private func query(_ server: T3Server) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "Meatbox T3 OAuth",
-         kSecAttrAccount as String: server.environmentId + " " + server.issuer,
-         kSecAttrSynchronizable as String: false]
+    private func grantAccount(_ server: T3Server) -> String {
+        server.environmentId + " " + server.issuer
     }
 
     func read(_ server: T3Server) throws -> T3Grant? {
-        var attributes = query(server)
-        attributes[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            return nil
+        let data: Data? = try EnrollmentKeychain.withLock {
+            var attributes = EnrollmentKeychain.query(.t3OAuth, account: grantAccount(server))
+            attributes[kSecReturnData as String] = true
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(attributes as CFDictionary, &result)
+            if status == errSecItemNotFound {
+                return try EnrollmentKeychain.adopt(.t3OAuth, account: grantAccount(server))
+            }
+            guard status == errSecSuccess, let data = result as? Data else {
+                throw PairingProblem.save
+            }
+            return data
         }
-        guard status == errSecSuccess, let data = result as? Data else { throw PairingProblem.save }
-        return try JSONDecoder().decode(T3Grant.self, from: data)
+        return try data.map { try JSONDecoder().decode(T3Grant.self, from: $0) }
     }
 
     func write(_ grant: T3Grant?, for server: T3Server) throws {
-        try save(grant.map { try JSONEncoder().encode($0) }, query: query(server))
+        let data = try grant.map { try JSONEncoder().encode($0) }
+        try EnrollmentKeychain.withLock {
+            try save(data, query: EnrollmentKeychain.query(.t3OAuth, account: grantAccount(server)))
+            try EnrollmentKeychain.evict(.t3OAuth, account: grantAccount(server))
+        }
     }
 
     func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws {

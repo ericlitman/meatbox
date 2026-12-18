@@ -10,9 +10,7 @@ struct SyncedEnrollment: Codable, Sendable {
 
 public enum SyncedEnrollmentStore {
     private static var query: [String: Any]? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup")
-            as? String, group.hasSuffix(".com.meatbox.enrollment"),
-            !group.contains("$") else { return nil }
+        guard let group = EnrollmentKeychain.group else { return nil }
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "Meatbox.SyncedEnrollment",

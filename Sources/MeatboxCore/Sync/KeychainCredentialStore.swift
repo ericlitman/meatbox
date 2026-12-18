@@ -15,19 +15,29 @@
             self.root = root
         }
 
+        private var service: EnrollmentKeychain.Service {
+            pending ? .pendingOwner : .owner
+        }
+
         private func query(_ account: AccountId) -> [String: Any] {
-            [kSecClass as String: kSecClassGenericPassword,
-             kSecAttrService as String: pending ? "Meatbox.PendingOwner" : "Meatbox",
-             kSecAttrSynchronizable as String: false,
-             kSecAttrAccount as String: account.stringValue,
-             kSecUseDataProtectionKeychain as String: true]
+            EnrollmentKeychain.query(service, account: account.stringValue)
         }
 
         public func token(for account: AccountId) throws -> String? {
+            try EnrollmentKeychain.withLock { try lockedToken(for: account) }
+        }
+
+        private func lockedToken(for account: AccountId) throws -> String? {
             var search = query(account)
             search[kSecReturnData as String] = true
             var data: CFTypeRef?
             var status = SecItemCopyMatching(search as CFDictionary, &data)
+            if status == errSecItemNotFound, let adopted = try EnrollmentKeychain.adopt(
+                service, account: account.stringValue
+            ) {
+                data = adopted as NSData
+                status = errSecSuccess
+            }
             if status == errSecItemNotFound {
                 #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                     // Unsigned macOS reads report item-not-found even when writes lack entitlement.
@@ -57,6 +67,10 @@
         }
 
         public func setToken(_ token: String?, for account: AccountId) throws {
+            try EnrollmentKeychain.withLock { try lockedSetToken(token, for: account) }
+        }
+
+        private func lockedSetToken(_ token: String?, for account: AccountId) throws {
             let search = query(account)
             let status: OSStatus
             if let token {
@@ -73,9 +87,12 @@
                 }
             } else {
                 status = SecItemDelete(search as CFDictionary)
-                if status == errSecItemNotFound {
-                    return
-                }
+            }
+            if [errSecSuccess, errSecItemNotFound].contains(status) {
+                try EnrollmentKeychain.evict(service, account: account.stringValue)
+            }
+            if token == nil, status == errSecItemNotFound {
+                return
             }
             if let file = fallback(status, account) {
                 try storeDevelopmentToken(token, at: file)
@@ -88,8 +105,7 @@
             #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                 guard status == errSecMissingEntitlement else { return nil }
                 #if targetEnvironment(simulator)
-                    let group = Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup")
-                    if (group as? String)?.hasSuffix(".com.meatbox.enrollment") == true {
+                    if EnrollmentKeychain.group != nil {
                         return nil
                     }
                 #endif

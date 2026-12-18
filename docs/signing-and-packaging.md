@@ -85,12 +85,29 @@ build or disabled provider still supports foreground refresh.
 ## T3 delivery on Mac
 
 Enable Keychain Sharing for the signed Mac target. Select `MeatboxMacSigned.entitlements`
-or the push variant. The Mac app and embedded helper share the device-only, nonsynchronizing
-`$(AppIdentifierPrefix)com.meatbox.t3-delivery` group. The helper receives only that group.
-Inspect both signatures with `codesign -d --entitlements :-` after export. Verify the group
-prefix matches and the helper lacks `com.meatbox.enrollment`. Reauthorize T3 to create a
-grant generation for an older installation. For an installed signed build, quit the GUI
-and verify an outbound wake through the managed service.
+or the push variant. The Mac app and its bundled service helper
+(`Contents/Helpers/MeatboxHelper.app`) share the device-only, nonsynchronizing
+`$(AppIdentifierPrefix)com.meatbox.t3-delivery` group, while `Contents/Helpers/meatbox` stays
+plain-signed for standalone CLI installation. The helper bundle receives only that group and
+carries the app's embedded provisioning profile. Inspect both signatures with
+`codesign -d --entitlements :-` after export. Verify the group prefix matches and the helper
+lacks `com.meatbox.enrollment`. Reauthorize T3 to create a grant generation for an older
+installation. For an installed signed build, quit the GUI and verify an outbound wake through
+the managed service.
+
+The helper bundle shares the app's `com.apple.application-identifier` so macOS accepts its
+provisioning profile. That identifier lets it read every item in the app-ID Keychain group, so
+the GUI keeps owner tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the
+device-only, nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed
+first in the signed entitlements. At launch, and again before it starts or registers the
+helper, the app moves every such item from the app-ID group or the legacy file keychain into
+that group and deletes the old copy. If that move fails, the helper does not start. Reads,
+writes and removals also move or delete any old copy, and fail instead of reporting a missing
+or removed item when the keychain refuses.
+
+A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifierPrefix` or
+`DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The
+helper copies its version from the app's built `Info.plist`.
 
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
