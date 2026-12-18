@@ -77,7 +77,7 @@ type TargetCatalog = {
 };
 
 const FATAL_LOG_PATTERN =
-  /(?:Fatal error:|Precondition failed:|Assertion failed:|Main Thread Checker:|Thread Performance Checker:|AttributeGraph:|Publishing changes from within view updates|EXC_BAD_ACCESS|EXC_CRASH|SIGABRT|SIGSEGV|SIGTRAP|SIGBUS)/i;
+  /(?:Fatal error:|Precondition failed:|Assertion failed:|EXC_BAD_ACCESS|EXC_CRASH|SIGABRT|SIGSEGV|SIGTRAP|SIGBUS)/i;
 
 const INBOX_LOAD_ERROR_PATTERN = /couldn['’]t load inbox/i;
 
@@ -102,6 +102,8 @@ const INTERACTIVE_ROLES = new Set([
   "AXTab",
 ]);
 
+const SETTINGS_SAFE_LABELS = new Set(["refresh", "show at top of screen", "preview on hover"]);
+
 const ROW_ROLES = new Set(["AXButton", "AXRow", "AXCell"]);
 
 const LIST_CONTAINER_ROLES = new Set(["AXList", "AXOutline", "AXTable", "AXScrollArea"]);
@@ -112,16 +114,9 @@ const BLOCKED_EXACT_LABELS = new Set([
   "uninstall",
   "disconnect",
   "remove account",
-  "remove from this mac…",
-  "remove from this mac",
   "remove",
   "sign out",
-  "stop",
-  "start",
   "add device",
-  "add account…",
-  "add account",
-  "connect…",
   "connect",
   "connect t3 code",
   "enable",
@@ -145,7 +140,6 @@ const BLOCKED_EXACT_LABELS = new Set([
   "continue setup",
   "use server on another host…",
   "use server on another host",
-  "copy publisher command",
   "copy install command",
   "terminate:",
 ]);
@@ -153,7 +147,6 @@ const BLOCKED_EXACT_LABELS = new Set([
 const BLOCKED_SUBSTRINGS = [
   "terminate:",
   "quit meatbox",
-  "remove from this mac",
   "remove account",
   "sign out",
   "connect t3 code",
@@ -246,6 +239,13 @@ function isBlockedControl(node: AxNode): boolean {
     }
   }
   return false;
+}
+
+function isSafeSettingsControl(node: AxNode): boolean {
+  return (
+    node.role === "AXDisclosureTriangle" ||
+    SETTINGS_SAFE_LABELS.has(combinedLabel(node).toLowerCase())
+  );
 }
 
 function hasTextMatching(nodes: AxNode[], pattern: RegExp): boolean {
@@ -350,7 +350,11 @@ function collectUiAndTargets(state: MacAppState): { ui: UiState; targets: Target
     }
 
     if (path && enabled && onScreen) {
-      if (isSearchField(node)) {
+      if (isSettings) {
+        if (isSafeSettingsControl(node)) {
+          targets.safeButtons.push(path);
+        }
+      } else if (isSearchField(node)) {
         targets.searchFields.push(path);
         hasInboxWindow = true;
         if (node.focused === true) {

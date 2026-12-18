@@ -38,6 +38,6 @@ Keep internal implementation details out of the map. Record only user paths, sta
 
 ## Features
 
-- [Inbox and sync](./inbox-and-sync.md) covers opening Inbox, search, filters, opening and scrolling decision cards, refresh, and verifying the stale-server HTTP 404 banner.
+- [Inbox and sync](./inbox-and-sync.md) covers opening Inbox, search, filters, opening and scrolling decision cards, refresh, and verifying the stale-server HTTP 404 failure banner.
 - [Settings and local service](./settings-and-local-service.md) covers Settings, Local Service connection details, `/health`, and clean helper shutdown on quit.
-- [Setup and discovery](./setup-and-discovery.md) covers first-run local installation, server chooser, pairing sheet, and Local Network discovery gating.
+- [Setup and discovery](./setup-and-discovery.md) covers first-run local installation, server chooser, pairing sheet, and isolated CLI pairing.

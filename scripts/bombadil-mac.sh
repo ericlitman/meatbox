@@ -5,6 +5,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 SPEC_PATH="$REPO_ROOT/scripts/bombadil/meatbox-mac.spec.ts"
 WALKTHROUGH_MANIFEST="$REPO_ROOT/fixtures/synthetic/walkthrough/manifest.json"
+EXPECTED_BOMBADIL_VERSION="bombadil 0.9.0"
+LOCAL_ENDPOINT="http://127.0.0.1:7420"
+LOCK_PATH="${TMPDIR:-/tmp}/meatbox-bombadil-$(id -u).lock"
 
 DISPOSABLE_ACCOUNT=0
 DOCTOR_ONLY=0
@@ -17,10 +20,11 @@ RUN_LIMIT="20s"
 OUT_DIR=""
 
 WORK_TMP=""
+LOCK_HELD=0
 BOOTSTRAP_PID=""
 SEED_HELPER_PID=""
 SEED_FIFO_OPEN=0
-BASELINE_PIDS=""
+BOMBADIL_PID=""
 
 usage() {
   cat <<'EOF'
@@ -30,8 +34,8 @@ Run the Bombadil macOS fuzzing harness against MeatboxMac on a disposable macOS
 account using synthetic fixtures.
 
 Options:
-  --disposable-account  Required acknowledgement to run fuzzing (writes per-user
-                        com.meatbox.mac defaults, ~/.meatbox, and Application Support)
+  --disposable-account  Required acknowledgement to run fuzzing (writes the app's
+                        per-user defaults, ~/.meatbox, and Application Support)
   --doctor              Run preflight checks only and exit
   --app <path>          Path to Meatbox.app or Meatbox.app/Contents/MacOS/Meatbox
                         (omitting builds meatbox-cli and unsigned MeatboxMac)
@@ -40,7 +44,8 @@ Options:
   --gui-wrapper <path>  Optional GUI session wrapper (e.g. run-in-gui-session.sh)
   --duration <dur>      Total fuzz campaign duration (default: 2m)
   --run-limit <dur>     Per-run duration limit (default: 20s)
-  --out <dir>           Directory for traces and summary (default: unique temp dir)
+  --out <dir>           Directory for traces and summary; must hold no earlier traces
+                        (default: unique temp dir)
   -h, --help            Show this help message
 EOF
 }
@@ -107,6 +112,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+unset MEATBOX_STATE_DIR MEATBOX_URL MEATBOX_TOKEN
+
 resolve_binaries() {
   if [ -z "$BOMBADIL_BIN" ]; then
     BOMBADIL_BIN="$(command -v bombadil 2>/dev/null || true)"
@@ -117,42 +124,94 @@ resolve_binaries() {
 }
 
 list_meatbox_processes() {
-  python3 - "$$" <<'PY'
+  python3 - <<'PY'
 import os
-import shlex
 import subprocess
-import sys
 
-self_pid = int(sys.argv[1])
-out = subprocess.check_output(["ps", "-axo", "pid=,args="], text=True)
-for line in out.splitlines():
-    stripped = line.strip()
-    if not stripped:
+GLOBAL_VALUE_FLAGS = {
+    "--state-dir",
+    "--account",
+    "--t3-environment-id",
+    "--t3-thread-id",
+    "--t3-project-id",
+}
+
+def by_pid(fields):
+    out = subprocess.check_output(["ps", "-axo", f"pid=,{fields}="], text=True)
+    rows = {}
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if parts:
+            rows[int(parts[0])] = parts[1] if len(parts) > 1 else ""
+    return rows
+
+def subcommand(comm, args):
+    rest = args[len(comm):] if args.startswith(comm) else args.partition(" ")[2]
+    tokens = rest.split()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in GLOBAL_VALUE_FLAGS:
+            index += 2
+        elif token.startswith("-"):
+            index += 1
+        else:
+            return token
+    return None
+
+commands = by_pid("comm")
+arguments = by_pid("args")
+parents = {pid: int(ppid) for pid, ppid in by_pid("ppid").items()}
+for pid, comm in commands.items():
+    base = os.path.basename(comm)
+    args = arguments.get(pid, comm)
+    if base == "Meatbox":
+        kind = "app"
+    elif base == "meatbox" and subcommand(comm, args) == "serve":
+        kind = "serve"
+    else:
         continue
-    parts = stripped.split(None, 1)
-    if len(parts) < 2:
-        continue
-    pid = int(parts[0])
-    if pid == self_pid or pid == os.getpid():
-        continue
-    args_str = parts[1]
-    try:
-        argv = shlex.split(args_str)
-    except ValueError:
-        argv = args_str.split()
-    if not argv:
-        continue
-    exe = argv[0]
-    base = os.path.basename(exe)
-    is_mac_app = base == "Meatbox" or exe.endswith("/Contents/MacOS/Meatbox")
-    is_server = base == "meatbox" and len(argv) >= 2 and argv[1] == "serve"
-    if is_mac_app or is_server:
-        print(f"{pid} {args_str}")
+    print(f"{pid} {parents.get(pid, 0)} {kind} {args}")
 PY
 }
 
 list_port_7420_listeners() {
-  lsof -nP -iTCP:7420 -sTCP:LISTEN 2>/dev/null || true
+  python3 - <<'PY'
+import subprocess
+import sys
+
+try:
+    proc = subprocess.run(
+        ["lsof", "-nP", "-iTCP:7420", "-sTCP:LISTEN"], capture_output=True, text=True
+    )
+except OSError as exc:
+    print(f"lsof failed: {exc}", file=sys.stderr)
+    sys.exit(2)
+if proc.returncode == 0:
+    print(proc.stdout, end="")
+elif proc.returncode != 1 or proc.stdout.strip() or proc.stderr.strip():
+    print(f"lsof exited {proc.returncode}: {proc.stderr.strip()}", file=sys.stderr)
+    sys.exit(2)
+PY
+}
+
+check_clean_host() {
+  local procs listeners
+  procs="$(list_meatbox_processes)" || {
+    printf 'process probe failed\n' >&2
+    return 1
+  }
+  listeners="$(list_port_7420_listeners)" || {
+    printf 'port 7420 probe failed\n' >&2
+    return 1
+  }
+  if [ -n "$procs" ]; then
+    printf 'Meatbox or meatbox serve process running (pid ppid kind args):\n%s\n' "$procs" >&2
+  fi
+  if [ -n "$listeners" ]; then
+    printf 'port 7420 listener:\n%s\n' "$listeners" >&2
+  fi
+  [ -z "$procs" ] && [ -z "$listeners" ]
 }
 
 check_unlocked_session() {
@@ -218,7 +277,15 @@ run_doctor() {
   resolve_binaries
 
   if [ -n "$BOMBADIL_BIN" ] && [ -x "$BOMBADIL_BIN" ]; then
-    printf 'doctor: OK bombadil (%s)\n' "$BOMBADIL_BIN"
+    local version
+    version="$("$BOMBADIL_BIN" --version 2>&1 || true)"
+    if [ "$version" = "$EXPECTED_BOMBADIL_VERSION" ]; then
+      printf 'doctor: OK %s (%s)\n' "$version" "$BOMBADIL_BIN"
+    else
+      printf 'doctor: FAIL bombadil --version printed "%s", expected "%s" (%s)\n' \
+        "$version" "$EXPECTED_BOMBADIL_VERSION" "$BOMBADIL_BIN" >&2
+      ok=0
+    fi
   else
     printf 'doctor: FAIL bombadil CLI not found (pass --bombadil <path> or set BOMBADIL)\n' >&2
     ok=0
@@ -244,22 +311,11 @@ run_doctor() {
     ok=0
   fi
 
-  local running_procs
-  running_procs="$(list_meatbox_processes)"
-  if [ -n "$running_procs" ]; then
-    printf 'doctor: FAIL existing Meatbox or meatbox serve process detected:\n%s\n' "$running_procs" >&2
-    ok=0
+  if check_clean_host; then
+    printf 'doctor: OK no Meatbox or meatbox serve process and port 7420 is free\n'
   else
-    printf 'doctor: OK no existing Meatbox or meatbox serve process\n'
-  fi
-
-  local listeners
-  listeners="$(list_port_7420_listeners)"
-  if [ -n "$listeners" ]; then
-    printf 'doctor: FAIL port 7420 is already in use:\n%s\n' "$listeners" >&2
+    printf 'doctor: FAIL Meatbox process, port 7420 listener, or probe failure\n' >&2
     ok=0
-  else
-    printf 'doctor: OK port 7420 is free\n'
   fi
 
   [ "$ok" -eq 1 ]
@@ -268,21 +324,15 @@ run_doctor() {
 stop_pid() {
   local pid="$1"
   [ -n "$pid" ] || return 0
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -TERM "$pid" 2>/dev/null || true
-    local i
-    for i in $(seq 1 40); do
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.1
-    done
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL "$pid" 2>/dev/null || true
-    fi
-  fi
+  kill -TERM "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
 
 cleanup() {
+  if [ -n "$BOMBADIL_PID" ]; then
+    stop_pid "$BOMBADIL_PID"
+    BOMBADIL_PID=""
+  fi
   if [ "$SEED_FIFO_OPEN" -eq 1 ]; then
     exec 3>&- 2>/dev/null || true
     SEED_FIFO_OPEN=0
@@ -298,30 +348,59 @@ cleanup() {
   if [ -n "$WORK_TMP" ] && [ -d "$WORK_TMP" ]; then
     python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$WORK_TMP"
   fi
+  if [ "$LOCK_HELD" -eq 1 ]; then
+    rmdir "$LOCK_PATH"
+    LOCK_HELD=0
+  fi
 }
 
-wait_for_health() {
-  local attempts="$1"
-  local i
-  for i in $(seq 1 "$attempts"); do
-    if curl -fsS http://127.0.0.1:7420/health >/dev/null 2>&1; then
-      return 0
-    fi
+wait_until_ready() {
+  local pid="$1" log="$2"
+  shift 2
+  until "$@"; do
+    kill -0 "$pid" 2>/dev/null || die "process $pid exited before it was ready (see $log)"
     sleep 0.25
   done
-  return 1
 }
 
-wait_for_port_free() {
-  local attempts="$1"
-  local i
-  for i in $(seq 1 "$attempts"); do
-    if [ -z "$(list_port_7420_listeners)" ]; then
-      return 0
-    fi
+local_server_healthy() {
+  curl -fsS "$LOCAL_ENDPOINT/health" >/dev/null 2>&1
+}
+
+local_account_ready() {
+  local_server_healthy && [ -f "$HOME/.meatbox/active" ] &&
+    defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1
+}
+
+require_local_active_account() {
+  python3 - "$HOME/.meatbox" "$LOCAL_ENDPOINT" <<'PY'
+import json
+import os
+import sys
+
+state, expected = sys.argv[1], sys.argv[2]
+try:
+    with open(os.path.join(state, "active"), encoding="utf-8") as handle:
+        account = handle.read().strip()
+    with open(os.path.join(state, "accounts", account, "profile.json"), encoding="utf-8") as handle:
+        url = json.load(handle).get("publicUrl")
+except (OSError, ValueError) as exc:
+    print(f"cannot read the active meatbox account: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(url, str) or url.rstrip("/") != expected:
+    print(f"active meatbox account targets {url!r}, not {expected}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+check_survivors() {
+  local procs deadline=$((SECONDS + 6))
+  while [ "$SECONDS" -lt "$deadline" ] &&
+    procs="$(list_meatbox_processes)" && [ -n "$procs" ] &&
+    printf '%s\n' "$procs" | awk '$2 != 1 || $3 != "serve" { exit 1 }'; do
     sleep 0.25
   done
-  return 1
+  check_clean_host
 }
 
 resolve_or_build_app() {
@@ -338,7 +417,7 @@ resolve_or_build_app() {
   else
     local derived="$WORK_TMP/DerivedData"
     printf 'Building meatbox-cli...\n'
-    (cd -- "$REPO_ROOT" && cargo build -p meatbox-cli)
+    (cd -- "$REPO_ROOT" && cargo build --release -p meatbox-cli)
     printf 'Building unsigned MeatboxMac...\n'
     (
       cd -- "$REPO_ROOT" && xcodebuild \
@@ -367,6 +446,8 @@ resolve_or_build_app() {
   [ -x "$APP_EXEC" ] || die "missing Meatbox executable: $APP_EXEC"
   [ -x "$HELPER_BIN" ] || die "missing embedded helper binary: $HELPER_BIN"
   [ -x "$SERVICE_BIN" ] || die "missing embedded service binary: $SERVICE_BIN"
+  APP_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
+    "$APP_BUNDLE/Contents/Info.plist")" || die "cannot read CFBundleIdentifier from $APP_BUNDLE"
 }
 
 seed_requests() {
@@ -397,23 +478,21 @@ seed_requests() {
 }
 EOF
 
-  (
-    unset MEATBOX_TOKEN MEATBOX_URL MEATBOX_STATE_DIR
-    "$HELPER_BIN" check --file "$WALKTHROUGH_MANIFEST" -p local >/dev/null
-    "$HELPER_BIN" ask --file "$WALKTHROUGH_MANIFEST" -p local --harness standalone --poll \
-      >"$OUT_DIR/seed-walkthrough.json"
-    "$HELPER_BIN" check --file "$second_manifest" -p local >/dev/null
-    "$HELPER_BIN" ask --file "$second_manifest" -p local --harness standalone --poll \
-      >"$OUT_DIR/seed-review.json"
-  )
+  require_local_active_account || die "refusing to seed outside the local server"
+  "$HELPER_BIN" check --file "$WALKTHROUGH_MANIFEST" -p local >/dev/null
+  "$HELPER_BIN" ask --file "$WALKTHROUGH_MANIFEST" -p local --harness standalone --poll \
+    >"$OUT_DIR/seed-walkthrough.json"
+  "$HELPER_BIN" check --file "$second_manifest" -p local >/dev/null
+  "$HELPER_BIN" ask --file "$second_manifest" -p local --harness standalone --poll \
+    >"$OUT_DIR/seed-review.json"
 }
 
 bootstrap_and_seed() {
-  defaults write com.meatbox.mac localServiceStopped -bool false
+  defaults write "$APP_BUNDLE_ID" localServiceStopped -bool false
 
   local has_account=0
   if [ -f "$HOME/.meatbox/active" ] && [ -d "$HOME/.meatbox/server" ] &&
-    defaults read com.meatbox.mac accounts >/dev/null 2>&1; then
+    defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1; then
     has_account=1
   fi
 
@@ -426,109 +505,31 @@ bootstrap_and_seed() {
     fi
     BOOTSTRAP_PID=$!
 
-    local ready=0
-    local i
-    for i in $(seq 1 180); do
-      if curl -fsS http://127.0.0.1:7420/health >/dev/null 2>&1 &&
-        [ -f "$HOME/.meatbox/active" ] &&
-        defaults read com.meatbox.mac accounts >/dev/null 2>&1; then
-        ready=1
-        break
-      fi
-      kill -0 "$BOOTSTRAP_PID" 2>/dev/null || break
-      sleep 0.25
-    done
-    [ "$ready" -eq 1 ] || die "bootstrap timed out waiting for local server and account (see $OUT_DIR/bootstrap.log)"
-
+    wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
     seed_requests
 
     stop_pid "$BOOTSTRAP_PID"
     BOOTSTRAP_PID=""
-    wait_for_port_free 40 || die "port 7420 remained in use after bootstrap teardown"
+    check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
   else
     printf 'Seeding synthetic requests into disposable local server...\n'
     local seed_fifo="$WORK_TMP/seed-server.fifo"
     mkfifo "$seed_fifo"
     exec 3<>"$seed_fifo"
     SEED_FIFO_OPEN=1
-    "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$seed_fifo" >/dev/null 2>"$OUT_DIR/seed-server.log" &
+    "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$seed_fifo" 3>&- \
+      >/dev/null 2>"$OUT_DIR/seed-server.log" &
     SEED_HELPER_PID=$!
 
-    wait_for_health 60 || die "disposable local server did not become healthy for seeding (see $OUT_DIR/seed-server.log)"
+    wait_until_ready "$SEED_HELPER_PID" "$OUT_DIR/seed-server.log" local_server_healthy
     seed_requests
 
     exec 3>&-
     SEED_FIFO_OPEN=0
     stop_pid "$SEED_HELPER_PID"
     SEED_HELPER_PID=""
-    wait_for_port_free 40 || die "port 7420 remained in use after seeding teardown"
+    check_survivors || die "Meatbox process or port 7420 listener remained after seeding"
   fi
-}
-
-check_survivors() {
-  local i
-  for i in $(seq 1 20); do
-    local current_procs listeners
-    current_procs="$(list_meatbox_processes)"
-    listeners="$(list_port_7420_listeners)"
-    if [ -z "$current_procs" ] && [ -z "$listeners" ]; then
-      return 0
-    fi
-    sleep 0.25
-  done
-
-  python3 - "$BASELINE_PIDS" <<'PY'
-import os
-import shlex
-import subprocess
-import sys
-
-baseline = {int(tok) for tok in sys.argv[1].split() if tok.isdigit()}
-self_pid = os.getpid()
-survivors = []
-
-out = subprocess.check_output(["ps", "-axo", "pid=,args="], text=True)
-for line in out.splitlines():
-    stripped = line.strip()
-    if not stripped:
-        continue
-    parts = stripped.split(None, 1)
-    if len(parts) < 2:
-        continue
-    pid = int(parts[0])
-    if pid in baseline or pid == self_pid:
-        continue
-    args_str = parts[1]
-    try:
-        argv = shlex.split(args_str)
-    except ValueError:
-        argv = args_str.split()
-    if not argv:
-        continue
-    exe = argv[0]
-    base = os.path.basename(exe)
-    is_mac_app = base == "Meatbox" or exe.endswith("/Contents/MacOS/Meatbox")
-    is_server = base == "meatbox" and len(argv) >= 2 and argv[1] == "serve"
-    if is_mac_app or is_server:
-        survivors.append(f"pid={pid} {args_str}")
-
-listeners = subprocess.run(
-    ["lsof", "-nP", "-iTCP:7420", "-sTCP:LISTEN"],
-    text=True,
-    capture_output=True,
-).stdout.strip()
-
-if survivors or listeners:
-    if survivors:
-        print("SURVIVOR PROCESSES DETECTED:", file=sys.stderr)
-        for item in survivors:
-            print(f"  {item}", file=sys.stderr)
-    if listeners:
-        print("PORT 7420 LISTENER REMAINS:", file=sys.stderr)
-        print(listeners, file=sys.stderr)
-    sys.exit(1)
-sys.exit(0)
-PY
 }
 
 summarize_traces() {
@@ -543,12 +544,10 @@ import sys
 bombadil_bin = sys.argv[1]
 out_dir = sys.argv[2]
 
-paths = sorted(
-    set(
-        glob.glob(os.path.join(out_dir, "meatbox-mac-*.bin"))
-        + glob.glob(os.path.join(out_dir, "meatbox-mac.bin"))
-    )
-)
+paths = sorted(glob.glob(os.path.join(out_dir, "meatbox-mac*.bin")))
+if not paths:
+    print(f"no Bombadil traces in {out_dir}", file=sys.stderr)
+    sys.exit(1)
 
 runs = 0
 total_states = 0
@@ -592,16 +591,17 @@ for path in paths:
         capture_output=True,
     )
     if proc.returncode != 0:
-        print(f"warning: failed to inspect trace {path}: {proc.stderr.strip()}", file=sys.stderr)
-        continue
+        print(f"bombadil trace failed for {path}: {proc.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
     for line in proc.stdout.splitlines():
         line = line.strip()
         if not line:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+        except json.JSONDecodeError as exc:
+            print(f"undecodable trace record in {path}: {exc}", file=sys.stderr)
+            sys.exit(1)
         meta = record.get("metadata")
         if not isinstance(meta, dict):
             continue
@@ -615,7 +615,8 @@ for path in paths:
             elif isinstance(action, dict) and action:
                 tag = next(iter(action.keys()))
                 action_counts[tag] += 1
-                if tag == "SetValue":
+                value = action[tag].get("value") if isinstance(action[tag], dict) else None
+                if tag == "SetValue" and isinstance(value, str) and value:
                     coverage["search"] = True
 
         for violation in meta.get("violations") or []:
@@ -638,15 +639,14 @@ for path in paths:
                 coverage["settings"] = True
             for node in walk_nodes(win):
                 role = node.get("role") or ""
-                if role == "AXSearchField":
+                hints = " ".join(
+                    str(node.get(k) or "").lower()
+                    for k in ("title", "placeholder", "description", "identifier")
+                )
+                is_search = role == "AXSearchField" or (role == "AXTextField" and "search" in hints)
+                value = node.get("value")
+                if is_search and isinstance(value, str) and value.strip():
                     coverage["search"] = True
-                elif role == "AXTextField":
-                    hints = " ".join(
-                        str(node.get(k) or "").lower()
-                        for k in ("title", "placeholder", "description", "identifier")
-                    )
-                    if "search" in hints:
-                        coverage["search"] = True
                 if role == "AXMenuItem":
                     label = (node.get("title") or "").strip().lower()
                     if label in ("all sections", "to answer", "waiting", "reference", "all projects", "local"):
@@ -656,7 +656,7 @@ for path in paths:
                     coverage["inbox"] = True
                 if text in ("add labels", "keep the chart", "looks ready", "hold for edits"):
                     coverage["decision_card"] = True
-                if text in ("clear filters", "all sections") or text.startswith("showing "):
+                if text in ("clear filters", "all sections"):
                     coverage["filters"] = True
                 if text in ("clear search", "no matches"):
                     coverage["search"] = True
@@ -677,6 +677,9 @@ summary = "\n".join(lines) + "\n"
 print(summary, end="")
 with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as handle:
     handle.write(summary)
+if total_states == 0:
+    print("Bombadil traces hold no states", file=sys.stderr)
+    sys.exit(1)
 PY
 }
 
@@ -689,23 +692,31 @@ if [ "$DISPOSABLE_ACCOUNT" -ne 1 ]; then
   die "refusing to run without --disposable-account (MeatboxMac writes per-user defaults, ~/.meatbox, and Application Support)"
 fi
 
-run_doctor || die "preflight doctor checks failed"
-
-if [ -z "$OUT_DIR" ]; then
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX")"
-else
+if [ -n "$OUT_DIR" ]; then
   mkdir -p "$OUT_DIR"
   OUT_DIR="$(cd -- "$OUT_DIR" && pwd -P)"
+  if compgen -G "$OUT_DIR/meatbox-mac*.bin" >/dev/null; then
+    die "--out already holds Bombadil traces; pass an empty directory: $OUT_DIR"
+  fi
 fi
 
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-bombadil-work.XXXXXX")"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-BASELINE_PIDS="$(list_meatbox_processes | awk '{print $1}' | tr '\n' ' ')"
+mkdir "$LOCK_PATH" 2>/dev/null || die "another run holds $LOCK_PATH"
+LOCK_HELD=1
+
+run_doctor || die "preflight doctor checks failed"
+
+if [ -z "$OUT_DIR" ]; then
+  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX")"
+fi
+
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-bombadil-work.XXXXXX")"
 
 resolve_or_build_app
+check_clean_host || die "Meatbox process or port 7420 listener appeared before bootstrap"
 bootstrap_and_seed
 
 DRIVER_CMD=()
@@ -715,28 +726,27 @@ fi
 DRIVER_CMD+=("$DRIVER_BIN" --no-screenshots --include-main-menu -- "$APP_EXEC")
 
 printf 'Starting Bombadil macOS fuzz campaign (%s total, %s per run)...\n' "$DURATION" "$RUN_LIMIT"
-set +e
 "$BOMBADIL_BIN" external fuzz \
   --specification "$SPEC_PATH" \
   --parallelism 1 \
   --time-limit-fuzz "$DURATION" \
   --time-limit-run "$RUN_LIMIT" \
   --output-path "$OUT_DIR/meatbox-mac.bin" \
-  -- "${DRIVER_CMD[@]}"
-BOMBADIL_RC=$?
-set -e
+  -- "${DRIVER_CMD[@]}" &
+BOMBADIL_PID=$!
+BOMBADIL_RC=0
+wait "$BOMBADIL_PID" || BOMBADIL_RC=$?
+BOMBADIL_PID=""
 
 SURVIVOR_RC=0
-if ! check_survivors; then
-  SURVIVOR_RC=1
-fi
+check_survivors || SURVIVOR_RC=1
 
-summarize_traces
+SUMMARY_RC=0
+summarize_traces || SUMMARY_RC=1
 
 if [ "$BOMBADIL_RC" -ne 0 ]; then
   exit "$BOMBADIL_RC"
 fi
-if [ "$SURVIVOR_RC" -ne 0 ]; then
+if [ "$SURVIVOR_RC" -ne 0 ] || [ "$SUMMARY_RC" -ne 0 ]; then
   exit 1
 fi
-exit 0
