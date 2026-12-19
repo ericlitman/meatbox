@@ -24,29 +24,40 @@ Preconditions:
 - Confirm no `Meatbox` process, `meatbox serve` process, or port `7420` listener is running (`scripts/bombadil-mac.sh --doctor`).
 
 - **First-run local bootstrap.** On a clean disposable account (no `~/.meatbox` and no `accounts` key in `com.meatbox.mac`), run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>`. Confirm bootstrap succeeds (`~/.meatbox/active` and `~/.meatbox/server` created, `defaults read com.meatbox.mac accounts` populated, two synthetic requests seeded into project `local`), the fuzz pass exits `0` with `Violations: 0`, and zero survivors remain on port `7420`.
-- **Server chooser and pairing sheet.** On a paired disposable account, open `Settings → Account → Continue setup` to enter the server chooser and choose `Use server on another host…`, or open `Settings → Account → Add Account…`. Ordinary paired launches do not start Bonjour `_meatbox._tcp` browsing; browsing starts when the server chooser, `Server on another host`, `Device approval`, or the pairing sheet is visible. Moving between setup browsing screens (`Escape` from `Device approval` back to `Server on another host`, or from `Server on another host` back to the server chooser) does not stop browsing. Leaving setup via the header's `Inbox` button, or leaving pairing via `Cancel` (or `Escape` to collapse), returns to the previous surface and stops browsing cleanly. `No other servers found.` is a valid result when no other eligible server is advertising on the network.
-- **Verify Bonjour browsing lifecycle in unified logs.** On a previously paired disposable account, record a fresh start timestamp and launch `Meatbox.app` normally:
+- **Server chooser and pairing sheet.** On a paired disposable account, open `Settings → Account → Continue setup` to enter the server chooser and choose `Use server on another host…`, or open `Settings → Account → Add Account…`. Ordinary paired launches do not start Bonjour `_meatbox._tcp` browsing; browsing starts when the server chooser, `Server on another host`, `Device approval`, or the pairing sheet is visible. Moving between setup browsing screens (`Escape` from `Device approval` back to `Server on another host`, or from `Server on another host` back to the server chooser) does not stop browsing. Leaving setup via the header's `Inbox` button or leaving pairing via `Cancel` navigates to `Inbox`, pressing `Escape` from pairing collapses the panel, and each exit stops browsing cleanly. Settings closes when setup or pairing opens. `No other servers found.` is a valid result when no other eligible server is advertising on the network.
+- **Verify Bonjour browsing lifecycle in unified logs.** Run these blocks in one shell session so `APP`, `START`, and `PAIR_START` persist. On a previously paired disposable account, record a fresh start timestamp, launch `Meatbox.app` normally, and wait for its local server:
 
   ```sh
+  APP="<path-to-Meatbox.app>"
   START="$(date '+%Y-%m-%d %H:%M:%S')"
   open -a "$APP"
+  curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:7420/health
   ```
 
-  Confirm ordinary paired launch produces zero `_meatbox._tcp` entries:
+  Press `Cmd+N` and confirm the paired Inbox is visible. Confirm ordinary paired launch produces zero `_meatbox._tcp` entries. This command exits `0` only when `log show` succeeds and finds no match:
 
   ```sh
-  /usr/bin/log show --start "$START" --info --debug \
-    --predicate 'process == "Meatbox" AND subsystem == "com.apple.network"' \
-    | grep -E '_meatbox\._tcp|nw_browser' || true
+  LOG="$(/usr/bin/log show --start "$START" --info --debug \
+    --predicate 'process == "Meatbox" AND subsystem == "com.apple.network"')" &&
+    ! printf '%s\n' "$LOG" | grep -E '_meatbox\._tcp|nw_browser'
   ```
 
-  While `Meatbox.app` stays running, open the pairing sheet via URL:
+  While `Meatbox.app` stays running, record a fresh timestamp and open the pairing sheet via URL:
 
   ```sh
+  PAIR_START="$(date '+%Y-%m-%d %H:%M:%S')"
   open -a "$APP" 'meatbox://pair?offer=test'
   ```
 
-  Re-run the `/usr/bin/log show` query and confirm a `_meatbox._tcp` browser is created with a browser identifier. Leave pairing (`Cancel` or `Escape`) while `Meatbox.app` stays running, re-run the same query, and confirm the same browser identifier transitions to cancelled before quitting `Meatbox.app`.
+  Query from `PAIR_START`. This command exits `0` only when `log show` succeeds and finds a match:
+
+  ```sh
+  LOG="$(/usr/bin/log show --start "$PAIR_START" --info --debug \
+    --predicate 'process == "Meatbox" AND subsystem == "com.apple.network"')" &&
+    printf '%s\n' "$LOG" | grep -E '_meatbox\._tcp|nw_browser'
+  ```
+
+  Confirm a `_meatbox._tcp` browser is created with a browser identifier. Leave pairing (`Cancel` or `Escape`) while `Meatbox.app` stays running, re-run the `PAIR_START` query, and confirm the same browser identifier transitions to cancelled before quitting `Meatbox.app`.
 - **CLI pairing offer round-trip (isolated temp server).** Follow `fixtures/synthetic/walkthrough/README.md` with a private temp `MEATBOX_STATE_DIR` and unused loopback port (such as `127.0.0.1:17420`) to verify `meatbox pair create`, `meatbox pair inspect`, and `meatbox join` end to end without touching `~/.meatbox`.
 
 ## Gotchas

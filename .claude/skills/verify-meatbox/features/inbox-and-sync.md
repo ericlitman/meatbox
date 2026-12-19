@@ -32,17 +32,18 @@ Preconditions:
 - **Verify HTML brief, formatted summary, and `--html-source` decision cards (synthetic CLI submissions).** With the disposable account's local server running and `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset, create a synthetic HTML file named `ui-brief-a12b34.html` in a scratch directory outside the repo and submit a request with a multi-sentence summary beginning `Review the design.`:
 
   ```sh
+  BRIEF="<scratch-dir>/ui-brief-a12b34.html"
   meatbox ask -p local \
     --question "Approve the synthetic design preview?" \
-    --summary "Review the design. Supporting details belong in the expandable background section." \
+    --summary 'Review the design. Check **contrast**, *spacing*, and `ui-brief-a12b34.html` before approving.' \
     --choice a:approve \
     --choice b:reject \
-    --attach ui-brief-a12b34.html \
+    --attach "$BRIEF" \
     --harness standalone \
     --poll
   ```
 
-  Open the card in `Meatbox.app`. Confirm it shows `Approve` and `Reject` without repeated effect lines, a concise visible lead with expandable `Background` holding the full formatted summary, `Design preview` as the attachment heading with `ui-brief-a12b34.html` accessible under the `Details` info menu, `Expand` opening the enlarged preview sheet and `Done` closing it, and reachable decision controls before expanding `Background`. Custom attachment labels take precedence over generated labels, and a short viewport can hide the inline preview while keeping `Expand` available. Then submit a separate synthetic request with `--html-source` added to attach `ui-brief-a12b34.html`, open it, and confirm it renders literal HTML source instead of a preview (`--html-source` conflicts with an explicitly supplied `webBrief`).
+  Open the card in `Meatbox.app`. Confirm it shows `Approve` and `Reject` without repeated effect lines, a concise visible lead with expandable `Background` holding the full summary with `contrast` in bold, `spacing` in italics, and `ui-brief-a12b34.html` in monospace, `Design preview` as the attachment heading with `ui-brief-a12b34.html` accessible under the `Details` info menu, `Expand` opening the enlarged preview sheet and `Done` closing it, and reachable decision controls before expanding `Background`. Custom attachment labels take precedence over generated labels, and a short viewport can hide the inline preview while keeping `Expand` available. Then submit a separate synthetic request with `--html-source` added and the same `--attach "$BRIEF"`, open it, and confirm it renders literal HTML source instead of a preview (`--html-source` conflicts with an explicitly supplied `webBrief`).
 - **Verify stale-server HTTP 404 failure banner (separate check).** Require a previously paired loopback account on the disposable account (a fresh unpaired launch enters setup instead of Inbox). Stop any local service so port `7420` is free. Start a temporary loopback HTTP stub on `127.0.0.1:7420` that returns HTTP 200 `{"app":"Meatbox","schemaVersion":1,"endpoint":"http://127.0.0.1:7420"}` on `GET /health` and HTTP 404 on `POST /v1/identity`:
 
   ```sh
