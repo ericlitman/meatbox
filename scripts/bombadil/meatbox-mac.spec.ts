@@ -27,11 +27,11 @@ function matches(node: AxNode, text: string) {
   return [node.title, node.description].some((s) => s === text || s?.startsWith(text + ", "));
 }
 
-function webPosition(web: AxNode) {
+function webPosition(web: AxNode, viewport: AxNode = web) {
   return tree(web).flatMap((node) => {
     const heading = nodeTexts(node).find((t) => /^Synthetic Layout Proof (Top|Bottom)$/.test(t));
     if (!heading) return [];
-    const y = node.frame && web.frame ? node.frame.y - web.frame.y : null;
+    const y = node.frame && viewport.frame ? node.frame.y - viewport.frame.y : null;
     return [{ heading, y, visible: node.onScreen === true }];
   });
 }
@@ -61,8 +61,9 @@ function observe(state: MacAppState, previous: string) {
   const web = controls.find((n) => n.role === "AXWebArea" && n.onScreen === true &&
     webPosition(n).length > 0);
   if (web) {
-    view.position = JSON.stringify(webPosition(web));
-    target("web", web);
+    const viewport = controls.filter((n) => n.role === "AXScrollArea" && tree(n).includes(web)).at(-1);
+    view.position = JSON.stringify(webPosition(web, viewport ?? web));
+    target("web", viewport ?? web);
   }
   if (modal) {
     if (web && button("Done")) {
@@ -157,7 +158,7 @@ function observe(state: MacAppState, previous: string) {
         target("cobalt", cobalt);
         view.cobalt = cobalt.selected === true && !amber.selected;
         if (!amber.selected) {
-          target("send", buttons.find((n) => n.title === "Send" && n.enabled === true));
+          target("send", buttons.find((n) => label(n) === "Send" && n.enabled === true));
         }
       } else {
         view.screen = "unknown";
@@ -233,14 +234,20 @@ const directed = actions((): ActionTemplate[] => {
       if (p.clear) return choose(p.clear);
       if (!v.searched) return p.field ? [set(p.field, "disposable")] : choose(p.search);
       if (p.disposable) return choose(p.disposable);
-      if (!v.history && p.history) return choose(p.history);
       if (v.query && p.field) return [set(p.field, "")];
+      if (!v.history) {
+        if (p.history) return choose(p.history);
+        if (p.scroll) return [scroll(p.scroll, -900)];
+      }
       if (!v.filtered) return choose(p.filters);
-      if (!v.expanded && p.evidence) return choose(p.evidence);
+      if (!v.expanded) {
+        if (p.evidence) return choose(p.evidence);
+        if (p.scroll) return [scroll(p.scroll, 900)];
+      }
       if (v.isTarget) return [command(",")];
       return p.more ? choose(p.more) : ["Activate"];
     case "more": return choose(p.settings);
-    case "filters": return ["Escape"];
+    case "filters": return p["All sections"] ? choose(p["All sections"]) : ["Escape"];
     case "settings": return choose(p.setup);
     case "chooser": return choose(v.returning ? p.inbox : p.other);
     case "other": return choose(p.back);
@@ -251,7 +258,7 @@ const directed = actions((): ActionTemplate[] => {
       if (v.expanded) return choose(p.inbox);
       const ready = v.sawInlineWeb && v.pictured && v.background;
       if (ready && p.expand) return choose(p.expand);
-      return p.scroll ? [scroll(p.scroll, !v.background || ready ? 240 : -240)] : [{ Wait: {} }];
+      return p.scroll ? [scroll(p.scroll, !v.background || ready ? 480 : -480)] : [{ Wait: {} }];
     }
     case "sheet":
       return v.scrolled ? choose(p.done) : [scroll(p.web, -240)];

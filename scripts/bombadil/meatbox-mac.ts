@@ -165,16 +165,23 @@ export function tree(node: AxNode): AxNode[] {
   return [node, ...(node.children ?? []).flatMap(tree)];
 }
 
+function sameFrame(a?: AxFrame | null, b?: AxFrame | null) {
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
 export function activeWindow(state: MacAppState) {
   const windows = visibleWindows(state).filter((w) => w.onScreen !== false);
-  const sheets = windows.flatMap(tree).filter((n) =>
+  const rawSheets = windows.flatMap(tree).filter((n) =>
     n.onScreen !== false && (n.role === "AXSheet" || n.modal || n.subrole === "AXDialog"),
   );
-  const alert = state.alert;
-  const blocking = alert && (alert.source !== "app_dialog" || alert.title || alert.message ||
-    alert.buttons?.length);
+  const topSheets = windows.filter((w) => w.role === "AXSheet");
+  const sheets = rawSheets.filter((n) =>
+    topSheets.includes(n) || n.role !== "AXSheet" ||
+      !topSheets.some((top) => sameFrame(top.frame, n.frame)),
+  );
+  const blocking = !!state.alert && !["app_dialog", "app_sheet"].includes(state.alert.source ?? "");
   if (sheets.length || blocking || state.systemAlerts?.length) {
-    const root = sheets.length === 1 && !state.systemAlerts?.length ? sheets[0] : null;
+    const root = sheets.length === 1 && !blocking && !state.systemAlerts?.length ? sheets[0] : null;
     return { modal: true, root };
   }
   const focused = windows.filter((w) => w.focused);

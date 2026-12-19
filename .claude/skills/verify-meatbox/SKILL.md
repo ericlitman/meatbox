@@ -54,23 +54,23 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 ## Drive
 
-The driver enables web accessibility. `--duration` covers healthy fuzzing only. One separate stale-server test follows, with the same `--run-limit` as a healthy run.
+The driver enables web accessibility. `--duration` covers healthy fuzzing only. One separate 20-second stale-server test follows.
 
-Run a pre-PR smoke pass with two minutes of healthy fuzzing and a 20-second run limit.
+Run a pre-PR smoke pass with two minutes of healthy fuzzing and a 60-second run limit.
 
 ```sh
 scripts/bombadil-mac.sh --disposable-account \
   --duration 2m \
-  --run-limit 20s \
+  --run-limit 60s \
   --out <output-dir>
 ```
 
-Run a pre-release pass with ten minutes of healthy fuzzing and a 30-second run limit.
+Run a pre-release pass with ten minutes of healthy fuzzing and a 60-second run limit.
 
 ```sh
 scripts/bombadil-mac.sh --disposable-account \
   --duration 10m \
-  --run-limit 30s \
+  --run-limit 60s \
   --out <output-dir>
 ```
 
@@ -136,7 +136,7 @@ For unattended nightly runs on a dedicated disposable macOS test host:
 2. Run the 10-minute campaign, passing `--gui-wrapper <executable-path>` when outside the interactive Aqua console:
 
    ```sh
-   scripts/bombadil-mac.sh --disposable-account --duration 10m --run-limit 30s
+   scripts/bombadil-mac.sh --disposable-account --duration 10m --run-limit 60s
    ```
 
    Preserve the campaign exit status, and always run `scripts/bombadil-mac.sh --doctor` afterward (with the same `--gui-wrapper` if used) even if the campaign failed.

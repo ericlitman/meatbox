@@ -23,7 +23,7 @@ Preconditions:
 - Unsigned `Meatbox.app` embeds both `Contents/Helpers/meatbox` and `Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox`.
 
 - **Verify embedded helper binary.** Run `<app>/Contents/Helpers/meatbox --help` and `<app>/Contents/Helpers/meatbox serve --check --bind invalid`. `--help` exits `0` and prints CLI usage; `serve --check --bind invalid` exits `2`.
-- **Exercise Settings under Bombadil.** Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>`. Confirm exit code `0`, `Violations: 0`, `settings=yes` and `setup=yes` in `<output-dir>/summary.txt`.
+- **Exercise Settings under Bombadil.** Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. Confirm exit code `0`, `Violations: 0`, `settings=yes` and `setup=yes` in `<output-dir>/summary.txt`.
 - **Verify local `/health` and Connection details live.** Launch the unsigned `Meatbox.app` on the disposable account, open Settings (`Cmd+,`), expand `Advanced → Local Service → Connection details`, and run `curl -fsS http://127.0.0.1:7420/health`. HTTP output is JSON with `"app":"Meatbox"`, `"schemaVersion":1`, and `"endpoint":"http://127.0.0.1:7420"`, and Settings displays `Connected`, schema `1`, and `http://127.0.0.1:7420`.
 - **Verify clean helper teardown.** Quit `Meatbox.app` (or let `scripts/bombadil-mac.sh` finish its runs) and run `lsof -w -nP -iTCP:7420 -sTCP:LISTEN` plus `scripts/bombadil-mac.sh --doctor`. Zero `Meatbox` or `meatbox serve` processes remain and port `7420` is free.
 

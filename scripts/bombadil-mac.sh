@@ -17,7 +17,8 @@ BOMBADIL_BIN="${BOMBADIL:-}"
 DRIVER_BIN="${BOMBADIL_MACOS_DRIVER:-}"
 GUI_WRAPPER="${BOMBADIL_GUI_WRAPPER:-}"
 DURATION="2m"
-RUN_LIMIT="20s"
+RUN_LIMIT="60s"
+RECOVERY_LIMIT="20s"
 OUT_DIR=""
 
 WORK_TMP=""
@@ -45,7 +46,7 @@ Options:
   --driver <path>       Path to bombadil-macos driver (default: $BOMBADIL_MACOS_DRIVER or PATH)
   --gui-wrapper <path>  Optional GUI session wrapper (e.g. run-in-gui-session.sh)
   --duration <dur>      Healthy fuzz duration (default: 2m)
-  --run-limit <dur>     Per-run duration limit (default: 20s)
+  --run-limit <dur>     Per-run duration limit (default: 60s)
   --out <dir>           Directory for traces and summary; must hold no earlier traces
                         (default: unique temp dir)
   -h, --help            Show this help message
@@ -877,7 +878,7 @@ RECOVERY_RC=0
 if [ "$SURVIVOR_RC" -eq 0 ]; then
   with_seed_helper readback
   start_recovery_stub
-  "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RUN_LIMIT" \
+  "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
     --output-path "$OUT_DIR/meatbox-mac-recovery.bin" -- "${DRIVER_CMD[@]}" &
   BOMBADIL_PID=$!
   wait "$BOMBADIL_PID" || RECOVERY_RC=$?

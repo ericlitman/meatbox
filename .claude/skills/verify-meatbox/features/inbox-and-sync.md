@@ -27,7 +27,7 @@ Preconditions:
 - No existing `Meatbox` app, `meatbox serve`, or port `7420` listener is running.
 - `fixtures/synthetic/walkthrough/manifest.json` is present in the checkout.
 
-- Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>`. Require exit `0`, `Violations: 0` and all coverage flags set to `yes`.
+- Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. Require exit `0`, `Violations: 0` and all coverage flags set to `yes`.
 - Inspect each numbered trace with `bombadil trace --json <output-dir>/meatbox-mac-0.bin`. Check for nonempty search input via `SetValue`, opening the Filters menu and a seeded row press that opens its reader.
 - On “Inspect the synthetic layout proof?”, confirm `Background` reveals `BMB-BG-42` and the image has the description “Bombadil evidence image with three blue bars”. For `html_brief=yes`, verify that the reader shows the synthetic inline preview (`screen=evidence`, `inlineWeb=true`) before `Expand` opens the sheet. Scrolling the inline preview or sheet must change the web heading positions or visibility. `Done` must restore the reader.
 - On “Record the disposable Bombadil answer?”, confirm `Record cobalt` precedes enabled `Send`. Check the return to Inbox and the answered row opening “Your answer” with “Record cobalt”. Match `seed-ids.json` to `post-run-readback.json` for the cobalt outcome and three open requests.
