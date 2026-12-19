@@ -1,0 +1,1364 @@
+[
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "cover",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "cover"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:5eab599ba759d63534fbfe480db39002f34a7f0b2b1516a6cf51b333725e37bb"
+      },
+      "presentation": {
+        "question": "Which palette should we use for the cover?",
+        "projectDisplay": "Atelier",
+        "lead": "Choose the colors for the first print proof."
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "palette-0",
+            "mediaType": "image/png",
+            "accessibleDescription": "Coastal Light",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:d219649a8bd03c08461dc6a7b55952edc7d616918f9efdce50330025ffabd3a9",
+              "byteSize": 8428
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          },
+          {
+            "id": "palette-1",
+            "mediaType": "image/png",
+            "accessibleDescription": "Orchard",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:83d56f3bea7b4256e86b9bb80d8ab24b7e533156162df24090eac7780165ed7b",
+              "byteSize": 8430
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          },
+          {
+            "id": "palette-2",
+            "mediaType": "image/png",
+            "accessibleDescription": "Night ferry",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:6fd2056e43303499b68c99dbf0878f70a6f5ab2ad91b84adf0f5deed7ab913db",
+              "byteSize": 9103
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "Include a grayscale proof"
+        ],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "Coastal Light",
+            "effect": "Coastal Light",
+            "attachmentIds": [
+              "palette-0"
+            ]
+          },
+          {
+            "id": "c1",
+            "label": "Orchard",
+            "effect": "Orchard",
+            "attachmentIds": [
+              "palette-1"
+            ]
+          },
+          {
+            "id": "c2",
+            "label": "Night ferry",
+            "effect": "Night ferry",
+            "attachmentIds": [
+              "palette-2"
+            ]
+          }
+        ],
+        "recommendedChoiceId": "c0"
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "raw-404",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "raw-404"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:5cc73ee3b31cecdf5f0920ffd523f151e1b7e0583d874da3324d379ac7d0fb39"
+      },
+      "presentation": {
+        "question": "Replace the raw 404 page?",
+        "projectDisplay": "Atelier",
+        "summary": "The missing page still shows a raw 404. The new page keeps the status code and gives readers a way back to the index. The cover colors match the printed edition. The heading stays short enough to read on a narrow phone. A reader who follows a saved link can use the index to find the same chapter under its new name. The chapter list includes the old names for the first printing. An out-of-date link can come from a bookmark, a printed reference or a shared reading list. The proposed page leaves the address in the browser so a reader can report which reference failed. The index opens in the same tab. The back button returns to the previous chapter. The proof uses one local image and system type. With images disabled the page still shows the heading and recovery link. Review the message and the link wording before the upcoming printing cycle.",
+        "ifWrong": "Readers may miss the index link.",
+        "toUndo": "Restore the previous error page."
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "raw",
+            "mediaType": "text/html",
+            "accessibleDescription": "ui-brief-a12b34c5.html",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:dfadd4f187596182d76b2d322fd852a54bb5e69d9ec8052f30aebff0235ea46c",
+              "byteSize": 11629
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "revision",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "revision"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:8fbe2baebb1d91daafe9591d03a5b655a7a7f791ea779f13114a2472c9dfc3d2"
+      },
+      "presentation": {
+        "question": "Use the warmer cover?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "palette-0",
+            "mediaType": "image/png",
+            "accessibleDescription": "Coastal Light",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:d219649a8bd03c08461dc6a7b55952edc7d616918f9efdce50330025ffabd3a9",
+              "byteSize": 8428
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          },
+          {
+            "id": "palette-1",
+            "mediaType": "image/png",
+            "accessibleDescription": "Orchard",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:83d56f3bea7b4256e86b9bb80d8ab24b7e533156162df24090eac7780165ed7b",
+              "byteSize": 8430
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "Keep original",
+            "effect": "Keep original",
+            "attachmentIds": [
+              "palette-0"
+            ]
+          },
+          {
+            "id": "c1",
+            "label": "Use revision",
+            "effect": "Use revision",
+            "attachmentIds": [
+              "palette-1"
+            ]
+          }
+        ],
+        "comparisonManifest": {
+          "pairs": [
+            {
+              "id": "cover",
+              "name": "Cover",
+              "beforeAttachmentId": "palette-0",
+              "afterAttachmentId": "palette-1",
+              "isException": false
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "semantic",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "semantic"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:715d4b04432b5f749742479538c6fedd3dd4551d8500829dc4d14dc9e907a77b"
+      },
+      "presentation": {
+        "question": "Print the first proof?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "semantic",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:3587403bc939a427ef0cdfd0d15148f8801f1447856160afb85464b379c8448b",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "tokens",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "tokens"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:7a2bf166f428228d86e54fcd3f4ff418e38f82af044c916c05a721958a924253"
+      },
+      "presentation": {
+        "question": "Use the proposed paper weights?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "tokens",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:179b735676d7a5247449fc4ae62bc8f73b42c24dac537c54f2d820fd6ec96220",
+              "byteSize": 605
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "artwork",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "artwork"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:b2ccc6fbbab14e4276f80eb59b0c72ae37f5088d6ac8337c73f5fab35d135d0c"
+      },
+      "presentation": {
+        "question": "Keep the press simulation?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "artwork",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:da55b8f20186e0fd900675c03eb65af8f8bdc15d9af15cbd5286abf8283c4ef0",
+              "byteSize": 323
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "legacy",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "legacy"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:446777caadbf6a28c8909bffc81f2c6f2a7e75093598e8b088680f4044c50f06"
+      },
+      "presentation": {
+        "question": "Approve the archival proof?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "legacy",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:1a1f461561157b209c5d51cca0f072092e1d72e6e709378bfad000dda6d0292d",
+              "byteSize": 475
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "record",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "thread-record"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "expiresAt": "2099-06-11T12:00:00Z",
+        "contentDigest": "sha256:d2e700ee0e65eb3101da03eabbe4d00961122a77513bd601ae320349baac6b30"
+      },
+      "presentation": {
+        "question": "Approve the eight takes?",
+        "projectDisplay": "Atelier",
+        "title": "Recording"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "explicitGrant",
+        "explicitProjectConfirmed": true
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "permission",
+        "action": "Record eight takes",
+        "executorId": "recorder",
+        "batchId": "takes",
+        "batchRevision": 3,
+        "batchDigest": "sha256:e34e7f5e8ac9d608f45ab30c516154599009185255654de20eb80bc91fa7597e",
+        "payer": "Atelier",
+        "vendor": "Studio",
+        "unit": "take",
+        "quantity": 8,
+        "immutableInputs": [
+          "sha256:55ddfb7d4e7c9f3a9a3c7288a28e8b1c5801181eac5779b0e6a20c8d20202856",
+          "sha256:1e177c8c827c3efeb259963b8bd3fdca3dc9a0fb3d9ff71ec88328afff8b44ea",
+          "sha256:83df3c598577a1b172d7773c17ac9932e4e4cb900146aa1b9ebe4a27326e2c16",
+          "sha256:a9887388e9563cfda11a9dc72e82a9e34d1d0c13820c2439ee55729bbb295e9d",
+          "sha256:9c9294d77c15ba6cd2fa5b72651cd71d362d73e4000744acb8182ede468ef321",
+          "sha256:24dcc293da0f7b4653a46de67a260cf052257a24ba330f445865ac3d4b4dc0ce",
+          "sha256:71c66a10b084bbfab90a177d63deac68c0e9e47744900274687d079bf8cfc026",
+          "sha256:32b0715761e8ce24ad4fa5ab680eb362d3d7d6f6b79d6ab403f1eb2546485f4f"
+        ],
+        "perItemCap": {
+          "amount": "1.25",
+          "currency": "USD"
+        },
+        "totalCap": {
+          "amount": "10.00",
+          "currency": "USD"
+        },
+        "feesIncluded": true,
+        "maxRetries": 0,
+        "refusalOutcome": "Skip recording."
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "response",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "response"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:0ebf43a6857113d87b3123b0ad14335e25794b5b8037165956c6e434e99879b4"
+      },
+      "presentation": {
+        "question": "What should the caption say?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "notes",
+            "mediaType": "text/plain",
+            "accessibleDescription": "Caption notes",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:09d64dc117afba779badb5028c90978c92a3cf8133f5ca2b102359d512b216f6",
+              "byteSize": 47
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "response",
+        "promptHint": "Give the editor one sentence."
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "long",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "long"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:ebf868b6119e06abb68394ddcce4dfd4a1f7a7957626771fc15773f30021664d"
+      },
+      "presentation": {
+        "question": "Keep this proof identifier?",
+        "projectDisplay": "Atelier",
+        "sources": [
+          {
+            "kind": "issue",
+            "label": "DEMO-42",
+            "title": "Shorten the proof identifier in the printed index",
+            "url": "https://example.invalid/issues/42"
+          },
+          {
+            "kind": "pullRequest",
+            "label": "press#17",
+            "title": "Use the new index layout",
+            "url": "https://example.invalid/pull/17"
+          }
+        ]
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "proof-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "effect": "proof-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "Use a shorter name",
+            "effect": "Use a shorter name",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "missing",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "missing"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:a79461208c36792be3c847ac0ed988d6b313dafff24f01387c3375580abd0225"
+      },
+      "presentation": {
+        "question": "Wait for the reverse cover scan?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "absent",
+            "mediaType": "image/png",
+            "accessibleDescription": "Reverse cover",
+            "blindSafe": false,
+            "availability": {
+              "kind": "missing",
+              "reason": "The scan is unavailable."
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "Wait",
+            "effect": "Wait",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "Continue",
+            "effect": "Continue",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "collection",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "collection"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:8e88dfe138417461d7d2c90c095e21983c951bbb062d311f7743d0dd1d4afb89"
+      },
+      "presentation": {
+        "question": "Which chapter should open the book?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "chapter-1",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:79fce89f049538b3115902306d6787e6f48466b3c2637ee2a4ac777287f09563",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-2",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:8cf8e9a4b115f5a6df5d583c1961bd4d8a3dab23d4094ea8e6013be6a472dad6",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-3",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:08c88dc4c1dc513908666e528548dc52a8bd3cedd20aaa2b9abade2bc84d7170",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-4",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:5c7f41b45befea7550b6774110b099cbff5f10ee376465bfd7d2677894e4242e",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-5",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:ec9bb75f725842a90f82c354db08303fe6f780bf9723fc4e25f86fe57f694bd7",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-6",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:69d6c7b2180aeb44b19790275290fec7c13e640215c14aa48368b72c9952969c",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-7",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:817e6c36c6d602ace5a63f519688e32298929fcfca29a55caca482ee5a195f3a",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-8",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:129afa7156a31fb75ccf0231e429cd3ed99703580cd4350088c8dbb207f180d2",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-9",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:3ec10a4ac5a22be9e4e0856f7ed0d5e7408b53a274e4ad097a9118fc3e6802f0",
+              "byteSize": 420
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-10",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:728b1c97240259f705392114c605f9bdcbe71a7bde6f2288389a8f5d0ae221d4",
+              "byteSize": 421
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-11",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:31c12bae809423066d752f7b33ba08dcbe64f0faab0c519d7ec2212f8ad3bf0a",
+              "byteSize": 421
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-12",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:509127da698fa4e4e4232bced2c880925e4b51f909245bfd8a9be136007934ea",
+              "byteSize": 421
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          },
+          {
+            "id": "chapter-13",
+            "mediaType": "text/html",
+            "accessibleDescription": "Brief",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:e00d76aae2a113391f6586783f529a10d942cd28ff43d9660c9758dccdf3f27a",
+              "byteSize": 421
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "Chapter 1",
+            "effect": "Chapter 1",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "Chapter 2",
+            "effect": "Chapter 2",
+            "attachmentIds": []
+          },
+          {
+            "id": "c2",
+            "label": "Chapter 3",
+            "effect": "Chapter 3",
+            "attachmentIds": []
+          },
+          {
+            "id": "c3",
+            "label": "Chapter 4",
+            "effect": "Chapter 4",
+            "attachmentIds": []
+          },
+          {
+            "id": "c4",
+            "label": "Chapter 5",
+            "effect": "Chapter 5",
+            "attachmentIds": []
+          },
+          {
+            "id": "c5",
+            "label": "Chapter 6",
+            "effect": "Chapter 6",
+            "attachmentIds": []
+          },
+          {
+            "id": "c6",
+            "label": "Chapter 7",
+            "effect": "Chapter 7",
+            "attachmentIds": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "build",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "build"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:207fc3b6989004402c7dad2ba678cdc2a65ab746fdba049eb58133b20c42c4d0"
+      },
+      "presentation": {
+        "question": "Does the index open on the phone?",
+        "projectDisplay": "Atelier"
+      },
+      "evidence": {
+        "attachments": []
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "buildCheck",
+        "requiredBuild": "12.4",
+        "checks": [
+          {
+            "id": "index",
+            "label": "Open the index"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "cover-answered",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "cover-answered"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "answered",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:52fcd201c33ecac7241ef11fde08525eb0b2db107dbdd56289bf9b50146634bd"
+      },
+      "presentation": {
+        "question": "Which palette should we use for the cover?",
+        "projectDisplay": "Atelier",
+        "lead": "Choose the colors for the first print proof."
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "palette-0",
+            "mediaType": "image/png",
+            "accessibleDescription": "Coastal Light",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:d219649a8bd03c08461dc6a7b55952edc7d616918f9efdce50330025ffabd3a9",
+              "byteSize": 8428
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          },
+          {
+            "id": "palette-1",
+            "mediaType": "image/png",
+            "accessibleDescription": "Orchard",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:83d56f3bea7b4256e86b9bb80d8ab24b7e533156162df24090eac7780165ed7b",
+              "byteSize": 8430
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          },
+          {
+            "id": "palette-2",
+            "mediaType": "image/png",
+            "accessibleDescription": "Night ferry",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:6fd2056e43303499b68c99dbf0878f70a6f5ab2ad91b84adf0f5deed7ab913db",
+              "byteSize": 9103
+            },
+            "widthPx": 960,
+            "heightPx": 600
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [
+          "Include a grayscale proof"
+        ],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "Coastal Light",
+            "effect": "Coastal Light",
+            "attachmentIds": [
+              "palette-0"
+            ]
+          },
+          {
+            "id": "c1",
+            "label": "Orchard",
+            "effect": "Orchard",
+            "attachmentIds": [
+              "palette-1"
+            ]
+          },
+          {
+            "id": "c2",
+            "label": "Night ferry",
+            "effect": "Night ferry",
+            "attachmentIds": [
+              "palette-2"
+            ]
+          }
+        ],
+        "recommendedChoiceId": "c0"
+      },
+      "outcome": {
+        "kind": "answered",
+        "eventId": "cover-answered",
+        "answeredAt": "2026-06-10T09:01:02.123456789Z",
+        "submission": {
+          "requestId": "cover-answered",
+          "baseRevision": 1,
+          "idempotencyKey": "cover-answered",
+          "answer": {
+            "kind": "choice",
+            "selectedChoiceId": "c0",
+            "scopes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "raw-404-answered",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "raw-404-answered"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "answered",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:89803a715753808f764086eada55eec841843e9866c55edded9152328530eae5"
+      },
+      "presentation": {
+        "question": "Replace the raw 404 page?",
+        "projectDisplay": "Atelier",
+        "summary": "The missing page still shows a raw 404. The new page keeps the status code and gives readers a way back to the index. The cover colors match the printed edition. The heading stays short enough to read on a narrow phone. A reader who follows a saved link can use the index to find the same chapter under its new name. The chapter list includes the old names for the first printing. An out-of-date link can come from a bookmark, a printed reference or a shared reading list. The proposed page leaves the address in the browser so a reader can report which reference failed. The index opens in the same tab. The back button returns to the previous chapter. The proof uses one local image and system type. With images disabled the page still shows the heading and recovery link. Review the message and the link wording before the upcoming printing cycle.",
+        "ifWrong": "Readers may miss the index link.",
+        "toUndo": "Restore the previous error page."
+      },
+      "evidence": {
+        "attachments": [
+          {
+            "id": "raw",
+            "mediaType": "text/html",
+            "accessibleDescription": "ui-brief-a12b34c5.html",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:dfadd4f187596182d76b2d322fd852a54bb5e69d9ec8052f30aebff0235ea46c",
+              "byteSize": 11629
+            },
+            "webBrief": {
+              "desktopPreferred": false,
+              "allowedFocusIds": []
+            }
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "c0",
+            "label": "approve",
+            "effect": "approve",
+            "attachmentIds": []
+          },
+          {
+            "id": "c1",
+            "label": "reject",
+            "effect": "reject",
+            "attachmentIds": []
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "answered",
+        "eventId": "raw-404-answered",
+        "answeredAt": "2026-06-10T09:01:02.123456789Z",
+        "submission": {
+          "requestId": "raw-404-answered",
+          "baseRevision": 1,
+          "idempotencyKey": "raw-404-answered",
+          "answer": {
+            "kind": "choice",
+            "selectedChoiceId": "c0",
+            "scopes": []
+          }
+        }
+      }
+    }
+  }
+]

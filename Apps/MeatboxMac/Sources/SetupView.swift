@@ -1,22 +1,6 @@
 import MeatboxCore
 import SwiftUI
 
-extension ReaderPalette {
-    static func setupWindow(_ scheme: ColorScheme) -> ReaderPalette {
-        let dark = scheme == .dark
-        return ReaderPalette(
-            text: Color(sRGB: dark ? 0xF7F7FA : 0x1C1C20),
-            detail: Color(sRGB: dark ? 0xBFBFBF : 0x404048),
-            metadata: Color(sRGB: dark ? 0xA8A8B2 : 0x52525A),
-            well: Color(sRGB: dark ? 0x25252A : 0xF3F3F5),
-            selection: Color.meatbox.opacity(dark ? 0.14 : 0.12),
-            received: Color(sRGB: dark ? 0x73D9AC : 0x147348),
-            attention: Color(sRGB: dark ? 0xFFD17C : 0x905400),
-            problem: Color(sRGB: dark ? 0xFF938F : 0xC41E24)
-        )
-    }
-}
-
 private struct SetupField: ViewModifier {
     let icon: String?
     let focused: Bool

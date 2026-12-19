@@ -27,6 +27,23 @@ struct NotchGeometryTests {
         #expect(geometry(tiny).frame(for: .setup).height == 218)
     }
 
+    @Test(arguments: [0.0, 456.25, 1200.0])
+    func frozenReviewHeightAndScreenClamp(measured: CGFloat) {
+        let initial = geometry(screen)
+        let visit = NotchGeometry.Visit(usableWidth: initial.available.width - 20,
+                                        layout: .ordinary, measuredHeight: measured)
+        let expected = min(680, max(320, ceil(measured)))
+        #expect(visit.body == .detail)
+        #expect(visit.size == CGSize(width: 620, height: expected))
+        let short = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 280))
+        #expect(visit.fits(short, ear: 10))
+        #expect(short.frame(size: visit.size).height == short.available.height)
+        let narrow = geometry(CGRect(x: -1600, y: -400, width: 520, height: 1000))
+        #expect(!visit.fits(narrow, ear: 10))
+        #expect(narrow.frame(size: visit.size).width == narrow.available.width)
+        #expect(initial.frame(size: visit.size).height == expected)
+    }
+
     @Test func cameraAndMenuBar() {
         let layout = geometry(screen)
         #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 542, width: 212, height: 20))

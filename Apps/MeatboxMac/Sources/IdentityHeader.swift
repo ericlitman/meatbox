@@ -119,12 +119,12 @@ struct RequestLinks: View {
 
 struct IdentityHeader: View {
     let request: DecisionRequest
+    var receipt = false
     @Environment(\.palette) private var palette
 
     var body: some View {
         let copy = request.presentation
         VStack(alignment: .leading, spacing: 12) {
-            SourceLinksSection(sources: copy.sources)
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy.question).font(Appearance.question).lineSpacing(2)
                     .accessibilityAddTraits(.isHeader).textSelection(.enabled)
@@ -133,29 +133,58 @@ struct IdentityHeader: View {
                         .lineLimit(request.generatedLead ? 2 : nil)
                 }
             }
-            if let change = request.revision.changeSummary {
-                Label(change, systemImage: "arrow.triangle.2.circlepath")
+            if !receipt {
+                DecisionTerms(request: request)
             }
-            if request.backgroundText != nil || copy.legacyContext != nil {
-                DisclosureGroup("Background") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let context = request.backgroundText {
-                            backgroundCopy(context)
-                        }
-                        if let waits = copy.legacyContext {
-                            backgroundCopy(waits).foregroundStyle(palette.detail)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                }
-                .foregroundStyle(palette.text)
-                .tint(palette.detail)
-            }
-            DecisionContextCard(copy: copy)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct DecisionTerms: View {
+    let request: DecisionRequest
+
+    var body: some View {
+        let copy = request.presentation
+        let changed = request.revision.changeSummary != nil
+        let consequences = copy.ifWrong != nil || copy.toUndo != nil
+        if changed || consequences || !copy.sources.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SourceLinksSection(sources: copy.sources)
+                if let change = request.revision.changeSummary {
+                    Label(change, systemImage: "arrow.triangle.2.circlepath")
+                }
+                DecisionContextCard(copy: copy)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct DecisionBackground: View {
+    let request: DecisionRequest
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let copy = request.presentation
+        if request.backgroundText != nil || copy.legacyContext != nil {
+            DisclosureGroup("Background") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let context = request.backgroundText {
+                        backgroundCopy(context)
+                    }
+                    if let waits = copy.legacyContext {
+                        backgroundCopy(waits).foregroundStyle(palette.detail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            .foregroundStyle(palette.text)
+            .tint(palette.detail)
+        }
     }
 }
 

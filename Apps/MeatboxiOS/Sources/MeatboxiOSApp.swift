@@ -71,6 +71,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 private struct InboxRoot: View {
     @Bindable var app: IOSAppCoordinator
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Group {
@@ -85,6 +87,9 @@ private struct InboxRoot: View {
                 }
             }
         }
+        .environment(\.palette, ReaderPalette(tokens: DesignTokens(
+            scheme == .dark ? .dark : .light, increasedContrast: contrast == .increased
+        )))
         .task(id: app.starting) {
             if !app.starting {
                 await app.browse()

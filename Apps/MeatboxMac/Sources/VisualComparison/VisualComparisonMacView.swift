@@ -34,8 +34,7 @@ struct PlatformComparison: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
-            if flipping {
-                let frame = review.frames[review.displayedIndex]
+            if flipping, let frame = review.displayedFrame {
                 ComparisonCanvas(review: review, frame: frame)
                     .frame(maxWidth: previewWidth(frame))
                     .frame(maxWidth: .infinity)
@@ -58,12 +57,15 @@ struct PlatformComparison: View {
                 }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
                 NoteEditor(review: review, displayed: [frame])
             } else {
-                HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
-                    ForEach(review.frames.indices, id: \.self) { index in
-                        card(index)
+                let frames = review.frames
+                if let first = frames.first {
+                    HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
+                        ForEach(frames.indices, id: \.self) { index in
+                            card(frames[index], index: index, first: first)
+                        }
                     }
+                    NoteEditor(review: review, displayed: frames)
                 }
-                NoteEditor(review: review, displayed: review.frames)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -89,13 +91,12 @@ struct PlatformComparison: View {
         return (Appearance.comparisonHeight(available) - 16) * ratio + 16
     }
 
-    private func card(_ index: Int) -> some View {
-        let frame = review.frames[index]
+    private func card(_ frame: VisualFrame, index: Int, first: VisualFrame) -> some View {
         let chosen = review.chosen(frame)
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let comparing = review.peeking || review.baseline
         return VStack(alignment: .leading, spacing: 0) {
-            ComparisonCanvas(review: review, frame: comparing ? review.frames[0] : frame,
+            ComparisonCanvas(review: review, frame: comparing ? first : frame,
                              framed: false)
                 .allowsHitTesting(!comparing)
             FrameChoices(review: review, frame: frame)

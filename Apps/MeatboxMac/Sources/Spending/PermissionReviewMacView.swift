@@ -1,52 +1,54 @@
 import MeatboxCore
 import SwiftUI
 
+@MainActor @Observable
+final class PermissionReviewState {
+    var session: PermissionReviewSession?
+    var submission: Task<Void, Never>?
+    var phase = PermissionReviewPhase.open
+}
+
 struct PermissionReviewMacView: View {
     let context: PermissionContext
     let actions: InboxActionController
     let refresh: () async throws -> Void
     let reload: () async throws -> Void
-    @State private var session: PermissionReviewSession?
-    @State private var submission: Task<Void, Never>?
-    @State private var phase = PermissionReviewPhase.open
+    @Bindable var state: PermissionReviewState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PermissionHeroCard(review: context.review)
-            PermissionTermsGroup(rows: context.review.rows)
-            VerificationDetailsDisclosure(review: context.review)
-            if let message = phase.message {
+            if let message = state.phase.message {
                 Text(verbatim: message)
             }
-            if phase.canCheckAgain || phase == .checking {
+            if state.phase.canCheckAgain || state.phase == .checking {
                 Button("Check again") { checkAgain() }
-                    .disabled(phase == .checking)
+                    .disabled(state.phase == .checking)
             } else {
                 PermissionActions(
                     secondary: "Decline", role: .destructive, cancel: { submit(nil) },
                     primary: "Review & authorize",
-                    proceed: { session = PermissionReviewSession(reviewing: context) }
+                    proceed: { state.session = PermissionReviewSession(reviewing: context) }
                 )
-                .disabled(!phase.acceptsDecision || !context.canSubmit(at: Date()))
+                .disabled(!state.phase.acceptsDecision || !context.canSubmit(at: Date()))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(Appearance.body)
         .onKeyPress(.return) { .handled }
-        .sheet(item: $session) { review in
+        .sheet(item: $state.session) { review in
             PermissionConfirmSheetMacView(review: context.review) {
                 submit(review)
             }
-            .disabled(!phase.acceptsDecision)
+            .disabled(!state.phase.acceptsDecision)
             .onDisappear { review.dismiss() }
         }
         .onChange(of: context) { old, new in
             closeReview()
-            let carried = phase.carried(from: old, to: new)
-            guard carried != phase else { return }
-            submission?.cancel()
-            submission = nil
-            phase = carried
+            let carried = state.phase.carried(from: old, to: new)
+            guard carried != state.phase else { return }
+            state.submission?.cancel()
+            state.submission = nil
+            state.phase = carried
         }
         .onDisappear { closeReview() }
         .task(id: context.review) {
@@ -57,19 +59,19 @@ struct PermissionReviewMacView: View {
                 remaining = context.deadline.timeIntervalSinceNow
             }
             closeReview()
-            phase = phase.expiring()
+            state.phase = state.phase.expiring()
         }
     }
 
     private func closeReview() {
-        session?.dismiss()
-        session = nil
+        state.session?.dismiss()
+        state.session = nil
     }
 
     private func submit(_ review: PermissionReviewSession?) {
-        guard phase.acceptsDecision, context.canSubmit(at: Date()) else { return }
-        phase = .submitting
-        submission = Task {
+        guard state.phase.acceptsDecision, context.canSubmit(at: Date()) else { return }
+        state.phase = .submitting
+        state.submission = Task {
             let outcome: Result<String?, any Error>
             do {
                 outcome = try await .success(send(review))
@@ -77,9 +79,9 @@ struct PermissionReviewMacView: View {
                 outcome = .failure(error)
             }
             guard !Task.isCancelled else { return }
-            submission = nil
+            state.submission = nil
             closeReview()
-            phase = .submitted(outcome, deadline: context.deadline, now: Date())
+            state.phase = .submitted(outcome, deadline: context.deadline, now: Date())
             if case .success = outcome {
                 try? await refresh()
             } else {
@@ -89,13 +91,17 @@ struct PermissionReviewMacView: View {
     }
 
     private func checkAgain() {
-        guard phase.canCheckAgain else { return }
-        phase = .checking
-        submission = Task {
+        guard state.phase.canCheckAgain else { return }
+        state.phase = .checking
+        state.submission = Task {
             let refreshed = await (try? refresh()) != nil
             guard !Task.isCancelled else { return }
-            submission = nil
-            phase = phase.checked(refreshed: refreshed, deadline: context.deadline, now: Date())
+            state.submission = nil
+            state.phase = state.phase.checked(
+                refreshed: refreshed,
+                deadline: context.deadline,
+                now: Date()
+            )
         }
     }
 

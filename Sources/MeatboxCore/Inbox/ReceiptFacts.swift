@@ -91,9 +91,10 @@ extension PermissionAnswer {
         var lines = expiry.map { ["Expires \($0.date.inboxTimestamp)"] } ?? []
         guard let original, case let .permission(spec) = original.interaction else { return lines }
         lines.append("Project · \(original.presentation.projectDisplay)")
-        lines += ["Action · \(spec.action)", "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
+        lines += ["Action · \(spec.action)", "Executor · \(spec.executorId)",
+                  "Payer · \(spec.payer)", "Vendor · \(spec.vendor)",
                   spec.quantityText, "Total cap · \(spec.totalCap.formatted)", spec.feesText,
-                  "Retries · \(spec.retriesText)"]
+                  "Retries · \(spec.retriesText)", "If declined · \(spec.refusalOutcome)"]
         if let cap = spec.perItemCap {
             lines.append("Per item · \(cap.formatted)")
         }

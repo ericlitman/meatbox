@@ -2,6 +2,9 @@ import MeatboxCore
 import Testing
 
 @Test func neverCompressComparisonColumns() {
+    for (count, expected) in [0.0, 280, 572, 864, 1156].enumerated() {
+        #expect(ComparisonLayout.requiredWidth(count: count) == expected)
+    }
     #expect(ComparisonLayout.columns(count: 0, width: 1104) == 1)
     #expect(ComparisonLayout.columns(count: 1, width: 1104) == 1)
     #expect(ComparisonLayout.columns(count: 2, width: 571.99) == 1)

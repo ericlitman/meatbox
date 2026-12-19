@@ -16,8 +16,9 @@ struct BriefEvidence: View {
     let item: Attachment
     let files: AttachmentStore?
     var askBack: (() -> Void)?
-    @Environment(\.briefHeight) private var height
     @Environment(\.attachmentRefreshes) private var refreshes
+    @Environment(\.inspectingEvidence) private var inspecting
+    @Environment(\.dismiss) private var dismiss
     @State private var policy: WebBriefPolicy?
     @State private var failed = false
     @State private var context: WebBridgeProposal?
@@ -30,21 +31,6 @@ struct BriefEvidence: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(request.blinded ? "Brief" : item.displayLabel).font(Appearance.section)
-                if !request.blinded, let filename = item.detailFilename {
-                    Menu("Details", systemImage: "info.circle") {
-                        Text(verbatim: filename)
-                    }.labelStyle(.iconOnly)
-                }
-                Spacer()
-                if policy != nil {
-                    Button("Expand", systemImage: "arrow.up.left.and.arrow.down.right") {
-                        expanded = true
-                    }
-                    .buttonStyle(ReaderButton())
-                }
-            }
             if let context {
                 Label(context.summary, systemImage: "scope")
             }
@@ -53,6 +39,7 @@ struct BriefEvidence: View {
                     Label(handoff, systemImage: "laptopcomputer")
                 }
                 if handoffRequired {
+                    EvidenceHeading(item: item, blind: request.blinded)
                     Text("Full brief available on Mac").font(Appearance.section)
                     if let summary = item.webBrief?.mobileSummary {
                         Text(verbatim: summary).readingText()
@@ -64,40 +51,26 @@ struct BriefEvidence: View {
                 }
             #endif
             if let policy {
-                ZStack {
-                    if height > 0 {
-                        viewer(policy)
-                    } else {
-                        Color.clear
-                    }
-                }
-                .frame(height: height)
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: ReaderMeasurements.self, value: .init(
-                            previews: [proxy.frame(in: .named("readerContent"))]
-                        ))
-                    }
-                }
-                .sheet(isPresented: $expanded) {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Button("Done") { expanded = false }.keyboardShortcut(.cancelAction)
-                        }
-                        viewer(policy)
-                    }
-                    .padding()
-                    #if os(macOS)
-                        .presentationSizing(.page)
-                    #endif
+                EvidencePreview(item: item, blind: request.blinded, expanded: $expanded) {
+                    viewer(policy)
+                } inspector: {
+                    viewer(policy)
                 }
             } else if failed {
-                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
-                Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
+                EvidenceProblem(item: item, blind: request.blinded, message: "Brief unavailable") {
+                    retries += 1
+                }
             } else if case let .missing(reason) = item.availability {
-                Label(request.blinded ? "Missing evidence" : reason.reason,
-                      systemImage: "exclamationmark.triangle")
+                EvidenceProblem(item: item, blind: request.blinded,
+                                message: request.blinded ? "Missing evidence" : reason.reason)
+            } else {
+                #if os(iOS)
+                    if !handoffRequired {
+                        EvidenceLoading(item: item, blind: request.blinded)
+                    }
+                #else
+                    EvidenceLoading(item: item, blind: request.blinded)
+                #endif
             }
         }
         .task(id: BriefLoad(request: request, item: item, attempt: retries)) { await load() }
@@ -150,7 +123,9 @@ struct BriefEvidence: View {
         #if os(macOS)
             return MacIsolatedWebBriefView(policy: policy, attachments: attachments,
                                            accept: { context = $0 }, unwind: {
-                                               if expanded {
+                                               if inspecting {
+                                                   dismiss()
+                                               } else if expanded {
                                                    expanded = false
                                                } else {
                                                    NSApp.keyWindow?.makeFirstResponder(nil)
