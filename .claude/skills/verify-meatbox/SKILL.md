@@ -15,13 +15,13 @@ Run the read-only preflight check before launching or driving the app:
 scripts/bombadil-mac.sh --doctor
 ```
 
-When running over SSH into `<test-host>`, pass the GUI session wrapper from `bombadil-drivers`:
+`scripts/bombadil-mac.sh` discovers `bombadil` and `bombadil-macos` on `PATH` automatically (overridable via `--bombadil`/`BOMBADIL` and `--driver`/`BOMBADIL_MACOS_DRIVER`), so both flags can be omitted when those binaries are installed on `PATH` (for example in `~/.local/bin`). `--gui-wrapper` (or `BOMBADIL_GUI_WRAPPER`) has no automatic `PATH` lookup and must be an executable file path (for example `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"`).
+
+When running over SSH into `<test-host>`, pass an executable GUI session wrapper path from `bombadil-drivers` (and `--bombadil`/`--driver` only if those binaries are not on `PATH`):
 
 ```sh
 scripts/bombadil-mac.sh --doctor \
-  --bombadil <path-to-bombadil> \
-  --driver <path-to-bombadil-macos> \
-  --gui-wrapper <path-to-run-in-gui-session.sh>
+  --gui-wrapper "$(command -v bombadil-run-in-gui-session)"
 ```
 
 Doctor checks:
@@ -120,6 +120,31 @@ To verify clean state manually after any verification run:
 lsof -w -nP -iTCP:7420 -sTCP:LISTEN
 scripts/bombadil-mac.sh --doctor
 ```
+
+## Nightly fuzzing triage
+
+For unattended nightly runs on a dedicated disposable macOS test host:
+
+1. Verify the checkout is clean on `main`, run `git fetch origin main` and `git merge --ff-only origin/main`, and confirm `HEAD` equals `origin/main`. Never switch branches, stash, reset, kill unrelated processes, or remove another run's lock.
+2. Run the 10-minute campaign, passing `--gui-wrapper <executable-path>` when outside the interactive Aqua console:
+
+   ```sh
+   scripts/bombadil-mac.sh --disposable-account --duration 10m --run-limit 30s
+   ```
+
+   Preserve the campaign exit status, and always run `scripts/bombadil-mac.sh --doctor` afterward (with the same `--gui-wrapper` if used) even if the campaign failed.
+3. Require all of the following for a pass:
+   - Campaign exit `0` and post-run `--doctor` exit `0`.
+   - Valid `summary.txt` with non-zero `States`, `Violations: 0`, and all coverage flags `=yes` (`inbox`, `settings`, `search`, `filters`, `decision_card`).
+4. Treat any non-zero exit, missing coverage, teardown failure, or pre-trace failure (lock, preflight, build, or seeding) as a failure:
+   - Inspect failing traces with `bombadil trace --json <trace>` when present.
+   - Search Linear live before filing to avoid duplicates:
+
+     ```sh
+     linear-pp-cli issues search "<symptom>" --team MEAT --data-source live --agent
+     ```
+
+   - Update a matching open issue, or create a new `MEAT` issue containing the tested SHA, failing stage, exact command, campaign and `--doctor` exit statuses, `summary.txt` or diagnostic output, and artifact paths.
 
 ## Helpers
 
