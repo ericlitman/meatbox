@@ -128,6 +128,13 @@ pub(crate) fn inspect_request(
     }
 }
 
+pub fn checked_request(raw: &Value, now: Timestamp) -> Result<DecisionRequest, Issues> {
+    let mut issues = vec![];
+    inspect_request(raw, now, &mut issues)
+        .filter(|_| issues.is_empty())
+        .ok_or(issues)
+}
+
 pub fn validate_publish(raw: &Value, now: Timestamp) -> Issues {
     let mut issues = vec![];
     inspect_request(raw, now, &mut issues);

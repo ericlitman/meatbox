@@ -11,6 +11,7 @@ mod events;
 mod interaction_spec;
 mod lifecycle;
 mod primitives;
+mod quality;
 mod validate;
 
 pub use answer_payload::*;
@@ -21,6 +22,7 @@ pub use digest::*;
 pub use events::*;
 pub use interaction_spec::*;
 pub use primitives::*;
+pub use quality::QualityWarning;
 pub use validate::*;
 
 pub mod migration;

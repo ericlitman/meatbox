@@ -81,7 +81,7 @@ enum Command {
     #[command(about = "Remove unmodified local Meatbox skills and links")]
     Uninstall,
     #[command(flatten)]
-    Requests(requests::Command),
+    Requests(Box<requests::Command>),
     #[command(flatten)]
     Events(events::Command),
     #[command(flatten)]

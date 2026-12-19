@@ -12,11 +12,13 @@
     "receivedAt": "2026-04-01T12:00:00Z",
     "updatedAt": "2026-04-01T12:00:00Z",
     "expiresAt": "2026-04-01T13:00:00Z",
-    "contentDigest": "sha256:3bc1c2552515dc706dc9b32012b24fe8d5669cc283307428c2fff4b6bb0d1dbe"
+    "contentDigest": "sha256:481f1b7e9508ea9feb2dbff922451947443a7ed67f214102c9bd48488e7d0148"
   },
   "presentation": {
     "question": "May the print worker order two proof sheets for up to USD 6.00 total?",
-    "projectDisplay": "Chart kit"
+    "projectDisplay": "Chart kit",
+    "ifWrong": "The studio owes up to USD 6.00 even if the chart needs another edit.",
+    "toUndo": "Cancel before printing starts. Printed sheets are nonrefundable."
   },
   "evidence": {
     "attachments": [
@@ -52,7 +54,7 @@
     "executorId": "proof-printer",
     "batchId": "proofs",
     "batchRevision": 1,
-    "batchDigest": "sha256:b82e970c8b4b2b0865d3bbf6d9db37256339c8fc597384d8bce59e27081b86a7",
+    "batchDigest": "sha256:a982fc0276db3defc11d5d0f5a1c80b75cc56369d2e18f2411f009624d7ff4d0",
     "payer": "Demo studio",
     "vendor": "Example Print",
     "unit": "sheet",

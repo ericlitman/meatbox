@@ -45,7 +45,7 @@ final class MacReview {
     }
 
     private(set) var conflicts: [DraftBranch] = []
-    var viewport = DraftViewport()
+    @ObservationIgnored var viewport = DraftViewport()
     private(set) var previous: DraftDocument?
     private(set) var previousInputs: [String] = []
     var busy = false

@@ -1,0 +1,526 @@
+use crate::{Availability, DecisionRequest, InteractionSpec};
+use serde::Serialize;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QualityWarning {
+    pub code: &'static str,
+    pub path: String,
+    pub message: &'static str,
+    pub fix: &'static str,
+}
+
+fn normalized(text: &str) -> String {
+    text.trim_end_matches(|c: char| c.is_whitespace() || ".?!:;,…。？！".contains(c))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn structured(summary: &str) -> bool {
+    let mut gap = false;
+    for line in summary.trim().lines().map(str::trim) {
+        if line.is_empty() {
+            gap = true;
+            continue;
+        }
+        if gap {
+            return true;
+        }
+        if let Some((marker, _)) = line.split_once(char::is_whitespace) {
+            if matches!(
+                marker,
+                "-" | "*" | "+" | "•" | "#" | "##" | "###" | "####" | "#####" | "######"
+            ) || marker.strip_suffix(['.', ')']).is_some_and(digits)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn filename(s: &str) -> Option<(&str, &str)> {
+    let (stem, ext) = s.trim().rsplit_once('.')?;
+    (!stem.is_empty()
+        && !stem.contains(['/', '\\'])
+        && !ext.is_empty()
+        && ext.bytes().all(|c| c.is_ascii_alphanumeric()))
+    .then_some((stem, ext))
+}
+
+fn generated(s: &str) -> bool {
+    let Some((stem, ext)) = filename(s) else {
+        return false;
+    };
+    let stem = stem.to_ascii_lowercase();
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if ext.eq_ignore_ascii_case("html")
+        && ["ui-brief-", "brief-"]
+            .iter()
+            .any(|prefix| stem.strip_prefix(prefix).is_some_and(hex))
+    {
+        return true;
+    }
+    if stem.len() == 64 && hex(&stem)
+        || stem.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && stem.split('-').all(hex)
+    {
+        return true;
+    }
+    if ["img_", "dsc_", "pxl_"].iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|s| s.split('_').all(digits))
+    }) {
+        return true;
+    }
+    ["screenshot", "screen shot"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix
+                .trim_start_matches([' ', '-', '_'])
+                .starts_with(|c: char| c.is_ascii_digit())
+                && suffix.bytes().filter(u8::is_ascii_digit).count() >= 8
+        })
+    })
+}
+
+fn consequential(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(i, _)| {
+        if let [.., prev] = &words[..i] {
+            if matches!(*prev, "no" | "not" | "never" | "without" | "avoid")
+                || prev.ends_with("n't")
+                || prev.ends_with("n’t")
+            {
+                return false;
+            }
+        }
+        matches!(
+            &words[i..],
+            [
+                "delete" | "wipe" | "destroy" | "revoke" | "purchase" | "spend" | "charge",
+                ..
+            ] | ["deploy", "to", "production", ..]
+                | ["drop", "database", ..]
+                | ["drop", "the", "database", ..]
+                | ["publish", "publicly", ..]
+                | ["publish", _, "publicly", ..]
+                | ["publish", "the", _, "publicly", ..]
+                | ["publicly", "publish", ..]
+                | ["make", "public", ..]
+                | ["make", _, "public", ..]
+                | ["make", "the", _, "public", ..]
+                | ["publish", "to", "the", "public", ..]
+        )
+    })
+}
+
+impl DecisionRequest {
+    pub fn quality_warnings(&self) -> Vec<QualityWarning> {
+        let mut warnings = vec![];
+        let mut warn = |code, path, message, fix| {
+            warnings.push(QualityWarning {
+                code,
+                path,
+                message,
+                fix,
+            });
+        };
+        let p = &self.presentation;
+        let question = normalized(&p.question);
+        let summary = p.summary.as_deref().unwrap_or_default().trim();
+        if summary.chars().count() > 240 && !structured(summary) {
+            let body = normalized(summary);
+            let distinct = [&p.lead, &p.context].into_iter().flatten().any(|s| {
+                let s = normalized(s);
+                !s.is_empty() && s != question && s != body
+            });
+            if !distinct {
+                warn(
+                    "unstructured_summary",
+                    "/presentation/summary".into(),
+                    "The summary is one long block.",
+                    "Add a distinct lead or split the summary into paragraphs or a list.",
+                );
+            }
+        }
+        if !matches!(self.interaction, InteractionSpec::Artifact(_))
+            && matches!(
+                question.as_str(),
+                "ship"
+                    | "approve"
+                    | "which one"
+                    | "what do you think"
+                    | "should we proceed"
+                    | "proceed"
+                    | "thoughts"
+                    | "ok"
+                    | "looks good"
+                    | "which"
+            )
+        {
+            warn(
+                "vague_question",
+                "/presentation/question".into(),
+                "The question omits the subject.",
+                "Name the action or outcome to decide.",
+            );
+        }
+        for (i, a) in self.evidence.attachments.iter().enumerate() {
+            for (key, value) in [
+                ("label", a.label.as_deref().unwrap_or_default()),
+                ("accessibleDescription", a.accessible_description.as_str()),
+            ] {
+                if generated(value) {
+                    warn(
+                        "generated_filename",
+                        format!("/evidence/attachments/{i}/{key}"),
+                        "This field shows a generated filename.",
+                        "Describe the evidence in terms the reader will recognize.",
+                    );
+                } else if key == "accessibleDescription"
+                    && matches!(a.availability, Availability::Present(_))
+                {
+                    let description = normalized(value);
+                    if description == normalized(a.id.as_str())
+                        || matches!(
+                            description.as_str(),
+                            "" | "attachment"
+                                | "file"
+                                | "image"
+                                | "screenshot"
+                                | "photo"
+                                | "brief"
+                                | "html brief"
+                                | "n/a"
+                                | "placeholder"
+                        )
+                        || (!value.trim().contains(char::is_whitespace)
+                            && filename(value).is_some())
+                    {
+                        warn(
+                            "unhelpful_description",
+                            format!("/evidence/attachments/{i}/{key}"),
+                            "The description gives no useful detail.",
+                            "State what the evidence shows and why it matters to the decision.",
+                        );
+                    }
+                }
+            }
+        }
+        let has_risk = p.if_wrong.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let has_recovery = p.to_undo.as_ref().is_some_and(|s| !s.trim().is_empty());
+        let mut action = has_risk != has_recovery;
+        match &self.interaction {
+            InteractionSpec::Permission(_) => action = true,
+            InteractionSpec::Choice(spec) => {
+                let mut effects = HashSet::new();
+                for (i, choice) in spec.choices.iter().enumerate() {
+                    let effect = normalized(&choice.effect);
+                    let repeats_label = effect == normalized(&choice.label);
+                    if effect.is_empty() || !effects.insert(effect) || repeats_label {
+                        warn(
+                            "repeated_effect",
+                            format!("/interaction/choices/{i}/effect"),
+                            "The effect does not distinguish this choice.",
+                            "Describe the specific result of selecting this option.",
+                        );
+                    }
+                    action =
+                        action || consequential(&choice.label) || consequential(&choice.effect);
+                }
+            }
+            InteractionSpec::Response(spec) => {
+                action = action
+                    || spec
+                        .prompt_hint
+                        .iter()
+                        .chain(spec.suggested_next_steps.iter().flatten())
+                        .any(|s| consequential(s));
+            }
+            InteractionSpec::BuildCheck(_) => {}
+            _ => return warnings,
+        }
+        if action
+            || consequential(&p.question)
+            || [&p.title, &p.lead, &p.summary, &p.context]
+                .into_iter()
+                .flatten()
+                .any(|s| consequential(s))
+        {
+            if !has_risk {
+                warn(
+                    "missing_risk",
+                    "/presentation/ifWrong".into(),
+                    "The downside is unclear.",
+                    "Explain what could go wrong if approved.",
+                );
+            }
+            if !has_recovery {
+                warn(
+                    "missing_recovery",
+                    "/presentation/toUndo".into(),
+                    "The recovery plan is unclear.",
+                    "Describe how to reverse the action or what is irreversible.",
+                );
+            }
+        }
+        warnings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::*;
+    use serde_json::json;
+
+    fn choice() -> DecisionRequest {
+        let mut r: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/single_choice.json"
+        ))
+        .unwrap();
+        r.presentation.context = None;
+        r.presentation.if_wrong = None;
+        r.presentation.to_undo = None;
+        r
+    }
+
+    fn codes(r: &DecisionRequest) -> Vec<&'static str> {
+        r.quality_warnings().into_iter().map(|w| w.code).collect()
+    }
+
+    #[test]
+    fn summary_structure() {
+        let mut r = choice();
+        let long = "界".repeat(241);
+        for (summary, lead, context, warn) in [
+            (format!(" {} ", "界".repeat(240)), "", "", false),
+            (long.clone(), "  ", "\n", true),
+            (
+                long.clone(),
+                "WHICH interval should the mobile chart use!",
+                &long,
+                true,
+            ),
+            (long.clone(), "One day was offline.", "", false),
+            (long.clone(), "", "One day was offline.", false),
+            (format!("{long}\nordinary wrapping"), "", "", true),
+            (format!("{long}\n \nNext paragraph"), "", "", false),
+            (format!("{long}\n- First"), "", "", false),
+            (format!("## Heading\n{long}"), "", "", false),
+            (format!("1. First\n{long}"), "", "", false),
+        ] {
+            r.presentation.summary = Some(summary);
+            r.presentation.lead = Some(lead.into());
+            r.presentation.context = Some(context.into());
+            assert_eq!(
+                codes(&r).contains(&"unstructured_summary"),
+                warn,
+                "{lead} {context}"
+            );
+        }
+    }
+
+    #[test]
+    fn questions_and_consequences() {
+        let mut r = choice();
+        for question in [
+            "Ship?",
+            "APPROVE!",
+            " Which   one? ",
+            "What do you think?",
+            "Should we proceed?",
+        ] {
+            r.presentation.question = question.into();
+            assert_eq!(codes(&r), ["vague_question"]);
+        }
+        for question in [
+            "Ship build 14?",
+            "Approve the order?",
+            "Replace production release notes?",
+            "どの色？",
+            "Do not delete",
+            "Never wipe",
+            "Don't charge",
+            "No purchase",
+            "Without a deployment",
+            "Recharge?",
+            "Deleted items?",
+        ] {
+            r.presentation.question = question.into();
+            assert!(codes(&r).is_empty(), "{question}");
+        }
+        for action in [
+            "Delete",
+            "Wipe",
+            "Destroy",
+            "Revoke",
+            "Purchase",
+            "Spend",
+            "Charge",
+            "DEPLOY to production",
+            "Drop database",
+            "Publish publicly",
+            "Publish the report publicly",
+            "Make the repository public",
+        ] {
+            r.presentation.question = format!("{action} now?");
+            assert_eq!(codes(&r), ["missing_risk", "missing_recovery"], "{action}");
+        }
+        r.interaction = InteractionSpec::Response(ResponseSpec {
+            prompt_hint: None,
+            suggested_next_steps: None,
+            allow_wrap_up: None,
+        });
+        assert_eq!(codes(&r), ["missing_risk", "missing_recovery"]);
+        r.presentation.question = "Which interval?".into();
+        r.presentation.if_wrong = Some("Loss".into());
+        assert_eq!(codes(&r), ["missing_recovery"]);
+        r.presentation.to_undo = Some("Restore".into());
+        r.presentation.if_wrong = None;
+        assert_eq!(codes(&r), ["missing_risk"]);
+        let mut grant: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/permission.json"
+        ))
+        .unwrap();
+        grant.presentation.if_wrong = None;
+        grant.presentation.to_undo = None;
+        assert_eq!(codes(&grant), ["missing_risk", "missing_recovery"]);
+        let mut build: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/approval.json"
+        ))
+        .unwrap();
+        assert!(codes(&build).is_empty());
+        build.presentation.question = "Deploy to production now?".into();
+        assert_eq!(codes(&build), ["missing_risk", "missing_recovery"]);
+        for record in [
+            include_str!("../../../skills/meatbox/references/examples/artifact.json"),
+            include_str!("../../../skills/meatbox/references/examples/blinded_study.json"),
+            include_str!("../../../skills/meatbox/references/examples/media_review.json"),
+            include_str!("../../../skills/meatbox/references/examples/multi_select.json"),
+        ] {
+            let mut r: DecisionRequest = serde_json::from_str(record).unwrap();
+            r.presentation.question = "Delete the database?".into();
+            assert!(codes(&r).is_empty());
+            if matches!(r.interaction, InteractionSpec::Artifact(_)) {
+                r.presentation.question = "Ship?".into();
+                assert!(codes(&r).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn attachment_names() {
+        let mut r: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/permission.json"
+        ))
+        .unwrap();
+        for (description, expected) in [
+            ("ui-brief-abcd.html", "generated_filename"),
+            ("brief-123.html", "generated_filename"),
+            (
+                "7f77e533-b439-4e8f-b43f-df027276a1a0.png",
+                "generated_filename",
+            ),
+            (&format!("{}.png", "a".repeat(64)), "generated_filename"),
+            ("IMG_0241.JPG", "generated_filename"),
+            ("DSC_1001.jpeg", "generated_filename"),
+            ("PXL_20261113_210000.png", "generated_filename"),
+            (
+                "Screenshot 2026-12-19 at 4.15.30 PM.png",
+                "generated_filename",
+            ),
+            ("architecture.png", "unhelpful_description"),
+            ("a", "unhelpful_description"),
+            ("   ", "unhelpful_description"),
+            ("Image.", "unhelpful_description"),
+            ("A diagram of the queue.", ""),
+            ("Queue layout in architecture.png", ""),
+            ("The file IMG_0241.JPG shows the queue.", ""),
+        ] {
+            let a = &mut r.evidence.attachments[0];
+            a.label = Some("architecture.png".into());
+            a.accessible_description = description.into();
+            assert_eq!(
+                codes(&r),
+                if expected.is_empty() {
+                    vec![]
+                } else {
+                    vec![expected]
+                },
+                "{description}"
+            );
+        }
+        r.evidence.attachments[0].availability = Availability::Missing(MissingMedia {
+            reason: "Lost".into(),
+        });
+        r.evidence.attachments[0].accessible_description.clear();
+        assert!(codes(&r).is_empty());
+    }
+
+    #[test]
+    fn ordered_advice_does_not_change_validation_or_content() {
+        let mut r = choice();
+        r.presentation.question = "Ship?".into();
+        r.presentation.summary = Some("界".repeat(241));
+        let InteractionSpec::Choice(spec) = &mut r.interaction else {
+            unreachable!()
+        };
+        spec.choices[0].label = "Delete old data".into();
+        spec.choices[0].effect = " delete old  DATA! ".into();
+        spec.choices[1].effect = "Delete old data.".into();
+        let mut third = spec.choices[1].clone();
+        third.id = "other".into();
+        third.effect.clear();
+        spec.choices.push(third);
+        let grant: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/permission.json"
+        ))
+        .unwrap();
+        r.evidence = grant.evidence;
+        r.evidence.attachments[0].label = Some("brief-cafe.html".into());
+        r.evidence.attachments[0].accessible_description = "attachment".into();
+        r.revision.content_digest = canonical_content_digest(&r).unwrap();
+        let raw = json!(r);
+        let at = r.revision.updated_at;
+        let r = checked_request(&raw, at).unwrap();
+        let warnings = r.quality_warnings();
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|w| (w.code, w.path.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("unstructured_summary", "/presentation/summary"),
+                ("vague_question", "/presentation/question"),
+                ("generated_filename", "/evidence/attachments/0/label"),
+                (
+                    "unhelpful_description",
+                    "/evidence/attachments/0/accessibleDescription"
+                ),
+                ("repeated_effect", "/interaction/choices/0/effect"),
+                ("repeated_effect", "/interaction/choices/1/effect"),
+                ("repeated_effect", "/interaction/choices/2/effect"),
+                ("missing_risk", "/presentation/ifWrong"),
+                ("missing_recovery", "/presentation/toUndo"),
+            ]
+        );
+        assert!(warnings
+            .iter()
+            .all(|w| !w.message.is_empty() && !w.fix.is_empty()));
+        assert_eq!(json!(r), raw);
+        assert!(validate_publish(&raw, at).is_empty());
+        assert_eq!(
+            canonical_content_digest(&r).unwrap(),
+            r.revision.content_digest
+        );
+    }
+}

@@ -1,32 +1,74 @@
 # Schema 1
 
-The [examples](examples.md) are complete `DecisionRequest` records. Copy the relevant content
-into a new submission. Let the service assign identity, timestamps and authority. Omit absent
-optional fields. A question mark below marks an optional field and stays out of JSON.
+## Request creation
+
+Start with a [creation manifest](examples.md). Supply `presentation`, `evidence` and
+`interaction`. Omit absent optional fields. The server assigns identity, revision and authority.
+A question mark in a field list marks an optional field and stays out of JSON.
+
+- In `presentation.question`, name the decision. Give the most useful fact in `lead` and
+  the background in `context`. Use `sources` for issues and pull requests. Break longer
+  summaries into paragraphs, headings or lists. Rust warns when a trimmed summary exceeds
+  240 Unicode scalar values without structure or a distinct lead or context. The Swift reader
+  counts grapheme clusters.
+- In `interaction`, choose a [wire kind](#interaction-fields). Make each `effect` describe
+  what changes. Use `recommendedChoiceId` when one outcome best fits the evidence.
+- For consequential actions, supply `presentation.ifWrong` and `presentation.toUndo`.
+  If an action is irreversible, say which costs or changes remain. A refusal describes what
+  happens if permission is denied. A grant needs a named project, explicit confirmation and
+  a future `expiresAt` matching the executor batch.
+- Set `evidence.attachments` to `[]` when there are no files. Otherwise give each file a
+  stable `id`, a human-readable `label` and an `accessibleDescription` of what it shows.
+
+Successful CLI and MCP checks and authoring receipts include advisory `warnings` with
+`code`, a JSON Pointer `path`, `message` and `fix`. A clean result has `warnings: []`.
+Warnings leave validation, publication and content digests unchanged. A valid CLI check
+exits 0 even with warnings. Fix blocking `issues` first.
+
+### Local files and flags
+
+Use `-p <slug>` to override the manifest project. Confirm a grant with `--explicit-project`
+or name the project directly with `--explicit-project <slug>`.
+
+On `check`, `ask`, `ready`, `request-permission` and `revise`, use `--lead` and `--context`
+to override manifest text. Use a creation manifest for overrides. Full-record checks preserve
+the submitted content. On `ask` and `request-permission` without a file, pass `--if-wrong`
+and `--to-undo`. With `--file`, put both fields in `presentation`.
+
+Put `path` on a local attachment or inside `availability`. Paths resolve relative to the
+manifest, or the working directory for stdin. The CLI supplies `availability.kind` (`present`),
+SHA-256 `digest`, `byteSize` and `mediaType`. It rejects a mismatched digest and strips local
+paths before upload. For a study, copy each digest from `check` into the item's `attachmentDigest`.
+
+The CLI appends all `--attach` files, then all `--brief` files, after manifest evidence.
+Flag paths resolve from the working directory. Repeat `--attach-label` and
+`--attach-description` in that order across the appended files. Each list starts at the first
+appended file. Use the manifest to skip a position. Extra labels or descriptions are errors.
+`--brief` sets `text/html` even without a suffix. Local HTML defaults to
+`{"desktopPreferred":false,"allowedFocusIds":[]}` in `webBrief`. To send source as plain
+text, use `--attach` with `--html-source`. This conflicts with `--brief` and explicit `webBrief`.
 
 ## HTTP MCP
 
-For `check` and `ask`, pass `context: { environmentId, threadId, projectId? }` and
-`manifest: { presentation, evidence, interaction, expiresAt? }`. Use `project` for the
-Meatbox slug. Add `idempotencyKey` to `ask`. For permissions, name the project and set
-`explicitProjectConfirmed` in the manifest. For each attachment include exactly one of
-`contentText` (UTF-8), `contentBase64` (standard base64) or an authorized `availability`.
-Optional `digest` and `byteSize` must match the bytes. The encoded request must fit in 8 MiB.
-Use the CLI for local paths and larger uploads.
+For `check`, `ask` and `revise`, pass `context: { environmentId, threadId, projectId? }` and
+the creation `manifest`. The context project ID belongs to T3. Use `project` for the Meatbox
+project. For permissions, name it explicitly and set `manifest.explicitProjectConfirmed` to
+true on creation and revision. Add `idempotencyKey` to `ask`. Check writes no request or blob.
 
-## Request creation
+Send `id`, `mediaType`, `accessibleDescription` and `blindSafe` for each attachment, plus
+exactly one of `contentText` (UTF-8), `contentBase64` (standard base64) or authorized
+`availability`. Optional `digest` and `byteSize` must match the bytes. The encoded request
+must fit in 8 MiB. Use the CLI for filesystem paths and larger uploads.
 
-For `--file`, start with `presentation`, `evidence` and `interaction`. Put `expiresAt` at the
-top level. See the [creation manifest](../SKILL.md#prepare-a-request). The CLI adds routing,
-mode and an idempotency key. Use `-p <slug>` to set or override `project`. A matching manifest
-project is fine. For a grant, confirm the project with `--explicit-project` or supply the slug
-directly with `--explicit-project <slug>`.
+For `revise`, pass `requestId`, the current `baseRevision` and a complete replacement
+manifest with `changeSummary`, `presentation`, `evidence` and `interaction`. Include
+`expiresAt` and `invalidatedIds` if they still apply. While waiting for clarification,
+pass `replyToEventId` and answer the question in `changeSummary`. Fetch the latest revision
+after a stale response. A staged revision stays private. Use its new revision and setup
+details to connect the return route. The CLI equivalent is
+`meatbox revise <id> --expected-revision <n> --file update.json [--reply-to-event <id>]`.
 
-For `check`, `ask`, `ready` and `revise`, put `path` on a local attachment or inside its
-`availability`. Paths resolve relative to the manifest, or the working directory for stdin.
-The CLI supplies `availability.kind` (`present`), SHA-256 `digest`, `byteSize` and `mediaType`.
-It rejects a mismatched digest and strips local paths before upload. For a study, copy each
-digest from `check` into the corresponding item's `attachmentDigest`.
+## HTTP requests
 
 `POST /v1/requests` takes `mode` (`publish` or `staged`), `idempotencyKey`, `presentation`,
 `evidence`, `interaction`, `project?`, `explicitProjectConfirmed?`, `conversationId?`,
@@ -79,19 +121,22 @@ A scheduled webhook deduplicates on `{{body.eventId}}`. An outbound wake queues 
 four fields with fixed instructions and a stable message key.
 
 An attachment has `id`, `mediaType`, `accessibleDescription`, `blindSafe`, `availability`,
-`label?`, `asOf?`, `widthPx?`, `heightPx?` and `durationMs?`. Use
+`label?`, `asOf?`, `widthPx?`, `heightPx?`, `durationMs?`, `peaks?`,
+`transcriptAttachmentId?` and [`webBrief?`](#html-briefs). Use
 `{"kind":"present","digest":…,"byteSize":…}` for supplied bytes or
-`{"kind":"missing","reason":…}` for an unavailable attachment. Only reference present media.
-Use unique IDs. Match each study item's digest to the uploaded bytes. For blind studies strip
-identifying metadata and labels from the bytes and description before setting `blindSafe`.
+`{"kind":"missing","reason":…}` for an unavailable attachment. Use present media
+for ordinary choices. Use unique IDs. Match each study item's digest to the uploaded bytes.
+For blind studies, strip identifying metadata and labels from the bytes and description
+before setting `blindSafe`.
 
 ## Interaction fields
 
 Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 - **choice** requires `choices[]` (at least two), `allowCustomResponse`, `optionalScopes[]`.
-  Optional fields are `recommendedChoiceId`, `wrapUpChoiceId` and `noteRequired`. Each choice has `id`, `label`,
-  `effect`, `attachmentIds[]` and optional `nonBindingEstimate` with `priceRange?`,
+  Optional fields are `recommendedChoiceId`, `wrapUpChoiceId`, `noteRequired` and
+  [`comparisonManifest`](#visual-evidence). Each choice has `id`, `label`, `effect`,
+  `attachmentIds[]`, `requiresFullCoverage?` and optional `nonBindingEstimate` with `priceRange?`,
   `timeEstimate?` and `tradeoff?`.
 - **response** accepts `promptHint?`, `suggestedNextSteps?[]` and `allowWrapUp?`.
 - **artifact** takes `whatChanged`, `sourceSummary?`, informational authority and reference state.
@@ -110,7 +155,55 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
   with at least two study items. Rate adds `allowNegativeSkip`, study `items[]` and
   `scale[]` with at least two entries of `id`, `label` and `meaning`.
 - **buildCheck** takes `requiredBuild`, `checks[]` of `id` and `label`, and
-  `previousLaterFromBuild?`.
+  `previousLaterFromBuild?` and `appLinkUrl?`.
+
+## Visual evidence
+
+For competing designs, give each choice a name and point its `attachmentIds` at its images.
+For a change over time, use `interaction.comparisonManifest.pairs`. Each pair has a unique
+`id`, a `name`, `beforeAttachmentId`, `afterAttachmentId` and `isException`. Explain an
+exception in `exceptionSummary`. The reader initially shows exceptional or missing pairs
+when any exist. Include every expected pair in `evidence.declaredItemCount`.
+
+Publication allows missing comparison sources. Omit an unavailable side's ID or declare
+its attachment as missing with a reason. A declared count can exceed the supplied pairs.
+Set `requiresFullCoverage: true` on approval and leave rejection unrestricted.
+For that approval, Rust checks that every pair has present sources on both sides and that
+the pair count matches `declaredItemCount` when supplied. Exceptions still need both sides.
+Swift also requires a nonempty set of pairs and available, decodable images. Use PNGs for
+screenshots. See the [phone and desktop example](examples/create/phone_desktop.json).
+
+## HTML briefs
+
+Attach self-contained UTF-8 HTML as `text/html`. Put a viewport declaration in `<head>`.
+Keep answer controls native. On the attachment, set `webBrief.desktopPreferred` to true
+for a desktop review. The reader offers desktop continuation when this is true or the
+available width falls below `minimumWidthPt` in points. Supply `mobileSummary` so a phone
+reader can see the finding. A focus proposal must match an entry in `allowedFocusIds`
+exactly. Use `[]` without focus proposals. See the [themed table](examples/create/comparison.html).
+
+
+Unstyled HTML briefs (no `<style>`, stylesheet `<link>`, or inline `style` attribute) receive host
+CSS variables, `color-scheme`, `:where(:root)` defaults (`background-color: var(--card)` and
+`color: var(--ink)`), and the semantic base stylesheet automatically across attached, dark and light
+surfaces. Styled HTML briefs stay untouched on WebKit’s canvas unless `<head>` includes a
+`meatbox-theme` meta tag:
+
+- `<meta name="meatbox-theme" content="tokens">` injects `@layer meatbox-tokens` with host
+  variables, `color-scheme`, and `:where(:root)` canvas and ink defaults, without
+  `@layer meatbox-base`.
+- `<meta name="meatbox-theme" content="tokens base">` injects both `@layer meatbox-tokens` and
+  `@layer meatbox-base` (semantic layout for `.kpi-row`, `.kpi`, `.compare-table`, `.status`,
+  timelines, and controls).
+
+Keywords are ASCII case-insensitive and whitespace-separated. Meatbox reads the first matching
+`<meta>` in `<head>` and ignores missing, empty, or unknown values. `meatbox-tokens` and
+`meatbox-base` are reserved host layer names. Because Meatbox prepends its stylesheet before author
+styles, both unlayered author CSS and author `@layer` blocks override host defaults.
+
+Set full-viewport background overrides on `html` rather than only `body`. If an opted-in brief sets
+a literal color or redefines a color token, pair both background and foreground so text remains
+legible on every surface, for example `html { background: #181a1f; color: #f5f7fa; }`.
 
 ## CLI forms
 
@@ -127,8 +220,6 @@ meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --
 
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
 Use `--recommend ID` for one choice. Repeat `--scope LABEL` for add-ons. Labels appear verbatim.
-Use `--if-wrong` for consequences and `--to-undo` for reversal instructions.
-With a file, put these in `presentation.ifWrong` and `presentation.toUndo`.
 Each source has `kind` (`issue` or `pullRequest`), `label`, optional `title` and an HTTPS `url`.
 Repeat `--issue 'LABEL|TITLE|URL'` or `--pr 'LABEL|URL'` to append links to a request,
 including one read from a file. Either flag accepts an optional title.

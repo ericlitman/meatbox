@@ -7,6 +7,7 @@ use meatbox_harness::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, Write},
     os::unix::fs::DirBuilderExt,
@@ -37,6 +38,8 @@ pub enum Command {
         file: PathBuf,
         #[command(flatten)]
         target: ProjectArgs,
+        #[command(flatten)]
+        authoring: Authoring,
         #[arg(long, help = "Send local HTML as plain text source")]
         html_source: bool,
         #[arg(long, help = "Validate at this UTC timestamp")]
@@ -67,18 +70,8 @@ pub enum Command {
         #[arg(long, requires = "choice", value_name = "ID")]
         #[arg(help = "Offer an optional scope (repeatable)")]
         scope: Vec<String>,
-        #[arg(
-            long,
-            conflicts_with = "file",
-            help = "Explain the risk of a wrong decision"
-        )]
-        if_wrong: Option<String>,
-        #[arg(
-            long,
-            conflicts_with = "file",
-            help = "Explain how to undo the decision"
-        )]
-        to_undo: Option<String>,
+        #[command(flatten)]
+        consequences: Consequences,
         #[arg(
             long,
             requires = "choice",
@@ -109,6 +102,8 @@ pub enum Command {
         input: Input,
         #[command(flatten)]
         grant: Permission,
+        #[command(flatten)]
+        consequences: Consequences,
     },
 }
 
@@ -156,6 +151,62 @@ fn manifest_key(data: &Value) -> Result<Option<core::IdempotencyKey>> {
 }
 
 #[derive(Args)]
+pub struct Consequences {
+    #[arg(
+        long,
+        conflicts_with = "file",
+        help = "Explain the risk of a wrong decision"
+    )]
+    if_wrong: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "file",
+        help = "Explain how to undo the decision"
+    )]
+    to_undo: Option<String>,
+}
+
+impl Consequences {
+    fn apply(self, data: &mut Value) {
+        if let Some(text) = self.if_wrong {
+            data["presentation"]["ifWrong"] = json!(text);
+        }
+        if let Some(text) = self.to_undo {
+            data["presentation"]["toUndo"] = json!(text);
+        }
+    }
+}
+
+#[derive(Args, Default, PartialEq)]
+pub struct Authoring {
+    #[arg(long, help = "Set the opening observation")]
+    lead: Option<String>,
+    #[arg(long, help = "Set the background for the decision")]
+    context: Option<String>,
+    #[arg(
+        long,
+        help = "Append a file after manifest evidence and before briefs (repeatable)"
+    )]
+    attach: Vec<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "html_source",
+        help = "Append an HTML brief after all --attach files (repeatable)"
+    )]
+    brief: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Label appended files in order, --attach first then --brief (repeatable)"
+    )]
+    attach_label: Vec<String>,
+    #[arg(
+        long,
+        help = "Describe appended files in order, --attach first then --brief (repeatable)"
+    )]
+    attach_description: Vec<String>,
+}
+
+#[derive(Args)]
 pub struct Input {
     #[arg(long, help = "JSON manifest or - for stdin")]
     file: Option<PathBuf>,
@@ -179,8 +230,8 @@ pub struct Input {
         help = "Link a pull request (repeatable)"
     )]
     pr: Vec<String>,
-    #[arg(long, help = "Upload a local file (repeatable)")]
-    attach: Vec<PathBuf>,
+    #[command(flatten)]
+    authoring: Authoring,
     #[arg(long, help = "Send local HTML as plain text source")]
     html_source: bool,
     #[arg(long, help = "Reuse this key when retrying the same submission")]
@@ -400,9 +451,8 @@ impl Files {
     fn prepare(
         data: &mut Value,
         file: Option<&Path>,
-        extra: &[PathBuf],
+        extra: &Authoring,
         html_source: bool,
-        infer_html: bool,
     ) -> Result<Self> {
         if data
             .get("mode")
@@ -410,8 +460,26 @@ impl Files {
         {
             return Err(issues(json!([{"code":"invalid_mode","path":"/mode"}])));
         }
+        let full = data.get("identity").is_some();
+        if full && extra != &Authoring::default() {
+            return Err(invalid("Use a creation manifest for authoring overrides"));
+        }
+        for (key, value) in [("lead", &extra.lead), ("context", &extra.context)] {
+            if let Some(value) = value {
+                data["presentation"]
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("Supply presentation"))?
+                    .insert(key.into(), json!(value));
+            }
+        }
+        let count = extra.attach.len() + extra.brief.len();
+        if extra.attach_label.len() > count || extra.attach_description.len() > count {
+            return Err(invalid(
+                "Supply at most one label and description per appended file",
+            ));
+        }
         let base = file.and_then(Path::parent).unwrap_or(Path::new(""));
-        if data.get("evidence").is_none() && data.get("identity").is_none() {
+        if data.get("evidence").is_none() && !full {
             data["evidence"] = json!({"attachments":[]});
         }
         let attachments = data["evidence"]
@@ -420,18 +488,32 @@ impl Files {
             .ok_or_else(|| {
                 issues(json!([{"code":"invalid_evidence","path":"/evidence/attachments"}]))
             })?;
-        for path in extra {
+        for (i, path) in extra.attach.iter().chain(&extra.brief).enumerate() {
             let path = env::current_dir()?.join(path);
             let path = path
                 .to_str()
                 .ok_or_else(|| invalid("Attachment paths must be UTF-8"))?;
-            attachments.push(json!({"path":path}));
+            let mut item = json!({"path":path});
+            if i >= extra.attach.len() {
+                item["mediaType"] = json!("text/html");
+            }
+            if let Some(label) = extra.attach_label.get(i) {
+                item["label"] = json!(label);
+            }
+            if let Some(description) = extra.attach_description.get(i) {
+                item["accessibleDescription"] = json!(description);
+            }
+            attachments.push(item);
         }
         let mut files = Self {
             specs: vec![],
             copies: vec![],
         };
         let mut errors = vec![];
+        let mut ids: HashSet<String> = attachments
+            .iter()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
         for (index, item) in attachments.iter_mut().enumerate() {
             let Some(fields) = item.as_object_mut() else {
                 continue;
@@ -463,13 +545,13 @@ impl Files {
                     .trim()
                     .eq_ignore_ascii_case("text/html")
             });
-            if infer_html && html_source && fields.contains_key("webBrief") {
+            if !full && html_source && fields.contains_key("webBrief") {
                 errors.push(json!({"code":"html_source_conflict",
                     "path":format!("/evidence/attachments/{index}/webBrief"),
                     "message":"--html-source conflicts with explicit webBrief metadata"}));
                 continue;
             }
-            if infer_html && html {
+            if !full && html {
                 if html_source {
                     fields.insert("mediaType".into(), json!("text/plain"));
                 } else {
@@ -508,9 +590,14 @@ impl Files {
                 continue;
             }
             fields.insert("availability".into(), availability);
-            fields
-                .entry("id")
-                .or_insert(json!(format!("file-{}", index + 1)));
+            if !fields.contains_key("id") {
+                let mut n = 1;
+                while ids.contains(&format!("file-{n}")) {
+                    n += 1;
+                }
+                ids.insert(format!("file-{n}"));
+                fields.insert("id".into(), json!(format!("file-{n}")));
+            }
             fields.entry("accessibleDescription").or_insert(json!(path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -572,7 +659,7 @@ fn authority(kind: &Value) -> &'static str {
     }
 }
 
-fn validate(data: &Value, at: Timestamp) -> Result<()> {
+fn validate(data: &Value, at: Timestamp) -> Result<DecisionRequest> {
     let mut raw = data.clone();
     if raw.get("identity").is_none() {
         let kind = &data["interaction"]["kind"];
@@ -628,12 +715,13 @@ fn validate(data: &Value, at: Timestamp) -> Result<()> {
             raw["revision"]["contentDigest"] = json!(digest);
         }
     }
-    let errors = core::validate_publish(&raw, at);
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(issues(json!(errors)))
-    }
+    core::checked_request(&raw, at).map_err(|e| issues(json!(e)))
+}
+
+pub fn with_warnings(mut receipt: Value) -> Value {
+    let request = DecisionRequest::deserialize(&receipt["request"]);
+    receipt["warnings"] = json!(request.map(|r| r.quality_warnings()).unwrap_or_default());
+    receipt
 }
 
 fn submission(mut data: Value) -> Result<Value> {
@@ -665,10 +753,16 @@ fn submission(mut data: Value) -> Result<Value> {
     Ok(data)
 }
 
-pub fn revision(client: &Client, file: &Path, request: &Value, html_source: bool) -> Result<Value> {
+pub fn revision(
+    client: &Client,
+    file: &Path,
+    request: &Value,
+    authoring: &Authoring,
+    html_source: bool,
+) -> Result<Value> {
     let mut data = submission(read(file)?)?;
     data["project"] = request["identity"]["projectId"].clone();
-    let files = Files::prepare(&mut data, Some(file), &[], html_source, true)?;
+    let files = Files::prepare(&mut data, Some(file), authoring, html_source)?;
     let mut replacement = request.clone();
     for key in [
         "presentation",
@@ -727,6 +821,7 @@ impl Command {
             Self::Check {
                 file,
                 target,
+                authoring,
                 now: clock,
                 html_source,
             } => {
@@ -735,7 +830,7 @@ impl Command {
                     "path":file.display().to_string(),"message":e.to_string()}]))
                 })?;
                 let full = data.get("identity").is_some();
-                let files = Files::prepare(&mut data, Some(&file), &[], html_source, !full)?;
+                let files = Files::prepare(&mut data, Some(&file), &authoring, html_source)?;
                 manifest_key(&data).map_err(|e| {
                     issues(json!([{"code":"invalid_idempotency_key",
                     "path":"/idempotencyKey","message":e.to_string()}]))
@@ -823,8 +918,9 @@ impl Command {
                     data["explicitProjectConfirmed"] = json!(confirmed);
                     data["project"] = json!(id);
                 }
-                validate(&data, clock.unwrap_or(now()?))?;
+                let request = validate(&data, clock.unwrap_or(now()?))?;
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
+                    "warnings":request.quality_warnings(),
                     "files":files.specs,"routeReady":route_ready});
                 if !route_ready {
                     result["routeHint"] = json!(routes::WEBHOOK_HINT);
@@ -837,8 +933,7 @@ impl Command {
                 choice,
                 recommend,
                 scope,
-                if_wrong,
-                to_undo,
+                consequences,
                 note_required,
                 what_waits,
             } => {
@@ -870,12 +965,7 @@ impl Command {
                 };
                 let mut data =
                     json!({"presentation":{"question":question},"interaction":interaction});
-                if let Some(text) = if_wrong {
-                    data["presentation"]["ifWrong"] = json!(text);
-                }
-                if let Some(text) = to_undo {
-                    data["presentation"]["toUndo"] = json!(text);
-                }
+                consequences.apply(&mut data);
                 if let Some(v) = what_waits {
                     data["presentation"]["whatWaits"] = json!(v);
                 }
@@ -891,7 +981,11 @@ impl Command {
                     "whatChanged":input.summary.as_ref().or(title)}});
                 (input, data, "artifact")
             }
-            Self::RequestPermission { input, grant } => {
+            Self::RequestPermission {
+                input,
+                grant,
+                consequences,
+            } => {
                 if input.expires_in.is_some() {
                     return Err(invalid(
                         "Use --expires-at with the expiry in the executor batch manifest",
@@ -900,7 +994,8 @@ impl Command {
                 let data = if input.file.is_some() {
                     Value::Null
                 } else {
-                    let data = grant.manifest()?;
+                    let mut data = grant.manifest()?;
+                    consequences.apply(&mut data);
                     if input.expires_at.is_none() {
                         return Err(invalid("Supply --expires-at"));
                     }
@@ -961,9 +1056,8 @@ impl Command {
         let files = Files::prepare(
             &mut data,
             input.file.as_deref(),
-            &input.attach,
+            &input.authoring,
             input.html_source,
-            true,
         )?;
         let workflow = input.routing.workflow(&data)?;
         data.as_object_mut().unwrap().remove("t3Workflow");
@@ -1181,7 +1275,9 @@ impl Command {
             }
             Ok(result)
         };
-        finish().map_err(|error| with_key(error, &key, id.as_ref()))
+        finish()
+            .map(with_warnings)
+            .map_err(|error| with_key(error, &key, id.as_ref()))
     }
 }
 
@@ -1293,9 +1389,17 @@ mod tests {
         let mut data = json!({"presentation":{"question":"Which?"},
             "interaction":{"kind":"response"}});
         let path = PathBuf::from(OsString::from_vec(vec![b'p', 0xff]));
-        let error = Files::prepare(&mut data, None, &[path], false, true)
-            .err()
-            .unwrap();
+        let error = Files::prepare(
+            &mut data,
+            None,
+            &Authoring {
+                attach: vec![path],
+                ..Default::default()
+            },
+            false,
+        )
+        .err()
+        .unwrap();
         assert_eq!(error.downcast_ref::<Failure>().unwrap().0, 2);
     }
 

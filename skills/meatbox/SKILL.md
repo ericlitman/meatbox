@@ -7,22 +7,29 @@ description: >-
 
 # Ask for one decision
 
-Proceed with reversible implementation choices. Check the project, prior answers and available
-evidence first. Interrupt when only the recipient can choose the outcome, accept a material risk
-or authorize the exact action. Keep working on independent tasks.
-
-Ask a direct question. Give the observation
-that changes the choice, its source and its date. For each option, say what happens if selected.
-Recommend an option when the evidence supports one. Keep blind comparisons neutral.
+1. Check the project, prior answers and evidence. Ask only when the recipient must choose an
+   outcome, accept a material risk or authorize an action. Continue independent work.
+2. Pick a [creation example](references/examples.md) that fits the decision. Use a permission
+   for spending, a choice for advice and a response for wording or facts.
+3. Ask one direct question that names the action and its subject. Put the deciding observation
+   in `lead`. Add the source, date and supporting facts in `context`.
+4. Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
+   comparisons neutral. For consequential actions, write the risk and how to recover.
+5. Name each attachment and describe what it shows. For before/after pairs, competing designs
+   or HTML briefs, follow the [evidence fields](references/formats.md#visual-evidence).
+6. Run `check` on the manifest in the intended project. Fix every validation issue and rerun
+   until `pass` is true. Check `routeReady` before assuming the decision will reach the inbox.
+7. Review every warning and its suggested fix. Recheck any edits. Submit the checked content
+   when each warning is resolved or the wording is intentional.
 
 ## In a T3 thread
 
 Use the Meatbox HTTP MCP tools first. Pass the current `context` with `environmentId`,
 `threadId` and the T3 `projectId` when available. If missing, use `t3_environment_read {}`
 and `t3_thread_list { "limit": 1 }`. Verify the thread matches this conversation before use.
-Call `context` to resolve the project. Call `check` with the creation manifest, then `ask`
-with the same manifest and a stable `idempotencyKey`. Send bytes inline as `contentText`
-or `contentBase64`. See [formats](references/formats.md).
+Call `context` to resolve the project. Pass the checked manifest to `ask` with a stable
+`idempotencyKey`. For inline evidence, permissions or `revise`, see
+[HTTP MCP](references/formats.md#http-mcp).
 
 For a staged request, choose the delivery path for this thread. Always pass the same
 `context`, `requestId` and `revision` to `connect_return_route`.
@@ -86,30 +93,10 @@ HTTPS URL separated by pipes. Use `--scope` with the exact text the recipient sh
 Use `--note-required` when the recipient needs to explain a selection. The owner can answer
 with `meatbox answer <request-id> --choice d --note 'Include weekends.'`.
 
-For richer requests, save a **creation manifest** like this as `request.json`. Use a future
-`expiresAt` for a grant. Other requests can omit the expiry.
-
-```json
-{
-  "presentation": {"question": "What caption should we use?"},
-  "evidence": {"attachments": []},
-  "interaction": {"kind": "response"},
-  "expiresAt": "2099-01-01T00:00:00Z"
-}
-```
-
-For a local file, replace the empty attachments array with this shorthand.
-
-```json
-[
-  {"id":"a","label":"Option A","path":"/abs/path/a.svg","accessibleDescription":"A line chart."}
-]
-```
-
-The CLI infers the media type, hashes the file and measures its size. Omit placeholder digests.
-`meatbox example` and the [examples](references/examples.md) show full server `DecisionRequest`
-records. For a new request, copy only the [creation fields](references/formats.md#request-creation).
-The server assigns identity, revision and authority.
+For a file, copy a [creation manifest](references/examples.md) and its evidence. The CLI
+resolves paths beside the manifest. See [creation fields](references/formats.md#request-creation)
+for overrides, [HTML briefs](references/formats.md#html-briefs) for host styling and
+[complete records](references/formats.md#complete-record) for the output of `meatbox example`.
 
 ## Return to the originating thread
 
@@ -203,7 +190,8 @@ workflow environment and projects on the Mac. Run these commands from the same s
 on the workflow host.
 
 ```sh
-meatbox ask --question 'Ship?' --harness t3-workflow --run-id run-demo \
+meatbox ask --question 'Which build should the preview group test?' \
+  --harness t3-workflow --run-id run-demo \
   --wait-name decision/release --environment-id env-demo --wait-schema requestId,eventId
 meatbox listen --t3-workflow
 ```

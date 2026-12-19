@@ -1,0 +1,44 @@
+{
+  "presentation": {
+    "question": "Which interval should the PDF report use?",
+    "lead": "The same outage looks different at each interval."
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "report",
+        "path": "comparison.html",
+        "mediaType": "text/html",
+        "label": "June availability by interval",
+        "accessibleDescription": "The table compares fourteen daily readings with two averages.",
+        "blindSafe": false,
+        "webBrief": {
+          "desktopPreferred": true,
+          "minimumWidthPt": 640,
+          "mobileSummary": "Daily bars show 30% on June 4. The first week averages 90%.",
+          "allowedFocusIds": []
+        }
+      }
+    ]
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "daily",
+        "label": "Daily",
+        "effect": "Show each day so readers can locate the outage.",
+        "attachmentIds": []
+      },
+      {
+        "id": "weekly",
+        "label": "Weekly",
+        "effect": "Show two averages for a shorter report.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": [],
+    "recommendedChoiceId": "daily"
+  }
+}

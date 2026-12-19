@@ -1,0 +1,62 @@
+{
+  "presentation": {
+    "question": "Use the daily chart on phones?",
+    "lead": "The daily chart reveals the June 4 outage."
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "phone-weekly",
+        "path": "phone-weekly.png",
+        "mediaType": "image/png",
+        "label": "Phone weekly",
+        "accessibleDescription": "The first week averages 90% and the second averages 100%.",
+        "blindSafe": false,
+        "widthPx": 520,
+        "heightPx": 590
+      },
+      {
+        "id": "phone-daily",
+        "path": "phone-daily.png",
+        "mediaType": "image/png",
+        "label": "Phone daily",
+        "accessibleDescription": "Five labels. June 4 falls to 30%. All other days reach 100%.",
+        "blindSafe": false,
+        "widthPx": 520,
+        "heightPx": 590
+      }
+    ],
+    "declaredItemCount": 1
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "accept",
+        "label": "Use daily",
+        "effect": "Switch the report to one bar per day.",
+        "attachmentIds": [],
+        "requiresFullCoverage": true
+      },
+      {
+        "id": "reject",
+        "label": "Keep weekly",
+        "effect": "Retain the weekly averages and return the design for edits.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": [],
+    "comparisonManifest": {
+      "pairs": [
+        {
+          "id": "phone",
+          "name": "Phone",
+          "beforeAttachmentId": "phone-weekly",
+          "afterAttachmentId": "phone-daily",
+          "isException": false
+        }
+      ]
+    }
+  }
+}
