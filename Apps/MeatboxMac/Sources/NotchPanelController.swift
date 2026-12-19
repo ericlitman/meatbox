@@ -14,7 +14,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private var pendingVisit: MacSurface.Page?
     private var layout: NotchLayout?
     private var generation = 0
-    private var deferredCollapse = false
+    private(set) var deferredCollapse = false
     private(set) var hideCollapsed = true
     var hoverExpanded = false
     private var outline: NSWindow?
@@ -105,6 +105,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.visiting = true
         if page != surface.page {
             surface.heavyAttachmentsReady = !page.isReview
+            panel.captureOutgoing(host)
         }
         surface.navigate(page)
         position()
@@ -134,8 +135,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         guard !deferredCollapse else { return }
         panel.visiting = false
         panel.relinquishKey()
-        deferredCollapse = panel.isVisible && surface.page != .collapsed &&
-            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        deferredCollapse = panel.isVisible && surface.page != .collapsed
         if !deferredCollapse {
             surface.navigate(.collapsed)
         }
@@ -195,11 +195,15 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                                   reduced: reduced)
         if updated.hidden {
             cancelHover()
-            guard panel.isVisible else { return }
+            guard panel.isVisible else {
+                finishCollapse()
+                return
+            }
         }
         let visible = panel.isVisible
-        if visible, updated == layout {
+        if visible, updated == layout, !panel.awaitingCrossfade {
             if panel.motion == nil {
+                finishCollapse()
                 surface.heavyAttachmentsReady = true
             }
             return

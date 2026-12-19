@@ -25,6 +25,7 @@ struct NotchMotion {
         var topVelocity: CGFloat = 0
         var opacity: CGFloat = 1
         var content: CGFloat = 0
+        var outgoing: CGFloat = 0
         var slide: CGFloat = 0
         var shadowOpacity: CGFloat = 0
         var usesTargetShadow = true
@@ -55,7 +56,8 @@ struct NotchMotion {
         var origin = current
         if layout.reduced {
             origin = State(size: size, shape: shape, opacity: current.opacity,
-                           content: current.content, shadowOpacity: current.shadowOpacity)
+                           content: current.content, outgoing: current.outgoing,
+                           shadowOpacity: current.shadowOpacity)
         } else if !closing, current.content == 0 {
             origin.slide = 6
         }
@@ -139,6 +141,7 @@ struct NotchMotion {
         let progress = layout.reduced ? elapsed / duration :
             min(1, max(0, spring.value(target: 1.0, time: elapsed)))
         state.content += (target.content - start.content) * progress
+        state.outgoing += (target.outgoing - start.outgoing) * progress
         state.opacity += (target.opacity - start.opacity) * progress
         state.slide += (target.slide - start.slide) * progress
         if replacingShadow {

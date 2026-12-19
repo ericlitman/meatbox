@@ -23,7 +23,7 @@ extension NotchPanelController {
         guard let preferred = pinned ?? NSScreen.working else { return nil }
         let result = preferred.notch.frame(for: .inbox).isEmpty
             ? screens.first { !$0.notch.frame(for: .inbox).isEmpty } : preferred
-        if panel.visiting || surface.page == .peek {
+        if !deferredCollapse, panel.visiting || surface.page == .peek {
             screen = result
         }
         return result

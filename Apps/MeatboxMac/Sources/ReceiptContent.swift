@@ -272,8 +272,14 @@ extension ReceiptContent {
                 ReceiptHeadline(detail: detail)
                 Spacer(minLength: 0)
                 if let thumbnail = thumbnail(detail), let files {
-                    RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
-                        .id(thumbnail.digest)
+                    if heavyAttachmentsReady {
+                        RowThumbnail(media: thumbnail, files: files,
+                                     side: Appearance.answerThumbnail)
+                            .id(thumbnail.digest)
+                    } else {
+                        Color.clear.frame(width: Appearance.answerThumbnail,
+                                          height: Appearance.answerThumbnail)
+                    }
                 }
             }
             if let record = detail.record, let status = detail.delivery {

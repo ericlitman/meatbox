@@ -88,7 +88,7 @@ public actor SyncEngine {
     public func clearRecentHistory(
         _ identities: [SettledReceiptIdentity], now: Date = Date()
     ) throws {
-        try commit(now: now) { $0.clearRecentHistory(identities) }
+        try commit(now: now) { $0.clearRecentHistory(identities, now: now) }
     }
 
     public func undoClearRecentHistory() throws {

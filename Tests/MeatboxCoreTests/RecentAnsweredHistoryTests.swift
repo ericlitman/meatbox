@@ -114,13 +114,26 @@ private func checkHistoryScope(
     let expired = try altered(source, field: "identity", key: "requestId", value: .string("b"))
     let newest = try altered(expired, field: "revision", key: "expiresAt",
                              value: .string("2026-09-04T15:00:00Z"))
+    let stale = try altered(source, field: "identity", key: "requestId", value: .string("c"))
+        .updating(.cancelled, updatedAt: Timestamp("2026-08-01T15:00:00Z"))
     var cache = InboxCache()
-    try cache.reset(snapshot([earlier, later, newest]), account: source.authority.recipientId)
+    try cache.reset(snapshot([earlier, later, newest, stale]),
+                    account: source.authority.recipientId)
     let now = time.date.addingTimeInterval(86400)
     let projection = InboxOrdering.project(cache, freshness: .live, now: now)
     let history = InboxOrdering.recentAnswered(projection, cache: cache, now: now)
     #expect(history.visible.map(\.id) == [newest, later, earlier].map(\.identity.requestId))
-    cache.clearRecentHistory(history.visible.compactMap(\.settledIdentity))
+    let recent = history.visible.compactMap(\.settledIdentity)
+    let expiredIdentity = try #require(projection[.answered]
+        .first { $0.id == stale.identity.requestId }?
+        .settledIdentity)
+    cache.clearRecentHistory([recent[0]], now: now)
+    cache.clearRecentHistory([expiredIdentity], now: now)
+    #expect(cache.lastClearedAnswered == [recent[0]])
+    cache.clearRecentHistory([expiredIdentity, recent[1]], now: now)
+    #expect(cache.lastClearedAnswered == [recent[1]])
+    #expect(cache.hiddenAnswered == Set(recent.prefix(2)))
+    cache.clearRecentHistory(recent, now: now)
     cache.pruneHistory(now: now.addingTimeInterval(30 * 86400))
     #expect(cache.hiddenAnswered.isEmpty && !cache.canUndoClearRecentHistory)
 }
@@ -149,8 +162,17 @@ private func checkHistoryScope(
         #expect(recent.visible.first?.settledIdentity == identity)
         cache.pruneHistory(now: now)
         #expect(cache.hiddenAnswered.isEmpty)
-        cache.clearRecentHistory([identity])
+        cache.clearRecentHistory([identity], now: now)
         #expect(InboxOrdering.recentAnswered(projection, cache: cache, now: now).visible.isEmpty)
+        let submission = try #require(request.recordedAnswer?.submission)
+        let pending = PendingSubmission(operation: .correct(
+            AnswerCorrection(supersedesEventId: event, submission: submission)
+        ))
+        cache.journal = [pending]
+        cache.pruneHistory(now: now)
+        cache.reject(pending, code: "unsupported_schema", winner: nil)
+        cache.pruneHistory(now: now)
+        #expect(cache.hiddenAnswered == [identity] && cache.lastClearedAnswered == [identity])
     }
 }
 

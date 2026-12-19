@@ -193,7 +193,7 @@ struct MacRequestReaderView: View {
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
-            viewport: editor.visual ? editor.viewport : nil,
+            viewport: editor.visual && heavyAttachmentsReady ? editor.viewport : nil,
             restore: !hasNotice, prioritize: card.prioritizesEvidence
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {

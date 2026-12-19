@@ -38,9 +38,10 @@ public struct InboxCache: Codable, Sendable {
         !lastClearedAnswered.isEmpty
     }
 
-    mutating func clearRecentHistory(_ identities: [SettledReceiptIdentity]) {
+    mutating func clearRecentHistory(_ identities: [SettledReceiptIdentity], now: Date) {
+        let recent = recentSettledIdentities(now: now)
         var hidden = hiddenAnswered
-        let added = identities.filter { hidden.insert($0).inserted }
+        let added = identities.filter { recent.contains($0) && hidden.insert($0).inserted }
         if !added.isEmpty {
             clearedHistory = ClearedHistoryState(hidden: hidden, lastCleared: added)
         }
@@ -54,11 +55,16 @@ public struct InboxCache: Codable, Sendable {
 
     mutating func pruneHistory(now: Date) {
         guard cursor != nil, var history = clearedHistory else { return }
-        let projection = InboxOrdering.project(self, freshness: .live, now: now)
-        let current = projection[.answered].filter { $0.historyDeadline > now }
-        history.hidden.formIntersection(current.compactMap(\.settledIdentity))
+        history.hidden.formIntersection(recentSettledIdentities(now: now))
         history.lastCleared = history.lastCleared.filter(history.hidden.contains)
         clearedHistory = history.hidden.isEmpty ? nil : history
+    }
+
+    private func recentSettledIdentities(now: Date) -> Set<SettledReceiptIdentity> {
+        var settled = self
+        settled.journal = []
+        let answered = InboxOrdering.project(settled, freshness: .live, now: now)[.answered]
+        return Set(answered.filter { $0.historyDeadline > now }.compactMap(\.settledIdentity))
     }
 
     var pendingAskBackSettlements: [AskBackSettlement] {

@@ -8,6 +8,7 @@ final class NotchPanel: NSPanel {
                                       backing: .buffered, defer: true)
     private let shadow = CALayer()
     private let bridge = CALayer()
+    private let outgoing = CALayer()
     private weak var host: NSView?
     private var current = NotchMotion.State(size: .zero, shape: .init(.collapsed, flat: true))
     var motion: NotchMotion?
@@ -59,6 +60,12 @@ final class NotchPanel: NSPanel {
         shadow.shadowOpacity = 0.22
         shadow.opacity = 0
         bridge.backgroundColor = NSColor.black.cgColor
+        outgoing.backgroundColor = NSColor.black.cgColor
+        outgoing.contentsGravity = .top
+        outgoing.masksToBounds = true
+        outgoing.opacity = 0
+        outgoing.zPosition = 1
+        body.layer?.addSublayer(outgoing)
         for window in [self, decoration] {
             window.hasShadow = false
             window.isOpaque = false
@@ -71,6 +78,7 @@ final class NotchPanel: NSPanel {
         envelope = nil
         shadowTarget = nil
         inside = false
+        dropOutgoing()
         hideDecoration()
         super.orderOut(sender)
     }
@@ -98,10 +106,12 @@ final class NotchPanel: NSPanel {
         let changed = envelope?.displayID != layout.displayID ||
             envelope?.geometry.scale != geometry.scale || current.shape.flat != flat
         if showing {
+            dropOutgoing()
             let mode = layout.reduced ? layout.mode : .collapsed
             current = NotchMotion.State(size: geometry.frame(for: mode).size,
                                         shape: .init(mode, flat: flat), opacity: 0)
         } else if changed {
+            dropOutgoing()
             current = NotchMotion.State(size: current.size, shape: .init(layout.mode, flat: flat),
                                         opacity: current.opacity, content: current.content)
         }
@@ -122,6 +132,7 @@ final class NotchPanel: NSPanel {
             } else if showing {
                 host?.isHidden = true
             }
+            prepareOutgoing(transition)
             if !replacing {
                 installShadow(layout)
             }
@@ -134,6 +145,130 @@ final class NotchPanel: NSPanel {
             }
         }
         startLink()
+    }
+
+    func draw(_ state: NotchMotion.State, transition: NotchMotion) {
+        withoutActions {
+            if state.usesTargetShadow, !current.usesTargetShadow {
+                installShadow(transition.layout)
+            }
+            render(state, transition: transition)
+        }
+    }
+
+    func settle(_ transition: NotchMotion) {
+        let layout = transition.layout
+        let target = transition.target
+        let completion = didSettle
+        withoutActions {
+            installShadow(layout)
+            render(target, transition: transition)
+            normalize(layout.frame)
+            dropOutgoing()
+            host?.isHidden = target.content == 0
+            mark.isHidden = target.content == 1
+            if layout.hidden {
+                orderOut(nil)
+            } else if target.content == 0, layout.geometry.bridge == nil {
+                hideDecoration()
+            }
+        }
+        completion?()
+    }
+
+    func prepareDetach() {
+        captureMotion()
+        dropOutgoing()
+        withoutActions {
+            if let envelope {
+                normalize(envelope.frame)
+            }
+            host?.layer?.opacity = 1
+            host = nil
+        }
+    }
+
+    private func normalize(_ frame: CGRect) {
+        let local = convertFromScreen(frame)
+        mark.layer?.transform = CATransform3DIdentity
+        host?.layer?.transform = CATransform3DIdentity
+        mark.frame = local
+        host?.frame = local
+    }
+
+    private func render(_ state: NotchMotion.State, transition: NotchMotion) {
+        current = state
+        let geometry = transition.layout.geometry
+        let rect = geometry.frame(size: state.size).intersection(transition.bounds)
+        let local = convertFromScreen(rect)
+        let shape = state.shape
+        body.layer?.opacity = Float(state.opacity)
+        body.maskLayer.path = NotchBodyView.outline(in: local, ear: shape.ear,
+                                                    bottomRadius: shape.bottomRadius,
+                                                    topRadius: shape.topRadius)
+        shadow.opacity = Float(state.shadowOpacity)
+        outgoing.opacity = Float(state.outgoing)
+        if state.outgoing > 0 {
+            outgoing.position = CGPoint(x: local.midX, y: local.maxY - outgoing.bounds.height / 2)
+        }
+        bridge.opacity = Float(state.opacity)
+        mark.layer?.opacity = Float(1 - state.content)
+        mark.layer?.transform = CATransform3DMakeTranslation(
+            local.midX - mark.frame.midX, local.midY - mark.frame.midY, 0
+        )
+        if let host, !host.isHidden {
+            host.layer?.opacity = Float(state.content)
+            host.layer?.transform = CATransform3DMakeTranslation(
+                local.midX - host.frame.midX, local.maxY - host.frame.maxY + state.slide, 0
+            )
+        }
+        updatePointer()
+    }
+
+    private func withoutActions(_ changes: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        changes()
+        CATransaction.commit()
+    }
+
+    private func hideDecoration() {
+        if decoration.parent != nil {
+            removeChildWindow(decoration)
+            decoration.orderOut(nil)
+        }
+    }
+}
+
+extension NotchPanel {
+    var awaitingCrossfade: Bool {
+        motion == nil && current.outgoing > 0
+    }
+
+    func captureOutgoing(_ host: NSView) {
+        let state = motion.map { $0.sample(at: CACurrentMediaTime()) ?? $0.target } ?? current
+        guard isVisible, host.superview === body, !host.isHidden, state.content > 0,
+              let snapshot = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+        else { return }
+        host.cacheDisplay(in: host.bounds, to: snapshot)
+        captureMotion()
+        current.outgoing = current.content
+        withoutActions {
+            outgoing.contents = snapshot.cgImage
+            outgoing.contentsScale = backingScaleFactor
+            let frame = host.layer?.frame ?? host.frame
+            outgoing.bounds = CGRect(origin: .zero, size: frame.size)
+            outgoing.position = CGPoint(x: frame.midX, y: frame.midY)
+            outgoing.opacity = Float(current.outgoing)
+        }
+    }
+
+    private func prepareOutgoing(_ transition: NotchMotion) {
+        guard current.outgoing > 0 else { return }
+        let layout = transition.layout
+        let rect = convertFromScreen(layout.mode == .collapsed ? transition.bounds : layout.frame)
+        outgoing.bounds = CGRect(origin: .zero, size: rect.size)
+        outgoing.contentsScale = layout.geometry.scale
     }
 
     private func prepareEnvelope(_ transition: NotchMotion, reset: Bool) {
@@ -175,94 +310,14 @@ final class NotchPanel: NSPanel {
         shadowTarget = layout
     }
 
-    func draw(_ state: NotchMotion.State, transition: NotchMotion) {
+    private func dropOutgoing() {
+        current.outgoing = 0
         withoutActions {
-            if state.usesTargetShadow, !current.usesTargetShadow {
-                installShadow(transition.layout)
-            }
-            render(state, transition: transition)
+            outgoing.opacity = 0
+            outgoing.contents = nil
         }
     }
 
-    func settle(_ transition: NotchMotion) {
-        let layout = transition.layout
-        let target = transition.target
-        let completion = didSettle
-        withoutActions {
-            installShadow(layout)
-            render(target, transition: transition)
-            normalize(layout.frame)
-            host?.isHidden = target.content == 0
-            mark.isHidden = target.content == 1
-            if layout.hidden {
-                orderOut(nil)
-            } else if target.content == 0, layout.geometry.bridge == nil {
-                hideDecoration()
-            }
-        }
-        completion?()
-    }
-
-    func prepareDetach() {
-        captureMotion()
-        withoutActions {
-            if let envelope {
-                normalize(envelope.frame)
-            }
-            host?.layer?.opacity = 1
-            host = nil
-        }
-    }
-
-    private func normalize(_ frame: CGRect) {
-        let local = convertFromScreen(frame)
-        mark.layer?.transform = CATransform3DIdentity
-        host?.layer?.transform = CATransform3DIdentity
-        mark.frame = local
-        host?.frame = local
-    }
-
-    private func render(_ state: NotchMotion.State, transition: NotchMotion) {
-        current = state
-        let geometry = transition.layout.geometry
-        let rect = geometry.frame(size: state.size).intersection(transition.bounds)
-        let local = convertFromScreen(rect)
-        let shape = state.shape
-        body.layer?.opacity = Float(state.opacity)
-        body.maskLayer.path = NotchBodyView.outline(in: local, ear: shape.ear,
-                                                    bottomRadius: shape.bottomRadius,
-                                                    topRadius: shape.topRadius)
-        shadow.opacity = Float(state.shadowOpacity)
-        bridge.opacity = Float(state.opacity)
-        mark.layer?.opacity = Float(1 - state.content)
-        mark.layer?.transform = CATransform3DMakeTranslation(
-            local.midX - mark.frame.midX, local.midY - mark.frame.midY, 0
-        )
-        if let host, !host.isHidden {
-            host.layer?.opacity = Float(state.content)
-            host.layer?.transform = CATransform3DMakeTranslation(
-                local.midX - host.frame.midX, local.maxY - host.frame.maxY + state.slide, 0
-            )
-        }
-        updatePointer()
-    }
-
-    private func withoutActions(_ changes: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        changes()
-        CATransaction.commit()
-    }
-
-    private func hideDecoration() {
-        if decoration.parent != nil {
-            removeChildWindow(decoration)
-            decoration.orderOut(nil)
-        }
-    }
-}
-
-extension NotchPanel {
     func bodyContainsScreenPoint(_ point: CGPoint) -> Bool {
         bodyContains(convertPoint(fromScreen: point))
     }
