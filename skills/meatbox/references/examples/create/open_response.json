@@ -1,0 +1,17 @@
+{
+  "presentation": {
+    "question": "What caption should explain the June 4 outage?",
+    "lead": "Availability fell to 30% for one day and returned to 100% on June 5."
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "interaction": {
+    "kind": "response",
+    "promptHint": "Write one sentence for customers who read the status report.",
+    "suggestedNextSteps": [
+      "Use the caption under the chart.",
+      "Ask the incident lead to confirm the date."
+    ]
+  }
+}

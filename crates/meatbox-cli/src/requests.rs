@@ -53,6 +53,8 @@ pub enum Command {
         file: PathBuf,
         #[arg(long, help = "Send local HTML as plain text source")]
         html_source: bool,
+        #[command(flatten)]
+        authoring: submit::Authoring,
         #[arg(long, help = "Answer this clarification event with the revision")]
         reply_to_event: Option<EventId>,
     },
@@ -170,6 +172,7 @@ impl Command {
                 expected_revision,
                 file,
                 html_source,
+                authoring,
                 reply_to_event,
             } => {
                 let current = get(client, &request_id)?;
@@ -182,13 +185,14 @@ impl Command {
                     )
                     .into());
                 }
-                let replacement = submit::revision(client, &file, request, html_source)?;
+                let replacement =
+                    submit::revision(client, &file, request, &authoring, html_source)?;
                 let mut body = json!({"requestId":request_id,"baseRevision":expected_revision,
                     "replacement":replacement});
                 if let Some(event) = reply_to_event {
                     body["replyToEventId"] = json!(event);
                 }
-                post(&request_id, "revisions", body)
+                post(&request_id, "revisions", body).map(submit::with_warnings)
             }
             Self::Cancel {
                 request_id,

@@ -423,13 +423,39 @@ fn permission_fixture_batch_digest_matches_manifest() {
     );
     let rows: serde_json::Value =
         serde_json::from_slice(&std::fs::read(filename).unwrap()).unwrap();
-    let request = &rows[0]["request"];
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills/meatbox/references/examples");
+    let read = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(examples.join(file)).unwrap()).unwrap()
+    };
+    for request in [
+        &rows[0]["request"],
+        &read("permission.json"),
+        &read("create/permission.json"),
+    ] {
+        assert_batch_digest(request);
+    }
+}
+
+fn assert_batch_digest(request: &serde_json::Value) {
     let mut manifest = request["interaction"].clone();
     let fields = manifest.as_object_mut().unwrap();
     let expected = fields.remove("batchDigest").unwrap();
     fields.remove("kind");
-    fields.insert("projectId".into(), request["identity"]["projectId"].clone());
-    fields.insert("expiresAt".into(), request["revision"]["expiresAt"].clone());
+    fields.insert(
+        "projectId".into(),
+        request
+            .get("project")
+            .unwrap_or(&request["identity"]["projectId"])
+            .clone(),
+    );
+    fields.insert(
+        "expiresAt".into(),
+        request
+            .get("expiresAt")
+            .unwrap_or(&request["revision"]["expiresAt"])
+            .clone(),
+    );
     let manifest: ExecutorBatchManifest = serde_json::from_value(manifest).unwrap();
     assert_eq!(json!(manifest.batch_digest()), expected);
 }

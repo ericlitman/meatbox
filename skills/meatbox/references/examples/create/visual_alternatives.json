@@ -1,0 +1,53 @@
+{
+  "presentation": {
+    "question": "Which chart should appear in the phone report?",
+    "lead": "The daily view shows the outage. The weekly view uses fewer labels."
+  },
+  "evidence": {
+    "attachments": [
+      {
+        "id": "phone-daily",
+        "path": "phone-daily.png",
+        "mediaType": "image/png",
+        "label": "Phone daily",
+        "accessibleDescription": "Five labels. June 4 falls to 30%. All other days reach 100%.",
+        "blindSafe": false,
+        "widthPx": 520,
+        "heightPx": 590
+      },
+      {
+        "id": "phone-weekly",
+        "path": "phone-weekly.png",
+        "mediaType": "image/png",
+        "label": "Phone weekly",
+        "accessibleDescription": "The first week averages 90% and the second averages 100%.",
+        "blindSafe": false,
+        "widthPx": 520,
+        "heightPx": 590
+      }
+    ]
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "daily",
+        "label": "Daily bars",
+        "effect": "Show all fourteen readings.",
+        "attachmentIds": [
+          "phone-daily"
+        ]
+      },
+      {
+        "id": "weekly",
+        "label": "Weekly bars",
+        "effect": "Group readings into two averages.",
+        "attachmentIds": [
+          "phone-weekly"
+        ]
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": []
+  }
+}

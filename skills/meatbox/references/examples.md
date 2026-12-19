@@ -1,7 +1,44 @@
 # Meatbox request examples
 
+## Creation manifests
+
+| Decision | Start with |
+| --- | --- |
+| Choose a report interval | [Advisory choice](examples/create/advisory_choice.json) |
+| Review a phone change | [Before and after](examples/create/before_after.json) |
+| Review a phone exception | [Phone and desktop](examples/create/phone_desktop.json) |
+| Pick one of two chart designs | [Visual alternatives](examples/create/visual_alternatives.json) |
+| Compare data in a themed table | [HTML brief](examples/create/html_brief.json) |
+| Authorize a capped print job | [Permission](examples/create/permission.json) |
+| Supply customer-facing wording | [Open response](examples/create/open_response.json) |
+
+After `meatbox install`, run these checks from any directory. For a checkout, set `examples`
+to the absolute path of its `skills/meatbox/references/examples/create` directory.
+
+```sh
+examples="$HOME/.agents/skills/meatbox/references/examples/create"
+state=$(mktemp -d)
+meatbox check --state-dir "$state" --file "$examples/advisory_choice.json"
+meatbox check --state-dir "$state" --file "$examples/before_after.json"
+meatbox check --state-dir "$state" --file "$examples/phone_desktop.json"
+meatbox check --state-dir "$state" --file "$examples/visual_alternatives.json"
+meatbox check --state-dir "$state" --file "$examples/html_brief.json"
+meatbox check --state-dir "$state" --file "$examples/permission.json"
+meatbox check --state-dir "$state" --file "$examples/open_response.json"
+```
+
+The temporary state directory lets you check the synthetic `charts` project offline.
+For a live request, replace the sample facts and project. Recompute the executor batch digest
+for the actual project ID, inputs, caps and expiry. Submit decisions with
+`meatbox ask --file "$examples/advisory_choice.json"` or a grant with
+`meatbox request-permission --file "$examples/permission.json"` after adapting the files.
+For [HTTP MCP](formats.md#http-mcp), replace each `path` with `contentText` for HTML or
+`contentBase64` for images. Keep the attachment IDs.
+
+## Full records
+
 These are full server `DecisionRequest` records. Start a live submission with the
-[creation manifest](../SKILL.md#prepare-a-request) and [fields](formats.md#request-creation).
+[creation manifests](#creation-manifests) and [fields](formats.md#request-creation).
 Replace synthetic identifiers, digests and timestamps. The sample grant expired after an hour.
 
 | Decision | Example |

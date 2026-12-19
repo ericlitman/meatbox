@@ -1566,3 +1566,289 @@ async fn live_reverification_replaces_the_declared_task_snapshot() {
     assert_eq!(f.rpc("connect_return_route", args).await["published"], true);
     assert_eq!(f.number(observed), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_authoring_contract() {
+    let f = Fixture::new(LOCAL).await;
+    let list = f
+        .post(
+            "/mcp",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )
+        .await;
+    let schema = |name: &str| {
+        &list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["inputSchema"]
+    };
+    for name in ["ask", "check", "revise"] {
+        let tool = schema(name);
+        let manifest = &tool["properties"]["manifest"];
+        for object in [tool, &tool["properties"]["context"], manifest] {
+            assert_eq!(object["additionalProperties"], false);
+            assert!(object["required"].is_array());
+        }
+        assert_eq!(
+            manifest["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("changeSummary")),
+            name == "revise"
+        );
+        let fields = &manifest["properties"];
+        let attachment = &fields["evidence"]["properties"]["attachments"]["items"]["properties"];
+        assert!(attachment.get("path").is_none());
+        assert_eq!(
+            attachment["webBrief"]["properties"]["minimumWidthPt"]["type"],
+            "integer"
+        );
+        let interaction = &fields["interaction"]["properties"];
+        assert_eq!(
+            interaction["choices"]["items"]["properties"]["requiresFullCoverage"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            interaction["comparisonManifest"]["properties"]["pairs"]["type"],
+            "array"
+        );
+        assert_eq!(
+            fields["presentation"]["properties"]["lead"]["type"],
+            "string"
+        );
+    }
+    assert_eq!(schema("revise")["properties"]["baseRevision"]["minimum"], 1);
+    let mut input = json!({"manifest":{"presentation":{"question":"What should change?","lead":""},
+        "interaction":{"kind":"response"},"evidence":{"declaredItemCount":0,"attachments":[]}}});
+    assert_eq!(f.rpc("check", input.clone()).await["warnings"], json!([]));
+    for extra in [json!({"workflow":{}}), json!({"changeSummary":"Update"})] {
+        let mut args = input.clone();
+        args["context"] = f.context();
+        args["manifest"]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let error = f
+            .post(
+                "/mcp",
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"check","arguments":args}}),
+            )
+            .await;
+        assert_eq!(error["error"]["code"], -32602);
+    }
+    input["manifest"]["interaction"] = json!({"kind":"buildCheck","requiredBuild":"1",
+        "checks":[{"id":"axis","label":"Labels stay visible"}]});
+    input["manifest"]["evidence"]["declaredItemCount"] = json!(1);
+    assert_eq!(f.rpc("check", input.clone()).await["pass"], true);
+    for invalid in [
+        json!({"contentText":"x","contentBase64":"eA=="}),
+        json!({"contentText":"x","availability":{"kind":"missing","reason":"offline"}}),
+        json!({"path":"local.png","contentText":"bytes"}),
+    ] {
+        let mut item = json!({"id":"a","mediaType":"text/plain","blindSafe":false,
+            "accessibleDescription":"Axis labels remain visible."});
+        item.as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        input["manifest"]["evidence"]["attachments"] = json!([item]);
+        assert_eq!(f.rpc("check", input.clone()).await["pass"], false);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_authoring_revisions_and_replay() {
+    let f = Fixture::new(LOCAL).await;
+    let manifest = json!({"presentation":{"question":"Ship?"},
+        "evidence":{"attachments":[{"id":"report","label":"brief-dead.html",
+            "accessibleDescription":"Attachment","mediaType":"text/html","blindSafe":false,
+            "webBrief":{"desktopPreferred":false,"allowedFocusIds":[]},
+            "contentText":"<h1>Weekly results</h1>"}]},
+        "interaction":{"kind":"choice","allowCustomResponse":false,"optionalScopes":[],
+            "choices":[{"id":"yes","label":"Yes","effect":" ","attachmentIds":[]},
+            {"id":"no","label":"No","effect":"No","attachmentIds":[]}]},
+        "expiresAt":"2099-01-01T00:00:00Z"});
+    let checked = f.rpc("check", json!({"manifest":manifest})).await;
+    assert_eq!(checked["pass"], true, "{checked}");
+    assert_eq!(checked["warnings"].as_array().unwrap().len(), 5);
+    for table in ["requests", "blobs", "staged_uploads", "idempotency_keys"] {
+        assert_eq!(f.number(&format!("SELECT count(*) FROM {table}")), 0);
+    }
+    let args = json!({"manifest":manifest,"idempotencyKey":"report"});
+    let ask = f.rpc("ask", args.clone()).await;
+    assert_eq!(ask["warnings"], checked["warnings"], "{ask}");
+    assert_eq!(ask["state"], "staged");
+    let rid = &ask["requestId"];
+    let mut update = json!({"requestId":rid,"baseRevision":1,"manifest":manifest});
+    update["manifest"]
+        .as_object_mut()
+        .unwrap()
+        .remove("expiresAt");
+    update["manifest"]["changeSummary"] = json!("Include weekend totals.");
+    update["manifest"]["invalidatedIds"] = json!(["weekdays"]);
+    update["manifest"]["evidence"]["attachments"][0]["contentText"] = json!("<p>Seven days</p>");
+    let mut foreign = update.clone();
+    foreign["context"] = f.context();
+    foreign["context"]["threadId"] = json!("other");
+    let denied = f
+        .post(
+            "/mcp",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"revise","arguments":foreign}}),
+        )
+        .await;
+    assert_eq!(denied["result"]["structuredContent"]["code"], "forbidden");
+    let mut wrong = update.clone();
+    f.post("/v1/projects", json!({"slug":"elsewhere"})).await;
+    wrong["project"] = json!("demo");
+    wrong["manifest"]["project"] = json!("elsewhere");
+    assert_eq!(f.rpc("revise", wrong).await["code"], "project_mismatch");
+    for (key, value) in [
+        ("schemaVersion", json!(2)),
+        ("contentDigest", json!(format!("sha256:{}", "0".repeat(64)))),
+    ] {
+        let mut invalid = update.clone();
+        invalid["manifest"][key] = value;
+        assert_eq!(f.rpc("revise", invalid).await["code"], "validation_failed");
+    }
+    let (a, b) = tokio::join!(
+        f.rpc("revise", update.clone()),
+        f.rpc("revise", update.clone())
+    );
+    let (revision, stale) = if a["revision"] == 2 { (a, b) } else { (b, a) };
+    assert_eq!(stale["code"], "stale_revision", "{stale} {revision}");
+    assert_eq!(revision["warnings"], checked["warnings"]);
+    assert_eq!(revision["state"], "staged");
+    assert!(revision["request"]["revision"].get("expiresAt").is_none());
+    assert_ne!(
+        revision["setup"]["outbound"]["nonce"],
+        ask["setup"]["outbound"]["nonce"]
+    );
+    assert_eq!(
+        f.number("SELECT count(*) FROM t3_binding_challenges WHERE revision=2"),
+        1
+    );
+    assert_eq!(
+        f.number("SELECT count(*) FROM request_revision_blobs WHERE revision=2"),
+        1
+    );
+    assert_eq!(
+        revision["request"]["presentation"]["threadUrl"],
+        ask["request"]["presentation"]["threadUrl"]
+    );
+    let explicit = json!("https://example.com/threads/42");
+    let mut pinned = args.clone();
+    pinned["idempotencyKey"] = json!("pinned");
+    pinned["manifest"]["presentation"]["threadUrl"] = explicit.clone();
+    let pinned = f.rpc("ask", pinned).await;
+    assert_eq!(pinned["request"]["presentation"]["threadUrl"], explicit);
+    let mut repinned = update.clone();
+    repinned["requestId"] = pinned["requestId"].clone();
+    repinned["manifest"]["presentation"]["threadUrl"] = explicit.clone();
+    let repinned = f.rpc("revise", repinned).await;
+    assert_eq!(repinned["request"]["presentation"]["threadUrl"], explicit);
+    f.bind(false).await;
+    let published = f.rpc("ask", args).await;
+    assert_eq!(published["revision"], 2, "{published}");
+    assert_eq!(published["state"], "open");
+    assert_eq!(published["warnings"], checked["warnings"]);
+    assert_eq!(
+        f.number("SELECT count(*) FROM idempotency_keys WHERE result_json LIKE '%warnings%'"),
+        0
+    );
+    let clarification = f
+        .post(
+            &format!("/v1/requests/{}/clarifications", rid.as_str().unwrap()),
+            json!({"requestId":rid,"baseRevision":2,"text":"Which dates?"}),
+        )
+        .await;
+    update["baseRevision"] = json!(2);
+    update["manifest"]
+        .as_object_mut()
+        .unwrap()
+        .remove("invalidatedIds");
+    update["manifest"]["changeSummary"] = json!("Use Monday through Sunday.");
+    assert_eq!(
+        f.rpc("revise", update.clone()).await["code"],
+        "reply_required"
+    );
+    update["replyToEventId"] = json!("unrelated");
+    assert!(f.rpc("revise", update.clone()).await["code"].is_string());
+    update["replyToEventId"] = clarification["event"]["eventId"].clone();
+    let mut unauthorized = update.clone();
+    let attachment = &mut unauthorized["manifest"]["evidence"]["attachments"][0];
+    attachment.as_object_mut().unwrap().remove("contentText");
+    attachment["availability"] = json!({"kind":"present","byteSize":1,
+        "digest":format!("sha256:{}","f".repeat(64))});
+    assert_eq!(f.rpc("revise", unauthorized).await["code"], "missing_blob");
+    assert_eq!(
+        f.number("SELECT count(*) FROM clarifications WHERE reply_json IS NOT NULL"),
+        0
+    );
+    let replied = f.rpc("revise", update.clone()).await;
+    assert_eq!(replied["state"], "open", "{replied}");
+    assert!(replied["request"]["revision"]
+        .get("invalidatedIds")
+        .is_none());
+    assert_eq!(
+        replied["request"]["clarifications"][0]["reply"]["text"],
+        update["manifest"]["changeSummary"]
+    );
+    update["baseRevision"] = json!(3);
+    assert_eq!(f.rpc("revise", update).await["code"], "invalid_request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_revision_requires_binding_and_permission_confirmation() {
+    let f = Fixture::new(LOCAL).await;
+    let artifact = f
+        .rpc(
+            "ask",
+            json!({"idempotencyKey":"artifact","manifest":{
+        "interaction":{"kind":"artifact","whatChanged":"Added a print preview."},
+        "presentation":{"question":"Proof preview"},"evidence":{"attachments":[]}}}),
+        )
+        .await;
+    assert_eq!(artifact["state"], "reference", "{artifact}");
+    let mut update = json!({"requestId":artifact["requestId"],"baseRevision":1,
+        "manifest":{"presentation":{"question":"How many proofs?"},
+            "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+            "changeSummary":"Ask for the print quantity."}});
+    assert_eq!(
+        f.rpc("revise", update.clone()).await["code"],
+        "t3_setup_required"
+    );
+    f.bind(false).await;
+    let permission: Value = serde_json::from_str(include_str!(
+        "../../../skills/meatbox/references/examples/permission.json"
+    ))
+    .unwrap();
+    update["manifest"]["interaction"] = permission["interaction"].clone();
+    update["manifest"]["expiresAt"] = json!("2099-01-01T00:00:00Z");
+    update["manifest"]["presentation"] = permission["presentation"].clone();
+    update["manifest"]["changeSummary"] = json!("Request two proof sheets.");
+    assert_eq!(
+        f.rpc("revise", update.clone()).await["code"],
+        "invalid_request"
+    );
+    update["manifest"]["explicitProjectConfirmed"] = json!(true);
+    assert_eq!(
+        f.rpc("revise", update.clone()).await["code"],
+        "project_required"
+    );
+    update["project"] = json!("demo");
+    let grant = f.rpc("revise", update.clone()).await;
+    assert_eq!(grant["revision"], 2, "{grant}");
+    assert_eq!(grant["warnings"], json!([]));
+    update["baseRevision"] = json!(2);
+    update["manifest"] = json!({"presentation":{"question":"Which sheet needs work?"},
+        "interaction":{"kind":"response"},"evidence":{"attachments":[]},
+        "changeSummary":"Ask for feedback instead."});
+    let advisory = f.rpc("revise", update).await;
+    assert_eq!(
+        advisory["request"]["authority"]["explicitProjectConfirmed"],
+        true
+    );
+}
