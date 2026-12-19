@@ -99,6 +99,8 @@ public struct DesignTokens: Equatable, Sendable {
 }
 
 public enum BriefStyle {
+    public static let themeMetaName = "meatbox-theme"
+
     public static func properties(for tokens: DesignTokens) -> [String: String] {
         let colors = [
             "surface": tokens.background, "card": tokens.card, "raised": tokens.raised,
@@ -139,7 +141,7 @@ public enum BriefStyle {
     public static let base = """
     @layer meatbox-base {
       :where(body) {
-        margin: 14px; color: var(--ink); background: var(--card);
+        margin: 14px;
         font: -apple-system-body; font-family: var(--font-sans); line-height: 1.45;
         font-variant-numeric: tabular-nums; overflow-wrap: break-word;
         caret-color: var(--accent);
@@ -225,15 +227,29 @@ public enum BriefStyle {
         #"""
         (() => {
           const root = document.documentElement;
-          if (!root || document.getElementById("meatbox-theme")) return;
-          if (document.querySelector('style,link[rel~="stylesheet" i],[style]')) return;
+          if (!root || globalThis.applyMeatboxTheme) return;
+          const styled = !!document.querySelector('style,link[rel~="stylesheet" i],[style]');
+          let includeBase = !styled;
+          if (styled) {
+            const meta = document.head?.querySelector('meta[name="\#(themeMetaName)" i]');
+            const raw = meta?.getAttribute("content")?.trim().toLowerCase();
+            if (!raw) return;
+            const parts = new Set(raw.split(/\s+/));
+            if (!parts.has("tokens") || [...parts].some(p => p !== "tokens" && p !== "base")) {
+              return;
+            }
+            includeBase = parts.has("base");
+          }
           const values = \#(serialized(tokens));
-          const style = Object.assign(document.createElement("style"), { id: "meatbox-theme" });
+          const style = document.createElement("style");
           const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
           globalThis.applyMeatboxTheme = properties => {
             const rules = Object.entries(properties).map(([key, value]) => key + ":" + value);
-            style.textContent = "@layer meatbox-tokens, meatbox-base;" +
-              "@layer meatbox-tokens{:root{" + rules.join(";") + "}}" + base;
+            const tokensLayer = "@layer meatbox-tokens{:where(:root){" + rules.join(";") +
+              ";color:var(--ink);background-color:var(--card)}}";
+            style.textContent = includeBase
+              ? "@layer meatbox-tokens,meatbox-base;" + tokensLayer + base
+              : tokensLayer;
           };
           globalThis.applyMeatboxTheme(values);
           (document.head || root).prepend(style);

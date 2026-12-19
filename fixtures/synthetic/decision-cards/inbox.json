@@ -366,7 +366,7 @@
         "state": "open",
         "receivedAt": "2026-06-10T09:01:02.123456789Z",
         "updatedAt": "2026-06-10T09:01:02.123456789Z",
-        "contentDigest": "sha256:7a2bf166f428228d86e54fcd3f4ff418e38f82af044c916c05a721958a924253"
+        "contentDigest": "sha256:5e32e0227efc6f8d8eefb269016591b76ce89b0136f2e1e923a28e72248b082e"
       },
       "presentation": {
         "question": "Use the proposed paper weights?",
@@ -381,8 +381,8 @@
             "blindSafe": false,
             "availability": {
               "kind": "present",
-              "digest": "sha256:179b735676d7a5247449fc4ae62bc8f73b42c24dac537c54f2d820fd6ec96220",
-              "byteSize": 605
+              "digest": "sha256:32515820fe89857fa4bde9c37324a30e591b079092b484cdaa88d94e88fb748f",
+              "byteSize": 654
             },
             "webBrief": {
               "desktopPreferred": false,

@@ -109,7 +109,8 @@ For a local file, replace the empty attachments array with this shorthand.
 The CLI infers the media type, hashes the file and measures its size. Omit placeholder digests.
 `meatbox example` and the [examples](references/examples.md) show full server `DecisionRequest`
 records. For a new request, copy only the [creation fields](references/formats.md#request-creation).
-The server assigns identity, revision and authority.
+The server assigns identity, revision and authority. For styled HTML briefs that opt into host theme
+tokens or base styles, see [HTML briefs](references/formats.md#html-briefs).
 
 ## Return to the originating thread
 
