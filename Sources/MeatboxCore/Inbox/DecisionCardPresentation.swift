@@ -90,13 +90,13 @@ public struct DecisionCardPresentation: Sendable {
                 comparisonIDs = request.reviewsVisually ? images : []
                 frameCount = (pairs.isEmpty ? 0 : 2) + images.subtracting(paired).count
                 placed.formUnion(ids)
-                placed.formUnion(comparisonIDs)
             } else {
                 choices = []
                 comparisonIDs = []
                 frameCount = 0
             }
             placed.formUnion(placed.compactMap { item($0)?.transcriptAttachmentId })
+            placed.formUnion(comparisonIDs)
             supplementary = visible.filter { !placed.contains($0.id) }
         }
     }
@@ -145,6 +145,13 @@ public struct DecisionCardPresentation: Sendable {
             width: min(bounds.upperBound, max(bounds.lowerBound, width)),
             heightRange: range
         )
+    }
+
+    public static func inspectorSize(minimumWidth: CGFloat, visible: CGSize?) -> CGSize {
+        let ideal = CGSize(width: max(960, minimumWidth + 64), height: 740)
+        guard let visible else { return ideal }
+        return CGSize(width: min(visible.width, ideal.width),
+                      height: min(visible.height, ideal.height))
     }
 
     public static func evidencePreviewHeight(

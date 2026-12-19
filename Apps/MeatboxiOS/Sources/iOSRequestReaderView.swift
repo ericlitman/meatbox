@@ -274,7 +274,8 @@ extension IOSRequestReaderView {
 
     private func attachment(_ item: Attachment) -> some View {
         IOSAttachmentView(request: request, attachment: item, files: files,
-                          label: item.displayLabel, askBack: askBack)
+                          label: item.visibleLabel(blind: request.blinded),
+                          askBack: askBack)
     }
 
     private func recovery(_ saved: DraftDocument, labels: DecisionRequest) -> some View {

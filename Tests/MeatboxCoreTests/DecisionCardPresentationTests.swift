@@ -145,9 +145,35 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     }
     let table = blocks[0]
     #expect(table.kind == .table)
-    #expect(table.headers.map { String($0.characters) } == ["Scope", "Limit", ""])
-    #expect(table.rows[0].map { String($0.characters) } == ["A | B", "$500 maximum", ""])
+    #expect(table.headers.map { String($0.characters) } == ["Scope", "Limit"])
+    #expect(table.rows[0].map { String($0.characters) } == ["A | B", "$500 maximum"])
     #expect(table.rows[1].map { String($0.characters) } == ["C", "$100", "Extra detail"])
+}
+
+@Test(arguments: [
+    (
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| C | D |\n| --- | --- |\n| 3 | 4 |",
+        ["table: A B", "table: C D"]
+    ),
+    ("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nX | Y", ["table: A B", "paragraph: X | Y"]),
+    (
+        "# Steps\n```sh\n# keep this comment\n\necho ok\n```\n~~~\n- [x](y)\n~~~",
+        ["heading: Steps", "codeBlock: # keep this comment\n\necho ok", "codeBlock: - [x](y)"]
+    ),
+])
+func markdownBlockBoundaries(source: String, expected: [String]) throws {
+    let item = try image("notes", type: "text/markdown")
+    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
+        Issue.record("Expected Markdown blocks")
+        return
+    }
+    let summary = blocks.map { block in
+        let text = block.kind == .table ?
+            block.headers.map { String($0.characters) }.joined(separator: " ") :
+            String(block.text.characters)
+        return "\(block.kind): \(text)"
+    }
+    #expect(summary == expected)
 }
 
 @Test func plainEvidencePreservesMarkdownSyntax() throws {
@@ -248,4 +274,40 @@ func declaredBriefWidthAndMissingChoiceEvidence(minimum: Int) throws {
     let expected: CGFloat = minimum <= 560 ? 620 : min(1104, max(840, CGFloat(minimum + 60)))
     #expect(layout.width == expected)
     #expect(layout.body == (minimum <= 560 ? .detail : .wide))
+}
+
+@Test func manifestOnlyComparisonKeepsTranscript() throws {
+    let before = try image("before")
+    let owned = try image("owned")
+    let transcript = try image("transcript", type: "text/plain")
+    let pair = ComparisonPair(id: "a", name: "Proof", beforeAttachmentId: before.id,
+                              afterAttachmentId: nil, isException: false, exceptionSummary: nil)
+    let options = spec([choice("a", [owned.id])], pairs: [pair])
+    let original = try request(options, Evidence(declaredItemCount: nil, attachments: []))
+    guard case var .object(item) = try JSONValue(encoding: before) else {
+        throw InboxError.invalidMedia
+    }
+    item["transcriptAttachmentId"] = .string(transcript.id.stringValue)
+    let files = try JSONValue.array([
+        .object(item), JSONValue(encoding: owned), JSONValue(encoding: transcript),
+    ])
+    let updated = try altered(original, field: "evidence", key: "attachments", value: files)
+    let layout = DecisionCardPresentation(updated).evidence
+    #expect(layout.comparisonIDs == [before.id, owned.id])
+    #expect(layout.supplementary == [transcript])
+}
+
+@Test(arguments: [(0, 960), (1000, 1064), (1800, 1200)])
+func inspectorFitsDeclaredBriefWidth(minimum: CGFloat, width: CGFloat) {
+    let visible = CGSize(width: 1200, height: 800)
+    let size = DecisionCardPresentation.inspectorSize(minimumWidth: minimum, visible: visible)
+    #expect(size == CGSize(width: width, height: 740))
+}
+
+@Test func blindEvidenceLabelsHidePublisherNames() throws {
+    let brief = try image("studio-a-brief", type: "text/html")
+    let sample = try image("studio-a-mix", type: "audio/wav")
+    #expect(brief.visibleLabel(blind: true) == "Brief")
+    #expect(sample.visibleLabel(blind: true) == "Sample")
+    #expect(sample.visibleLabel(blind: false) == "studio-a-mix")
 }

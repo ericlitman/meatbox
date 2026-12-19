@@ -21,6 +21,7 @@ final class MacReview {
     }
 
     let replyFiles = ReplyFileState()
+    let permission = PermissionReviewState()
     let store: InboxStore
     let id: RequestId
     let revision: UInt32

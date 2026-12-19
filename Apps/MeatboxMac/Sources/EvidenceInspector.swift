@@ -76,12 +76,10 @@ private struct EvidenceInspector<Content: View>: View {
 
     #if os(macOS)
         private var inspectorSize: CGSize {
-            let minimum = CGFloat(current?.webBrief?.minimumWidthPt ?? 0)
-            let ideal = CGSize(width: max(960, minimum + 64), height: 740)
-            guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main else { return ideal }
-            let visible = screen.visibleFrame.size
-            return CGSize(width: min(visible.width * 0.82, ideal.width),
-                          height: min(visible.height * 0.82, ideal.height))
+            DecisionCardPresentation.inspectorSize(
+                minimumWidth: CGFloat(current?.webBrief?.minimumWidthPt ?? 0),
+                visible: (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame.size
+            )
         }
     #endif
 }

@@ -226,7 +226,7 @@ public enum BriefStyle {
         (() => {
           const root = document.documentElement;
           const body = document.body;
-          if (!root || !body || document.getElementById("meatbox-theme")) return;
+          if (!root || !body || document.querySelector("#meatbox-theme,#meatbox-canvas")) return;
           const authored = document.querySelectorAll('style,link[rel~="stylesheet" i]');
           const painted = [root,body].some(element => {
             const style = getComputedStyle(element);
@@ -237,19 +237,28 @@ public enum BriefStyle {
           const source = [...document.querySelectorAll("style,[style]")]
             .map(node => node.localName === "style" ? node.textContent : node.style.cssText)
             .join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
-          const used = new Set(Array.from(source.matchAll(/var\(\s*(--[\w-]+)/g), m => m[1]));
+          const names = pattern => new Set(Array.from(source.matchAll(pattern), m => m[1]));
+          const used = names(/var\(\s*(--[\w-]+)/g);
+          const declared = names(/(--[\w-]+)\s*:/g);
           const computed = getComputedStyle(root);
           const values = \#(serialized(tokens));
-          const missing = Object.keys(values).filter(key => !computed.getPropertyValue(key));
-          if (!plain && !missing.some(key => used.has(key))) return;
+          const missing = Object.keys(values)
+            .filter(key => !computed.getPropertyValue(key) && !declared.has(key));
           const style = document.createElement("style");
-          style.id = "meatbox-theme";
-          const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
-          globalThis.applyMeatboxTheme = properties => {
-            const rules = missing.map(key => key + ":" + properties[key]).join(";");
-            style.textContent = ":where(:root){" + rules + "}" + base;
-          };
-          globalThis.applyMeatboxTheme(values);
+          if (plain || missing.some(key => used.has(key))) {
+            style.id = "meatbox-theme";
+            const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
+            globalThis.applyMeatboxTheme = properties => {
+              const rules = missing.map(key => key + ":" + properties[key]).join(";");
+              style.textContent = ":where(:root){" + rules + "}" + base;
+            };
+            globalThis.applyMeatboxTheme(values);
+          } else if (painted) {
+            return;
+          } else {
+            style.id = "meatbox-canvas";
+            style.textContent = ":where(:root){background:Canvas;color:CanvasText}";
+          }
           (document.head || root).append(style);
         })();
         """#

@@ -68,15 +68,8 @@ struct EvidenceHeading: View {
     @Environment(\.evidenceSelection) private var selection
     @Environment(\.palette) private var palette
 
-    private func label(_ item: Attachment) -> String {
-        if blind {
-            return item.isHTML ? "Brief" : "Sample"
-        }
-        return item.displayLabel
-    }
-
     private var title: String {
-        let text = label(item).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = item.visibleLabel(blind: blind).trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.allSatisfy(\.isNumber) else { return text }
         if item.isHTML {
             return "Brief"
@@ -103,7 +96,7 @@ struct EvidenceHeading: View {
                 let current = items.firstIndex { $0.id == item.id } ?? 0
                 Menu {
                     ForEach(items.indices, id: \.self) { index in
-                        Button("\(index + 1). \(label(items[index]))") {
+                        Button("\(index + 1). \(items[index].visibleLabel(blind: blind))") {
                             selection.index.wrappedValue = index
                         }
                     }
@@ -190,6 +183,12 @@ struct EvidenceTextView: View {
             }.padding(.leading, 8)
         case .paragraph:
             text
+        case .codeBlock:
+            ScrollView(.horizontal) {
+                text.font(Appearance.body.monospaced()).padding(8)
+            }
+            .scrollIndicators(.hidden)
+            .background(palette.hover, in: .rect(cornerRadius: Appearance.radius))
         case .table:
             ScrollView(.horizontal) {
                 Grid(

@@ -4,10 +4,19 @@ import MeatboxCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor final class EvidencePlayers {
+    var byKey: [String: AVPlayer] = [:]
+}
+
+extension EnvironmentValues {
+    @Entry var evidencePlayers: EvidencePlayers?
+}
+
 struct MacEvidenceView: View {
     let request: DecisionRequest
     let item: Attachment
     let workspace: MacWorkspace
+    @Environment(\.evidencePlayers) private var players
     private var blind: Bool {
         request.blinded
     }
@@ -80,12 +89,14 @@ struct MacEvidenceView: View {
                     url: file.url,
                     options: [AVURLAssetOverrideMIMETypeKey: type]
                 )
-                if type.hasPrefix("video/") {
+                let player = players?.byKey[item.contentKey]
+                    ?? AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                if type.hasPrefix("video/"), !(player.currentTime().seconds > 0) {
                     let frame = await Self.posterFrame(asset)
                     try Task.checkCancellation()
                     poster = frame
                 }
-                let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                players?.byKey[item.contentKey] = player
                 self.player = player
                 if type.hasPrefix("video/") {
                     videoView = makeVideoView(player)
@@ -133,6 +144,7 @@ struct MacEvidenceView: View {
                 .onReceive(current.publisher(for: \.status).receive(on: DispatchQueue.main)) {
                     guard $0 == .failed, self.player === player else { return }
                     player.pause()
+                    players?.byKey[item.contentKey] = nil
                     self.player = nil
                     videoView = nil
                     lease = nil

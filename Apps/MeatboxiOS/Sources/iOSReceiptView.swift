@@ -86,7 +86,8 @@ struct IOSReceiptView: View {
                        change: change, replace: { app.path.append($0) },
                        evidence: { original, item in
                            IOSAttachmentView(request: original, attachment: item,
-                                             files: app.attachments, label: item.displayLabel)
+                                             files: app.attachments,
+                                             label: item.visibleLabel(blind: original.blinded))
                        })
                        .toolbar {
                            ToolbarItem(placement: .topBarTrailing) { actionsMenu }

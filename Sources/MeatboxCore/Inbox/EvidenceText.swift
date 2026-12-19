@@ -20,7 +20,7 @@ public enum EvidenceText: Sendable {
     case markdown([Block])
 
     public enum Kind: Sendable {
-        case heading, subheading, bullet, paragraph, table
+        case heading, subheading, bullet, paragraph, table, codeBlock
     }
 
     public struct Block: Sendable {
@@ -45,6 +45,13 @@ public enum EvidenceText: Sendable {
                 content = line
             }
             text = Self.inline(content)
+            headers = []
+            rows = []
+        }
+
+        fileprivate init(code: [Substring]) {
+            kind = .codeBlock
+            text = AttributedString(code.joined(separator: "\n"))
             headers = []
             rows = []
         }
@@ -74,32 +81,47 @@ public enum EvidenceText: Sendable {
     }
 
     private static func parseMarkdown(_ text: String) -> [Block] {
-        let lines = text.split(whereSeparator: \.isNewline)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var blocks: [Block] = []
         var index = 0
         while index < lines.count {
-            if let headers = tableHeader(lines, at: index) {
+            if let fence = fence(lines[index]) {
+                index += 1
+                var code: [Substring] = []
+                while index < lines.count, !closes(lines[index], fence) {
+                    code.append(lines[index])
+                    index += 1
+                }
+                index += 1
+                blocks.append(Block(code: code))
+            } else if lines[index].allSatisfy(\.isWhitespace) {
+                index += 1
+            } else if let headers = tableHeader(lines, at: index) {
                 index += 2
                 var rows: [[Substring]] = []
                 while index < lines.count, let cells = tableCells(lines[index]) {
                     rows.append(cells)
                     index += 1
                 }
-                let width = max(headers.count, rows.map(\.count).max() ?? 0)
-                let paddedHeaders = headers + Array(
-                    repeating: Substring(),
-                    count: width - headers.count
-                )
-                let paddedRows = rows.map { row in
-                    row + Array(repeating: Substring(), count: width - row.count)
-                }
-                blocks.append(Block(headers: paddedHeaders, rows: paddedRows))
+                blocks.append(Block(headers: headers, rows: rows))
             } else {
                 blocks.append(Block(lines[index]))
                 index += 1
             }
         }
         return blocks
+    }
+
+    private static func fence(_ line: Substring) -> Substring? {
+        let indented = line.drop { $0 == " " }
+        guard let mark = indented.first, mark == "`" || mark == "~" else { return nil }
+        let marker = indented.prefix { $0 == mark }
+        return marker.count >= 3 ? marker : nil
+    }
+
+    private static func closes(_ line: Substring, _ fence: Substring) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count >= fence.count && trimmed.allSatisfy { $0 == fence.first }
     }
 
     private static func tableHeader(_ lines: [Substring], at index: Int) -> [Substring]? {

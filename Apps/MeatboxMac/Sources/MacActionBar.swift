@@ -49,7 +49,8 @@ struct MacActionBar: View {
                                            revoked: false),
                 actions: InboxActionController(engine: store.engine),
                 refresh: { try await store.refresh() },
-                reload: { try await store.reload() }
+                reload: { try await store.reload() },
+                state: editor.review.permission
             )
         case let .check(spec, session):
             let correcting = editor.review.correcting

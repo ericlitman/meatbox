@@ -118,4 +118,40 @@
         let preserved = try await web.evaluateJavaScript(check) as? Bool
         #expect(preserved == true)
     }
+
+    @MainActor
+    @Test(arguments: [
+        ("<style>table{width:100%}</style><table><tr><td>Black text</table>", "meatbox-canvas"),
+        (
+            "<style>body{--accent:#c04020;background:#fff;color:#111}h1{color:var(--accent)}"
+                + "</style><h1>Local accent</h1>",
+            ""
+        ),
+        ("<style>td{color:var(--foreground)}</style><table><tr><td>Host</table>", "meatbox-theme"),
+    ])
+    func unthemedBriefStaysReadable(html: String, injected: String) async throws {
+        let web = try await BriefPage().render(html, width: 390)
+        let check = """
+        (() => {
+          const rgb = s => s.match(/[\\d.]+/g).map(Number);
+          const light = s => {
+            const [r, g, b] = rgb(s).map(v => v / 255)
+              .map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+            return .2126 * r + .7152 * g + .0722 * b;
+          };
+          const backgrounds = [document.body, document.documentElement]
+            .map(e => getComputedStyle(e).backgroundColor).filter(c => rgb(c)[3] !== 0);
+          if (!backgrounds.length) return 0;
+          const text = document.querySelector("td,h1");
+          const [a, b] = [light(backgrounds[0]), light(getComputedStyle(text).color)];
+          return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+        })()
+        """
+        let contrast = try await web.evaluateJavaScript(check) as? Double ?? 0
+        #expect(contrast >= 4.5)
+        let style = try await web.evaluateJavaScript(
+            "document.querySelector('#meatbox-theme,#meatbox-canvas')?.id ?? ''"
+        ) as? String
+        #expect(style == injected)
+    }
 #endif

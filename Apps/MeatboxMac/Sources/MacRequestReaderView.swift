@@ -99,6 +99,7 @@ private extension ScrollViewProxy {
 struct MacRequestReaderView: View {
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
+    @State private var players = EvidencePlayers()
     private var request: DecisionRequest {
         editor.request
     }
@@ -163,6 +164,7 @@ struct MacRequestReaderView: View {
                     SupplementaryEvidenceSection(items: layout.supplementary) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
+                    .environment(\.evidencePlayers, players)
                     if editor.embedsSubmission {
                         embedded
                     } else {
