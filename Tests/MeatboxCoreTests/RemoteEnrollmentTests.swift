@@ -117,25 +117,88 @@ import Testing
 }
 
 #if os(macOS)
-    @Test func inspectAllProviderInstancesBeforeInstalling() throws {
-        func provider(_ kind: String, _ runnable: Bool) -> JSONValue {
+    @Test func publisherNeedAndRunnerSelection() throws {
+        func provider(
+            _ kind: String, _ models: [String], runnable: Bool = true, enabled: Bool = true
+        ) -> JSONValue {
             .object([
                 "driverKind": .string(kind), "providerInstanceId": .string(kind + "-id"),
                 "canRunChildTask": .bool(runnable), "constraints": .array([]),
-                "models": .array([.object(["id": .string("model")])]),
+                "enabled": .bool(enabled),
+                "models": .array(models.map { .object(["id": .string($0)]) }),
             ])
         }
-        for kind in ["muse", "pi", "codex"] {
+        typealias Runner = HostProviders.Runner
+        let claude = provider("claudeAgent", ["claude-test"])
+        let codex = provider("codex", ["muse-test", "gemini-test", "gpt-test"])
+        let gpt = Runner(instance: "codex-id", model: "gpt-test")
+        let wonder = provider("muse", ["muse-wonder-1.0"])
+        let anthropic = Runner(instance: "claudeAgent-id", model: "claude-test")
+        let muse = Runner(instance: "muse-id", model: "muse-test")
+        let cases: [([JSONValue], (Bool, Runner?))] = [
+            ([provider("muse", [], runnable: false), codex, claude], (true, anthropic)),
+            ([codex], (false, gpt)),
+            ([provider("codex", ["muse-test"])], (false, nil)),
+            ([wonder, provider("muse", ["muse-test"])], (true, muse)),
+            ([wonder], (true, Runner(instance: "muse-id", model: "muse-wonder-1.0"))),
+            ([provider("muse", ["muse-test"], enabled: false), codex], (false, gpt)),
+        ]
+        for (providers, (needsPublisher, runner)) in cases {
             let result = try HostProviders(.object([
-                "runtimeMode": .string("full-access"), "providers": .array([
-                    provider(kind, false), provider(kind, true),
-                ]),
+                "runtimeMode": .string("full-access"), "providers": .array(providers),
             ]))
-            #expect(result.runnable.count == 1)
-            #expect((result.publisher != nil) == (kind != "codex"))
+            #expect(result.needsPublisher == needsPublisher)
+            #expect(result.runner == runner)
         }
         #expect(throws: T3Error.denied) {
-            try HostProviders(.object(["runtimeMode": .string("approval-required")]))
+            try HostProviders(.object(["runtimeMode": .string("approval-required"),
+                                       "providers": .array([claude])]))
+        }
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func publisherCommandKeepsCompatibleBinary(installed: Bool) throws {
+        let home = testDirectory()
+        let bin = home.appending(path: ".local/share/meatbox/bin")
+        let files = FileManager.default
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+        func stub(_ name: String, _ script: String) throws {
+            let url = bin.appending(path: name)
+            try ("#!/bin/sh\n" + script).write(to: url, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        try stub("curl", #": > "$HOME/download"; exit 41"#)
+        if installed {
+            try stub("meatbox", """
+            if [ "$*" = "setup publisher --help" ]; then exit 0; fi
+            printf '%s\\n' "$@" > "$HOME/arguments"
+            """)
+        }
+        let url = "https://example.invalid/host's path"
+        let account = "account $HOME"
+        let key = "-key 'value'"
+        let host = "host; exit"
+        let command = LinkedHostSetup.publisherCommand(url: url, accountId: account,
+                                                       key: key, environment: host)
+        let shell = Process()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", command]
+        shell.environment = ["HOME": home.path, "PATH": "\(bin.path):/usr/bin:/bin",
+                             "TMPDIR": home.path]
+        try shell.run()
+        shell.waitUntilExit()
+        #expect(shell.terminationStatus == (installed ? 0 : 41))
+        #expect(files.fileExists(atPath: home.appending(path: "download").path) == !installed)
+        let output = home.appending(path: "arguments")
+        if installed {
+            let arguments = try String(contentsOf: output, encoding: .utf8)
+            #expect(arguments.components(separatedBy: "\n") == [
+                "setup", "publisher", "--url", url, "--account-id", account,
+                "--key=\(key)", "--environment-id", host, "",
+            ])
+        } else {
+            #expect(!files.fileExists(atPath: output.path))
         }
     }
 #endif

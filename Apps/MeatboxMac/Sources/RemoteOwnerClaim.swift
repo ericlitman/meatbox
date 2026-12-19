@@ -57,14 +57,14 @@ extension SetupSession {
             remote = try await workspace.t3Integration.connected { client in
                 let modes = try await client.call("orchestrator_capabilities",
                                                   ["environmentId": .string(host.id)])
-                let provider = try HostProviders(modes).runnable.first
+                let runner = try HostProviders(modes).runner
                 try LinkedHostSetup.beginInstallation(on: host.id)
                 let setup = LinkedHostSetup(host: host.id, purpose: "inspect", client: client)
                 let receipt = try await setup.launch(SetupServerView.installer + " inspect",
                                                      output: LinkedHostSetup.schema([
                                                          "url": "string", "backend": "string",
                                                          "visibility": "string", "reuse": "boolean",
-                                                     ]), provider: provider)
+                                                     ]), runner: runner)
                 return try await setup.wait(receipt) { value in
                     guard let thread = receipt.thread, let raw = value["url"]?.string,
                           let url = URL(string: raw), url.scheme == "https", url.host != nil,

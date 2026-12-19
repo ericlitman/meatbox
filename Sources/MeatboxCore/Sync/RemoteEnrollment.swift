@@ -109,21 +109,44 @@ public struct RemoteEnrollment: Decodable, Sendable {
 
 #if os(macOS)
     public struct HostProviders: Sendable {
-        public let runnable: [JSONValue]
-        public let publisher: JSONValue?
+        public struct Runner: Sendable, Equatable {
+            public let instance: String
+            public let model: String
+        }
+
+        public let needsPublisher: Bool
+        public let runner: Runner?
 
         public init(_ result: JSONValue) throws {
             guard result["runtimeMode"] == .string("full-access"),
                   case let .array(providers)? = result["providers"] else { throw T3Error.denied }
-            runnable = providers.filter {
-                guard $0["canRunChildTask"] == .bool(true), $0["enabled"] != .bool(false),
-                      $0["constraints"] == .array([]), $0["providerInstanceId"]?.string != nil,
-                      case let .array(models)? = $0["models"] else { return false }
-                return models.first?["id"]?.string != nil
+            let enabled = providers.filter { $0["enabled"] != .bool(false) }
+            func needsCLI(_ kind: String) -> Bool {
+                kind == "muse" || kind == "pi"
             }
-            publisher = runnable.first {
-                $0["driverKind"] == .string("muse") || $0["driverKind"] == .string("pi")
+            needsPublisher = enabled.contains { needsCLI($0["driverKind"]?.string ?? "") }
+            var candidates: [(kind: String, runner: Runner)] = []
+            for provider in enabled {
+                guard provider["canRunChildTask"] == .bool(true),
+                      provider["constraints"] == .array([]),
+                      let instance = provider["providerInstanceId"]?.string,
+                      let kind = provider["driverKind"]?.string,
+                      case let .array(models)? = provider["models"] else { continue }
+                for model in models {
+                    guard let id = model["id"]?.string, !id.isEmpty else { continue }
+                    candidates.append((kind, Runner(instance: instance, model: id)))
+                }
             }
+            let claude = candidates
+                .first { $0.kind == "claudeAgent" && $0.runner.model.hasPrefix("claude-") }
+            let codex = candidates.first { $0.kind == "codex" && $0.runner.model.hasPrefix("gpt-") }
+            let other = candidates.first {
+                $0.kind != "claudeAgent" && $0.kind != "codex" && !needsCLI($0.kind)
+                    && !$0.runner.model.hasPrefix("muse-")
+            }
+            let fallback = candidates.filter { needsCLI($0.kind) }
+            let preferred = fallback.first { !$0.runner.model.hasPrefix("muse-wonder-") }
+            runner = (claude ?? codex ?? other ?? preferred ?? fallback.first)?.runner
         }
     }
 #endif
