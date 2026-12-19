@@ -10,11 +10,12 @@ final class ReaderDraft {
     private let surface = UUID()
     private let drafts: DraftFileStore
     private let referenceToken = UUID()
-    private var viewport = DraftViewport()
+    @ObservationIgnored private var viewport = DraftViewport()
     var comparisonAnswer: AnswerPayload?
 
     var position: Binding<DraftViewport> {
         Binding(get: { self.viewport }, set: { next in
+            guard next != self.viewport else { return }
             self.viewport = next
             guard !self.correcting,
                   self.store.editOwners[self.document.requestId] == self.surface else { return }
