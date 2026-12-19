@@ -14,14 +14,14 @@ This directory is the maintained source for verifying user-facing behavior in `M
 
 - Start each recipe from the baseline state unless its preconditions specify a clean or stubbed server state.
 - Prefer Accessibility roles, accessible labels, and documented keyboard shortcuts (`Cmd+N`, `Cmd+,`, `Cmd+F`, `Cmd+R`, `Escape`, `Up`/`Down`/`Return`) over screen coordinates.
-- Run automated fuzzing through `scripts/bombadil-mac.sh --disposable-account`.
+- Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>`. The two-minute healthy phase includes a disposable submission and setup navigation. A separate recovery test runs automatically after readback and teardown.
 - Run CLI checks against the embedded helper (`Meatbox.app/Contents/Helpers/meatbox`) or built `target/debug/meatbox` with `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset unless the recipe explicitly sets an isolated temp server.
 - Keep proof artifacts in `<output-dir>` outside the repository. Cleanup removes processes and scratch state, never proof artifacts.
 
 ## Proof and skip reporting
 
 - Capture both the user action and the resulting state, not only the final screen.
-- Fuzz proofs include `summary.txt`, the `.bin` trace files, exit code `0`, zero violations, and zero surviving `Meatbox` or `meatbox serve` processes.
+- Require exit `0`, all eleven coverage flags in `summary.txt`, zero violations and clean teardown. Save the numbered healthy traces, `meatbox-mac-recovery.bin`, four seed receipts, `seed-ids.json`, `post-run-readback.json` and `recovery-stub.jsonl`.
 - CLI and stub-server proofs include the exact command, stdout, stderr, exit code, and observed UI or HTTP state.
 - Report any unreachable path with the attempted command and the unmet precondition. Do not report a skipped entry point as verified through another path.
 
@@ -38,6 +38,6 @@ Keep internal implementation details out of the map. Record only user paths, sta
 
 ## Features
 
-- [Inbox and sync](./inbox-and-sync.md) covers opening Inbox, search, filters, opening and scrolling decision cards, refresh, and verifying the stale-server HTTP 404 failure banner.
+- [Inbox and sync](./inbox-and-sync.md) covers opening Inbox, search, filters, brief and image inspection, disposable submission, answered history, refresh and stale-server retry.
 - [Settings and local service](./settings-and-local-service.md) covers Settings, Local Service connection details, `/health`, and clean helper shutdown on quit.
 - [Setup and discovery](./setup-and-discovery.md) covers first-run local installation, server chooser, pairing sheet, and isolated CLI pairing.
