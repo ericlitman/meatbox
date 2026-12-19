@@ -19,7 +19,7 @@ struct MacEditor {
 
     var viewport: Binding<DraftViewport> {
         Binding(get: { review.viewport }, set: { value in
-            guard writable else { return }
+            guard writable, value != review.viewport else { return }
             review.viewport = value
             guard !review.correcting else { return }
             do {
