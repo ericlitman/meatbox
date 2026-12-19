@@ -93,17 +93,12 @@ func supplementaryTextUsesOrdinaryHeight(type: String) throws {
 func markdownFormatsBlocksAndLinks(type: String) throws {
     let name = type == "text/plain" ? "notes.md" : "notes"
     let item = try image(name, type: type)
-    let source = "# Heading\n## Details\n### Plan\n- **First**\n* Second\n" +
+    let source = "# Heading\n## Details\n### Plan\n- **First**\n* Second\n\n" +
         "[Fix ticket](https://example.org)"
-    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
-        Issue.record("Expected Markdown")
-        return
-    }
-    #expect(blocks.map(\.kind) == [
-        .heading, .subheading, .subheading, .bullet, .bullet, .paragraph,
-    ])
-    #expect(blocks.map { String($0.text.characters) } == [
-        "Heading", "Details", "Plan", "First", "Second", "Fix ticket",
+    let blocks = try markdownBlocks(EvidenceText(source, item: item))
+    #expect(blocks.map(markdownSummary) == [
+        "heading: Heading", "subheading: Details", "subheading: Plan",
+        "item 1 •: First", "item 1 •: Second", "paragraph: Fix ticket",
     ])
     #expect(blocks.last?.text.link?.absoluteString == "https://example.org")
 }
@@ -116,64 +111,69 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     | --- | ---: | :--- |
     | 1:00 | 3 | [Trace](https://example.org) |
     | 2:00 | 1 | Clean |
+
     Done.
     """
-    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
-        Issue.record("Expected Markdown")
-        return
-    }
-    #expect(blocks.map(\.kind) == [.heading, .table, .paragraph])
-    let table = blocks[1]
-    #expect(table.headers.map { String($0.characters) } == ["Time", "Count", "Note"])
-    #expect(table.rows.count == 2)
-    #expect(table.rows[0].map { String($0.characters) } == ["1:00", "3", "Trace"])
-    #expect(table.rows[0][2].link?.absoluteString == "https://example.org")
-    #expect(table.rows[1].map { String($0.characters) } == ["2:00", "1", "Clean"])
-}
-
-@Test func markdownTablesPreserveEscapedPipesAndOverflowColumns() throws {
-    let item = try image("terms", type: "text/markdown")
-    let source = """
-    | Scope | Limit |
-    | --- | --- |
-    | A \\| B | $500 maximum |
-    | C | $100 | Extra detail |
-    """
-    guard case let .markdown(blocks) = EvidenceText(source, item: item), blocks.count == 1 else {
-        Issue.record("Expected single Markdown table block")
-        return
-    }
-    let table = blocks[0]
-    #expect(table.kind == .table)
-    #expect(table.headers.map { String($0.characters) } == ["Scope", "Limit"])
-    #expect(table.rows[0].map { String($0.characters) } == ["A | B", "$500 maximum"])
-    #expect(table.rows[1].map { String($0.characters) } == ["C", "$100", "Extra detail"])
+    let blocks = try markdownBlocks(EvidenceText(source, item: item))
+    #expect(blocks.map(markdownSummary) == [
+        "heading: Summary", "table: Time|Count|Note; 1:00|3|Trace; 2:00|1|Clean",
+        "paragraph: Done.",
+    ])
+    #expect(blocks[1].rows[0][2].link?.absoluteString == "https://example.org")
 }
 
 @Test(arguments: [
     (
         "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| C | D |\n| --- | --- |\n| 3 | 4 |",
-        ["table: A B", "table: C D"]
+        ["table: A|B; 1|2", "table: C|D; 3|4"]
     ),
-    ("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nX | Y", ["table: A B", "paragraph: X | Y"]),
+    ("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nX | Y", ["table: A|B; 1|2", "paragraph: X | Y"]),
     (
         "# Steps\n```sh\n# keep this comment\n\necho ok\n```\n~~~\n- [x](y)\n~~~",
         ["heading: Steps", "codeBlock: # keep this comment\n\necho ok", "codeBlock: - [x](y)"]
     ),
+    ("| Scope | Limit |\n| --- | --- |\n| A \\| B | $500 |\n| C | $100 | Extra |",
+     ["table: Scope|Limit; A | B|$500; C|$100"]),
+    ("```code``` text", ["paragraph: code text"]),
+    ("```\n    ```\nkept\n```", ["codeBlock:     ```\nkept"]),
+    ("| A | B |\n| --- | --- |\n| only |", ["table: A|B; only|"]),
+    ("| A | B | C |\n| --- | --- | --- |\n| 1 |   | 3 |", ["table: A|B|C; 1||3"]),
+    (
+        "<div>block</div>\n\nInline <b>x</b>",
+        ["paragraph: <div>block</div>", "paragraph: Inline <b>x</b>"]
+    ),
+    ("a\nb  \nc\n\n---\n\nd", ["paragraph: a b\nc", "paragraph: ⸻", "paragraph: d"]),
+    (
+        "1. one\n2. two\n   - nested\n\n   more\n3. three",
+        ["item 1 1.: one", "item 1 2.: two", "item 2 •: nested", "item 1 continued: more",
+         "item 1 3.: three"]
+    ),
+    ("- a\n\n  second\n- b", ["item 1 •: a\nsecond", "item 1 •: b"]),
 ])
 func markdownBlockBoundaries(source: String, expected: [String]) throws {
     let item = try image("notes", type: "text/markdown")
-    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
-        Issue.record("Expected Markdown blocks")
-        return
+    #expect(try markdownBlocks(EvidenceText(source, item: item)).map(markdownSummary) == expected)
+}
+
+private func markdownBlocks(_ text: EvidenceText) throws -> [EvidenceText.Block] {
+    guard case let .markdown(blocks) = text else {
+        throw InboxError.invalidMedia
     }
-    let summary = blocks.map { block in
-        let text = block.kind == .table ?
-            block.headers.map { String($0.characters) }.joined(separator: " ") :
-            String(block.text.characters)
+    return blocks
+}
+
+private func markdownSummary(_ block: EvidenceText.Block) -> String {
+    let text = String(block.text.characters)
+    switch block.kind {
+    case .table:
+        let lines = [block.headers] + block.rows
+        return "table: " + lines.map { $0.map { String($0.characters) }.joined(separator: "|") }
+            .joined(separator: "; ")
+    case let .listItem(marker, depth):
+        return "item \(depth) \(marker ?? "continued"): \(text)"
+    default:
         return "\(block.kind): \(text)"
     }
-    #expect(summary == expected)
 }
 
 @Test func plainEvidencePreservesMarkdownSyntax() throws {
@@ -295,6 +295,60 @@ func declaredBriefWidthAndMissingChoiceEvidence(minimum: Int) throws {
     let layout = DecisionCardPresentation(updated).evidence
     #expect(layout.comparisonIDs == [before.id, owned.id])
     #expect(layout.supplementary == [transcript])
+}
+
+@Test func comparisonImagesStaySupplementaryWithoutComparison() throws {
+    let before = try image("before")
+    let after = try image("after", missing: true)
+    let owned = try image("owned")
+    let pair = ComparisonPair(id: "a", name: "Proof", beforeAttachmentId: before.id,
+                              afterAttachmentId: after.id, isException: false,
+                              exceptionSummary: nil)
+    let files = Evidence(declaredItemCount: nil, attachments: [before, after, owned])
+    let original = try request(spec([choice("a", [owned.id])], pairs: [pair]), files)
+    #expect(DecisionCardPresentation(original).evidence.supplementary.isEmpty)
+    let layout = DecisionCardPresentation(original, comparing: false).evidence
+    #expect(layout.comparisonIDs.isEmpty)
+    #expect(layout.supplementary == [before, after])
+    #expect(layout.choices.map(\.item) == [owned])
+}
+
+@Test(arguments: [false, true])
+func studySampleTranscriptStaysSupplementaryUnlessBlind(blind: Bool) throws {
+    let study = try mixedRequests()[6]
+    let notes = try image("notes", type: "application/pdf")
+    let hidden = try image("hidden")
+    guard case var .array(items) = try JSONValue(encoding: study.evidence.attachments),
+          case var .object(first) = items[0],
+          case var .object(transcript) = try JSONValue(encoding: notes)
+    else { throw InboxError.invalidMedia }
+    first["transcriptAttachmentId"] = .string(notes.id.stringValue)
+    transcript["blindSafe"] = .bool(true)
+    items[0] = .object(first)
+    let files = try JSONValue.array(items + [.object(transcript), JSONValue(encoding: hidden)])
+    let attached = try altered(study, field: "evidence", key: "attachments", value: files)
+    let updated = try altered(attached, field: "interaction", key: "blind", value: .bool(blind))
+    let layout = DecisionCardPresentation(updated).evidence
+    #expect(layout.supplementary.map(\.id) == (blind ? [] : [notes.id, hidden.id]))
+}
+
+@Test(arguments: [true, false])
+func everyVisibleAttachmentHasAnEvidenceSlot(comparing: Bool) throws {
+    let data = try Data(contentsOf: cardsFolder.appending(path: "inbox.json"))
+    let cards = try JSONDecoder().decode([CardFixture].self, from: data).map(\.request)
+    for request in try cards + mixedRequests() {
+        let layout = DecisionCardPresentation(request, comparing: comparing).evidence
+        let visible = request.evidence.attachments.filter { !request.blinded || $0.blindSafe }
+        let samples = request.receiptSamples.map(\.item.attachmentId)
+        let transcripts = request.blinded ? samples.compactMap { id in
+            visible.first { $0.id == id }?.transcriptAttachmentId
+        } : []
+        let slots = Set(layout.supplementary.map(\.id)).union(layout.comparisonIDs)
+            .union(samples).union(transcripts)
+            .union(layout.choices.flatMap { [$0.id] + [$0.transcript?.id].compactMap(\.self) })
+        #expect(Set(visible.map(\.id)).isSubset(of: slots))
+        #expect(layout.supplementary.allSatisfy { !request.blinded || $0.blindSafe })
+    }
 }
 
 @Test(arguments: [(0, 960), (1000, 1064), (1800, 1200)])

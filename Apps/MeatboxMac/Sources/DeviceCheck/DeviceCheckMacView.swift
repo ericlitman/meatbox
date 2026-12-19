@@ -88,7 +88,7 @@ struct BuildActions: View {
     let writable: Bool
     let correcting: Bool
     let submit: (AnswerPayload) -> Void
-    @State private var disposition: Disposition?
+    @Binding var disposition: Disposition?
     @Environment(\.palette) private var palette
 
     var body: some View {

@@ -41,6 +41,7 @@ struct AttachedCardMeasurement: View {
                     }
                     supplementary(card)
                     controls(card)
+                    ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
                     DecisionBackground(request: card.request)
                 } else {
                     receipt
@@ -54,16 +55,22 @@ struct AttachedCardMeasurement: View {
     }
 
     private func supplementary(_ card: DecisionCardPresentation) -> some View {
-        SupplementaryEvidenceSection(items: card.evidence.supplementary) { item in
-            let blind = card.request.blinded
-            if case let .missing(reason) = item.availability {
-                EvidenceProblem(item: item, blind: blind,
-                                message: blind ? "Missing evidence" : reason.reason)
-            } else {
-                VStack(spacing: 0) {
-                    EvidenceHeading(item: item, blind: blind, expand: {})
-                    Color.clear.frame(height: previewHeight(item))
-                }
+        SupplementaryEvidenceSection(items: card.evidence.supplementary) {
+            placeholder($0, card: card)
+        }
+    }
+
+    @ViewBuilder private func placeholder(
+        _ item: Attachment, card: DecisionCardPresentation
+    ) -> some View {
+        let blind = card.request.blinded
+        if case let .missing(reason) = item.availability {
+            EvidenceProblem(item: item, blind: blind,
+                            message: blind ? "Missing evidence" : reason.reason)
+        } else {
+            VStack(spacing: 0) {
+                EvidenceHeading(item: item, blind: blind, expand: {})
+                Color.clear.frame(height: previewHeight(item))
             }
         }
     }
@@ -72,9 +79,8 @@ struct AttachedCardMeasurement: View {
         guard item.isTextEvidence, case let .present(media) = item.availability else {
             return ReaderMeasurements.maximum
         }
-        let bytesPerLine: CGFloat = item.isMarkdown ? 24 : 66
-        let lines = ceil(CGFloat(media.byteSize.value) / bytesPerLine)
-        let estimate = 24 + lines * (item.isMarkdown ? 28 : 20)
+        let lines = ceil(CGFloat(media.byteSize.value) / 66)
+        let estimate = 24 + lines * 20
         return min(ReaderMeasurements.maximum, max(ReaderMeasurements.minimumText, estimate))
     }
 
@@ -143,6 +149,7 @@ struct AttachedCardMeasurement: View {
                             ReceiptAlternative(label: "Option", media: nil, files: nil)
                         }
                     }
+                    ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
                     supplementary(card)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

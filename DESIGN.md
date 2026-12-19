@@ -86,10 +86,12 @@ their content with a 64 pt minimum. Pin permission and build actions below the s
 Fit images without cropping. Show a loading state, the missing reason or Retry in the
 same region. Preserve sample transcripts and blind labels.
 
-Give unstyled briefs and documents that reference missing host variables the missing
-variables and the semantic defaults in `@layer meatbox-base`. Unlayered author styles
-win over the defaults for metrics, tables, badges, timelines and controls. Leave
-self-contained artwork untouched. Use the card well behind transparent content.
+Render briefs on WebKit's opaque canvas. Give unstyled briefs, and briefs with a rule that
+references a host variable its elements do not resolve, every host variable and
+`color-scheme` in `@layer meatbox-tokens` and the semantic defaults in
+`@layer meatbox-base`. Declare both layers first so layered and unlayered author styles
+win over them for metrics, tables, badges, timelines and controls. Leave
+self-contained artwork untouched.
 Expand opens a native sheet with a selector for multiple files. On Mac, size the sheet to
 the visible screen and the brief’s minimum width. Done and Escape return to the same draft.
 The expanded web document has its own interaction state. Visual comparisons retain their

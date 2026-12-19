@@ -225,47 +225,56 @@ public enum BriefStyle {
         #"""
         (() => {
           const root = document.documentElement;
-          const body = document.body;
-          if (!root || !body || document.querySelector("#meatbox-theme,#meatbox-canvas")) return;
-          const authored = document.querySelectorAll('style,link[rel~="stylesheet" i]');
-          const painted = [root,body].some(element => {
-            const style = getComputedStyle(element);
-            return style.backgroundImage !== "none" ||
-              style.backgroundColor !== "rgba(0, 0, 0, 0)";
-          });
-          const plain = !authored.length && !painted;
-          const source = [...document.querySelectorAll("style,[style]")]
-            .map(node => node.localName === "style" ? node.textContent : node.style.cssText)
-            .join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
-          const names = pattern => new Set(Array.from(source.matchAll(pattern), m => m[1]));
-          const used = names(/var\(\s*(--[\w-]+)/g);
-          const declared = names(/(--[\w-]+)\s*:/g);
-          const computed = getComputedStyle(root);
+          if (!root || document.getElementById("meatbox-theme")) return;
           const values = \#(serialized(tokens));
-          const missing = Object.keys(values)
-            .filter(key => !computed.getPropertyValue(key) && !declared.has(key));
-          const style = document.createElement("style");
-          if (plain || missing.some(key => used.has(key))) {
-            style.id = "meatbox-theme";
-            const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
-            globalThis.applyMeatboxTheme = properties => {
-              const rules = missing.map(key => key + ":" + properties[key]).join(";");
-              style.textContent = ":where(:root){" + rules + "}" + base;
-            };
-            globalThis.applyMeatboxTheme(values);
-          } else if (painted) {
-            return;
-          } else {
-            style.id = "meatbox-canvas";
-            style.textContent = ":where(:root){background:Canvas;color:CanvasText}";
-          }
-          (document.head || root).append(style);
+          const states = new RegExp("::[\\w-]+(\\([^)]*\\))?|:(focus-visible|focus-within|" +
+            "hover|focus|active|checked|visited|target)(?![\\w-])", "g");
+          const resolve = (selector, parent) => !parent ? selector :
+            selector.includes("&") ? selector.replace(/&/g, ":is(" + parent + ")") :
+              ":is(" + parent + ") :is(" + selector + ")";
+          const matches = selector => {
+            try {
+              const found = [...document.querySelectorAll(selector.replace(states, ""))];
+              if (found.length) return found;
+            } catch {}
+            return [root];
+          };
+          const unresolved = (elements, text) => [...text.matchAll(/var\(\s*(--[\w-]+)/g)]
+            .some(([, name]) => name in values && elements.some(element =>
+              !getComputedStyle(element).getPropertyValue(name).trim()));
+          const visit = (rules, parent) => [...rules].some(rule => {
+            try {
+              if (rule instanceof CSSImportRule) return visit(rule.styleSheet.cssRules, parent);
+              const selector = rule instanceof CSSStyleRule ?
+                resolve(rule.selectorText, parent) : parent;
+              return rule instanceof CSSStyleRule &&
+                unresolved(matches(selector), rule.style.cssText) ||
+                !!rule.cssRules && visit(rule.cssRules, selector);
+            } catch { return false; }
+          });
+          const plain = !document.querySelector('style,link[rel~="stylesheet" i],[style]');
+          const themed = plain || [...document.styleSheets].some(sheet => {
+            try { return visit(sheet.cssRules); } catch { return false; }
+          }) || [...document.querySelectorAll("[style]")]
+            .some(element => unresolved([element], element.style.cssText));
+          if (!themed) return;
+          const style = Object.assign(document.createElement("style"), { id: "meatbox-theme" });
+          const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
+          globalThis.applyMeatboxTheme = properties => {
+            const rules = Object.entries(properties).map(([key, value]) => key + ":" + value);
+            style.textContent = "@layer meatbox-tokens, meatbox-base;" +
+              "@layer meatbox-tokens{:root{" + rules.join(";") + "}}" + base;
+          };
+          globalThis.applyMeatboxTheme(values);
+          (document.head || root).prepend(style);
         })();
         """#
     }
 
     private static func serialized(_ tokens: DesignTokens) -> String {
-        let pairs = properties(for: tokens).sorted { $0.key < $1.key }
+        var values = properties(for: tokens)
+        values["color-scheme"] = tokens.surface == .light ? "light" : "dark"
+        let pairs = values.sorted { $0.key < $1.key }
             .map { "\"\($0.key)\":\"\($0.value)\"" }.joined(separator: ",")
         return "{" + pairs + "}"
     }

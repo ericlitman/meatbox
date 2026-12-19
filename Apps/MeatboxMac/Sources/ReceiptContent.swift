@@ -16,6 +16,7 @@ struct ReceiptContent<EvidenceView: View>: View {
     @State private var saved: [RecoveredDraft] = []
     @State private var attempt = 0
     @State private var wide = false
+    @State private var players = EvidencePlayers()
     @Environment(\.palette) private var palette
 
     private struct LoadKey: Equatable {
@@ -31,7 +32,7 @@ struct ReceiptContent<EvidenceView: View>: View {
 
     var body: some View {
         let detail = detail
-        let card = detail.card
+        let card = detail.original.map { DecisionCardPresentation($0, comparing: files != nil) }
         ScrollView {
             let columns = wide && detail.original?.reviewsVisually == true
             let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) :
@@ -91,7 +92,9 @@ struct ReceiptContent<EvidenceView: View>: View {
                 if let card, card.hasEvidence {
                     VStack(alignment: .leading, spacing: 8) {
                         attachments(card)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.evidencePlayers, players)
                 }
             }
             #if os(macOS)
@@ -189,7 +192,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                                  receipt: true)
             }
         }
-        ChoiceEvidenceSection(layout: card.evidence, comparing: files != nil) {
+        ChoiceEvidenceSection(layout: card.evidence) {
             evidence(original, $0)
         }
         SupplementaryEvidenceSection(items: card.evidence.supplementary) {

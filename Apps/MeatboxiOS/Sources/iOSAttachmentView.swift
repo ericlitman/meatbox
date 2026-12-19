@@ -12,7 +12,7 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage, URL), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
+    case loading, failed, image(UIImage), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
          file(URL)
 
     var resolved: Bool {
@@ -31,6 +31,7 @@ struct IOSAttachmentView: View {
     var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.displayScale) private var scale
+    @Environment(\.evidencePlayers) private var players
     @State private var expanded = false
     @State private var content = AttachmentContent.loading
     @State private var source: Attachment?
@@ -79,15 +80,12 @@ struct IOSAttachmentView: View {
                     Label("Couldn’t load this file.", systemImage: "exclamationmark.triangle")
                     Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
                         .frame(minHeight: 44)
-                case let .image(image, file):
+                case let .image(image):
                     let title = request.blinded ? "Sample" : attachment.accessibleDescription
                     EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
                         Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(title)
                     } inspector: {
-                        InspectableImage(
-                            image: Image(uiImage: UIImage(contentsOfFile: file.path) ?? image),
-                            label: title
-                        )
+                        InspectableImage(image: Image(uiImage: image), label: title)
                     }
                 case let .text(preview, truncated, file):
                     EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
@@ -149,6 +147,7 @@ struct IOSAttachmentView: View {
         guard case let .media(player, file) = content else { return }
         player.pause()
         player.replaceCurrentItem(with: nil)
+        players?.byKey[attachment.contentKey] = nil
         status = .paused
         content = .file(file)
     }
@@ -183,7 +182,7 @@ struct IOSAttachmentView: View {
                 .compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }
                 .map { max($0.width, $0.height) }.max() ?? 1024
             let image = await Self.thumbnail(typed, edge: edge * scale)
-            return image.map { .image(UIImage(cgImage: $0), typed) } ?? .file(typed)
+            return image.map { .image(UIImage(cgImage: $0)) } ?? .file(typed)
         }
         if type.hasPrefix("text/") {
             return try await Self.preview(typed).map {
@@ -193,9 +192,11 @@ struct IOSAttachmentView: View {
         if type.hasPrefix("audio/") || type.hasPrefix("video/") {
             let asset = AVURLAsset(url: typed,
                                    options: [AVURLAssetOverrideMIMETypeKey: attachment.mediaType])
-            let playable = await (try? asset.load(.isPlayable)) ?? false
-            return playable ? .media(AVPlayer(playerItem: AVPlayerItem(asset: asset)), typed) :
-                .file(typed)
+            guard await (try? asset.load(.isPlayable)) == true else { return .file(typed) }
+            let player = players?.byKey[attachment.contentKey]
+                ?? AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            players?.byKey[attachment.contentKey] = player
+            return .media(player, typed)
         }
         return .file(typed)
     }
@@ -246,7 +247,7 @@ struct IOSAttachmentView: View {
     private func document(_ file: URL) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(label, systemImage: "doc")
-            Text("\(attachment.mediaType) · \(Self.bytes(size))")
+            Text("\(type) · \(Self.bytes(size))")
                 .font(Appearance.metadata).monospacedDigit().foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 Button("Open", systemImage: "eye") { previewURL = file }

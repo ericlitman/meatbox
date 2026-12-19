@@ -1,5 +1,14 @@
+import AVFoundation
 import MeatboxCore
 import SwiftUI
+
+@MainActor final class EvidencePlayers {
+    var byKey: [String: AVPlayer] = [:]
+}
+
+extension EnvironmentValues {
+    @Entry var evidencePlayers: EvidencePlayers?
+}
 
 extension View {
     func evidenceInspector(

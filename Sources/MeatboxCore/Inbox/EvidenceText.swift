@@ -19,165 +19,121 @@ public enum EvidenceText: Sendable {
     case plain(String)
     case markdown([Block])
 
-    public enum Kind: Sendable {
-        case heading, subheading, bullet, paragraph, table, codeBlock
+    public enum Kind: Sendable, Equatable {
+        case heading, subheading, paragraph, table, codeBlock
+        case listItem(marker: String?, depth: Int)
     }
 
     public struct Block: Sendable {
         public let kind: Kind
-        public let text: AttributedString
-        public let headers: [AttributedString]
-        public let rows: [[AttributedString]]
+        public private(set) var text = AttributedString()
+        public private(set) var headers: [AttributedString] = []
+        public private(set) var rows: [[AttributedString]] = []
+        fileprivate let group: Int?
+        private var part: Int?
+        private var row: Int?
 
-        fileprivate init(_ line: Substring) {
-            let content: Substring
-            if line.hasPrefix("# ") {
-                kind = .heading
-                content = line.dropFirst(2)
-            } else if line.hasPrefix("## ") || line.hasPrefix("### ") {
-                kind = .subheading
-                content = line.drop(while: { $0 == "#" }).dropFirst()
-            } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
-                kind = .bullet
-                content = line.dropFirst(2)
-            } else {
-                kind = .paragraph
-                content = line
+        fileprivate init(_ components: [PresentationIntent.IntentType], listed: inout Set<Int>) {
+            let lists = components.filter(\.kind.isList)
+            let container = components.first { $0.kind.isTable || $0.kind.isListItem }
+                ?? components.first
+            group = container?.identity
+            switch container?.kind {
+            case let .table(columns):
+                kind = .table
+                headers = Array(repeating: AttributedString(), count: columns.count)
+            case let .listItem(ordinal):
+                let marker = lists.first?.kind == .orderedList ? "\(ordinal)." : "•"
+                let first = group.map { listed.insert($0).inserted } ?? false
+                kind = .listItem(marker: first ? marker : nil, depth: lists.count)
+            case let .header(level): kind = level == 1 ? .heading : .subheading
+            case .codeBlock: kind = .codeBlock
+            default: kind = .paragraph
             }
-            text = Self.inline(content)
-            headers = []
-            rows = []
         }
 
-        fileprivate init(code: [Substring]) {
-            kind = .codeBlock
-            text = AttributedString(code.joined(separator: "\n"))
-            headers = []
-            rows = []
-        }
-
-        fileprivate init(headers: [Substring], rows: [[Substring]]) {
-            kind = .table
-            text = AttributedString()
-            self.headers = headers.map(Self.inline)
-            self.rows = rows.map { $0.map(Self.inline) }
-        }
-
-        private static func inline(_ content: Substring) -> AttributedString {
-            let options = AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-            return (try? AttributedString(markdown: String(content), options: options))
-                ?? AttributedString(String(content))
+        fileprivate mutating func append(
+            _ run: AttributedString, _ components: [PresentationIntent.IntentType]
+        ) {
+            guard kind == .table else {
+                let inner = components.first?.identity
+                if part != nil, inner != part {
+                    text.append(AttributedString("\n"))
+                }
+                text.append(run)
+                part = inner
+                return
+            }
+            guard case let .tableCell(column) = components.first?.kind,
+                  headers.indices.contains(column),
+                  let line = components.first(where: \.kind.isTableRow) else { return }
+            if line.kind == .tableHeaderRow {
+                headers[column].append(run)
+                return
+            }
+            if line.identity != row {
+                rows.append(Array(repeating: AttributedString(), count: headers.count))
+                row = line.identity
+            }
+            rows[rows.count - 1][column].append(run)
         }
     }
 
     public init(_ text: String, item: Attachment) {
-        if item.isMarkdown {
-            self = .markdown(Self.parseMarkdown(text))
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        if item.isMarkdown, let parsed = try? AttributedString(markdown: text, options: options) {
+            self = .markdown(Self.blocks(parsed))
         } else {
             self = .plain(text)
         }
     }
 
-    private static func parseMarkdown(_ text: String) -> [Block] {
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    private static func blocks(_ parsed: AttributedString) -> [Block] {
         var blocks: [Block] = []
-        var index = 0
-        while index < lines.count {
-            if let fence = fence(lines[index]) {
-                index += 1
-                var code: [Substring] = []
-                while index < lines.count, !closes(lines[index], fence) {
-                    code.append(lines[index])
-                    index += 1
-                }
-                index += 1
-                blocks.append(Block(code: code))
-            } else if lines[index].allSatisfy(\.isWhitespace) {
-                index += 1
-            } else if let headers = tableHeader(lines, at: index) {
-                index += 2
-                var rows: [[Substring]] = []
-                while index < lines.count, let cells = tableCells(lines[index]) {
-                    rows.append(cells)
-                    index += 1
-                }
-                blocks.append(Block(headers: headers, rows: rows))
-            } else {
-                blocks.append(Block(lines[index]))
-                index += 1
+        var listed = Set<Int>()
+        for (intent, range) in parsed.runs[\.presentationIntent] {
+            var run = AttributedString(parsed[range])
+            while run.characters.last == "\n" {
+                run.characters.removeLast()
             }
+            let components = intent?.components ?? []
+            let block = Block(components, listed: &listed)
+            if block.group == nil || blocks.last?.group != block.group {
+                blocks.append(block)
+            }
+            blocks[blocks.count - 1].append(run, components)
         }
         return blocks
     }
+}
 
-    private static func fence(_ line: Substring) -> Substring? {
-        let indented = line.drop { $0 == " " }
-        guard let mark = indented.first, mark == "`" || mark == "~" else { return nil }
-        let marker = indented.prefix { $0 == mark }
-        return marker.count >= 3 ? marker : nil
+private extension PresentationIntent.Kind {
+    var isTable: Bool {
+        if case .table = self {
+            true
+        } else {
+            false
+        }
     }
 
-    private static func closes(_ line: Substring, _ fence: Substring) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed.count >= fence.count && trimmed.allSatisfy { $0 == fence.first }
+    var isListItem: Bool {
+        if case .listItem = self {
+            true
+        } else {
+            false
+        }
     }
 
-    private static func tableHeader(_ lines: [Substring], at index: Int) -> [Substring]? {
-        guard index + 1 < lines.count, let headers = tableCells(lines[index]) else { return nil }
-        return isTableSeparator(lines[index + 1], count: headers.count) ? headers : nil
+    var isList: Bool {
+        self == .orderedList || self == .unorderedList
     }
 
-    private static func tableCells(_ line: Substring) -> [Substring]? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.contains("|") else { return nil }
-        var body = Substring(trimmed)
-        if body.hasPrefix("|") {
-            body = body.dropFirst()
-        }
-        if body.hasSuffix("|"), !body.hasSuffix("\\|") {
-            body = body.dropLast()
-        }
-        var cells: [Substring] = []
-        var current = ""
-        var escaped = false
-        for character in body {
-            if escaped {
-                if character == "|" {
-                    current.append("|")
-                } else {
-                    current.append("\\")
-                    current.append(character)
-                }
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == "|" {
-                cells.append(Substring(current.trimmingCharacters(in: .whitespaces)))
-                current = ""
-            } else {
-                current.append(character)
-            }
-        }
-        if escaped {
-            current.append("\\")
-        }
-        cells.append(Substring(current.trimmingCharacters(in: .whitespaces)))
-        return cells.count >= 2 ? cells : nil
-    }
-
-    private static func isTableSeparator(_ line: Substring, count: Int) -> Bool {
-        guard let cells = tableCells(line), cells.count == count else { return false }
-        return cells.allSatisfy { cell in
-            var inner = cell
-            if inner.hasPrefix(":") {
-                inner = inner.dropFirst()
-            }
-            if inner.hasSuffix(":") {
-                inner = inner.dropLast()
-            }
-            return inner.count >= 3 && inner.allSatisfy { $0 == "-" }
+    var isTableRow: Bool {
+        switch self {
+        case .tableHeaderRow, .tableRow: true
+        default: false
         }
     }
 }

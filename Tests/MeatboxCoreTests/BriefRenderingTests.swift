@@ -121,37 +121,66 @@
 
     @MainActor
     @Test(arguments: [
-        ("<style>table{width:100%}</style><table><tr><td>Black text</table>", "meatbox-canvas"),
+        ("<style>table{width:100%}</style><table><tr><td>Black text</table>", false),
         (
             "<style>body{--accent:#c04020;background:#fff;color:#111}h1{color:var(--accent)}"
                 + "</style><h1>Local accent</h1>",
-            ""
+            false
         ),
-        ("<style>td{color:var(--foreground)}</style><table><tr><td>Host</table>", "meatbox-theme"),
+        ("<style>td{color:var(--foreground)}</style><table><tr><td>Host</table>", true),
+        ("<style>html{background:transparent}p{color:#222}</style><p>Dark text</p>", false),
+        ("<style>body{background:rgba(255,255,255,.2);color:#111}</style><p>Tint</p>", false),
+        (
+            "<style>.badge{--accent:red}h1{color:var(--accent)}</style>"
+                + "<h1>Host accent</h1><span class=badge>Badge</span>",
+            true
+        ),
+        ("<style>.badge{--accent:#b00000;color:var(--accent)}</style><p class=badge>Own", false),
+        (
+            "<style>.card{& .badge{--accent:#b00000;color:var(--accent)}}</style>"
+                + "<div class=card><p class=badge>Nested",
+            false
+        ),
     ])
-    func unthemedBriefStaysReadable(html: String, injected: String) async throws {
+    func unthemedBriefStaysReadable(html: String, injected: Bool) async throws {
         let web = try await BriefPage().render(html, width: 390)
         let check = """
         (() => {
           const rgb = s => s.match(/[\\d.]+/g).map(Number);
-          const light = s => {
-            const [r, g, b] = rgb(s).map(v => v / 255)
+          const light = ([r, g, b]) => {
+            const [x, y, z] = [r, g, b].map(v => v / 255)
               .map(v => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
-            return .2126 * r + .7152 * g + .0722 * b;
+            return .2126 * x + .7152 * y + .0722 * z;
           };
-          const backgrounds = [document.body, document.documentElement]
-            .map(e => getComputedStyle(e).backgroundColor).filter(c => rgb(c)[3] !== 0);
-          if (!backgrounds.length) return 0;
-          const text = document.querySelector("td,h1");
-          const [a, b] = [light(backgrounds[0]), light(getComputedStyle(text).color)];
+          const canvas = [document.body, document.documentElement]
+            .map(e => getComputedStyle(e).backgroundColor).reduceRight((under, color) => {
+              const [r, g, b, a = 1] = rgb(color);
+              return [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+            }, [255, 255, 255]);
+          const text = document.querySelector("td,h1,p");
+          const [a, b] = [light(canvas), light(rgb(getComputedStyle(text).color))];
           return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
         })()
         """
         let contrast = try await web.evaluateJavaScript(check) as? Double ?? 0
         #expect(contrast >= 4.5)
-        let style = try await web.evaluateJavaScript(
-            "document.querySelector('#meatbox-theme,#meatbox-canvas')?.id ?? ''"
-        ) as? String
-        #expect(style == injected)
+        let themed = try await web.evaluateJavaScript(
+            "!!document.getElementById('meatbox-theme')"
+        ) as? Bool
+        #expect(themed == injected)
+    }
+
+    @MainActor
+    @Test func authorLayersBeatHostLayers() async throws {
+        let html = "<style>@layer base{body{background:#123456}}h1{color:var(--accent)}</style>"
+            + "<h1>Layered</h1><span class=badge style='--accent:red'>Badge</span>"
+        let web = try await BriefPage().render(html, width: 390)
+        let check = """
+        [getComputedStyle(document.body).backgroundColor,
+         getComputedStyle(document.querySelector("h1")).color,
+         document.head.firstElementChild.id].join(" ")
+        """
+        let result = try await web.evaluateJavaScript(check) as? String
+        #expect(result == "rgb(18, 52, 86) rgb(183, 165, 255) meatbox-theme")
     }
 #endif

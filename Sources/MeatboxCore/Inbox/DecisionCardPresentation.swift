@@ -2,7 +2,7 @@ import Foundation
 
 public extension RequestDetailPresentation {
     var card: DecisionCardPresentation? {
-        original.map(DecisionCardPresentation.init)
+        original.map { DecisionCardPresentation($0) }
     }
 }
 
@@ -14,9 +14,9 @@ public struct DecisionCardPresentation: Sendable {
     public let request: DecisionRequest
     public let evidence: EvidenceLayout
 
-    public init(_ request: DecisionRequest) {
+    public init(_ request: DecisionRequest, comparing: Bool = true) {
         self.request = request
-        evidence = EvidenceLayout(request)
+        evidence = EvidenceLayout(request, comparing: comparing)
     }
 
     public var hasEvidence: Bool {
@@ -59,7 +59,7 @@ public struct DecisionCardPresentation: Sendable {
             choices.filter { $0.item == nil }.map(\.id)
         }
 
-        init(_ request: DecisionRequest) {
+        init(_ request: DecisionRequest, comparing: Bool) {
             let visible = request.evidence.attachments.filter { !request.blinded || $0.blindSafe }
             hasBrief = visible.contains(where: \.isHTML)
             minimumWidth = CGFloat(visible.compactMap { $0.webBrief?.minimumWidthPt }.max() ?? 0)
@@ -67,6 +67,9 @@ public struct DecisionCardPresentation: Sendable {
                 visible.first { $0.id == id }
             }
             var placed = Set(request.receiptSamples.map(\.item.attachmentId))
+            if request.blinded {
+                placed.formUnion(placed.compactMap { item($0)?.transcriptAttachmentId })
+            }
             if case let .choice(spec) = request.interaction {
                 let ordered = spec.orderedChoices
                 let pairs = spec.comparisonManifest?.pairs ?? []
@@ -87,15 +90,15 @@ public struct DecisionCardPresentation: Sendable {
                 }
                 let images = paired.union(ids)
                     .filter { item($0)?.mediaType.hasPrefix("image/") != false }
-                comparisonIDs = request.reviewsVisually ? images : []
+                comparisonIDs = comparing && request.reviewsVisually ? images : []
                 frameCount = (pairs.isEmpty ? 0 : 2) + images.subtracting(paired).count
                 placed.formUnion(ids)
+                placed.formUnion(choices.compactMap(\.transcript?.id))
             } else {
                 choices = []
                 comparisonIDs = []
                 frameCount = 0
             }
-            placed.formUnion(placed.compactMap { item($0)?.transcriptAttachmentId })
             placed.formUnion(comparisonIDs)
             supplementary = visible.filter { !placed.contains($0.id) }
         }

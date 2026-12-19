@@ -130,7 +130,7 @@ struct MacRequestReaderView: View {
     }
 
     private var reader: some View {
-        let card = DecisionCardPresentation(request)
+        let card = DecisionCardPresentation(request, comparing: editor.visual)
         let bar = MacActionBar(editor: editor, inFlow: inFlow)
         let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
@@ -164,13 +164,12 @@ struct MacRequestReaderView: View {
                     SupplementaryEvidenceSection(items: layout.supplementary) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
-                    .environment(\.evidencePlayers, players)
                     if editor.embedsSubmission {
                         embedded
                     } else {
                         interaction.disabled(!editor.writable)
                     }
-                    ChoiceEvidenceSection(layout: layout, comparing: editor.visual) { item in
+                    ChoiceEvidenceSection(layout: layout) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
                     clarifications
@@ -189,6 +188,7 @@ struct MacRequestReaderView: View {
             .padding(.vertical, 16)
             .readerTypography(scheme)
             .readerContent()
+            .environment(\.evidencePlayers, players)
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(

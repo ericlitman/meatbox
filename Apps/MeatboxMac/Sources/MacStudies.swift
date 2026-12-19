@@ -4,14 +4,6 @@ import MeatboxCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor final class EvidencePlayers {
-    var byKey: [String: AVPlayer] = [:]
-}
-
-extension EnvironmentValues {
-    @Entry var evidencePlayers: EvidencePlayers?
-}
-
 struct MacEvidenceView: View {
     let request: DecisionRequest
     let item: Attachment
@@ -116,7 +108,7 @@ struct MacEvidenceView: View {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         if let duration = try? await asset.load(.duration), duration.isNumeric {
-            let time = CMTime(seconds: min(1.5, duration.seconds * 0.2), preferredTimescale: 600)
+            let time = CMTime(seconds: duration.seconds * 0.2, preferredTimescale: 600)
             if time > .zero, let frame = try? await generator.image(at: time) {
                 return frame.image
             }

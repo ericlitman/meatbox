@@ -21,6 +21,7 @@ struct IOSRequestReaderView: View {
     @State private var snoozing = false
     @State private var expired = false
     @State private var refreshes = 0
+    @State private var players = EvidencePlayers()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var size
 
@@ -105,6 +106,7 @@ struct IOSRequestReaderView: View {
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
                 .readerTypography(scheme)
                 .readerContent()
+                .environment(\.evidencePlayers, players)
                 if inline, showsFooter {
                     footer
                 }
@@ -243,7 +245,7 @@ extension IOSRequestReaderView {
     }
 
     @ViewBuilder private var details: some View {
-        let layout = DecisionCardPresentation(request).evidence
+        let layout = DecisionCardPresentation(request, comparing: embeds).evidence
         SupplementaryEvidenceSection(items: layout.supplementary) { item in
             attachment(item)
         }
@@ -257,7 +259,7 @@ extension IOSRequestReaderView {
         if case let .choice(spec) = request.interaction {
             UnifiedNoteField(text: draft.replyText, spec: spec).disabled(!editable)
                 .decisionBoundary(spec.noteRequired == true || embeds)
-            ChoiceEvidenceSection(layout: layout, comparing: embeds, evidence: attachment)
+            ChoiceEvidenceSection(layout: layout, evidence: attachment)
             draft.shelf(files: files).disabled(!editable)
         } else if editable, !correcting, kind != .permission, kind != .response {
             DisclosureGroup("Private note") {

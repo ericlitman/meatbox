@@ -56,7 +56,8 @@ struct MacActionBar: View {
             let correcting = editor.review.correcting
             BuildActions(
                 request: request, spec: spec, session: session, writable: editor.writable,
-                correcting: correcting, submit: { editor.submit($0, correcting: correcting) }
+                correcting: correcting, submit: { editor.submit($0, correcting: correcting) },
+                disposition: Bindable(editor.review).disposition
             )
             .disabled(!editor.writable)
         case nil: EmptyView()

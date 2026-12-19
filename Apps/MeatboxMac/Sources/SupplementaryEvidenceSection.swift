@@ -34,12 +34,11 @@ struct SupplementaryEvidenceSection<Content: View>: View {
 
 struct ChoiceEvidenceSection<Content: View>: View {
     let layout: DecisionCardPresentation.EvidenceLayout
-    let comparing: Bool
     @ViewBuilder let evidence: (Attachment) -> Content
 
     var body: some View {
         ForEach(layout.choices, id: \.id) { owned in
-            let shown = !comparing || !layout.comparisonIDs.contains(owned.id)
+            let shown = !layout.comparisonIDs.contains(owned.id)
             if shown || owned.transcript != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: owned.labels.joined(separator: " / ")).font(Appearance.section)
@@ -176,11 +175,12 @@ struct EvidenceTextView: View {
         case .heading, .subheading:
             text.font(block.kind == .heading ? Appearance.subject : Appearance.section)
                 .accessibilityAddTraits(.isHeader)
-        case .bullet:
+        case let .listItem(marker, depth):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("•").accessibilityHidden(true)
+                Text(marker ?? "•").monospacedDigit().opacity(marker == nil ? 0 : 1)
+                    .accessibilityHidden(marker == nil || marker == "•")
                 text
-            }.padding(.leading, 8)
+            }.padding(.leading, CGFloat(16 * depth - 8))
         case .paragraph:
             text
         case .codeBlock:
@@ -190,37 +190,41 @@ struct EvidenceTextView: View {
             .scrollIndicators(.hidden)
             .background(palette.hover, in: .rect(cornerRadius: Appearance.radius))
         case .table:
-            ScrollView(.horizontal) {
-                Grid(
-                    alignment: .leadingFirstTextBaseline,
-                    horizontalSpacing: 16,
-                    verticalSpacing: 8
-                ) {
-                    GridRow {
-                        ForEach(block.headers.indices, id: \.self) { index in
-                            Text(block.headers[index])
-                                .font(Appearance.metadata.weight(.semibold))
-                                .foregroundStyle(palette.metadata)
-                        }
+            table(block)
+        }
+    }
+
+    private func table(_ block: EvidenceText.Block) -> some View {
+        ScrollView(.horizontal) {
+            Grid(
+                alignment: .leadingFirstTextBaseline,
+                horizontalSpacing: 16,
+                verticalSpacing: 8
+            ) {
+                GridRow {
+                    ForEach(block.headers.indices, id: \.self) { index in
+                        Text(block.headers[index])
+                            .font(Appearance.metadata.weight(.semibold))
+                            .foregroundStyle(palette.metadata)
                     }
-                    ReaderDivider()
-                    ForEach(block.rows.indices, id: \.self) { row in
-                        if row > 0 {
-                            ReaderDivider()
-                        }
-                        GridRow {
-                            ForEach(block.rows[row].indices, id: \.self) { column in
-                                Text(block.rows[row][column])
-                                    .font(Appearance.body)
-                                    .monospacedDigit()
-                            }
+                }
+                ReaderDivider()
+                ForEach(block.rows.indices, id: \.self) { row in
+                    if row > 0 {
+                        ReaderDivider()
+                    }
+                    GridRow {
+                        ForEach(block.rows[row].indices, id: \.self) { column in
+                            Text(block.rows[row][column])
+                                .font(Appearance.body)
+                                .monospacedDigit()
                         }
                     }
                 }
-                .padding(.vertical, 4)
             }
-            .scrollIndicators(.hidden)
+            .padding(.vertical, 4)
         }
+        .scrollIndicators(.hidden)
     }
 }
 
