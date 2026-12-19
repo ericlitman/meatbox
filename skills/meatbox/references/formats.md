@@ -112,6 +112,30 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 - **buildCheck** takes `requiredBuild`, `checks[]` of `id` and `label`, and
   `previousLaterFromBuild?`.
 
+## HTML briefs
+
+Unstyled HTML briefs (no `<style>`, stylesheet `<link>`, or inline `style` attribute) receive host
+CSS variables, `color-scheme`, `:where(:root)` defaults (`background-color: var(--card)` and
+`color: var(--ink)`), and the semantic base stylesheet automatically across attached, dark and light
+surfaces. Styled HTML briefs stay untouched on WebKit’s canvas unless `<head>` includes a
+`meatbox-theme` meta tag:
+
+- `<meta name="meatbox-theme" content="tokens">` injects `@layer meatbox-tokens` with host
+  variables, `color-scheme`, and `:where(:root)` canvas and ink defaults, without
+  `@layer meatbox-base`.
+- `<meta name="meatbox-theme" content="tokens base">` injects both `@layer meatbox-tokens` and
+  `@layer meatbox-base` (semantic layout for `.kpi-row`, `.kpi`, `.compare-table`, `.status`,
+  timelines, and controls).
+
+Keywords are ASCII case-insensitive and whitespace-separated; Meatbox reads the first matching
+`<meta>` in `<head>` and ignores missing, empty, or unknown values. `meatbox-tokens` and
+`meatbox-base` are reserved host layer names. Because Meatbox prepends its stylesheet before author
+styles, both unlayered author CSS and author `@layer` blocks override host defaults.
+
+Set full-viewport background overrides on `html` rather than only `body`. If an opted-in brief sets
+a literal color or redefines a color token, pair both background and foreground so text remains
+legible on every surface, for example `html { background: #181a1f; color: #f5f7fa; }`.
+
 ## CLI forms
 
 ```text

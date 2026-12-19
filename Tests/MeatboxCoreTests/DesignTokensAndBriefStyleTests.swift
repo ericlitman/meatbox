@@ -63,6 +63,8 @@ func nativeAndBriefContrast(surface: DesignTokens.Surface, increased: Bool) {
 func unstyledSemanticBriefKit(selector: String) {
     #expect(BriefStyle.base.contains("@layer meatbox-base"))
     #expect(BriefStyle.base.contains(".\(selector)"))
-    #expect(BriefStyle.injectionScript(for: DesignTokens(.attached)).contains("meatbox-theme"))
+    #expect(BriefStyle.themeMetaName == "meatbox-theme")
+    #expect(BriefStyle.injectionScript(for: DesignTokens(.attached))
+        .contains(BriefStyle.themeMetaName))
     #expect(!BriefStyle.updateScript(for: DesignTokens(.light)).contains("createElement"))
 }

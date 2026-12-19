@@ -86,9 +86,19 @@ their content with a 64 pt minimum. Pin permission and build actions below the s
 Fit images without cropping. Show a loading state, the missing reason or Retry in the
 same region. Preserve sample transcripts and blind labels.
 
-Render briefs on WebKit’s opaque canvas. Give unstyled semantic briefs every host variable and
-`color-scheme` in `@layer meatbox-tokens` and the semantic defaults in `@layer meatbox-base` for
-metrics, tables, badges, timelines and controls. Leave styled briefs and authored artwork untouched.
+Render briefs on WebKit’s opaque canvas. Give unstyled semantic briefs every host variable,
+`color-scheme`, and `:where(:root)` canvas and ink defaults (`background-color: var(--card)` and
+`color: var(--ink)`) in `@layer meatbox-tokens`, plus the semantic defaults in `@layer meatbox-base`
+for metrics, tables, badges, timelines and controls. Leave styled briefs and authored artwork
+untouched unless `<head>` declares `<meta name="meatbox-theme" content="tokens">` (host tokens and
+root canvas/ink defaults only) or `<meta name="meatbox-theme" content="tokens base">` (host tokens
+plus `@layer meatbox-base`). Because Meatbox prepends its stylesheet before author styles, both
+unlayered author rules and author `@layer` rules override `@layer meatbox-tokens` and
+`@layer meatbox-base`; treat `meatbox-tokens` and `meatbox-base` as reserved layer names. Set a
+full-viewport background override on `html` (not only `body`) so the root canvas matches across
+scrolling and margins. If an opted-in brief overrides a surface or ink with a literal color or
+redefines a color token, pair both text and background so contrast holds across attached, dark and
+light surfaces—for example, `html { background: #181a1f; color: #f5f7fa; }`.
 Expand opens a native sheet with a selector for multiple files. On Mac, size the sheet to
 the visible screen and the brief’s minimum width. Done and Escape return to the same draft.
 The expanded web document has its own interaction state. Visual comparisons retain their
