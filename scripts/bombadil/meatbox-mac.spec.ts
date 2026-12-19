@@ -50,7 +50,7 @@ function observe(state: MacAppState, previous: string) {
     if (node?.path) paths[key] = node.path;
   };
   const view = {
-    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false,
+    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
     screen: "unknown", paths, query: "", token: false, backgroundOpen: false, image: false,
     cobalt: false, position: "", listFocused: false, seededSelection: false,
     open: [] as ActionTemplate[],
@@ -172,6 +172,7 @@ function observe(state: MacAppState, previous: string) {
       }
     } else if (view.screen === "evidence") {
       view.inlineWeb = !!web;
+      view.loading = visible.includes("Loading evidence");
       view.token = visible.some((t) => t.includes("BMB-BG-42"));
       view.backgroundOpen = texts.some((t) => t.includes("BMB-BG-42"));
       view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
@@ -269,6 +270,7 @@ const directed = actions((): ActionTemplate[] => {
     case "receipt": return choose(p.inbox);
     case "evidence": {
       if (v.expanded) return choose(p.inbox);
+      if (v.loading) return [{ Wait: {} }];
       if (!v.background && !v.backgroundOpen && p.background) return choose(p.background);
       const ready = v.sawInlineWeb && v.pictured && v.background;
       if (ready && p.expand) return choose(p.expand);

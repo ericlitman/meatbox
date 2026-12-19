@@ -63,19 +63,22 @@ struct NotchMotion {
         start = origin
         let spring = layout.mode.spring(from: prior)
         self.spring = spring
-        func settle(_ delta: CGFloat, _ velocity: CGFloat) -> TimeInterval {
-            spring.settlingDuration(target: delta, initialVelocity: velocity, epsilon: 0.001)
+        let pixel = 0.5 / layout.geometry.scale
+        func settle(_ delta: CGFloat, _ velocity: CGFloat, epsilon: CGFloat) -> TimeInterval {
+            spring.settlingDuration(target: delta, initialVelocity: velocity, epsilon: epsilon)
         }
         let width = size.width - origin.size.width
         let height = size.height - origin.size.height
         let settling = max(
-            settle(width, origin.velocity.width), settle(height, origin.velocity.height),
-            settle(shape.ear - origin.shape.ear, origin.earVelocity),
-            settle(shape.bottomRadius - origin.shape.bottomRadius, origin.bottomVelocity),
-            settle(shape.topRadius - origin.shape.topRadius, origin.topVelocity)
+            settle(width, origin.velocity.width, epsilon: pixel),
+            settle(height, origin.velocity.height, epsilon: pixel),
+            settle(shape.ear - origin.shape.ear, origin.earVelocity, epsilon: pixel),
+            settle(shape.bottomRadius - origin.shape.bottomRadius, origin.bottomVelocity,
+                   epsilon: pixel),
+            settle(shape.topRadius - origin.shape.topRadius, origin.topVelocity, epsilon: pixel)
         )
         moving = settling > 0
-        duration = layout.reduced ? 0.1 : max(settling, settle(1, 0))
+        duration = layout.reduced ? 0.1 : max(settling, settle(1, 0, epsilon: 0.004))
         let reach = CGSize(
             width: Self.excursion(spring, distance: width, velocity: origin.velocity.width,
                                   until: duration),
