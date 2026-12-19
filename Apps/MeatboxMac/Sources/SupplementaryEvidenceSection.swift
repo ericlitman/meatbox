@@ -1,12 +1,14 @@
 import MeatboxCore
 import SwiftUI
 
-private struct EvidenceSelection {
+struct EvidenceSelection {
     let items: [Attachment]
     let index: Binding<Int>
+    let render: (Attachment) -> AnyView
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
+    @Entry var inspectingEvidence = false
     @Entry var evidenceSelection: EvidenceSelection?
 }
 
@@ -22,7 +24,9 @@ struct SupplementaryEvidenceSection<Content: View>: View {
                 evidence(item).id(item.contentKey)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .environment(\.evidenceSelection, EvidenceSelection(items: items, index: $index))
+            .environment(\.evidenceSelection, EvidenceSelection(
+                items: items, index: $index, render: { AnyView(evidence($0)) }
+            ))
             .optionSurface()
         }
     }
@@ -60,6 +64,7 @@ struct EvidenceHeading: View {
     let item: Attachment
     let blind: Bool
     var expand: (() -> Void)?
+    @Environment(\.inspectingEvidence) private var inspecting
     @Environment(\.evidenceSelection) private var selection
     @Environment(\.palette) private var palette
 
@@ -67,10 +72,31 @@ struct EvidenceHeading: View {
         if blind {
             return item.isHTML ? "Brief" : "Sample"
         }
-        return item.detailFilename == nil ? item.displayLabel : "Brief"
+        return item.displayLabel
+    }
+
+    private var title: String {
+        let text = label(item).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.allSatisfy(\.isNumber) else { return text }
+        if item.isHTML {
+            return "Brief"
+        }
+        if item.mediaType.hasPrefix("image/") {
+            return "Image"
+        }
+        if item.mediaType.hasPrefix("video/") {
+            return "Video"
+        }
+        return "Evidence"
     }
 
     var body: some View {
+        if !inspecting {
+            heading
+        }
+    }
+
+    private var heading: some View {
         HStack(spacing: 8) {
             if let selection, selection.items.count > 1 {
                 let items = selection.items
@@ -82,11 +108,11 @@ struct EvidenceHeading: View {
                         }
                     }
                 } label: {
-                    Text("\(label(item)) \(current + 1) of \(items.count)").monospacedDigit()
+                    Text("\(title) \(current + 1) of \(items.count)").monospacedDigit()
                 }
                 .frame(minHeight: Appearance.target)
             } else {
-                Text(verbatim: label(item)).foregroundStyle(palette.detail)
+                Text(verbatim: title).foregroundStyle(palette.detail)
             }
             if !blind, let filename = item.detailFilename {
                 Menu("Details", systemImage: "info.circle") {
@@ -112,13 +138,41 @@ struct EvidencePreview<Preview: View, Inspector: View>: View {
     @Binding var expanded: Bool
     @ViewBuilder let preview: () -> Preview
     @ViewBuilder let inspector: () -> Inspector
+    @Environment(\.inspectingEvidence) private var inspecting
 
     var body: some View {
-        VStack(spacing: 0) {
-            EvidenceHeading(item: item, blind: blind, expand: { expanded = true })
-            EvidenceWell(preview: preview)
+        if inspecting {
+            inspector()
+        } else {
+            VStack(spacing: 0) {
+                EvidenceHeading(item: item, blind: blind, expand: { expanded = true })
+                EvidenceWell(preview: preview)
+            }
+            .evidenceInspector(isPresented: $expanded, item: item, blind: blind, content: inspector)
         }
-        .evidenceInspector(isPresented: $expanded, content: inspector)
+    }
+}
+
+struct EvidenceProblem: View {
+    let item: Attachment
+    let blind: Bool
+    let message: String
+    var retry: (() -> Void)?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            EvidenceHeading(item: item, blind: blind)
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.attention)
+                Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+                if let retry {
+                    Spacer()
+                    Button("Retry", action: retry).buttonStyle(ReaderButton(link: true))
+                }
+            }
+            .padding(.horizontal, 12).padding(.bottom, 12)
+        }
     }
 }
 

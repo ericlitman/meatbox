@@ -6,6 +6,7 @@ struct AttachedCardMeasurement: View {
     let detail: RequestDetailPresentation
     let card: DecisionCardPresentation?
     let draft: Bool
+    let columns: Bool
 
     static func measure(
         request: DecisionRequest, detail: RequestDetailPresentation,
@@ -14,7 +15,8 @@ struct AttachedCardMeasurement: View {
         let card = detail.card
         let layout = card?.attachedSize(ear: ear) ?? .ordinary
         let width = min(geometry.available.width, layout.width)
-        let content = Self(request: request, detail: detail, card: card, draft: draft)
+        let content = Self(request: request, detail: detail, card: card, draft: draft,
+                           columns: width - 2 * ear >= 900 && card?.request.reviewsVisually == true)
             .font(Appearance.body)
             .environment(\.palette, .attached)
             .environment(\.colorScheme, .dark)
@@ -31,18 +33,13 @@ struct AttachedCardMeasurement: View {
             ProjectLine(request: request, draft: draft,
                         conversation: ConversationLink(request: request, window: { nil }))
             ReaderDivider()
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 if let card, detail.status.editable {
                     MacDecisionHeader(request: card.request)
                     if let conflict = detail.conflict {
                         NotSentNotice(code: conflict).padding(10)
                     }
-                    if let item = card.evidence.supplementary.first {
-                        VStack(spacing: 0) {
-                            EvidenceHeading(item: item, blind: request.blinded, expand: {})
-                            Color.clear.frame(height: ReaderMeasurements.maximum)
-                        }
-                    }
+                    supplementary(card)
                     controls(card)
                     DecisionBackground(request: card.request)
                 } else {
@@ -52,6 +49,18 @@ struct AttachedCardMeasurement: View {
             .readerTypography(.dark)
             .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
             footer
+        }
+    }
+
+    private func supplementary(_ card: DecisionCardPresentation) -> some View {
+        SupplementaryEvidenceSection(items: card.evidence.supplementary) { item in
+            let blind = card.request.blinded
+            if case let .missing(reason) = item.availability {
+                EvidenceProblem(item: item, blind: blind,
+                                message: blind ? "Missing evidence" : reason.reason)
+            } else {
+                EvidenceLoading(item: item, blind: blind)
+            }
         }
     }
 
@@ -79,8 +88,6 @@ struct AttachedCardMeasurement: View {
                 PermissionHeroCard(review: review)
                 PermissionTermsGroup(rows: review.rows)
                 VerificationDetailsDisclosure(review: review)
-                PermissionActions(secondary: "Decline", role: .destructive, cancel: {},
-                                  primary: "Review & authorize", proceed: {})
             }
         case let .buildCheck(spec):
             let document = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
@@ -89,18 +96,43 @@ struct AttachedCardMeasurement: View {
                            observed: .constant(""), writable: true)
                 ForEach(spec.checks, id: \.id) { check in
                     VStack(alignment: .leading, spacing: 8) {
-                        BuildResultFields(item: check, status: .constant(.untouched),
-                                          note: .constant(""), enabled: false)
+                        BuildResultFields(
+                            heading: spec.heading(for: check, in: request),
+                            status: .constant(.untouched),
+                            note: .constant(""),
+                            enabled: false
+                        )
                     }.insetOptionSurface()
                 }
-                Color.clear.frame(height: Appearance.actionHeight)
             }
+        case .rank, .rate:
+            Color.clear.frame(height: Appearance.evidenceHeight + ReaderMeasurements.maximum)
         default:
             Color.clear.frame(height: Appearance.evidenceHeight)
         }
     }
 
-    @ViewBuilder private var receipt: some View {
+    private var receipt: some View {
+        let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) :
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+        return layout {
+            VStack(alignment: .leading, spacing: 16) { receiptDetails }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let card, card.hasEvidence {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Evidence").sectionLabelStyle()
+                    if card.request.reviewsVisually {
+                        Color.clear.frame(height: Appearance.comparisonHeight(
+                            NotchGeometry.visualHeightRange.upperBound
+                        ))
+                    }
+                    supplementary(card)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder private var receiptDetails: some View {
         if let card {
             IdentityHeader(request: card.request, receipt: true)
         }
@@ -117,9 +149,6 @@ struct AttachedCardMeasurement: View {
             if !detail.options.isEmpty {
                 OptionsGroup(options: detail.options)
             }
-            if !card.request.evidence.attachments.isEmpty {
-                Color.clear.frame(height: ReaderMeasurements.maximum)
-            }
         }
     }
 
@@ -135,6 +164,14 @@ struct AttachedCardMeasurement: View {
                                 hint: document.sendHint(for: request, correcting: false),
                                 cancel: {}, send: {})
                     .padding(.horizontal, Appearance.inset).padding(.vertical, 10)
+            case .permission:
+                if (try? PermissionReviewModel(request)) != nil {
+                    PermissionActions(secondary: "Decline", role: .destructive, cancel: {},
+                                      primary: "Review & authorize", proceed: {})
+                        .padding(.horizontal, Appearance.inset).padding(.vertical, 10)
+                }
+            case .buildCheck:
+                Color.clear.frame(height: Appearance.actionHeight + 20)
             default: EmptyView()
             }
         } else if detail.canChange {

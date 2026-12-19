@@ -12,9 +12,6 @@ struct PermissionReviewMacView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PermissionHeroCard(review: context.review)
-            PermissionTermsGroup(rows: context.review.rows)
-            VerificationDetailsDisclosure(review: context.review)
             if let message = phase.message {
                 Text(verbatim: message)
             }
@@ -31,7 +28,6 @@ struct PermissionReviewMacView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .decisionBoundary()
         .font(Appearance.body)
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in

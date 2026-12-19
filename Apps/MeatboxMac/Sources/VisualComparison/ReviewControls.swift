@@ -12,14 +12,14 @@ struct ManifestInspector: View {
                                   review.annotations.manifest?.showingAll = value
                                   review.show(pair: review.annotations.manifest?.visiblePairs.first)
                               })
-            let modes = Picker("Review", selection: all) {
-                Text("Exceptions").tag(false)
-                Text("All pairs (\(manifest.pairs.count))").tag(true)
-            }
+            let title = "All pairs (\(manifest.pairs.count))"
             if size.isAccessibilitySize {
-                modes.pickerStyle(.menu)
+                Picker("Review", selection: all) {
+                    Text("Exceptions").tag(false)
+                    Text(title).tag(true)
+                }.pickerStyle(.menu)
             } else {
-                modes.pickerStyle(.segmented)
+                ReviewModes(all: all, title: title)
             }
             if case let .incomplete(missing) = manifest.coverageStatus {
                 let count = manifest.declaredItemCount.map { " of \($0)" } ?? ""
@@ -74,6 +74,53 @@ struct ManifestInspector: View {
         if !manifest.hasBothImages(pair) {
             Label("Missing or unverified image", systemImage: "exclamationmark.triangle")
         }
+    }
+}
+
+private struct ReviewModes: View {
+    @Binding var all: Bool
+    let title: String
+    @Environment(\.layoutDirection) private var direction
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            mode("Exceptions", value: false)
+            mode(title, value: true)
+        }
+        .padding(4).optionSurface()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Review")
+        .focusable()
+        .focused($focused)
+        .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
+            let value = (key.key == .rightArrow) == (direction == .leftToRight)
+            if all != value {
+                all = value
+            }
+            return .handled
+        }
+    }
+
+    private func mode(_ name: String, value: Bool) -> some View {
+        let selected = all == value
+        return Button {
+            focused = true
+            if all != value {
+                all = value
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if selected {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                }
+                Text(verbatim: name)
+            }
+            .frame(maxWidth: .infinity, minHeight: Appearance.target)
+        }
+        .buttonStyle(ReaderButton(primary: selected, selected: selected,
+                                  height: Appearance.target))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -241,6 +288,7 @@ struct Alternatives: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
+        let frames = review.frames
         let dark = scheme == .dark
         #if os(macOS)
             let minimum: CGFloat = 84
@@ -248,13 +296,13 @@ struct Alternatives: View {
             let minimum: CGFloat = size.isAccessibilitySize ? 280 : 100
         #endif
         let items = Array(repeating: GridItem(.flexible(minimum: minimum), spacing: 3),
-                          count: review.frames.count)
+                          count: frames.count)
         let columns = width >= CGFloat(items.count) * (minimum + 3) ? items :
             [GridItem(.adaptive(minimum: minimum), spacing: 3)]
         LazyVGrid(columns: columns, spacing: 3) {
-            ForEach(review.frames.indices, id: \.self) { index in
+            ForEach(frames.indices, id: \.self) { index in
                 let viewed = review.displayedIndex == index
-                let frame = review.frames[index]
+                let frame = frames[index]
                 let chosen = review.chosen(frame)
                 Button { review.inspect(index) } label: {
                     HStack(spacing: 4) {

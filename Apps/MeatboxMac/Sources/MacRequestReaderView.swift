@@ -129,10 +129,11 @@ struct MacRequestReaderView: View {
     }
 
     private var reader: some View {
+        let card = DecisionCardPresentation(request)
         let bar = MacActionBar(editor: editor, inFlow: inFlow)
         let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 MacDecisionHeader(request: request)
                 Group(subviews: notices) { items in
                     if !items.isEmpty {
@@ -158,7 +159,7 @@ struct MacRequestReaderView: View {
                     if !review.correcting {
                         MacDraftRecovery(editor: editor)
                     }
-                    let layout = DecisionCardPresentation(request).evidence
+                    let layout = card.evidence
                     SupplementaryEvidenceSection(items: layout.supplementary) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
@@ -190,7 +191,7 @@ struct MacRequestReaderView: View {
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
             viewport: editor.visual ? editor.viewport : nil,
-            restore: !hasNotice
+            restore: !hasNotice, prioritize: card.prioritizesEvidence
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inFlow, bar.hasContent {
@@ -310,22 +311,18 @@ extension MacRequestReaderView {
                             offer: offer)
         default:
             DeviceCheckMacView(request: request, session: session, store: media,
-                               writable: editor.writable, correcting: correcting, submit: submit)
+                               writable: editor.writable)
         }
     }
 
     @ViewBuilder private var permission: some View {
         if let review = try? PermissionReviewModel(request) {
-            let store = editor.store
-            PermissionReviewMacView(
-                context: PermissionContext(review: review,
-                                           account: store.engine.drafts.account.accountId,
-                                           online: store.freshness == .live && editor.ownsLease,
-                                           revoked: false),
-                actions: InboxActionController(engine: store.engine),
-                refresh: { try await store.refresh() },
-                reload: { try await store.reload() }
-            )
+            VStack(alignment: .leading, spacing: 16) {
+                PermissionHeroCard(review: review)
+                PermissionTermsGroup(rows: review.rows)
+                VerificationDetailsDisclosure(review: review)
+            }
+            .decisionBoundary()
         } else if request.revision.state == .open {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
         }

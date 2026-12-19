@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import MeatboxCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -13,9 +14,10 @@ struct MacEvidenceView: View {
 
     @State private var expanded = false
     @State private var text: String?
-    @State private var file: URL?
+    @State private var lease: PlaybackLease?
     @State private var failure = false
     @State private var player: AVPlayer?
+    @State private var videoView: AVPlayerView?
 
     var body: some View {
         if item.isHTML {
@@ -35,18 +37,15 @@ struct MacEvidenceView: View {
             }
             switch item.availability {
             case let .missing(reason):
-                EvidenceHeading(item: item, blind: blind)
-                Label(
-                    blind ? "Missing evidence" : reason.reason,
-                    systemImage: "exclamationmark.triangle"
-                )
+                EvidenceProblem(item: item, blind: blind,
+                                message: blind ? "Missing evidence" : reason.reason)
             case let .present(content):
-                if let file {
-                    evidence(file)
+                if let lease {
+                    evidence(lease.url)
                 } else if failure || workspace.media == nil {
-                    EvidenceHeading(item: item, blind: blind)
-                    Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
-                    Button("Retry") { failure = false }
+                    EvidenceProblem(item: item, blind: blind, message: "Evidence unavailable") {
+                        failure = false
+                    }
                 } else {
                     EvidenceLoading(item: item, blind: blind)
                         .task(id: content.digest) { await load(content) }
@@ -58,7 +57,8 @@ struct MacEvidenceView: View {
             text = nil
             player?.pause()
             player = nil
-            file = nil
+            videoView = nil
+            lease = nil
             failure = false
         }
         .onDisappear { player?.pause() }
@@ -69,13 +69,22 @@ struct MacEvidenceView: View {
             let type = BlindMetadataSanitizer.mimeType(item.mediaType)
             let preview = type.hasPrefix("text/") ? try await workspace.media?
                 .preview(for: content, byteLimit: .max) : nil
-            let location = try await workspace.media?.file(for: content)
+            guard let media = workspace.media else { throw InboxError.invalidMedia }
+            let file = try await media.lease(for: content)
             try Task.checkCancellation()
             text = preview?.text
-            if let location, type.hasPrefix("audio/") || type.hasPrefix("video/") {
-                player = AVPlayer(url: location)
+            if type.hasPrefix("audio/") || type.hasPrefix("video/") {
+                let asset = AVURLAsset(
+                    url: file.url,
+                    options: [AVURLAssetOverrideMIMETypeKey: type]
+                )
+                let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                self.player = player
+                if type.hasPrefix("video/") {
+                    videoView = makeVideoView(player)
+                }
             }
-            file = location
+            lease = file
         } catch {
             if !Task.isCancelled {
                 failure = true
@@ -97,19 +106,16 @@ struct MacEvidenceView: View {
             } inspector: {
                 ScrollView { Text(verbatim: text).readingText() }
             }
-        } else if let player {
-            EvidenceHeading(item: item, blind: blind)
-            if blind {
-                if item.mediaType.hasPrefix("video/") {
-                    BlindVideoView(player: player).frame(minHeight: 140)
+        } else if let player, let current = player.currentItem {
+            playback(player)
+                .onReceive(current.publisher(for: \.status).receive(on: DispatchQueue.main)) {
+                    guard $0 == .failed, self.player === player else { return }
+                    player.pause()
+                    self.player = nil
+                    videoView = nil
+                    lease = nil
+                    failure = true
                 }
-                HStack {
-                    Button("Play") { replay(player) }
-                    Button("Pause") { player.pause() }
-                }
-            } else {
-                VideoPlayer(player: player).frame(minHeight: 140)
-            }
         } else {
             EvidenceHeading(item: item, blind: blind)
             HStack {
@@ -118,6 +124,54 @@ struct MacEvidenceView: View {
                     Button("Open file") { open(file) }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func playback(_ player: AVPlayer) -> some View {
+        if let videoView {
+            EvidencePreview(item: item, blind: blind, expanded: $expanded) {
+                if !expanded {
+                    video(videoView, player)
+                }
+            } inspector: {
+                video(videoView, player).onDisappear { player.pause() }
+            }
+        } else {
+            EvidenceHeading(item: item, blind: blind)
+            if blind {
+                transport(player)
+            } else {
+                VideoPlayer(player: player).frame(minHeight: 140)
+            }
+        }
+    }
+
+    private func makeVideoView(_ player: AVPlayer) -> AVPlayerView {
+        let view = AVPlayerView()
+        if blind {
+            view.controlsStyle = .none
+            view.showsFullScreenToggleButton = false
+            view.allowsPictureInPicturePlayback = false
+            view.updatesNowPlayingInfoCenter = false
+        }
+        view.player = player
+        view.autoresizingMask = [.width, .height]
+        return view
+    }
+
+    private func video(_ view: AVPlayerView, _ player: AVPlayer) -> some View {
+        VStack {
+            EvidenceVideoView(view: view)
+            if blind {
+                transport(player)
+            }
+        }
+    }
+
+    private func transport(_ player: AVPlayer) -> some View {
+        HStack {
+            Button("Play") { replay(player) }
+            Button("Pause") { player.pause() }
         }
     }
 
@@ -134,7 +188,7 @@ struct MacEvidenceView: View {
             try FileManager.default.copyItem(at: file, to: typed)
             NSWorkspace.shared.open(typed)
         } catch {
-            self.file = nil
+            lease = nil
             failure = true
         }
     }
@@ -148,20 +202,16 @@ struct MacEvidenceView: View {
     }
 }
 
-private struct BlindVideoView: NSViewRepresentable {
-    let player: AVPlayer
+private struct EvidenceVideoView: NSViewRepresentable {
+    let view: AVPlayerView
 
-    func makeNSView(context _: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .none
-        view.showsFullScreenToggleButton = false
-        view.allowsPictureInPicturePlayback = false
-        view.updatesNowPlayingInfoCenter = false
-        view.player = player
-        return view
+    func makeNSView(context _: Context) -> NSView {
+        let container = NSView()
+        view.removeFromSuperview()
+        view.frame = container.bounds
+        container.addSubview(view)
+        return container
     }
 
-    func updateNSView(_ view: AVPlayerView, context _: Context) {
-        view.player = player
-    }
+    func updateNSView(_: NSView, context _: Context) {}
 }

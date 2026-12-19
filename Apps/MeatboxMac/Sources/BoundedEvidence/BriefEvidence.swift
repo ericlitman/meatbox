@@ -17,6 +17,8 @@ struct BriefEvidence: View {
     let files: AttachmentStore?
     var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
+    @Environment(\.inspectingEvidence) private var inspecting
+    @Environment(\.dismiss) private var dismiss
     @State private var policy: WebBriefPolicy?
     @State private var failed = false
     @State private var context: WebBridgeProposal?
@@ -55,13 +57,12 @@ struct BriefEvidence: View {
                     viewer(policy)
                 }
             } else if failed {
-                EvidenceHeading(item: item, blind: request.blinded)
-                Label("Brief unavailable", systemImage: "exclamationmark.triangle")
-                Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
+                EvidenceProblem(item: item, blind: request.blinded, message: "Brief unavailable") {
+                    retries += 1
+                }
             } else if case let .missing(reason) = item.availability {
-                EvidenceHeading(item: item, blind: request.blinded)
-                Label(request.blinded ? "Missing evidence" : reason.reason,
-                      systemImage: "exclamationmark.triangle")
+                EvidenceProblem(item: item, blind: request.blinded,
+                                message: request.blinded ? "Missing evidence" : reason.reason)
             } else {
                 #if os(iOS)
                     if !handoffRequired {
@@ -122,7 +123,9 @@ struct BriefEvidence: View {
         #if os(macOS)
             return MacIsolatedWebBriefView(policy: policy, attachments: attachments,
                                            accept: { context = $0 }, unwind: {
-                                               if expanded {
+                                               if inspecting {
+                                                   dismiss()
+                                               } else if expanded {
                                                    expanded = false
                                                } else {
                                                    NSApp.keyWindow?.makeFirstResponder(nil)

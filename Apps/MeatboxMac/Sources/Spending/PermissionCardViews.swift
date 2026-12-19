@@ -40,7 +40,7 @@ struct PermissionTermsGroup: View {
                         .frame(maxWidth: .infinity, alignment: stacked ? .leading : .trailing)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 12)
+                .padding(.vertical, 9)
                 .accessibilityElement(children: .combine)
             }
         }

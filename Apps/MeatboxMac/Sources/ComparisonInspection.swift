@@ -22,8 +22,7 @@ private struct ComparisonInspection: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if !review.frames.isEmpty {
-                let frame = review.frames[review.displayedIndex]
+            if let frame = review.displayedFrame {
                 ComparisonCanvas(review: review, frame: frame, framed: false,
                                  fixedHeight: geometry.size.height)
                     .overlay(alignment: .topLeading) {
@@ -51,6 +50,7 @@ private struct ComparisonInspection: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            let shown = review.displayedFrame
             if chrome, let frame = shown, review.frames.count > 1 || frame.sources.count > 1 {
                 VStack(spacing: 8) {
                     CandidatePicker(review: review, frame: frame)
@@ -70,11 +70,6 @@ private struct ComparisonInspection: View {
             .statusBarHidden(!chrome)
             .persistentSystemOverlays(chrome ? .automatic : .hidden)
         #endif
-    }
-
-    private var shown: VisualFrame? {
-        review.frames.indices.contains(review.displayedIndex)
-            ? review.frames[review.displayedIndex] : nil
     }
 
     @ViewBuilder private var tools: some View {

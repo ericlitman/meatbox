@@ -19,7 +19,7 @@ private struct SectionLabel: ViewModifier {
     @Environment(\.palette) private var palette
 
     func body(content: Content) -> some View {
-        content.font(.footnote.weight(.semibold)).foregroundStyle(palette.detail)
+        content.font(Appearance.section).foregroundStyle(palette.detail)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -87,9 +87,24 @@ struct OptionsGroup: View {
     var select: ((String) -> Void)?
     @Environment(\.palette) private var palette
 
+    private var sharedEstimate: String? {
+        guard options.count > 1, let first = options.first?.estimate,
+              !first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              options.allSatisfy({ $0.estimate == first }) else { return nil }
+        return first
+    }
+
     var body: some View {
+        let estimate = sharedEstimate
         VStack(alignment: .leading, spacing: 8) {
-            Text("Options").sectionLabelStyle()
+            HStack(alignment: .firstTextBaseline) {
+                Text("Options").sectionLabelStyle().fixedSize()
+                if let estimate {
+                    Spacer()
+                    Text(verbatim: estimate).font(Appearance.metadata).monospacedDigit()
+                        .foregroundStyle(palette.metadata).multilineTextAlignment(.trailing)
+                }
+            }
             VStack(spacing: 0) {
                 ForEach(options.indices, id: \.self) { index in
                     if index > 0 {
@@ -97,11 +112,14 @@ struct OptionsGroup: View {
                     }
                     let option = options[index]
                     if let select {
-                        Button { select(option.id) } label: { row(option) }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(option.selected ? .isSelected : [])
+                        Button { select(option.id) } label: { row(
+                            option,
+                            showEstimate: estimate == nil
+                        ) }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(option.selected ? .isSelected : [])
                     } else {
-                        row(option)
+                        row(option, showEstimate: estimate == nil)
                     }
                 }
             }
@@ -109,7 +127,7 @@ struct OptionsGroup: View {
         }
     }
 
-    private func row(_ option: RequestDetailPresentation.Option) -> some View {
+    private func row(_ option: RequestDetailPresentation.Option, showEstimate: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             if select != nil {
                 Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
@@ -121,8 +139,8 @@ struct OptionsGroup: View {
                 if option.effect != option.label {
                     Text(option.effect).font(Appearance.effect).foregroundStyle(palette.detail)
                 }
-                if let estimate = option.estimate {
-                    Text(estimate).font(.footnote).foregroundStyle(palette.detail)
+                if showEstimate, let estimate = option.estimate {
+                    Text(estimate).font(Appearance.metadata).foregroundStyle(palette.detail)
                         .monospacedDigit()
                 }
                 if select == nil, option.selected {

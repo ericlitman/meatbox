@@ -5,7 +5,12 @@ struct PlatformComparison: View {
     let review: VisualReview
 
     var body: some View {
-        let frame = review.frames[review.displayedIndex]
+        if let frame = review.displayedFrame {
+            comparison(frame)
+        }
+    }
+
+    private func comparison(_ frame: VisualFrame) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if review.frames.count > 1 {

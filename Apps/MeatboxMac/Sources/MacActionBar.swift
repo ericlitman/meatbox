@@ -16,8 +16,50 @@ struct MacActionBar: View {
         !editor.embedsSubmission || editor.visual
     }
 
+    private enum Specialized {
+        case permission(PermissionReviewModel)
+        case check(BuildCheckSpec, DraftSession)
+    }
+
+    private var specialized: Specialized? {
+        guard editor.supported else { return nil }
+        switch request.interaction {
+        case .permission:
+            return (try? PermissionReviewModel(request)).map(Specialized.permission)
+        case let .buildCheck(spec):
+            return editor.review.studySession.map { .check(spec, $0) }
+        default:
+            return nil
+        }
+    }
+
     var hasContent: Bool {
-        editor.store.failure != nil || (editor.writable && ordinary) || editor.review.correcting
+        specialized != nil || editor.store.failure != nil || (editor.writable && ordinary)
+            || editor.review.correcting
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch specialized {
+        case let .permission(review):
+            let store = editor.store
+            PermissionReviewMacView(
+                context: PermissionContext(review: review,
+                                           account: store.engine.drafts.account.accountId,
+                                           online: store.freshness == .live && editor.ownsLease,
+                                           revoked: false),
+                actions: InboxActionController(engine: store.engine),
+                refresh: { try await store.refresh() },
+                reload: { try await store.reload() }
+            )
+        case let .check(spec, session):
+            let correcting = editor.review.correcting
+            BuildActions(
+                request: request, spec: spec, session: session, writable: editor.writable,
+                correcting: correcting, submit: { editor.submit($0, correcting: correcting) }
+            )
+            .disabled(!editor.writable)
+        case nil: EmptyView()
+        }
     }
 
     var body: some View {
@@ -27,6 +69,7 @@ struct MacActionBar: View {
                     Task { await workspace.refreshManually() }
                 } repair: { workspace.coordinator?.panel.visit(.pairing) }
             }
+            actions
             if editor.writable, ordinary {
                 let enabled = editor.answer != nil && editor.review.replaced == nil
                 let hint = enabled ? nil : editor.review.document.sendHint(

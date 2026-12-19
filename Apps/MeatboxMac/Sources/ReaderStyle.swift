@@ -218,16 +218,16 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
         value.previews += next.previews
     }
 
-    func previewHeight(available: CGFloat) -> CGFloat {
+    func previewHeight(available: CGFloat, prioritize: Bool) -> CGFloat {
         guard let end = decision ?? content else { return Self.maximum }
         #if os(macOS)
-            let minimum: CGFloat = 220
+            let minimum: CGFloat = 150
         #else
             let minimum = Self.maximum
         #endif
         return DecisionCardPresentation.evidencePreviewHeight(
             viewport: available, decisionEnd: end, previews: previews,
-            minimum: minimum, maximum: Self.maximum
+            minimum: minimum, maximum: Self.maximum, prioritize: prioritize
         )
     }
 }
@@ -258,6 +258,7 @@ extension View {
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     var restore = true
+    var prioritize = false
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
@@ -266,7 +267,10 @@ struct ReaderScroll: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.readerHeight, height)
-            .environment(\.briefHeight, measurements.previewHeight(available: height))
+            .environment(
+                \.briefHeight,
+                measurements.previewHeight(available: height, prioritize: prioritize)
+            )
             .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
         #if os(macOS)
             .scrollIndicators(palette.coloredStatus ? .never : .automatic)

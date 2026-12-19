@@ -1,38 +1,89 @@
+import MeatboxCore
 import SwiftUI
 
 extension View {
     func evidenceInspector(
-        isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> some View
+        isPresented: Binding<Bool>, item: Attachment? = nil, blind: Bool = false,
+        @ViewBuilder content: @escaping () -> some View
     ) -> some View {
         sheet(isPresented: isPresented) {
-            EvidenceInspector(content: content)
+            EvidenceInspector(item: item, blind: blind, content: content)
         }
     }
 }
 
 private struct EvidenceInspector<Content: View>: View {
+    let item: Attachment?
+    let blind: Bool
     @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
+    @Environment(\.evidenceSelection) private var selection
+    @State private var chosen: Int?
+
+    private var current: Attachment? {
+        guard let selection, let chosen, selection.items.indices.contains(chosen) else {
+            return item
+        }
+        return selection.items[chosen]
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 12) {
             HStack {
-                Spacer()
+                if let current {
+                    EvidenceHeading(item: current, blind: blind)
+                        .environment(\.evidenceSelection, localSelection)
+                } else {
+                    Text("Screenshot").font(Appearance.section)
+                    Spacer()
+                }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                     .buttonStyle(ReaderButton(link: true))
             }
-            content().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ReaderDivider()
+            Group {
+                if let selection, let current, current.id != item?.id {
+                    selection.render(current).id(current.contentKey)
+                        .environment(\.inspectingEvidence, true)
+                } else {
+                    content()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(Appearance.inset)
         .foregroundStyle(palette.text)
         .background(palette.well)
+        .onDisappear {
+            if let chosen {
+                selection?.index.wrappedValue = chosen
+            }
+        }
         #if os(macOS)
-            .presentationSizing(.page)
+        .frame(width: inspectorSize.width, height: inspectorSize.height)
+        .presentationSizing(.fitted)
         #else
-            .presentationDetents([.large])
+        .presentationDetents([.large])
         #endif
     }
+
+    private var localSelection: EvidenceSelection? {
+        guard let selection else { return nil }
+        let index = Binding(get: { chosen ?? selection.index.wrappedValue }, set: { chosen = $0 })
+        return EvidenceSelection(items: selection.items, index: index, render: selection.render)
+    }
+
+    #if os(macOS)
+        private var inspectorSize: CGSize {
+            let minimum = CGFloat(current?.webBrief?.minimumWidthPt ?? 0)
+            let ideal = CGSize(width: max(960, minimum + 64), height: 740)
+            guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main else { return ideal }
+            let visible = screen.visibleFrame.size
+            return CGSize(width: min(visible.width * 0.82, ideal.width),
+                          height: min(visible.height * 0.82, ideal.height))
+        }
+    #endif
 }
 
 struct InspectableImage: View {

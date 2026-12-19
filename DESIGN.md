@@ -18,13 +18,14 @@ Use monospaced text for code. Wrap long identifiers. Respect Dynamic Type and Re
 | Section | 13 semibold | Subheadline semibold |
 | Metadata | 12 medium | Footnote medium |
 
-Use a 4 pt rhythm. Allow 4–8 pt within related text, 12–16 pt inside groups and 20 pt
-between sections. Mac reader margins are 20 pt. Phone margins are 16 pt. Mac prose uses
+Use a 4 pt rhythm. Allow 4–8 pt within related text, 12–16 pt inside groups and 16 pt
+between Mac reader sections. Mac reader margins are 20 pt. Phone margins are 16 pt. Mac prose uses
 the width of 66 zero glyphs. iOS prose grows to 620 pt. Stack terms at compact widths and
 accessibility sizes. Use native scrolling for long decisions. Never shrink required terms.
 
 Measure the attached Mac reader once before opening. Ordinary cards are 620 pt wide and
-320–680 pt high. Visual reviews are 840–1,104 pt wide and 480–800 pt high. Allow 280 pt per
+320–680 pt high. Visual reviews are 840–1,104 pt wide and 480–800 pt high.
+HTML briefs and ranking and rating cards can grow to 820 pt high. Allow 280 pt per
 comparison frame and 12 pt between frames. Include margins and ears. A declared brief
 minimum can widen a card. Clamp the panel to the screen. Keep its frame through downloads,
 draft restoration, disclosure changes and revision fetches. Measure again on a new visit,
@@ -56,9 +57,10 @@ and 3:1 for essential controls and focus indicators.
 
 ## Reading order
 
-Start with the question and lead. Wrap source identifiers below the lead. Expose full titles
-through the menu and accessibility label. Keep revision changes, expiry, conflicts, risk,
-recovery and spending terms visible. Put Background after the decision.
+Start with the question and lead. Keep source identifiers on one row below the lead.
+Put additional sources in a +N more menu. Expose full titles through the menu and
+accessibility label. Keep revision changes, expiry, conflicts, risk, recovery and spending
+terms visible. Put Background after the decision.
 
 | Composition | Primary content |
 | --- | --- |
@@ -76,14 +78,20 @@ from the verified revision. Distinguish an unconfirmed submission from authoriza
 ## Evidence and interaction
 
 Use one selector for supplementary files. Reserve the decision controls first. Use remaining
-space for a 220–320 pt preview on Mac or 240 pt on iOS. When space runs out, keep the
-selector and Expand. Fit images without cropping. Show a loading state, the missing reason
-or Retry in the same region. Preserve sample transcripts and blind labels.
+space for a 150–320 pt preview on Mac or 240 pt on iOS. When space runs out, keep the
+selector and Expand. On Mac, keep at least 200 pt for primary evidence in HTML briefs,
+ranking and rating cards. Pin permission and build actions below the scrolling content.
+Fit images without cropping. Show a loading state, the missing reason or Retry in the
+same region. Preserve sample transcripts and blind labels.
 
-Use the semantic kit for unstyled briefs. Supply missing host variables to token-based
-documents. Leave self-contained artwork alone. Use the card well behind transparent content.
-Expand opens a native sheet. Done and Escape return to the same draft. The expanded web
-document has its own interaction state. Visual comparisons retain their comparison session.
+Give unstyled briefs and documents that reference missing host variables the missing
+variables and the semantic defaults in `@layer meatbox-base`. Unlayered author styles
+win over the defaults for metrics, tables, badges, timelines and controls. Leave
+self-contained artwork untouched. Use the card well behind transparent content.
+Expand opens a native sheet with a selector for multiple files. On Mac, size the sheet to
+the visible screen and the brief’s minimum width. Done and Escape return to the same draft.
+The expanded web document has its own interaction state. Visual comparisons retain their
+comparison session.
 
 Give controls visible keyboard focus, a VoiceOver name and a native target of at least
 28 pt on Mac and 44 pt on iOS. Show hover and press feedback. Mark selection with a check

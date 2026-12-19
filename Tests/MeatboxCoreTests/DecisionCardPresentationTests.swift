@@ -3,11 +3,11 @@ import Foundation
 @testable import MeatboxCore
 import Testing
 
-private struct CardFixture: Decodable {
+struct CardFixture: Decodable {
     let request: DecisionRequest
 }
 
-private let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-cards")
+let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-cards")
 
 @Test func cardCompositionAndEvidenceTable() throws {
     let data = try Data(contentsOf: cardsFolder.appending(path: "inbox.json"))
@@ -26,6 +26,9 @@ private let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decis
         let detail = RequestDetailPresentation(request, cache: InboxCache())
         let card = try #require(detail.card)
         #expect(card.composition == expected[id])
+        if card.composition == .htmlBrief {
+            #expect(card.attachedSize(ear: 10).size(measuredHeight: 1000).height == 820)
+        }
         let layout = card.evidence
         let placed = Set(layout.supplementary.map(\.id)).union(layout.comparisonIDs)
         #expect(placed == Set(request.evidence.attachments.map(\.id)))
@@ -44,12 +47,18 @@ private let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decis
         }
         try verifyBlobs(request, legacy: id == "legacy")
     }
+}
+
+@Test func specializedEvidenceAndStudyHeight() throws {
     for item in try mixedRequests().dropFirst(2) {
         let card = DecisionCardPresentation(item)
         if case .permission = item.interaction {
             continue
         }
         #expect(card.composition == nil)
+        if [.rank, .rate].contains(InteractionKind(item.interaction)) {
+            #expect(card.attachedSize(ear: 0).heightRange.upperBound == 820)
+        }
         if item.blinded {
             let safe = card.evidence.supplementary.allSatisfy(\.blindSafe)
             #expect(safe)
@@ -81,12 +90,17 @@ func comparisonOwnershipAndWidth(extra: Int) throws {
     }
 }
 
-@Test(arguments: [0, 219, 220, 240, 320, 600])
+@Test(arguments: [0, 149, 150, 199, 200, 219, 240, 320, 600])
 func viewportBudgetDoesNotDependOnLoadedHeight(remaining: Int) {
-    for height: CGFloat in [0, 220, 320] {
+    for height: CGFloat in [0, 150, 320] {
         let preview = CGRect(x: 0, y: 50, width: 620, height: height)
-        for minimum: CGFloat in [220, 240] {
-            let maximum: CGFloat = minimum == 220 ? 320 : 240
+        let primary = DecisionCardPresentation.evidencePreviewHeight(
+            viewport: 300 + CGFloat(remaining), decisionEnd: height + 300, previews: [preview],
+            minimum: 150, maximum: 320, prioritize: true
+        )
+        #expect(primary == min(320, max(200, CGFloat(remaining))))
+        for minimum: CGFloat in [150, 240] {
+            let maximum: CGFloat = minimum == 150 ? 320 : 240
             let available = 300 + CGFloat(remaining)
             let budget = DecisionCardPresentation.evidencePreviewHeight(
                 viewport: available, decisionEnd: height + 300, previews: [preview],

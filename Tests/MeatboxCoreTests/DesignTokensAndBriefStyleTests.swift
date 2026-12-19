@@ -22,16 +22,18 @@ func nativeAndBriefContrast(surface: DesignTokens.Surface, increased: Bool) {
     let names = """
     surface card raised ink ink-2 ink-3 line line-2 accent accent-soft accent-ink ok ok-soft warn
     warn-soft danger danger-soft s1 s2 s3 s4 s5 s6 background foreground muted-foreground secondary
-    border primary destructive warning radius font-sans font-mono
+    border primary destructive warning success radius font-sans font-mono
     """
     for key in names.split(whereSeparator: \.isWhitespace) {
         #expect(css["--\(key)"] != nil)
         #expect(css["--mb-\(key)"] == css["--\(key)"])
     }
     #expect(css["--card"] == String(format: "#%06X", tokens.card))
+    #expect(css["--success"] == "var(--ok)")
     #expect(css["--primary"] == "var(--accent)")
     #expect(contrast(tokens.accentInk, tokens.accent) >= 4.5)
     if surface == .attached {
+        #expect(contrast(tokens.accentInk, tokens.accent) >= 7)
         #expect(tokens.background == 0)
         #expect(tokens.card == 0x101012)
     }

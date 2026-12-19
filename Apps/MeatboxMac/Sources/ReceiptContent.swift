@@ -35,9 +35,9 @@ struct ReceiptContent<EvidenceView: View>: View {
         ScrollView {
             let columns = wide && detail.original?.reviewsVisually == true
             let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) :
-                AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+                AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
             layout {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let original = detail.original {
                         IdentityHeader(request: original, receipt: true)
                     } else {

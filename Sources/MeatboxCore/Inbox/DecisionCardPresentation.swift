@@ -101,6 +101,13 @@ public struct DecisionCardPresentation: Sendable {
         }
     }
 
+    public var prioritizesEvidence: Bool {
+        switch request.interaction {
+        case .rank, .rate: true
+        default: composition == .htmlBrief
+        }
+    }
+
     public struct AttachedSize: Sendable {
         public static let ordinary = Self(body: .detail, width: NotchGeometry.detailWidth,
                                           heightRange: NotchGeometry.ordinaryHeightRange)
@@ -121,8 +128,10 @@ public struct DecisionCardPresentation: Sendable {
         default: request.reviewsVisually || evidence.minimumWidth + margins > NotchGeometry
             .detailWidth
         }
+        let heights = wide ? NotchGeometry.visualHeightRange : NotchGeometry.ordinaryHeightRange
+        let range = prioritizesEvidence ? heights.lowerBound ... 820 : heights
         guard wide else {
-            return .ordinary
+            return AttachedSize(body: .detail, width: NotchGeometry.detailWidth, heightRange: range)
         }
         let bounds = NotchGeometry.visualWidthRange
         let comparison = ComparisonLayout.requiredWidth(count: evidence.frameCount)
@@ -130,18 +139,21 @@ public struct DecisionCardPresentation: Sendable {
         return AttachedSize(
             body: .wide,
             width: min(bounds.upperBound, max(bounds.lowerBound, width)),
-            heightRange: NotchGeometry.visualHeightRange
+            heightRange: range
         )
     }
 
     public static func evidencePreviewHeight(
         viewport: CGFloat, decisionEnd: CGFloat, previews: [CGRect],
-        minimum: CGFloat, maximum: CGFloat
+        minimum: CGFloat, maximum: CGFloat, prioritize: Bool = false
     ) -> CGFloat {
         let before = previews.filter { $0.minY < decisionEnd }
         guard !before.isEmpty else { return maximum }
         let reserved = decisionEnd - before.reduce(0) { $0 + $1.height }
         let share = ((viewport - reserved) / CGFloat(before.count)).rounded(.down)
+        if prioritize {
+            return min(maximum, max(200, share))
+        }
         return share >= minimum ? min(maximum, share) : 0
     }
 }

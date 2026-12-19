@@ -122,7 +122,8 @@ public enum BriefStyle {
             "secondary": "raised", "border": "line-2", "primary": "accent",
             "destructive": "danger", "warning": "warn", "text": "ink", "detail": "ink-2",
             "metadata": "ink-3", "separator": "line", "control-border": "line-2",
-            "selection": "accent-soft", "received": "ok", "attention": "warn", "problem": "danger",
+            "success": "ok", "selection": "accent-soft", "received": "ok", "attention": "warn",
+            "problem": "danger",
         ]
         for (name, source) in aliases {
             values[name] = "var(--\(source))"
@@ -140,13 +141,17 @@ public enum BriefStyle {
       :where(body) {
         margin: 16px; color: var(--ink); background: var(--card);
         font: -apple-system-body; font-family: var(--font-sans); line-height: 1.45;
-        font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
-        caret-color: var(--accent); scrollbar-color: var(--line-2) var(--card);
+        font-variant-numeric: tabular-nums; overflow-wrap: break-word;
+        caret-color: var(--accent);
+      }
+      :where(html,body,.table-wrap) {
+        scrollbar-width: thin; scrollbar-color: var(--line) transparent;
       }
       :where(body) ::selection { color: var(--ink); background: var(--accent-soft) }
       :where(h1,h2,h3,p,figure) { margin: 0 0 12px }
       :where(h1) { font-size: 1.375rem }
       :where(h2,h3) { font-size: 1.125rem }
+      :where(code,pre,a) { overflow-wrap: anywhere }
       :where(code,pre) { font-family: var(--font-mono); white-space: pre-wrap }
       :where(a) { color: var(--accent); text-underline-offset: .18em }
       :where(button,input,select,textarea,.option) {
@@ -158,17 +163,57 @@ public enum BriefStyle {
         border-color: var(--accent); background: var(--accent-soft)
       }
       :where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px }
-      :where(.kpi-row,.segmented,.options) { display: flex; flex-wrap: wrap; gap: 8px }
-      :where(.kpi,.option) { flex: 1 1 12rem; min-width: 0 }
-      :where(.kpi strong) { display: block; font-size: 1.375rem }
-      :where(table,.compare-table) { width: 100%; border-collapse: collapse }
+      :where(.options) { display: flex; flex-wrap: wrap; gap: 8px }
+      :where(.option) { flex: 1 1 12rem; min-width: 0 }
+      :where(.kpi-row) {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+        gap: 10px; margin: 0 0 14px;
+      }
+      :where(.kpi) {
+        display: flex; flex-direction: column; gap: 2px; padding: 12px; min-width: 0;
+        background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
+      }
+      :where(.kpi-label) {
+        display: block; font-size: .75rem; font-weight: 500; color: var(--ink-3);
+      }
+      :where(.kpi-value,.kpi strong) {
+        display: block; font-size: 1.375rem; font-weight: 600; line-height: 1.2;
+        color: var(--ink); font-variant-numeric: tabular-nums;
+      }
+      :where(.kpi-sub) { display: block; font-size: .75rem; color: var(--ink-2) }
+      :where(.segmented) { display: inline-flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px }
+      :where(.table-wrap) { overflow-x: auto; max-width: 100% }
+      :where(table,.compare-table) { width: 100%; border-collapse: collapse; margin: 0 0 14px }
       :where(th,td) { padding: 8px; text-align: start; border-bottom: 1px solid var(--line) }
+      :where(th) {
+        font-size: .75rem; font-weight: 600; color: var(--ink-3);
+        border-bottom: 1px solid var(--line-2);
+      }
+      :where(th:first-child,td:first-child) { padding-inline-start: 0 }
+      :where(th:last-child,td:last-child) { padding-inline-end: 0 }
+      :where(th,.pill,.badge,.status,.num) { white-space: nowrap }
+      :where(.num) { text-align: end; font-variant-numeric: tabular-nums }
+      :where(.win) { color: var(--ok); font-weight: 600 }
       :where(.bar-stack) { display: flex; overflow: hidden; border-radius: var(--radius) }
-      :where(.timeline) { display: grid; gap: 12px; padding-inline-start: 20px }
+      :where(.timeline) {
+        display: grid; gap: 10px; margin: 0 0 14px; padding-inline-start: 16px;
+        border-inline-start: 2px solid var(--line);
+      }
+      :where(.tl-time) {
+        display: block; font-size: .75rem; color: var(--ink-3); font-variant-numeric: tabular-nums;
+      }
+      :where(.tl-title) { display: block; font-weight: 600; color: var(--ink) }
+      :where(.tl-note) { display: block; font-size: .875rem; color: var(--ink-2) }
       :where(.pill,.badge,.status) {
         display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
         border-radius: 1em; background: var(--raised); color: var(--ink-2);
       }
+      :where(.status.ok) { background: var(--ok-soft); color: var(--ok) }
+      :where(.status.warn) { background: var(--warn-soft); color: var(--warn) }
+      :where(.status.danger) { background: var(--danger-soft); color: var(--danger) }
+      :where(.status.accent) { background: var(--accent-soft); color: var(--accent) }
+      :where(body > :first-child) { margin-top: 0 }
+      :where(body > :last-child) { margin-bottom: 0 }
       :where(.dot) { width: .5em; height: .5em; border-radius: 50%; background: currentColor }
       :where(.phone-frame) { padding: 12px; border: 1px solid var(--line-2);
         border-radius: var(--radius); max-width: 100%; box-sizing: border-box }
@@ -199,7 +244,7 @@ public enum BriefStyle {
           if (!plain && !missing.some(key => used.has(key))) return;
           const style = document.createElement("style");
           style.id = "meatbox-theme";
-          const base = plain ? '\#(base.replacingOccurrences(of: "\n", with: " "))' : "";
+          const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
           globalThis.applyMeatboxTheme = properties => {
             const rules = missing.map(key => key + ":" + properties[key]).join(";");
             style.textContent = ":where(:root){" + rules + "}" + base;
