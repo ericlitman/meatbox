@@ -108,6 +108,29 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     #expect(blocks.last?.text.link?.absoluteString == "https://example.org")
 }
 
+@Test func markdownParsesPipeTables() throws {
+    let item = try image("report", type: "text/markdown")
+    let source = """
+    # Summary
+    | Time | Count | Note |
+    | --- | ---: | :--- |
+    | 1:00 | 3 | [Trace](https://example.org) |
+    | 2:00 | 1 | Clean |
+    Done.
+    """
+    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
+        Issue.record("Expected Markdown")
+        return
+    }
+    #expect(blocks.map(\.kind) == [.heading, .table, .paragraph])
+    let table = blocks[1]
+    #expect(table.headers.map { String($0.characters) } == ["Time", "Count", "Note"])
+    #expect(table.rows.count == 2)
+    #expect(table.rows[0].map { String($0.characters) } == ["1:00", "3", "Trace"])
+    #expect(table.rows[0][2].link?.absoluteString == "https://example.org")
+    #expect(table.rows[1].map { String($0.characters) } == ["2:00", "1", "Clean"])
+}
+
 @Test func plainEvidencePreservesMarkdownSyntax() throws {
     let source = "# Heading\n\n- [Fix ticket](https://example.org)\n"
     let item = try image("notes.txt", type: "text/plain")

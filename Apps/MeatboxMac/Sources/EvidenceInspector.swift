@@ -93,24 +93,29 @@ struct InspectableImage: View {
     @GestureState private var magnification: CGFloat = 1
 
     var body: some View {
-        GeometryReader { geometry in
-            let scale = max(1, zoom * magnification)
-            ScrollView([.horizontal, .vertical]) {
-                image.resizable().scaledToFit()
-                    .frame(width: geometry.size.width * scale, height: geometry.size.height * scale)
-                    .accessibilityLabel(label)
+        VStack(spacing: 12) {
+            GeometryReader { geometry in
+                let scale = max(1, zoom * magnification)
+                ScrollView([.horizontal, .vertical]) {
+                    image.resizable().scaledToFit()
+                        .frame(
+                            width: geometry.size.width * scale,
+                            height: geometry.size.height * scale
+                        )
+                        .accessibilityLabel(label)
+                }
+                .defaultScrollAnchor(.center)
+                .simultaneousGesture(MagnifyGesture()
+                    .updating($magnification) { value, state, _ in state = value.magnification }
+                    .onEnded { zoom = max(1, zoom * $0.magnification) })
             }
-            .defaultScrollAnchor(.center)
-            .simultaneousGesture(MagnifyGesture()
-                .updating($magnification) { value, state, _ in state = value.magnification }
-                .onEnded { zoom = max(1, zoom * $0.magnification) })
+            HStack {
+                Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom = max(1, zoom / 2) }
+                    .disabled(zoom == 1)
+                Button("Fit") { zoom = 1 }
+                Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom *= 2 }
+            }
+            .buttonStyle(ReaderButton())
         }
-        HStack {
-            Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom = max(1, zoom / 2) }
-                .disabled(zoom == 1)
-            Button("Fit") { zoom = 1 }
-            Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom *= 2 }
-        }
-        .buttonStyle(ReaderButton())
     }
 }

@@ -20,12 +20,14 @@ public enum EvidenceText: Sendable {
     case markdown([Block])
 
     public enum Kind: Sendable {
-        case heading, subheading, bullet, paragraph
+        case heading, subheading, bullet, paragraph, table
     }
 
     public struct Block: Sendable {
         public let kind: Kind
         public let text: AttributedString
+        public let headers: [AttributedString]
+        public let rows: [[AttributedString]]
 
         fileprivate init(_ line: Substring) {
             let content: Substring
@@ -42,19 +44,90 @@ public enum EvidenceText: Sendable {
                 kind = .paragraph
                 content = line
             }
+            text = Self.inline(content)
+            headers = []
+            rows = []
+        }
+
+        fileprivate init(headers: [Substring], rows: [[Substring]]) {
+            kind = .table
+            text = AttributedString()
+            self.headers = headers.map(Self.inline)
+            self.rows = rows.map { $0.map(Self.inline) }
+        }
+
+        private static func inline(_ content: Substring) -> AttributedString {
             let options = AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
-            text = (try? AttributedString(markdown: String(content), options: options))
+            return (try? AttributedString(markdown: String(content), options: options))
                 ?? AttributedString(String(content))
         }
     }
 
     public init(_ text: String, item: Attachment) {
         if item.isMarkdown {
-            self = .markdown(text.split(whereSeparator: \.isNewline).map(Block.init))
+            self = .markdown(Self.parseMarkdown(text))
         } else {
             self = .plain(text)
+        }
+    }
+
+    private static func parseMarkdown(_ text: String) -> [Block] {
+        let lines = text.split(whereSeparator: \.isNewline)
+        var blocks: [Block] = []
+        var index = 0
+        while index < lines.count {
+            if let headers = tableHeader(lines, at: index) {
+                index += 2
+                var rows: [[Substring]] = []
+                while index < lines.count, let cells = tableCells(lines[index]) {
+                    let padded = cells.count >= headers.count ?
+                        Array(cells.prefix(headers.count)) :
+                        cells + Array(repeating: Substring(), count: headers.count - cells.count)
+                    rows.append(padded)
+                    index += 1
+                }
+                blocks.append(Block(headers: headers, rows: rows))
+            } else {
+                blocks.append(Block(lines[index]))
+                index += 1
+            }
+        }
+        return blocks
+    }
+
+    private static func tableHeader(_ lines: [Substring], at index: Int) -> [Substring]? {
+        guard index + 1 < lines.count, let headers = tableCells(lines[index]) else { return nil }
+        return isTableSeparator(lines[index + 1], count: headers.count) ? headers : nil
+    }
+
+    private static func tableCells(_ line: Substring) -> [Substring]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|") else { return nil }
+        var body = Substring(trimmed)
+        if body.hasPrefix("|") {
+            body = body.dropFirst()
+        }
+        if body.hasSuffix("|") {
+            body = body.dropLast()
+        }
+        let cells = body.split(separator: "|", omittingEmptySubsequences: false)
+            .map { Substring($0.trimmingCharacters(in: .whitespaces)) }
+        return cells.count >= 2 ? cells : nil
+    }
+
+    private static func isTableSeparator(_ line: Substring, count: Int) -> Bool {
+        guard let cells = tableCells(line), cells.count == count else { return false }
+        return cells.allSatisfy { cell in
+            var inner = cell
+            if inner.hasPrefix(":") {
+                inner = inner.dropFirst()
+            }
+            if inner.hasSuffix(":") {
+                inner = inner.dropLast()
+            }
+            return inner.count >= 3 && inner.allSatisfy { $0 == "-" }
         }
     }
 }

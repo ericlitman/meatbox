@@ -190,6 +190,37 @@ struct EvidenceTextView: View {
             }.padding(.leading, 8)
         case .paragraph:
             text
+        case .table:
+            ScrollView(.horizontal) {
+                Grid(
+                    alignment: .leadingFirstTextBaseline,
+                    horizontalSpacing: 16,
+                    verticalSpacing: 8
+                ) {
+                    GridRow {
+                        ForEach(block.headers.indices, id: \.self) { index in
+                            Text(block.headers[index])
+                                .font(Appearance.metadata.weight(.semibold))
+                                .foregroundStyle(palette.metadata)
+                        }
+                    }
+                    ReaderDivider()
+                    ForEach(block.rows.indices, id: \.self) { row in
+                        if row > 0 {
+                            ReaderDivider()
+                        }
+                        GridRow {
+                            ForEach(block.rows[row].indices, id: \.self) { column in
+                                Text(block.rows[row][column])
+                                    .font(Appearance.body)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .scrollIndicators(.hidden)
         }
     }
 }
