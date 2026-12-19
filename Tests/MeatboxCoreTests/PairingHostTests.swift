@@ -4,11 +4,11 @@ import Testing
 
 struct PairingHostTests {
     @Test(arguments: [
-        ("pro14", "915364fe-caa3-4b9c-8a4e-9abb96c4e4c0", "pro14"),
-        ("  pro14 \n", "915364fe-caa3-4b9c-8a4e-9abb96c4e4c0", "pro14"),
-        ("   ", "915364fe-caa3-4b9c-8a4e-9abb96c4e4c0", "915364fe"),
-        ("", "915364fe-caa3-4b9c-8a4e-9abb96c4e4c0", "915364fe"),
-        (nil, "915364fe-caa3-4b9c-8a4e-9abb96c4e4c0", "915364fe"),
+        ("host-a", "a1b2c3d4-0000-4000-8000-000000000001", "host-a"),
+        ("  host-a \n", "a1b2c3d4-0000-4000-8000-000000000001", "host-a"),
+        ("   ", "a1b2c3d4-0000-4000-8000-000000000001", "a1b2c3d4"),
+        ("", "a1b2c3d4-0000-4000-8000-000000000001", "a1b2c3d4"),
+        (nil, "a1b2c3d4-0000-4000-8000-000000000001", "a1b2c3d4"),
         (nil, "short", "short"),
     ])
     func hostNameFallback(label: String?, environment: String, expected: String) {
@@ -32,7 +32,7 @@ struct PairingHostTests {
         private static let cases: [Case] = [
             Case(
                 name: "unrestricted host and nil global rule selects all available",
-                host: "pro14",
+                host: "host-a",
                 selection: .all(excluding: []),
                 projectRule: nil,
                 instances: ["inst-a": "p1"],
@@ -42,7 +42,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "unrestricted host and unrestricted global rule selects all available",
-                host: "pro14",
+                host: "host-a",
                 selection: .all(excluding: []),
                 projectRule: .all(excluding: []),
                 instances: ["inst-a": "p1"],
@@ -52,7 +52,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "unrestricted host with cross-host global exclusion uses mapped instances",
-                host: "pro14",
+                host: "host-a",
                 selection: .all(excluding: []),
                 projectRule: .all(excluding: ["repo:excluded-elsewhere"]),
                 instances: ["inst-a": "p1", "inst-b": "p2"],
@@ -62,7 +62,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "unrestricted host with selected global rule uses mapped instances",
-                host: "pro14",
+                host: "host-a",
                 selection: .all(excluding: []),
                 projectRule: .selected(["repo:a"]),
                 instances: ["inst-a": "p1"],
@@ -72,7 +72,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "selected host filters out stale mappings",
-                host: "pro14",
+                host: "host-a",
                 selection: .selected(["inst-a"]),
                 projectRule: .selected(["repo:a"]),
                 instances: ["inst-a": "p1", "inst-stale": "p2"],
@@ -82,7 +82,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "duplicate mapped project IDs collapse to unique set",
-                host: "pro14",
+                host: "host-a",
                 selection: .selected(["inst-a", "inst-b"]),
                 projectRule: nil,
                 instances: ["inst-a": "p1", "inst-b": "p1"],
@@ -92,7 +92,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "empty intersection with available returns empty",
-                host: "pro14",
+                host: "host-a",
                 selection: .selected(["inst-a"]),
                 projectRule: nil,
                 instances: ["inst-a": "p9"],
@@ -112,7 +112,7 @@ struct PairingHostTests {
             ),
             Case(
                 name: "revoked host returns empty",
-                host: "pro14",
+                host: "host-a",
                 selection: .all(excluding: []),
                 projectRule: nil,
                 instances: ["inst-a": "p1"],
@@ -143,14 +143,14 @@ struct PairingHostTests {
 
         @Test func legacyRecordWithoutLabelsDecodes() throws {
             let json = """
-            {"hosts":{},"selections":{"pro14":{"selected":{"_0":["a"]}}},
+            {"hosts":{},"selections":{"host-a":{"selected":{"_0":["a"]}}},
              "projectRule":{"selected":{"_0":["repo:a"]}},
-             "projects":{"repositories":{},"instances":{"pro14":{"a":"p1"}},
+             "projects":{"repositories":{},"instances":{"host-a":{"a":"p1"}},
              "applied":{},"knownIDs":["repo:a"]}}
             """
             let record = try JSONDecoder().decode(T3Record.self, from: Data(json.utf8))
             #expect(record.labels == nil)
-            #expect(record.publisherProjects("pro14", available: ["p1", "p2"]) == ["p1"])
+            #expect(record.publisherProjects("host-a", available: ["p1", "p2"]) == ["p1"])
         }
 
         @Test func pairingHostReadsMissingCorruptAndSavedRecords() throws {
@@ -158,7 +158,7 @@ struct PairingHostTests {
             defer { try? FileManager.default.removeItem(at: folder) }
             let missing = folder.appending(component: "missing.json")
             #expect(
-                T3Integration.pairingHost("pro14", available: ["p1", "p2"], file: missing)
+                T3Integration.pairingHost("host-a", available: ["p1", "p2"], file: missing)
                     == PairingHost()
             )
 
@@ -166,19 +166,19 @@ struct PairingHostTests {
             let corrupt = folder.appending(component: "corrupt.json")
             try Data("not json".utf8).write(to: corrupt)
             #expect(
-                T3Integration.pairingHost("pro14", available: ["p1", "p2"], file: corrupt)
+                T3Integration.pairingHost("host-a", available: ["p1", "p2"], file: corrupt)
                     == PairingHost()
             )
 
             var record = T3Record()
-            record.labels = ["env-1": "pro14"]
+            record.labels = ["env-1": "host-a"]
             record.selections["env-1"] = .selected(["inst-a"])
             record.projects.instances["env-1"] = ["inst-a": "p1", "inst-stale": "p2"]
             let saved = folder.appending(component: "saved.json")
             try record.save(saved)
             #expect(
                 T3Integration.pairingHost("env-1", available: ["p1", "p2"], file: saved)
-                    == PairingHost(label: "pro14", selected: ["p1"])
+                    == PairingHost(label: "host-a", selected: ["p1"])
             )
         }
     }

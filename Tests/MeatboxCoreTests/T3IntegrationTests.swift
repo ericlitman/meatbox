@@ -70,7 +70,7 @@
         @Test func cleanUninstallForgetsSelections() async throws {
             let integration = try integration("""
             {"hosts":{},"selections":{"home":{"selected":{"_0":["a"]}}},
-             "projectRule":{"selected":{"_0":["repo:a"]}},"labels":{"home":"pro14"},
+             "projectRule":{"selected":{"_0":["repo:a"]}},"labels":{"home":"host-a"},
              "projects":{"repositories":{},"instances":{},"applied":{},"knownIDs":["repo:a"]}}
             """)
             #expect(integration.registered)
