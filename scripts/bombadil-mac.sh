@@ -690,7 +690,7 @@ setup_steps = [
 for path in paths:
     is_recovery = path == recovery
     before = None
-    background = inline_web = scrolled = expanding = expanded = selected = sent = returned = False
+    background = opening_bg = inline_web = scrolled = expanding = expanded = selected = sent = returned = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -760,7 +760,12 @@ for path in paths:
                     if source == "filters" and pressed and screen == "inbox":
                         coverage["filters"] = True
                     if source == "evidence" and pressed == "background" and screen == source:
-                        background |= not before["token"] and after["token"]
+                        if not before["token"] and after["token"]:
+                            background, opening_bg = True, False
+                        elif not before["token"] and not before.get("backgroundOpen"):
+                            opening_bg = True
+                        else:
+                            opening_bg = False
                     if (tag == "Scroll" and control == "web" and source == screen
                             and source in ("evidence", "sheet") and before["position"]
                             and after["position"] and before["position"] != after["position"]):
@@ -783,6 +788,9 @@ for path in paths:
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
+                opening_bg &= screen == "evidence"
+                if opening_bg and after.get("token") is True:
+                    opening_bg, background = False, True
                 expanding &= screen in ("sheet", "unknown")
                 if expanding and screen == "sheet":
                     expanding, expanded = False, True
