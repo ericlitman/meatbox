@@ -182,7 +182,7 @@ import sys
 
 try:
     proc = subprocess.run(
-        ["lsof", "-nP", "-iTCP:7420", "-sTCP:LISTEN"], capture_output=True, text=True
+        ["lsof", "-w", "-nP", "-iTCP:7420", "-sTCP:LISTEN"], capture_output=True, text=True
     )
 except OSError as exc:
     print(f"lsof failed: {exc}", file=sys.stderr)
