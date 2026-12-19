@@ -186,7 +186,8 @@ struct MacRequestReaderView: View {
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
             viewport: editor.visual ? editor.viewport : nil,
-            restore: !hasNotice
+            restore: !hasNotice,
+            minimumPreview: editor.surface.detached ? ReaderMeasurements.minimum : 160
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inFlow, bar.hasContent {
