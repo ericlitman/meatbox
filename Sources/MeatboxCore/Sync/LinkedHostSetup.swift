@@ -239,13 +239,13 @@
 
     public extension LinkedHostSetup {
         func startPublisher(
-            _ command: String, runner: HostProviders.Runner, owner: HTTPInboxTransport, moved: Bool
+            _ command: String, runner: HostProviders.Runner, owner: HTTPInboxTransport
         ) async throws -> PublisherRollout {
             switch try await owner.publisherState(on: host, waiting: false) {
             case nil: return .outdatedServer
             case .pending: return .running
-            case .enrolled where !moved: return .enrolled
-            case .absent, .enrolled:
+            case .enrolled: return .enrolled
+            case .absent:
                 _ = try await launch(command, output: nil, runner: runner)
                 return .running
             }
@@ -258,23 +258,31 @@
                 if state == .pending {
                     continue
                 }
-                guard let receipt = try saved(), let thread = receipt.thread else {
+                let receipt = try saved()
+                guard let thread = receipt?.thread else {
                     guard state == .enrolled else { throw T3Error.mismatch }
+                    try forget(receipt)
                     return
                 }
                 guard try await settled(thread) else { continue }
                 switch try await owner.publisherState(on: host, waiting: false) {
-                case .enrolled: return
+                case .enrolled:
+                    try forget(receipt)
+                    return
                 case .pending: continue
                 case .absent, nil:
                     try Task.checkCancellation()
-                    if try saved()?.request == receipt.request {
-                        UserDefaults.standard.removeObject(forKey: key)
-                    }
+                    try forget(receipt)
                     throw T3Error.mismatch
                 }
             }
             throw CancellationError()
+        }
+
+        private func forget(_ receipt: Receipt?) throws {
+            if let receipt, try saved()?.request == receipt.request {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
         }
 
         private func settled(_ thread: String) async throws -> Bool {

@@ -248,7 +248,7 @@
             defer { UserDefaults.standard.removeObject(forKey: setup.key) }
             peer.withLock { $0.states = [.pending, .enrolled, nil, .absent, .absent] }
             func start() async throws -> PublisherRollout {
-                try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+                try await setup.startPublisher("cmd", runner: runner, owner: owner)
             }
             #expect(try await start() == .running)
             #expect(try await start() == .enrolled)
@@ -272,13 +272,12 @@
             let setup = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
             defer { UserDefaults.standard.removeObject(forKey: setup.key) }
             peer.withLock {
-                $0.states = [.absent, .absent, .pending, .enrolled, .enrolled]
+                $0.states = [.absent, .enrolled, .pending, .enrolled, .enrolled]
                 $0.settled = [false, true]
             }
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
-            let request = try setup.load().request
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
             try await setup.waitForPublisher(owner: owner)
-            #expect(try setup.load().request == request)
+            #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
             #expect(peer.withLock { $0.waits } == [false, true, true, true, false])
             #expect(peer.withLock { $0.settled.isEmpty })
         }
@@ -293,7 +292,7 @@
                 $0.states = [.absent, .absent, .absent]
                 $0.settled = [false]
             }
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
             let failed = try setup.load().request
             await #expect(throws: T3Error.denied) { try await setup.waitForPublisher(owner: owner) }
             #expect(try setup.load().request == failed)
@@ -305,12 +304,18 @@
                 try await setup.waitForPublisher(owner: owner)
             }
             #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
-            #expect(try setup.load().request != failed)
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            let enrolled = try setup.load().request
+            #expect(enrolled != failed)
             try await setup.waitForPublisher(owner: owner)
+            #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
+            peer.withLock { $0.states = [.absent] }
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            #expect(try peer.withLock { $0.launches.compactMap { $0["clientRequestId"]?.string } }
+                == [failed, enrolled, setup.load().request])
         }
 
-        @Test func movedEndpointStartsAFreshPublisherRollout() async throws {
+        @Test func movedEndpointLaunchesOnlyForAbsentHosts() async throws {
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
             let owner = try owner(url)
@@ -333,22 +338,19 @@
                 }
             }
             peer.withLock {
-                $0.states = [.absent] + Array(repeating: .enrolled, count: 6)
+                $0.states = [.absent, .enrolled, .enrolled, .enrolled, .absent, .absent]
                 $0.settled = [true]
             }
-            func start(_ setup: LinkedHostSetup) async throws -> String? {
-                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner,
-                                                   moved: setup.purpose != old.purpose)
-                return try setup.load().run
+            func start(_ setup: LinkedHostSetup) async throws -> PublisherRollout {
+                try await setup.startPublisher("publisher", runner: runner, owner: owner)
             }
-            let enrolled = try await start(old)
+            #expect(try await start(old) == .running)
             try await old.waitForPublisher(owner: owner)
-            #expect(try await start(old) == enrolled)
-            let refreshed = try await start(moved)
-            #expect(refreshed != enrolled)
-            #expect(try await start(moved) == refreshed)
-            #expect(try await start(returned) != enrolled)
-            #expect(peer.withLock { $0.launches.count } == 3)
+            #expect(try await start(moved) == .enrolled)
+            #expect(peer.withLock { $0.launches.count } == 1)
+            #expect(try await start(moved) == .running)
+            #expect(try await start(moved) == .running)
+            #expect(peer.withLock { $0.launches.count } == 2)
         }
 
         @Test func registrationAndPublisherFailuresAreIndependent() async throws {
@@ -384,8 +386,7 @@
                     $0.states = [.absent, .enrolled, .enrolled]
                     $0.settled = [true]
                 }
-                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner,
-                                                   moved: false)
+                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner)
                 try await setup.waitForPublisher(owner: owner)
             }
             let providers = peer.withLock {

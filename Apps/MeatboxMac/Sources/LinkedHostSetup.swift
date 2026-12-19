@@ -26,8 +26,7 @@ extension MacT3Integration {
             let purpose = LinkedHostSetup.publisherPurpose(for: account, migrationSeq: migrationSeq)
             let setup = LinkedHostSetup(host: host, purpose: purpose, client: client)
             do {
-                let rollout = try await setup.startPublisher(command, runner: runner, owner: owner,
-                                                             moved: migrationSeq > 0)
+                let rollout = try await setup.startPublisher(command, runner: runner, owner: owner)
                 switch rollout {
                 case .outdatedServer:
                     publisherStatus[host] = "Publisher setup · update the Meatbox server"
