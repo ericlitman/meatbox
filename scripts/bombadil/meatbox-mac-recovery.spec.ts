@@ -11,7 +11,8 @@ export const noRawInboxLoadError = loadError(/couldn['’]t load inbox|serverUpd
 
 const recovery = "Update your Meatbox server, then try again. " +
   "If it’s already current, check the server address.";
-let retrying = false;
+let pending = false;
+let retried = false;
 const banner = extract((raw: JSON) => {
   const state = raw as MacAppState;
   const { root, modal } = activeWindow(state);
@@ -23,8 +24,9 @@ const banner = extract((raw: JSON) => {
   const retry = nodes.find((n) => available(n) && n.enabled === true &&
     n.role === "AXButton" && label(n) === "Try Again");
   const path = ready ? retry?.path ?? "" : "";
-  const attempt = !!path && !retrying;
-  retrying ||= attempt;
+  retried ||= pending && !state.actionError;
+  const attempt = !!path && !retried;
+  pending = attempt;
   return { path, attempt, open: modal || ready ? [] : openInbox(state, nodes) };
 }).named("banner");
 

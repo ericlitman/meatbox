@@ -363,7 +363,10 @@ wait_until_ready() {
   local pid="$1" log="$2"
   shift 2
   until "$@"; do
-    kill -0 "$pid" 2>/dev/null || die "process $pid exited before it was ready (see $log)"
+    if ! kill -0 "$pid" 2>/dev/null; then
+      printf 'bombadil-mac.sh: process %s exited before it was ready (see %s)\n' "$pid" "$log" >&2
+      return 1
+    fi
     sleep 0.25
   done
 }
@@ -676,8 +679,8 @@ def identity_times():
     return times
 
 def correlated(start, end, times):
-    return any(prior <= start < retry <= end and retry - prior < 15000
-               for prior, retry in zip(times, times[1:]))
+    return any(times[0] <= start < retry <= end and retry - times[0] < 15000
+               for retry in times[1:])
 
 setup_steps = [
     ("settings", "setup", "chooser"), ("chooser", "other", "other"),
@@ -687,7 +690,7 @@ setup_steps = [
 for path in paths:
     is_recovery = path == recovery
     before = None
-    background = inline_web = scrolled = expanded = selected = sent = returned = False
+    background = inline_web = scrolled = expanding = expanded = selected = sent = returned = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -762,8 +765,8 @@ for path in paths:
                             and source in ("evidence", "sheet") and before["position"]
                             and after["position"] and before["position"] != after["position"]):
                         scrolled = True
-                    if source == "evidence" and pressed == "expand" and screen == "sheet":
-                        expanded = True
+                    if source == "evidence" and pressed == "expand":
+                        expanding = True
                     if source == "sheet" and pressed == "done" and screen == "evidence":
                         coverage["html_brief"] |= background and inline_web and expanded and scrolled
                         expanded = False
@@ -780,6 +783,9 @@ for path in paths:
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
+                expanding &= screen in ("sheet", "unknown")
+                if expanding and screen == "sheet":
+                    expanding, expanded = False, True
                 inline_web |= screen == "evidence" and after.get("inlineWeb") is True
                 if screen != "disposable":
                     selected = False
@@ -874,15 +880,22 @@ BOMBADIL_PID=""
 SURVIVOR_RC=0
 check_survivors || SURVIVOR_RC=1
 
+READBACK_RC=0
 RECOVERY_RC=0
 if [ "$SURVIVOR_RC" -eq 0 ]; then
-  with_seed_helper readback
-  start_recovery_stub
-  "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
-    --output-path "$OUT_DIR/meatbox-mac-recovery.bin" -- "${DRIVER_CMD[@]}" &
-  BOMBADIL_PID=$!
-  wait "$BOMBADIL_PID" || RECOVERY_RC=$?
-  BOMBADIL_PID=""
+  with_seed_helper readback &
+  wait "$!" || READBACK_RC=$?
+fi
+if [ "$SURVIVOR_RC" -eq 0 ] && [ "$READBACK_RC" -eq 0 ]; then
+  if start_recovery_stub; then
+    "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
+      --output-path "$OUT_DIR/meatbox-mac-recovery.bin" -- "${DRIVER_CMD[@]}" &
+    BOMBADIL_PID=$!
+    wait "$BOMBADIL_PID" || RECOVERY_RC=$?
+    BOMBADIL_PID=""
+  else
+    RECOVERY_RC=1
+  fi
   stop_pid "$STUB_PID"
   STUB_PID=""
   check_survivors || SURVIVOR_RC=1
@@ -897,6 +910,6 @@ fi
 if [ "$RECOVERY_RC" -ne 0 ]; then
   exit "$RECOVERY_RC"
 fi
-if [ "$SURVIVOR_RC" -ne 0 ] || [ "$SUMMARY_RC" -ne 0 ]; then
+if [ "$SURVIVOR_RC" -ne 0 ] || [ "$READBACK_RC" -ne 0 ] || [ "$SUMMARY_RC" -ne 0 ]; then
   exit 1
 fi

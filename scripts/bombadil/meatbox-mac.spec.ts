@@ -17,7 +17,7 @@ const questions = {
   disposable: "Record the disposable Bombadil answer?",
 };
 const filters = [
-  "All sections", "To answer", "Waiting", "Reference", "All projects", "local", "Clear filters",
+  "All sections", "To answer", "Answered", "Reference", "All projects", "Local", "Clear filters",
 ];
 const image = "Bombadil evidence image with three blue bars";
 const syncError = /couldn['’]t|server update required|offline|can’t reach|disconnected|try again/i;
@@ -151,7 +151,10 @@ function observe(state: MacAppState, previous: string) {
       const amber = buttons.find((n) => matches(n, "Record amber"));
       if (visible.includes("Your answer")) {
         view.screen = "receipt";
-        view.cobalt = visible.includes("Record cobalt");
+        const answer = visible.slice(visible.indexOf("Your answer") + 1);
+        const options = answer.indexOf("Options");
+        const chosen = options < 0 ? answer : answer.slice(0, options);
+        view.cobalt = chosen.includes("Record cobalt") && !chosen.includes("Record amber");
       } else if (cobalt && amber && !nodes.some((n) => n.role === "AXAlert")
           && !texts.some((t) => syncError.test(t) || answerError.test(t))
           && !state.actionError && !state.systemAlerts?.length) {
@@ -181,6 +184,7 @@ function observe(state: MacAppState, previous: string) {
 
 type View = ReturnType<typeof observe>;
 let last: View | undefined;
+let known = "";
 let searched = false;
 let filtered = false;
 let background = false;
@@ -195,8 +199,9 @@ let selected = false;
 
 const surface = extract((raw: JSON) => {
   const state = raw as MacAppState;
-  const view = observe(state, last?.screen ?? "");
+  const view = observe(state, known);
   const { screen } = view;
+  if (screen !== "unknown") known = screen;
   const before = last;
   last = view;
   sawInlineWeb ||= view.inlineWeb;
