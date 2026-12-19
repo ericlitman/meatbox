@@ -82,13 +82,18 @@ public enum EvidenceText: Sendable {
                 index += 2
                 var rows: [[Substring]] = []
                 while index < lines.count, let cells = tableCells(lines[index]) {
-                    let padded = cells.count >= headers.count ?
-                        Array(cells.prefix(headers.count)) :
-                        cells + Array(repeating: Substring(), count: headers.count - cells.count)
-                    rows.append(padded)
+                    rows.append(cells)
                     index += 1
                 }
-                blocks.append(Block(headers: headers, rows: rows))
+                let width = max(headers.count, rows.map(\.count).max() ?? 0)
+                let paddedHeaders = headers + Array(
+                    repeating: Substring(),
+                    count: width - headers.count
+                )
+                let paddedRows = rows.map { row in
+                    row + Array(repeating: Substring(), count: width - row.count)
+                }
+                blocks.append(Block(headers: paddedHeaders, rows: paddedRows))
             } else {
                 blocks.append(Block(lines[index]))
                 index += 1
@@ -109,11 +114,34 @@ public enum EvidenceText: Sendable {
         if body.hasPrefix("|") {
             body = body.dropFirst()
         }
-        if body.hasSuffix("|") {
+        if body.hasSuffix("|"), !body.hasSuffix("\\|") {
             body = body.dropLast()
         }
-        let cells = body.split(separator: "|", omittingEmptySubsequences: false)
-            .map { Substring($0.trimmingCharacters(in: .whitespaces)) }
+        var cells: [Substring] = []
+        var current = ""
+        var escaped = false
+        for character in body {
+            if escaped {
+                if character == "|" {
+                    current.append("|")
+                } else {
+                    current.append("\\")
+                    current.append(character)
+                }
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "|" {
+                cells.append(Substring(current.trimmingCharacters(in: .whitespaces)))
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        if escaped {
+            current.append("\\")
+        }
+        cells.append(Substring(current.trimmingCharacters(in: .whitespaces)))
         return cells.count >= 2 ? cells : nil
     }
 

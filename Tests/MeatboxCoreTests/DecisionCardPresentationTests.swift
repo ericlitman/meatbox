@@ -131,6 +131,25 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     #expect(table.rows[1].map { String($0.characters) } == ["2:00", "1", "Clean"])
 }
 
+@Test func markdownTablesPreserveEscapedPipesAndOverflowColumns() throws {
+    let item = try image("terms", type: "text/markdown")
+    let source = """
+    | Scope | Limit |
+    | --- | --- |
+    | A \\| B | $500 maximum |
+    | C | $100 | Extra detail |
+    """
+    guard case let .markdown(blocks) = EvidenceText(source, item: item), blocks.count == 1 else {
+        Issue.record("Expected single Markdown table block")
+        return
+    }
+    let table = blocks[0]
+    #expect(table.kind == .table)
+    #expect(table.headers.map { String($0.characters) } == ["Scope", "Limit", ""])
+    #expect(table.rows[0].map { String($0.characters) } == ["A | B", "$500 maximum", ""])
+    #expect(table.rows[1].map { String($0.characters) } == ["C", "$100", "Extra detail"])
+}
+
 @Test func plainEvidencePreservesMarkdownSyntax() throws {
     let source = "# Heading\n\n- [Fix ticket](https://example.org)\n"
     let item = try image("notes.txt", type: "text/plain")
