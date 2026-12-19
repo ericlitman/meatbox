@@ -12,6 +12,7 @@ struct ReplyFileLabel: View {
     var state: ReplyFileState?
     @Environment(\.palette) private var palette
     @Environment(\.displayScale) private var scale
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     @State private var verified: URL?
     @State private var thumbnail: CGImage?
     @State private var preview: URL?
@@ -40,7 +41,10 @@ struct ReplyFileLabel: View {
             }
         }
         .frame(minHeight: Appearance.thumbnail)
-        .task(id: retry) { await load() }
+        .task(id: heavyAttachmentsReady ? retry : -1) {
+            guard heavyAttachmentsReady else { return }
+            await load()
+        }
     }
 
     private var summary: some View {

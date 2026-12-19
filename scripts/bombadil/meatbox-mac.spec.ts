@@ -17,7 +17,8 @@ const questions = {
   disposable: "Record the disposable Bombadil answer?",
 };
 const filters = [
-  "All sections", "To answer", "Answered", "Reference", "All projects", "Local", "Clear filters",
+  "All sections", "To answer", "Waiting", "Answered", "Reference",
+  "All projects", "Local", "Clear filters",
 ];
 const image = "Bombadil evidence image with three blue bars";
 const syncError = /couldn['’]t|server update required|offline|can’t reach|disconnected|try again/i;
@@ -49,7 +50,7 @@ function observe(state: MacAppState, previous: string) {
     if (node?.path) paths[key] = node.path;
   };
   const view = {
-    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false,
+    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
     screen: "unknown", paths, query: "", token: false, backgroundOpen: false, image: false,
     cobalt: false, position: "", listFocused: false, seededSelection: false,
     open: [] as ActionTemplate[],
@@ -124,14 +125,16 @@ function observe(state: MacAppState, previous: string) {
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
     view.query = typeof search?.value === "string" ? search.value : "";
-    let answered = false;
+    let submittedSection = false;
     for (const n of nodes) {
-      if (nodeTexts(n).includes("Answered")) answered = true;
-      if (nodeTexts(n).includes("Reference")) answered = false;
+      const texts = nodeTexts(n);
+      if (texts.includes("Waiting") || texts.includes("Answered")) submittedSection = true;
+      if (texts.includes("To answer") || texts.includes("Reference")) submittedSection = false;
       if (!available(n) || !["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
       for (const [key, q] of Object.entries(questions)) {
         if (!matches(n, q)) continue;
-        const history = key === "disposable" && (answered || /\bAnswered\b/.test(label(n)));
+        const history = key === "disposable" && (submittedSection ||
+          /\bAnswered\b|Saved · Waiting for agent/.test(label(n)));
         const name = history ? "history" : key;
         if (!paths[name]) target(name, n);
         view.seededSelection ||= !!n.selected;
@@ -169,6 +172,7 @@ function observe(state: MacAppState, previous: string) {
       }
     } else if (view.screen === "evidence") {
       view.inlineWeb = !!web;
+      view.loading = visible.includes("Loading evidence");
       view.token = visible.some((t) => t.includes("BMB-BG-42"));
       view.backgroundOpen = texts.some((t) => t.includes("BMB-BG-42"));
       view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
@@ -266,6 +270,7 @@ const directed = actions((): ActionTemplate[] => {
     case "receipt": return choose(p.inbox);
     case "evidence": {
       if (v.expanded) return choose(p.inbox);
+      if (v.loading) return [{ Wait: {} }];
       if (!v.background && !v.backgroundOpen && p.background) return choose(p.background);
       const ready = v.sawInlineWeb && v.pictured && v.background;
       if (ready && p.expand) return choose(p.expand);

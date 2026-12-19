@@ -25,6 +25,7 @@ final class MacSurface {
         didSet { attachedCard = nil }
     }
 
+    var heavyAttachmentsReady = true
     var sidebar = false
     var pinned = false
     var constrained = false

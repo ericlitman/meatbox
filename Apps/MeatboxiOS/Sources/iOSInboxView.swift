@@ -27,11 +27,11 @@ struct IOSInboxView: View {
     var body: some View {
         NavigationStack(path: $app.path) {
             inboxContent
-                .onChange(of: store.projection.rows, initial: true) { _, rows in
+                .onChange(of: store.projection.rows, initial: true) {
                     if appliesLive {
                         applyLive()
                     } else {
-                        buffer.update(rows, holding: true)
+                        buffer.update(contents(live, now: Date()).rows, holding: true)
                     }
                 }
                 .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
@@ -69,7 +69,7 @@ struct IOSInboxView: View {
                     try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
                     guard !Task.isCancelled else { return }
                     if scrolling {
-                        buffer.update(store.projection.rows, holding: true)
+                        buffer.update(contents(live, now: Date()).rows, holding: true)
                     } else {
                         advance()
                     }
@@ -150,17 +150,31 @@ extension IOSInboxView {
         buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
     }
 
+    private var live: InboxSnapshot {
+        InboxSnapshot(cache: store.cache, freshness: store.freshness, unsynced: store.unsynced)
+    }
+
     private func applyLive() {
-        let live = InboxSnapshot(cache: store.cache, freshness: store.freshness,
-                                 unsynced: store.unsynced)
-        shown = live
-        buffer.update(project(live, now: Date()), holding: false)
+        let snapshot = live
+        shown = snapshot
+        buffer.update(contents(snapshot, now: Date()).rows, holding: false)
     }
 
     private func advance() {
         guard let shown else { return }
-        buffer.update(project(shown, now: Date()), holding: false)
-        buffer.update(store.projection.rows, holding: true)
+        buffer.update(contents(shown, now: Date()).rows, holding: false)
+        buffer.update(contents(live, now: Date()).rows, holding: true)
+    }
+
+    private func updateHistory(_ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+                applyLive()
+            } catch {
+                app.error = error.localizedDescription
+            }
+        }
     }
 
     private var envelopeUpdates: Int {
@@ -169,9 +183,16 @@ extension IOSInboxView {
         return Set(live.keys).union(seen.keys).filter { live[$0] != seen[$0] }.count
     }
 
-    private func project(_ snapshot: InboxSnapshot, now: Date) -> [PendingDecisionSummary] {
-        InboxOrdering.project(snapshot.cache, freshness: snapshot.freshness, filter: store.filter,
-                              now: now, unsynced: snapshot.unsynced).rows
+    private func contents(
+        _ snapshot: InboxSnapshot, now: Date
+    ) -> (rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?) {
+        let result = InboxOrdering.project(snapshot.cache, freshness: snapshot.freshness,
+                                           filter: store.filter, now: now,
+                                           unsynced: snapshot.unsynced)
+        guard store.filter == InboxFilter() else { return (result.rows, nil) }
+        let recent = InboxOrdering.recentAnswered(result, cache: snapshot.cache, now: now)
+        let rows = result[.toAnswer] + result[.waiting] + recent.visible + result[.reference]
+        return (rows, recent)
     }
 
     private var deadline: Date? {
@@ -189,6 +210,15 @@ extension IOSInboxView {
 
     @ViewBuilder private var notices: some View {
         InboxSummary(store: store, rows: buffer.rows)
+        if store.filter == InboxFilter(), store.canUndoClearRecentHistory {
+            HStack {
+                Text("Recent history cleared")
+                Spacer()
+                Button("Undo") { updateHistory { try await store.undoClearRecentHistory() } }
+                    .buttonStyle(.borderless)
+            }
+            .font(Appearance.metadata)
+        }
         ForEach(pinnedChecks, id: \.identity.requestId) { request in
             Button {
                 app.path = [request.identity.requestId]
@@ -209,7 +239,10 @@ extension IOSInboxView {
 
     @ViewBuilder private var content: some View {
         let envelopes = unsupported
-        if buffer.rows.isEmpty, envelopes.isEmpty {
+        let recent = contents(shown ?? live, now: Date()).recent
+        let hasHistory = (recent?.totalCount ?? 0) > 0
+        let canUndo = recent != nil && store.canUndoClearRecentHistory
+        if buffer.rows.isEmpty, envelopes.isEmpty, !hasHistory, !canUndo {
             InboxEmpty(store: store) {
                 Task { await app.refresh() }
             } repair: { app.repair() }
@@ -217,7 +250,8 @@ extension IOSInboxView {
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
             let rows = buffer.rows.filter { $0.section == section }
-            if !rows.isEmpty || (section == .reference && !envelopes.isEmpty) {
+            let reference = section == .reference && !envelopes.isEmpty
+            if !rows.isEmpty || reference || (section == .answered && hasHistory) {
                 Section {
                     entries(rows)
                     if section == .reference {
@@ -226,13 +260,34 @@ extension IOSInboxView {
                         }
                     }
                 } header: {
-                    InboxHeading(section: section, rows: rows)
+                    heading(section, rows: rows, recent: recent)
                         .padding(.horizontal, Appearance.rowInset)
                         .listRowInsets(EdgeInsets())
                 }
                 .listSectionSeparator(.hidden)
             }
         }
+    }
+
+    private func heading(
+        _ section: InboxSection, rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?
+    ) -> some View {
+        HStack {
+            InboxHeading(section: section, rows: rows)
+            if section == .answered, let recent {
+                Spacer()
+                if !rows.isEmpty {
+                    Button("Clear recent history") {
+                        updateHistory { try await store.clearRecentHistory(rows) }
+                    }
+                }
+                if recent.hiddenCount > 0 {
+                    Button("View all") { store.filter.section = .answered }
+                }
+            }
+        }
+        .font(Appearance.metadata)
+        .buttonStyle(.borderless)
     }
 
     private func open(_ row: PendingDecisionSummary) {

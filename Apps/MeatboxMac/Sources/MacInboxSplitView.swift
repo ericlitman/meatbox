@@ -21,8 +21,13 @@ struct MacQueueView: View {
         hovering || scrolling || moving
     }
 
-    private var rows: [PendingDecisionSummary] {
-        store.projection.rows
+    private var contents: (rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?) {
+        let projection = store.projection
+        guard store.filter == InboxFilter() else { return (projection.rows, nil) }
+        let recent = InboxOrdering.recentAnswered(projection, cache: store.cache)
+        let rows = projection[.toAnswer] + projection[.waiting] + recent.visible
+            + projection[.reference]
+        return (rows, recent)
     }
 
     private var unsupported: [UnsupportedEnvelope] {
@@ -32,6 +37,9 @@ struct MacQueueView: View {
     }
 
     var body: some View {
+        let (rows, recent) = contents
+        let hasHistory = (recent?.totalCount ?? 0) > 0
+        let canUndo = recent != nil && store.canUndoClearRecentHistory
         VStack(spacing: 0) {
             filters
             ScrollViewReader { proxy in
@@ -40,8 +48,10 @@ struct MacQueueView: View {
                         Set(buffer.rows.map(\.projectId)).count > 1
                     ForEach(InboxSection.allCases, id: \.self) { section in
                         let items = buffer.rows.filter { $0.section == section }
-                        if !items.isEmpty || (section == .reference && !unsupported.isEmpty) {
-                            InboxHeading(section: section, rows: items)
+                        let reference = section == .reference && !unsupported.isEmpty
+                        let history = section == .answered && hasHistory
+                        if !items.isEmpty || reference || history {
+                            heading(section, items: items, recent: recent)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Appearance.rowInset)
                                 .padding(.top, 20).padding(.bottom, 8)
@@ -67,7 +77,9 @@ struct MacQueueView: View {
                 .focused($navigating)
                 .onAppear { navigating = !surface.detached && !rows.isEmpty }
                 .onKeyPress(.return) {
-                    guard let row = surface.highlight else { return .ignored }
+                    guard let row = buffer.visibleRows.first(where: {
+                        $0.id == surface.highlight?.id
+                    }) else { return .ignored }
                     open(row)
                     return .handled
                 }
@@ -135,7 +147,7 @@ struct MacQueueView: View {
                 }
                 .onChange(of: store.filter) { syncBuffer(rows, holding: false) }
                 .overlay {
-                    if buffer.rows.isEmpty, unsupported.isEmpty {
+                    if buffer.rows.isEmpty, unsupported.isEmpty, !hasHistory, !canUndo {
                         InboxEmpty(store: store) {
                             Task { await surface.workspace.refreshManually() }
                         } repair: { surface.workspace.coordinator?.panel.visit(.pairing) }
@@ -151,6 +163,40 @@ struct MacQueueView: View {
             searching = active
             if !active, wasSearching, !buffer.visibleRows.isEmpty {
                 navigating = true
+            }
+        }
+    }
+}
+
+extension MacQueueView {
+    private func heading(
+        _ section: InboxSection, items: [PendingDecisionSummary], recent: RecentAnsweredHistory?
+    ) -> some View {
+        HStack {
+            InboxHeading(section: section, rows: items)
+            if section == .answered, let recent {
+                Spacer()
+                if !items.isEmpty {
+                    Button("Clear recent history") {
+                        updateHistory { try await store.clearRecentHistory(items) }
+                    }
+                }
+                if recent.hiddenCount > 0 {
+                    Button("View all") { store.filter.section = .answered }
+                }
+            }
+        }
+        .font(Appearance.metadata)
+        .buttonStyle(.borderless)
+    }
+
+    private func updateHistory(_ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+                syncBuffer(contents.rows, holding: false)
+            } catch {
+                surface.workspace.message = error.localizedDescription
             }
         }
     }
@@ -212,6 +258,15 @@ struct MacQueueView: View {
             } else {
                 InboxSummary(store: store, rows: buffer.rows)
             }
+            if store.filter == InboxFilter(), store.canUndoClearRecentHistory {
+                HStack {
+                    Text("Recent history cleared")
+                    Spacer()
+                    Button("Undo") { updateHistory { try await store.undoClearRecentHistory() } }
+                        .buttonStyle(.borderless)
+                }
+                .font(Appearance.metadata)
+            }
             if surface.detached || surface.searching || !store.filter.search.isEmpty {
                 HStack(spacing: 4) {
                     searchField
@@ -236,7 +291,7 @@ struct MacQueueView: View {
             }
             if surface.stale || buffer.updateCount > 0 {
                 Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
-                    syncBuffer(rows, holding: false)
+                    syncBuffer(contents.rows, holding: false)
                     surface.stale = false
                 }
             }

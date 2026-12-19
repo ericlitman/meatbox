@@ -230,6 +230,17 @@ public struct InboxActionController: Sendable {
         try await engine.enqueue(pending, request: request)
     }
 
+    public func clearRecentHistory(_ rows: [PendingDecisionSummary]) async throws {
+        guard rows.allSatisfy({ $0.accountId == engine.drafts.account.accountId }) else {
+            throw InboxError.wrongAccount
+        }
+        try await engine.clearRecentHistory(rows.compactMap(\.settledIdentity))
+    }
+
+    public func undoClearRecentHistory() async throws {
+        try await engine.undoClearRecentHistory()
+    }
+
     public func snooze(_ id: RequestId, until: Date?) async throws {
         try await engine.snooze(id, until: until)
     }

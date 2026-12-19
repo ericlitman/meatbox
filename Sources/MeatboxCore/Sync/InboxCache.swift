@@ -5,6 +5,11 @@ struct AskBackSettlement: Codable, Equatable, Sendable {
     let anchors: [AttachmentId]
 }
 
+private struct ClearedHistoryState: Codable, Sendable {
+    var hidden: Set<SettledReceiptIdentity>
+    var lastCleared: [SettledReceiptIdentity]
+}
+
 public struct InboxCache: Codable, Sendable {
     public private(set) var cursor: UInt64?
     public private(set) var configVersion: UInt64?
@@ -18,6 +23,49 @@ public struct InboxCache: Codable, Sendable {
     public internal(set) var snoozed: [RequestId: Date] = [:]
     public private(set) var tokenHash: String?
     private var askBackSettlements: [AskBackSettlement]?
+
+    private var clearedHistory: ClearedHistoryState?
+
+    public var hiddenAnswered: Set<SettledReceiptIdentity> {
+        clearedHistory?.hidden ?? []
+    }
+
+    public var lastClearedAnswered: [SettledReceiptIdentity] {
+        clearedHistory?.lastCleared ?? []
+    }
+
+    public var canUndoClearRecentHistory: Bool {
+        !lastClearedAnswered.isEmpty
+    }
+
+    mutating func clearRecentHistory(_ identities: [SettledReceiptIdentity], now: Date) {
+        let recent = recentSettledIdentities(now: now)
+        var hidden = hiddenAnswered
+        let added = identities.filter { recent.contains($0) && hidden.insert($0).inserted }
+        if !added.isEmpty {
+            clearedHistory = ClearedHistoryState(hidden: hidden, lastCleared: added)
+        }
+    }
+
+    mutating func undoClearRecentHistory() {
+        let restored = lastClearedAnswered
+        clearedHistory?.hidden.subtract(restored)
+        clearedHistory?.lastCleared = []
+    }
+
+    mutating func pruneHistory(now: Date) {
+        guard cursor != nil, var history = clearedHistory else { return }
+        history.hidden.formIntersection(recentSettledIdentities(now: now))
+        history.lastCleared = history.lastCleared.filter(history.hidden.contains)
+        clearedHistory = history.hidden.isEmpty ? nil : history
+    }
+
+    private func recentSettledIdentities(now: Date) -> Set<SettledReceiptIdentity> {
+        var settled = self
+        settled.journal = []
+        let answered = InboxOrdering.project(settled, freshness: .live, now: now)[.answered]
+        return Set(answered.filter { $0.historyDeadline > now }.compactMap(\.settledIdentity))
+    }
 
     var pendingAskBackSettlements: [AskBackSettlement] {
         get { askBackSettlements ?? [] }

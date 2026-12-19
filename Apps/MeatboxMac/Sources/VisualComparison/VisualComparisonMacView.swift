@@ -8,6 +8,7 @@ struct PlatformComparison: View {
     @FocusState private var focused: Bool
     @Environment(\.palette) private var palette
     @Environment(\.displayScale) private var scale
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
 
     private var automatic: Bool {
         ComparisonLayout.columns(count: review.frames.count, width: width) == 1
@@ -19,6 +20,10 @@ struct PlatformComparison: View {
 
     private var visibleFrames: [VisualFrame] {
         flipping ? review.flipFrames : review.frames
+    }
+
+    private var rasters: VisualReview.Rasters {
+        review.rasters(review.inspecting ? [] : visibleFrames)
     }
 
     var body: some View {
@@ -70,11 +75,10 @@ struct PlatformComparison: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .inspection(review)
-        .task(id: review.rasters(review.inspecting ? [] : visibleFrames)) {
-            if !review.inspecting {
-                await review.prepare(visibleFrames)
-            }
+        .inspection(review, ready: heavyAttachmentsReady)
+        .task(id: heavyAttachmentsReady ? rasters : nil) {
+            guard heavyAttachmentsReady, !review.inspecting else { return }
+            await review.prepare(visibleFrames)
         }
         .onChange(of: flipping) {
             review.annotations.endNoteEdit()

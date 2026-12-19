@@ -161,7 +161,7 @@ struct InboxRowContent: View {
             tokens.append(Text(verbatim: row.project.name))
         }
         switch row.status {
-        case .open, .reference, .received, .agent: break
+        case .open, .reference, .received: break
         case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
         default: tokens.append(Text(row.status.rawValue))
         }
@@ -235,6 +235,7 @@ struct RowThumbnail: View {
     var height: CGFloat?
     var fallback: String?
     @Environment(\.displayScale) private var scale
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     @State private var image: VerifiedImage?
 
     var body: some View {
@@ -256,11 +257,13 @@ struct RowThumbnail: View {
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
             }
         }
-        .task {
-            image = try? await VerifiedImage.load(media,
-                                                  maxPixelSize: Int(max(height ?? side, side) *
-                                                      scale),
-                                                  from: files)
+        .task(id: heavyAttachmentsReady) {
+            guard heavyAttachmentsReady else { return }
+            if let loaded = try? await VerifiedImage.load(
+                media, maxPixelSize: Int(max(height ?? side, side) * scale), from: files
+            ) {
+                image = loaded
+            }
         }
     }
 }

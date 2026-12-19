@@ -15,6 +15,19 @@ struct ReviewSample: View {
     let store: AttachmentStore?
     let session: DraftSession?
     let writable: Bool
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
+
+    var body: some View {
+        if heavyAttachmentsReady {
+            SampleContent(source: self)
+        } else {
+            ProgressView("Loading sample")
+        }
+    }
+}
+
+private struct SampleContent: View {
+    let source: ReviewSample
     @AppStorage("playbackRate") private var rate = 1.0
     @State private var content: TextPreview?
     @State private var still: Image?
@@ -34,9 +47,9 @@ struct ReviewSample: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let sample, let store {
+            if let sample = source.sample, let store = source.store {
                 if let attachment = sample.brief {
-                    BriefEvidence(request: request, item: attachment, files: store)
+                    BriefEvidence(request: source.request, item: attachment, files: store)
                 } else if failed || controller.failure {
                     Label("Couldn’t load this clip.", systemImage: "exclamationmark.triangle")
                     Button("Retry", systemImage: "arrow.clockwise") { attempt += 1 }
@@ -55,9 +68,10 @@ struct ReviewSample: View {
                     ProgressView("Loading sample", value: Double(received),
                                  total: Double(sample.media.byteSize.value))
                 }
-                if let source = sample.transcript, source.attachment.isHTML {
+                if let transcript = sample.transcript, transcript.attachment.isHTML {
                     DisclosureGroup("Transcript") {
-                        BriefEvidence(request: request, item: source.attachment, files: store)
+                        BriefEvidence(request: source.request, item: transcript.attachment,
+                                      files: store)
                     }
                 } else if let transcript, transcript.source == sample.transcript {
                     DisclosureGroup("Transcript") {
@@ -72,44 +86,40 @@ struct ReviewSample: View {
             }
         }
         .insetOptionSurface()
-        .task(id: SampleLoad(sample: sample, attempt: attempt)) { await load() }
+        .task(id: SampleLoad(sample: source.sample, attempt: attempt)) { await load() }
         .onChange(of: controller.state) { _, state in
-            guard ready, state.moved, let session,
-                  state.playheadMs != session.document.playheadMs(for: item),
+            guard ready, state.moved, let session = source.session,
+                  state.playheadMs != session.document.playheadMs(for: source.item),
                   !state.isPlaying || Date().timeIntervalSince(savedAt) >= 2 else { return }
             remember(state.playheadMs)
         }
-        .onDisappear {
-            if ready {
-                controller.pause()
-                if controller.state.moved {
-                    remember(controller.state.playheadMs)
-                }
-            }
-            controller.stop()
-        }
+        .onDisappear { stop() }
     }
 
     private func remember(_ playheadMs: Int64) {
-        guard writable, let session else { return }
-        let item = item
+        guard source.writable, let session = source.session else { return }
+        let item = source.item
         savedAt = Date()
         session.update { $0.remember(playheadMs: playheadMs, for: item) }
         controller.state.saved()
     }
 
-    private func load() async {
+    private func stop() {
+        controller.stop()
         if ready, controller.state.moved {
             remember(controller.state.playheadMs)
         }
-        controller.stop()
+    }
+
+    private func load() async {
+        stop()
         ready = false
         content = nil
         still = nil
         transcript = nil
         failed = false
         controller.failure = false
-        guard let sample, let store else { return }
+        guard let sample = source.sample, let store = source.store else { return }
         do {
             received = 0
             let report: @Sendable (Int64) -> Void = { count in
@@ -122,7 +132,6 @@ struct ReviewSample: View {
                 try Task.checkCancellation()
                 transcript = preview.map { (source, $0.text) }
             }
-            try Task.checkCancellation()
             content = text
             still = image
             guard sample.presentation == .playback else { return }
@@ -130,10 +139,10 @@ struct ReviewSample: View {
                                                                     refresh: attempt > 0)
             try Task.checkCancellation()
             let restoring = MediaPlaybackState(
-                playheadMs: session?.document.playheadMs(for: item) ?? 0,
+                playheadMs: source.session?.document.playheadMs(for: source.item) ?? 0,
                 rate: Float(rate)
             )
-            try await controller.load(playback, title: title, blind: sample.blind,
+            try await controller.load(playback, title: source.title, blind: sample.blind,
                                       restoring: restoring)
             ready = true
         } catch {
@@ -156,7 +165,7 @@ struct ReviewSample: View {
         case .image:
             let limit = Int(VerifiedImageCache<VerifiedImage>.maxPixelSize)
             let image = try await VerifiedImage.load(sample.media, maxPixelSize: limit, from: store)
-            return (nil, Image(image.pixels, scale: 1, orientation: .up, label: Text(title)))
+            return (nil, Image(image.pixels, scale: 1, orientation: .up, label: Text(source.title)))
         case .playback:
             _ = try await store.file(for: sample.media, progress: progress)
             return (nil, nil)
@@ -164,15 +173,15 @@ struct ReviewSample: View {
     }
 }
 
-extension ReviewSample {
+extension SampleContent {
     @ViewBuilder private func controls(_ sample: Sample) -> some View {
         if BlindMetadataSanitizer.mimeType(sample.mediaType).hasPrefix("video/") {
             VideoSurface(player: controller.player) { point in
-                guard writable, anchor == nil, !controller.state.isPlaying else { return }
+                guard source.writable, anchor == nil, !controller.state.isPlaying else { return }
                 capture(point)
             }
             .aspectRatio(16 / 9, contentMode: .fit)
-            .accessibilityLabel(title)
+            .accessibilityLabel(source.title)
         }
         if let duration = controller.state.durationMs, duration > 0 {
             timeline(duration: duration, peaks: sample.peaks)
@@ -183,11 +192,7 @@ extension ReviewSample {
             }
             let playing = controller.state.isPlaying
             Button(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill") {
-                if controller.state.isPlaying {
-                    controller.pause()
-                } else {
-                    controller.play()
-                }
+                controller.state.isPlaying ? controller.pause() : controller.play()
             }
             Button("Forward 10 seconds", systemImage: "goforward.10") {
                 controller.skip(forward: true)
@@ -204,7 +209,7 @@ extension ReviewSample {
         .labelStyle(.iconOnly)
         .buttonStyle(ReaderButton())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(source.title)
     }
 
     @ViewBuilder private func timeline(duration: Int64, peaks: [UInt8]?) -> some View {
@@ -236,7 +241,7 @@ extension ReviewSample {
     }
 
     private func capture(_ point: NormalizedPoint? = nil) {
-        anchor = PlayheadAnchor(item: item, playheadMs: ready ? controller.instant : nil,
+        anchor = PlayheadAnchor(item: source.item, playheadMs: ready ? controller.instant : nil,
                                 point: point)
         if ready {
             controller.pause()
@@ -244,7 +249,7 @@ extension ReviewSample {
     }
 
     @ViewBuilder private var notes: some View {
-        let saved = session?.document.notes(for: [item]) ?? []
+        let saved = source.session?.document.notes(for: [source.item]) ?? []
         ForEach(saved.indices, id: \.self) { index in
             let entry = saved[index]
             Text((entry.playheadMs.map { timestamp(Int64($0.value)) + " · " } ?? "") + entry.text)
@@ -255,9 +260,9 @@ extension ReviewSample {
             }
             TextField("Note", text: $note, axis: .vertical)
             Button("Save note") {
-                guard writable else { return }
+                guard source.writable else { return }
                 let text = note
-                session?.update { $0.addNote(text, at: anchor) }
+                source.session?.update { $0.addNote(text, at: anchor) }
                 note = ""
                 self.anchor = nil
             }
@@ -266,7 +271,7 @@ extension ReviewSample {
                 note = ""
                 self.anchor = nil
             }
-        } else if writable {
+        } else if source.writable {
             Button(ready ? "Note at playhead" : "Add note") { capture() }
                 .buttonStyle(ReaderButton())
         }

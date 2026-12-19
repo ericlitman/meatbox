@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MacEvidenceView: View {
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     let request: DecisionRequest
     let item: Attachment
     let workspace: MacWorkspace
@@ -22,7 +23,9 @@ struct MacEvidenceView: View {
     @State private var poster: CGImage?
 
     var body: some View {
-        if item.isHTML {
+        if !heavyAttachmentsReady {
+            EvidenceLoading(item: item, blind: blind)
+        } else if item.isHTML {
             BriefEvidence(request: request, item: item, files: workspace.media)
                 .environment(\.attachmentRefreshes, workspace.manualRefreshes)
         } else {

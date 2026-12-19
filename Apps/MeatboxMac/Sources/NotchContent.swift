@@ -54,6 +54,7 @@ struct NotchContent: View {
         .font(Appearance.body)
         .foregroundStyle(palette.text)
         .environment(\.palette, palette)
+        .environment(\.heavyAttachmentsReady, surface.detached || surface.heavyAttachmentsReady)
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
         .task(id: workspace.count) {

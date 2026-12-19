@@ -49,6 +49,7 @@ private struct ReviewBody: View {
     let receipt: Bool
     let offer: (AnswerPayload?) -> Void
     let order: ([String]) -> Void
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     @State private var review: VisualReview
     @State private var now = Date()
 
@@ -133,7 +134,7 @@ private struct ReviewBody: View {
             }
             review.annotations.endNoteEdit()
         }
-        .task(id: request) {
+        .onChange(of: request, initial: true) {
             if !review.annotations.reviews(request) {
                 var annotations = review.annotations
                 annotations.revise(request)
@@ -143,6 +144,9 @@ private struct ReviewBody: View {
             if !review.accepts(request) {
                 review.annotations.endNoteEdit()
             }
+        }
+        .task(id: heavyAttachmentsReady ? request : nil) {
+            guard heavyAttachmentsReady else { return }
             await review.verify()
         }
     }
@@ -222,12 +226,11 @@ extension ReviewBody {
             }
         }
         .frame(maxWidth: Appearance.measure)
-        .task(id: review.inspecting ? nil : review.rasters([lead])) {
-            if !review.inspecting {
-                await review.prepare([lead])
-            }
+        .task(id: heavyAttachmentsReady && !review.inspecting ? review.rasters([lead]) : nil) {
+            guard heavyAttachmentsReady, !review.inspecting else { return }
+            await review.prepare([lead])
         }
-        .inspection(review)
+        .inspection(review, ready: heavyAttachmentsReady)
     }
 
     private func otherOption(_ frame: VisualFrame, at index: Int, answered: Bool) -> some View {

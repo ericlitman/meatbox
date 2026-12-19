@@ -3,26 +3,29 @@ import MeatboxCore
 
 final class NotchPanel: NSPanel {
     let body = NotchBodyView()
-    let mark = NSButton()
     private let decoration = NSWindow(contentRect: .zero, styleMask: .borderless,
                                       backing: .buffered, defer: true)
     private let shadow = CALayer()
     private let bridge = CALayer()
     private weak var host: NSView?
-    private var current = NotchMotion.State(rect: .zero, shape: .init(.collapsed, flat: true))
+    private var current = NotchMotion.State(size: .zero, shape: .init(.collapsed, flat: true))
     var motion: NotchMotion?
     var driver: CADisplayLink?
-    var visiting = false
+    private var envelope: NotchLayout?
+    private var shadowTarget: NotchLayout?
+    private var inside = false
+    var hover: ((Bool) -> Void)?
+    var didSettle: (() -> Void)?
+    var visiting = false {
+        didSet { updatePointer() }
+    }
+
     override var canBecomeKey: Bool {
         visiting
     }
 
-    var bodyScreenRect: CGRect {
-        convertToScreen(body.convert(body.bounds, to: nil))
-    }
-
-    func bodyContains(_ point: CGPoint) -> Bool {
-        body.bodyContains(body.convert(point, from: nil))
+    var mark: NSButton {
+        body.mark
     }
 
     init() {
@@ -37,14 +40,7 @@ final class NotchPanel: NSPanel {
         animationBehavior = .none
         contentView?.wantsLayer = true
         contentView?.addSubview(body)
-        mark.isBordered = false
-        mark.imagePosition = .imageOnly
-        mark.imageScaling = .scaleNone
-        mark.appearance = NSAppearance(named: .darkAqua)
-        mark.focusRingType = .none
-        mark.setButtonType(.momentaryChange)
-        mark.toolTip = "Open Meatbox"
-        body.addSubview(mark)
+        acceptsMouseMovedEvents = true
         decoration.ignoresMouseEvents = true
         decoration.collectionBehavior = collectionBehavior
         decoration.level = level
@@ -54,6 +50,8 @@ final class NotchPanel: NSPanel {
         shadow.shadowColor = NSColor.black.cgColor
         shadow.shadowOffset = CGSize(width: 0, height: -6)
         shadow.shadowRadius = 18
+        shadow.shadowOpacity = 0.22
+        shadow.opacity = 0
         bridge.backgroundColor = NSColor.black.cgColor
         for window in [self, decoration] {
             window.hasShadow = false
@@ -64,61 +62,68 @@ final class NotchPanel: NSPanel {
 
     override func orderOut(_ sender: Any?) {
         stopLink()
+        envelope = nil
+        shadowTarget = nil
+        inside = false
+        dropOutgoing()
         hideDecoration()
         super.orderOut(sender)
     }
 
     func relinquishKey() {
         guard isKeyWindow else { return }
-        orderOut(nil)
+        captureMotion()
+        super.orderOut(nil)
         orderFrontRegardless()
     }
 
-    func fadeOut(_ host: NSView, closing: Bool) {
-        guard !host.isHidden, let layer = host.layer else { return }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = NotchMotion.fadeDuration(
-            closing: closing, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        )
-        layer.add(fade, forKey: "content")
+    private func captureMotion() {
+        if let motion {
+            current = motion.sample(at: CACurrentMediaTime()) ?? motion.target
+        }
+        stopLink()
     }
 
     func animate(to layout: NotchLayout, host: NSView?, from prior: NotchGeometry.Body) {
-        let rect = layout.frame
-        let geometry = layout.geometry
-        let mode = layout.mode
-        stopLink()
+        captureMotion()
         self.host = host
         let showing = !isVisible
-        let shape = NotchShapeState(mode, flat: geometry.neck == nil)
-        let anchored = current.rect == geometry.frame(size: current.rect.size)
+        let geometry = layout.geometry
+        let flat = geometry.neck == nil
+        let changed = envelope?.displayID != layout.displayID ||
+            envelope?.geometry.scale != geometry.scale || current.shape.flat != flat
         if showing {
-            current = NotchMotion.State(rect: rect, shape: shape,
-                                        opacity: 0, content: mode == .collapsed ? 0 : 1)
-        } else if !anchored || current.shape.flat != shape.flat {
-            current.rect = geometry.frame(size: current.rect.size)
-            current.shape = shape
-            current.velocity = .zero
-            current.progressVelocity = 0
+            dropOutgoing()
+            let mode = layout.reduced ? layout.mode : .collapsed
+            current = NotchMotion.State(size: geometry.frame(for: mode).size,
+                                        shape: .init(mode, flat: flat), opacity: 0)
+        } else if changed {
+            dropOutgoing()
+            current = NotchMotion.State(size: current.size, shape: .init(layout.mode, flat: flat),
+                                        opacity: current.opacity, content: current.content)
         }
-        let transition = NotchMotion(
-            from: current, to: layout, prior: prior,
-            reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        )
+        let replacing = layout.mode != .collapsed && current.shadowOpacity > 0 &&
+            !matchesShadow(layout)
+        let transition = NotchMotion(from: current, to: layout, prior: prior,
+                                     replacingShadow: replacing)
         motion = transition
-        let bounds = geometry.envelope(from: transition.bounds, to: rect)
         withoutActions {
-            if showing, mode == .collapsed {
-                host?.isHidden = true
-            } else if mode != .collapsed {
-                host?.setFrameSize(rect.size)
-                host?.isHidden = false
+            prepareEnvelope(transition, reset: showing || changed)
+            if showing || layout.mode == .collapsed {
+                mark.frame = convertFromScreen(geometry.frame(for: .collapsed))
             }
             mark.isHidden = false
-            setFrame(bounds.panel, display: false)
-            decoration.setFrame(bounds.decoration, display: false)
-            render(transition.start, geometry: geometry)
+            if layout.mode != .collapsed {
+                host?.frame = convertFromScreen(layout.frame)
+                host?.isHidden = false
+            } else if showing {
+                host?.isHidden = true
+            }
+            prepareOutgoing(transition)
+            if !replacing {
+                installShadow(layout)
+            }
+            render(transition.start, transition: transition)
             if showing {
                 orderFrontRegardless()
             }
@@ -129,54 +134,83 @@ final class NotchPanel: NSPanel {
         startLink()
     }
 
-    func draw(_ state: NotchMotion.State, geometry: NotchGeometry) {
+    func draw(_ state: NotchMotion.State, transition: NotchMotion) {
         withoutActions {
-            render(state, geometry: geometry)
+            if state.usesTargetShadow, !current.usesTargetShadow {
+                installShadow(transition.layout)
+            }
+            render(state, transition: transition)
         }
     }
 
     func settle(_ transition: NotchMotion) {
+        let layout = transition.layout
         let target = transition.target
-        let bounds = transition.geometry.envelope(from: target.rect, to: target.rect)
+        let completion = didSettle
         withoutActions {
-            if frame != bounds.panel {
-                setFrame(bounds.panel, display: false)
-            }
-            if decoration.frame != bounds.decoration {
-                decoration.setFrame(bounds.decoration, display: false)
-            }
-            render(target, geometry: transition.geometry)
+            installShadow(layout)
+            render(target, transition: transition)
+            normalize(layout.frame)
+            dropOutgoing()
             host?.isHidden = target.content == 0
             mark.isHidden = target.content == 1
-            if target.content == 0, transition.geometry.bridge == nil {
+            if layout.hidden {
+                orderOut(nil)
+            } else if target.content == 0, layout.geometry.bridge == nil {
                 hideDecoration()
             }
         }
+        completion?()
     }
 
-    private func render(_ state: NotchMotion.State, geometry: NotchGeometry) {
-        current = state
-        let rect = state.rect
-        body.frame = convertFromScreen(rect)
-        body.alphaValue = state.opacity
-        let shape = state.shape
-        let path = NotchBodyView.outline(in: body.bounds, ear: shape.ear,
-                                         bottomRadius: shape.bottomRadius,
-                                         topRadius: shape.topRadius)
-        body.maskLayer.frame = body.bounds
-        body.maskLayer.path = path
-        shadow.frame = decoration.convertFromScreen(rect)
-        shadow.shadowPath = path
-        shadow.shadowOpacity = Float(shape.shadowOpacity * state.opacity)
-        bridge.frame = geometry.bridge.map { decoration.convertFromScreen($0) } ?? .zero
-        bridge.opacity = Float(state.opacity)
-        mark.frame = body.bounds
-        mark.alphaValue = 1 - state.content
-        if let host, !host.isHidden {
-            host.alphaValue = state.content
-            host.setFrameOrigin(CGPoint(x: (body.bounds.width - host.frame.width) / 2,
-                                        y: body.bounds.height - host.frame.height + state.slide))
+    func prepareDetach() {
+        captureMotion()
+        dropOutgoing()
+        withoutActions {
+            if let envelope {
+                normalize(envelope.frame)
+            }
+            host?.layer?.opacity = 1
+            host = nil
         }
+    }
+
+    private func normalize(_ frame: CGRect) {
+        let local = convertFromScreen(frame)
+        mark.layer?.transform = CATransform3DIdentity
+        host?.layer?.transform = CATransform3DIdentity
+        mark.frame = local
+        host?.frame = local
+    }
+
+    private func render(_ state: NotchMotion.State, transition: NotchMotion) {
+        current = state
+        let geometry = transition.layout.geometry
+        let rect = geometry.frame(size: state.size).intersection(transition.bounds)
+        let local = convertFromScreen(rect)
+        let shape = state.shape
+        body.layer?.opacity = Float(state.opacity)
+        body.maskLayer.path = NotchBodyView.outline(in: local, ear: shape.ear,
+                                                    bottomRadius: shape.bottomRadius,
+                                                    topRadius: shape.topRadius)
+        shadow.opacity = Float(state.shadowOpacity)
+        let outgoing = body.outgoing
+        outgoing.opacity = Float(state.outgoing)
+        if state.outgoing > 0 {
+            outgoing.position = CGPoint(x: local.midX, y: local.maxY - outgoing.bounds.height / 2)
+        }
+        bridge.opacity = Float(state.opacity)
+        mark.layer?.opacity = Float(1 - state.content)
+        mark.layer?.transform = CATransform3DMakeTranslation(
+            local.midX - mark.frame.midX, local.midY - mark.frame.midY, 0
+        )
+        if let host, !host.isHidden {
+            host.layer?.opacity = Float(state.content)
+            host.layer?.transform = CATransform3DMakeTranslation(
+                local.midX - host.frame.midX, local.maxY - host.frame.maxY + state.slide, 0
+            )
+        }
+        updatePointer()
     }
 
     private func withoutActions(_ changes: () -> Void) {
@@ -195,6 +229,103 @@ final class NotchPanel: NSPanel {
 }
 
 extension NotchPanel {
+    var awaitingCrossfade: Bool {
+        motion == nil && current.outgoing > 0
+    }
+
+    func captureOutgoing(_ host: NSView) {
+        let state = motion.map { $0.sample(at: CACurrentMediaTime()) ?? $0.target } ?? current
+        guard isVisible, host.superview === body, !host.isHidden,
+              state.content > 0 || state.outgoing > 0 else { return }
+        var live: CGImage?
+        if state.content > 0, let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: rep)
+            live = rep.cgImage
+        }
+        let scale = max(backingScaleFactor, 1)
+        var installed = false
+        withoutActions {
+            installed = body.installOutgoing(live, size: host.bounds.size, state: state,
+                                             scale: scale)
+        }
+        guard installed else { return }
+        captureMotion()
+        current.outgoing = 1
+    }
+
+    private func prepareOutgoing(_ transition: NotchMotion) {
+        guard current.outgoing > 0 else { return }
+        body.sizeOutgoing(to: convertFromScreen(transition.bounds).size)
+    }
+
+    private func prepareEnvelope(_ transition: NotchMotion, reset: Bool) {
+        let layout = transition.layout
+        let geometry = layout.geometry
+        let needed = geometry.envelope(from: transition.bounds, to: layout.frame)
+        let panelFrame = reset ? needed.panel : frame.union(needed.panel)
+        let outer = reset ? needed.decoration : decoration.frame.union(needed.decoration)
+        if reset || frame != panelFrame {
+            setFrame(panelFrame, display: false)
+            body.frame = contentView?.bounds ?? .zero
+            body.maskLayer.frame = body.bounds
+        }
+        if reset || decoration.frame != outer {
+            decoration.setFrame(outer, display: false)
+            if let shadowTarget {
+                shadow.frame = decoration.convertFromScreen(shadowTarget.frame)
+            }
+        }
+        bridge.frame = geometry.bridge.map { decoration.convertFromScreen($0) } ?? .zero
+        envelope = layout
+    }
+
+    private func matchesShadow(_ layout: NotchLayout) -> Bool {
+        guard let shadowTarget else { return false }
+        return shadowTarget.displayID == layout.displayID && shadowTarget.frame == layout.frame &&
+            shadowTarget.mode.radius == layout.mode.radius &&
+            (shadowTarget.geometry.neck == nil) == (layout.geometry.neck == nil)
+    }
+
+    private func installShadow(_ layout: NotchLayout) {
+        guard layout.mode != .collapsed, !matchesShadow(layout) else { return }
+        shadow.opacity = 0
+        shadow.frame = decoration.convertFromScreen(layout.frame)
+        let shape = NotchShapeState(layout.mode, flat: layout.geometry.neck == nil)
+        shadow.shadowPath = NotchBodyView.outline(in: shadow.bounds, ear: shape.ear,
+                                                  bottomRadius: shape.bottomRadius,
+                                                  topRadius: shape.topRadius)
+        shadowTarget = layout
+    }
+
+    private func dropOutgoing() {
+        current.outgoing = 0
+        withoutActions {
+            body.clearOutgoing()
+        }
+    }
+
+    func bodyContainsScreenPoint(_ point: CGPoint) -> Bool {
+        bodyContains(convertPoint(fromScreen: point))
+    }
+
+    func updatePointer() {
+        let over = bodyContainsScreenPoint(NSEvent.mouseLocation)
+        let ignore = !visiting && !over && NSEvent.pressedMouseButtons == 0
+        if ignoresMouseEvents != ignore {
+            ignoresMouseEvents = ignore
+        }
+        guard inside != over else { return }
+        inside = over
+        Task { [weak self] in
+            guard let self, isVisible, inside == over else { return }
+            hover?(over)
+        }
+    }
+
+    func bodyContains(_ point: CGPoint) -> Bool {
+        body.bodyContains(body.convert(point, from: nil))
+    }
+
     func update(_ count: ActionableCountDisplay) {
         mark.setAccessibilityLabel(count.description)
         let icon: NSImage?
