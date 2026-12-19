@@ -1,12 +1,16 @@
+import MeatboxCore
 import SwiftUI
 
 extension Color {
-    static let meatbox = Color(uiColor: UIColor { traits in
-        if traits.userInterfaceStyle == .dark {
-            return UIColor(red: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
-        }
-        return UIColor(red: 99 / 255, green: 75 / 255, blue: 198 / 255, alpha: 1)
-    })
+    static let meatbox = themed { $0.accent }
+
+    static func themed(_ resolve: @escaping @Sendable (DesignTokens) -> Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let tokens = DesignTokens(traits.userInterfaceStyle == .dark ? .dark : .light,
+                                      increasedContrast: traits.accessibilityContrast == .high)
+            return UIColor(Color(sRGB: resolve(tokens)))
+        })
+    }
 }
 
 enum Appearance {
@@ -23,19 +27,12 @@ enum Appearance {
     static let answerThumbnail: CGFloat = 60
     static let thumbnail: CGFloat = 56
     static let measure: CGFloat = 620
-    static let detail = Color(uiColor: UIColor { traits in
-        UIColor.label.resolvedColor(with: traits)
-            .withAlphaComponent(traits.accessibilityContrast == .high ? 1 : 0.75)
-    })
-    static let well = Color(uiColor: .secondarySystemBackground)
-    static let separator = Color(uiColor: .separator)
-    static let problem = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ?
-            UIColor(red: 1, green: 107 / 255, blue: 110 / 255, alpha: 1) :
-            UIColor(red: 196 / 255, green: 30 / 255, blue: 36 / 255, alpha: 1)
-    })
-    static let hover = Color(uiColor: .tertiarySystemFill)
-    static let selection = Color.meatbox.opacity(0.12)
+    static let detail = Color.themed { $0.detail }
+    static let well = Color.themed { $0.card }
+    static let separator = Color.themed { $0.separator }
+    static let problem = Color.themed { $0.problem }
+    static let hover = Color.themed { $0.hover }
+    static let selection = Color.themed { $0.selection }
     static let question = Font.title2.weight(.semibold)
     static let subject = Font.headline
     static let section = Font.subheadline.weight(.semibold)

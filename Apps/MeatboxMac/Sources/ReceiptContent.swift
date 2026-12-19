@@ -31,20 +31,22 @@ struct ReceiptContent<EvidenceView: View>: View {
 
     var body: some View {
         let detail = detail
+        let card = detail.card
         ScrollView {
-            let columns = wide && request.reviewsVisually
+            let columns = wide && detail.original?.reviewsVisually == true
             let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 24)) :
                 AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
             layout {
                 VStack(alignment: .leading, spacing: 20) {
                     if let original = detail.original {
-                        IdentityHeader(request: original)
+                        IdentityHeader(request: original, receipt: true)
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Original options unavailable")
                             Button("Retry") { attempt += 1 }
                         }
                     }
+                    answerCard(detail, files: columns ? nil : files).decisionBoundary()
                     if detail.status != detail.delivery, detail.status != .unavailable {
                         StatusPill(status: detail.status)
                         if [.cancelled, .expired, .replaced, .handled].contains(detail.status) {
@@ -55,9 +57,18 @@ struct ReceiptContent<EvidenceView: View>: View {
                                 .monospacedDigit()
                         }
                     }
-                    answerCard(detail, files: columns ? nil : files)
                     if let conflict = detail.conflict {
                         NotSentNotice(code: conflict)
+                    }
+                    if let original = detail.original {
+                        let kind = InteractionKind(original.interaction)
+                        let expiry = kind == .permission ? nil : original.revision.expiresAt
+                        if let expiry, detail.status != .expired {
+                            Label("Expires \(expiry.date.inboxTimestamp)", systemImage: "clock")
+                                .monospacedDigit()
+                        }
+                        DecisionTerms(request: original)
+                        DecisionBackground(request: original)
                     }
                     ForEach(saved) { item in
                         DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {
@@ -77,14 +88,17 @@ struct ReceiptContent<EvidenceView: View>: View {
                         .foregroundStyle(Color.meatbox)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if let original = detail.original, !original.evidence.attachments.isEmpty {
+                if let card, card.hasEvidence {
                     VStack(alignment: .leading, spacing: 8) {
-                        attachments(original)
+                        attachments(card)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             #if os(macOS)
-            .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+            .frame(
+                maxWidth: card?.attachedSize(ear: 0).body == .wide ? .infinity : 780,
+                alignment: .leading
+            )
             .frame(maxWidth: .infinity)
             #else
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,6 +108,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             .font(Appearance.body)
             .readerTypography(scheme)
             .textSelection(.enabled)
+            .readerContent()
         }
         #if os(macOS)
         .modifier(ReaderMargins())
@@ -142,7 +157,8 @@ struct ReceiptContent<EvidenceView: View>: View {
         }
     }
 
-    @ViewBuilder private func attachments(_ original: DecisionRequest) -> some View {
+    @ViewBuilder private func attachments(_ card: DecisionCardPresentation) -> some View {
+        let original = card.request
         let samples = original.receiptSamples
         if !original.evidence.attachments.isEmpty {
             Text("Evidence").sectionLabelStyle()
@@ -161,7 +177,6 @@ struct ReceiptContent<EvidenceView: View>: View {
             )
         }
         if !original.blinded {
-            let ids = Set(samples.map(\.item.attachmentId)).union(compared(original))
             if original.reviewsVisually, let files {
                 let submitted = detail.record?.submission.answer
                 let draft: VisualDraft? = if case let .choice(answer) = submitted {
@@ -173,31 +188,13 @@ struct ReceiptContent<EvidenceView: View>: View {
                                  draft: draft, save: { _ in }, viewport: .constant(DraftViewport()),
                                  receipt: true)
             }
-            let items = original.evidence.attachments.filter { !ids.contains($0.id) }
-            ForEach(items, id: \.contentKey) { item in
-                if case let .choice(spec) = original.interaction {
-                    ForEach(
-                        spec.orderedChoices.filter { $0.attachmentIds.contains(item.id) },
-                        id: \.id
-                    ) {
-                        Text($0.displayLabel).font(Appearance.section)
-                    }
-                }
-                evidence(original, item).id(item.contentKey)
-            }
         }
-    }
-
-    private func compared(_ original: DecisionRequest) -> [AttachmentId] {
-        guard files != nil, original.reviewsVisually, case let .choice(spec) = original.interaction
-        else { return [] }
-        let paired = spec.comparisonManifest?.pairs.flatMap {
-            [$0.beforeAttachmentId, $0.afterAttachmentId].compactMap(\.self)
-        } ?? []
-        let images = Set(original.evidence.attachments.filter {
-            $0.mediaType.hasPrefix("image/")
-        }.map(\.id))
-        return (paired + spec.orderedChoices.flatMap(\.attachmentIds)).filter(images.contains)
+        ChoiceEvidenceSection(layout: card.evidence, comparing: files != nil) {
+            evidence(original, $0)
+        }
+        SupplementaryEvidenceSection(items: card.evidence.supplementary) {
+            evidence(original, $0)
+        }
     }
 
     @ViewBuilder private func footer(_ detail: RequestDetailPresentation) -> some View {
@@ -207,7 +204,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         let target = replaced && !lookupFailed
             ? replacement.flatMap { store.cache.requests[$0] == nil ? nil : $0 } : nil
         ReceiptFooterBar(
-            request: request, canChange: detail.canChange,
+            wide: detail.card?.attachedSize(ear: 0).body == .wide, canChange: detail.canChange,
             retry: retry, target: target, change: change, attempt: { attempt += 1 },
             replace: replace
         )
@@ -266,18 +263,22 @@ extension ReceiptContent {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(detail.heading).font(Appearance.metadata).foregroundStyle(palette.metadata)
-                        .accessibilityAddTraits(.isHeader)
-                    if let first = detail.facts.first {
-                        Text(verbatim: first).font(Appearance.question).lineSpacing(2)
-                    }
-                }
+                ReceiptHeadline(detail: detail)
                 Spacer(minLength: 0)
                 if let thumbnail = thumbnail(detail), let files {
                     RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
                         .id(thumbnail.digest)
                 }
+            }
+            if let record = detail.record, let status = detail.delivery {
+                let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { saved; Text("·"); delivery(status) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { saved; delivery(status) }
+                }
+                .font(Appearance.metadata).foregroundStyle(palette.metadata)
+            } else if detail.status.needsRefresh {
+                checkAgain
             }
             ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
                 Text(verbatim: detail.facts[index])
@@ -292,16 +293,6 @@ extension ReceiptContent {
                 ForEach(detail.localFacts.indices, id: \.self) { index in
                     Text(verbatim: detail.localFacts[index])
                 }
-            }
-            if let record = detail.record, let status = detail.delivery {
-                let saved = Text("Saved \(record.answeredAt.date.inboxTimestamp)").monospacedDigit()
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { saved; Text("·"); delivery(status) }.fixedSize()
-                    VStack(alignment: .leading, spacing: 4) { saved; delivery(status) }
-                }
-                .font(Appearance.metadata).foregroundStyle(palette.metadata)
-            } else if detail.status.needsRefresh {
-                checkAgain
             }
         }
         .padding(16)
@@ -334,5 +325,20 @@ extension ReceiptContent {
     private var checkAgain: some View {
         Button("Check again", action: refresh).buttonStyle(.plain).foregroundStyle(Color.meatbox)
             .contentShape(Rectangle())
+    }
+}
+
+struct ReceiptHeadline: View {
+    let detail: RequestDetailPresentation
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(detail.heading).font(Appearance.metadata).foregroundStyle(palette.metadata)
+                .accessibilityAddTraits(.isHeader)
+            if let first = detail.facts.first {
+                Text(verbatim: first).font(Appearance.question).lineSpacing(2)
+            }
+        }
     }
 }

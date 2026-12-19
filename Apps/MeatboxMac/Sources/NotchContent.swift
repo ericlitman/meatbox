@@ -5,6 +5,7 @@ struct NotchContent: View {
     static let splitWidth: CGFloat = 1000
     @Bindable var surface: MacSurface
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var width: CGFloat = 0
     private var workspace: MacWorkspace {
         surface.workspace
@@ -31,6 +32,12 @@ struct NotchContent: View {
     }
 
     var body: some View {
+        let mode: DesignTokens.Surface = surface
+            .detached ? (scheme == .dark ? .dark : .light) : .attached
+        let palette = ReaderPalette(tokens: DesignTokens(
+            mode,
+            increasedContrast: contrast == .increased
+        ))
         VStack(spacing: 0) {
             if surface.visiting, surface.page != .setup {
                 chrome
@@ -44,10 +51,10 @@ struct NotchContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .scrollIndicators(surface.detached ? .automatic : .hidden)
-        .background(surface.detached ? Color(nsColor: .windowBackgroundColor) : .black)
+        .background(Color(sRGB: palette.tokens.background))
         .font(Appearance.body)
-        .foregroundStyle(surface.detached ? Color.primary : ReaderPalette.attached.text)
-        .environment(\.palette, surface.detached ? ReaderPalette() : .attached)
+        .foregroundStyle(palette.text)
+        .environment(\.palette, palette)
         .environment(\.colorScheme, surface.detached ? scheme : .dark)
         .tint(.meatbox)
         .task(id: workspace.count) {
@@ -67,7 +74,6 @@ struct NotchContent: View {
         case .peek: NotchPeekView(surface: surface)
         case .setup:
             SetupView(surface: surface, session: workspace.setup, handle: dragHandle)
-                .environment(\.palette, surface.detached ? .setupWindow(scheme) : .attached)
                 .padding(.horizontal, surface.attachedEar)
         case .pairing:
             ScrollView { MacPairingView(workspace: workspace, surface: surface) }

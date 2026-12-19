@@ -1,9 +1,13 @@
 public enum ComparisonLayout {
     public static let spacing = 12.0
 
+    public static func requiredWidth(count: Int) -> Double {
+        Double(max(0, count)) * 280 + Double(max(0, count - 1)) * spacing
+    }
+
     public static func columns(count: Int, width: Double) -> Int {
         guard count > 1,
-              width >= Double(count) * 280 + Double(count - 1) * spacing else { return 1 }
+              width >= requiredWidth(count: count) else { return 1 }
         return count
     }
 

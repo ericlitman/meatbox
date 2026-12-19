@@ -9,7 +9,6 @@ struct DeviceCheckMacView: View {
     let correcting: Bool
     @State private var disposition: Disposition?
     let submit: (AnswerPayload) -> Void
-    @Environment(\.palette) private var palette
 
     var body: some View {
         if case let .buildCheck(spec) = request.interaction {
@@ -23,24 +22,7 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.observe(build) }
         })
         return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
-                if let link = spec.appLink {
-                    Button("Open Build") { NSWorkspace.shared.open(link) }
-                }
-                Label("Hand off to iPhone", systemImage: "iphone")
-                TextField("Observed build", text: observed,
-                          prompt: Text("Observed build").foregroundStyle(palette.detail))
-                    .draftField().disabled(!writable)
-                if writable, engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Text("Enter the observed build to record results.")
-                        .font(Appearance.metadata).foregroundStyle(palette.detail)
-                }
-                ForEach(engine.previousLater, id: \.self) { build in
-                    Text("Unresolved checks from build \(build)")
-                }
-            }
-            .insetOptionSurface()
+            BuildEntry(engine: engine, observed: observed, writable: writable)
             ForEach(spec.checks, id: \.id) { item in
                 section(item, engine).insetOptionSurface()
             }
@@ -65,19 +47,9 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.note(text, for: id, on: build) }
         })
         return VStack(alignment: .leading, spacing: 8) {
-            Text(item.label).font(Appearance.section)
-            Group {
-                Picker("Result", selection: status) {
-                    Text("Untouched").tag(CheckStatus.untouched)
-                    Text("Pass").tag(CheckStatus.pass)
-                    Text("Fail").tag(CheckStatus.fail)
-                    Text("Later").tag(CheckStatus.later)
-                }
-                TextField("Note", text: note,
-                          prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
-                    .draftField()
-            }
-            .disabled(!writable || build.trimmingCharacters(in: .whitespaces).isEmpty)
+            BuildResultFields(item: item, status: status, note: note,
+                              enabled: writable && !build.trimmingCharacters(in: .whitespaces)
+                                  .isEmpty)
             if let screenshot = result.screenshot {
                 if result.attachmentId == nil {
                     Text("Screenshot pending upload on iPhone")
@@ -173,5 +145,65 @@ private struct CheckImage: View {
             guard let bytes = try? await store.data(for: media) else { return }
             image = NSImage(data: bytes)
         }
+    }
+}
+
+struct BuildEntry: View {
+    let engine: DeviceCheckEngine
+    let observed: Binding<String>
+    let writable: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let spec = engine.spec
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
+            if let link = spec.appLink {
+                Button("Open Build") { NSWorkspace.shared.open(link) }
+            }
+            Label("Hand off to iPhone", systemImage: "iphone")
+            TextField("Observed build", text: observed,
+                      prompt: Text("Observed build").foregroundStyle(palette.detail))
+                .draftField().disabled(!writable)
+            if writable, engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Enter the observed build to record results.")
+                    .font(Appearance.metadata).foregroundStyle(palette.detail)
+            }
+            ForEach(engine.previousLater, id: \.self) { build in
+                Text("Unresolved checks from build \(build)")
+            }
+        }
+        .insetOptionSurface().decisionBoundary()
+    }
+}
+
+struct BuildResultFields: View {
+    let item: BuildCheck
+    let status: Binding<CheckStatus>
+    let note: Binding<String>
+    let enabled: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Text(item.label).font(Appearance.section)
+        if enabled {
+            Picker("Result", selection: status) {
+                Text("Untouched").tag(CheckStatus.untouched)
+                Text("Pass").tag(CheckStatus.pass)
+                Text("Fail").tag(CheckStatus.fail)
+                Text("Later").tag(CheckStatus.later)
+            }
+        } else {
+            LabeledContent("Result") {
+                Text(status.wrappedValue.rawValue.capitalized)
+                    .foregroundStyle(palette.text)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(palette.selection, in: Capsule())
+            }
+        }
+        TextField("Note", text: note,
+                  prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
+            .draftField()
+            .disabled(!enabled)
     }
 }

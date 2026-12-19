@@ -1,0 +1,1 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText;font:20px Georgia}</style><body><h1>Harbor press</h1><button onclick="this.textContent='Printing'">Start press</button></html>

@@ -12,7 +12,8 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage), text(TextPreview, URL), media(AVPlayer, URL), file(URL)
+    case loading, failed, image(UIImage, URL), text(TextPreview, URL), media(AVPlayer, URL),
+         file(URL)
 
     var resolved: Bool {
         switch self {
@@ -30,6 +31,7 @@ struct IOSAttachmentView: View {
     var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.displayScale) private var scale
+    @State private var expanded = false
     @State private var content = AttachmentContent.loading
     @State private var source: Attachment?
     @State private var status = AVPlayer.TimeControlStatus.paused
@@ -51,35 +53,54 @@ struct IOSAttachmentView: View {
         if attachment.isHTML {
             BriefEvidence(request: request, item: attachment, files: files, askBack: askBack)
         } else {
-            if !request.blinded {
-                Text(label).font(Appearance.section)
-            }
             ordinary
         }
     }
 
     private var ordinary: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 8) {
             if case let .missing(reason) = attachment.availability {
-                Label(reason.reason, systemImage: "exclamationmark.triangle")
+                EvidenceHeading(item: attachment, blind: request.blinded)
+                Label(
+                    request.blinded ? "Missing evidence" : reason.reason,
+                    systemImage: "exclamationmark.triangle"
+                )
             } else {
                 switch content {
                 case .loading:
                     if files != nil {
-                        ProgressView()
+                        EvidenceLoading(item: attachment, blind: request.blinded)
+                    } else {
+                        EvidenceHeading(item: attachment, blind: request.blinded)
+                        Text("Evidence unavailable")
                     }
                 case .failed:
+                    EvidenceHeading(item: attachment, blind: request.blinded)
                     Label("Couldn’t load this file.", systemImage: "exclamationmark.triangle")
                     Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
                         .frame(minHeight: 44)
-                case let .image(image):
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .accessibilityLabel(attachment.accessibleDescription)
-                case let .text(preview, file): text(preview, file: file)
-                case let .media(player, _): media(player)
-                case let .file(file): document(file)
+                case let .image(image, file):
+                    let title = request.blinded ? "Sample" : attachment.accessibleDescription
+                    EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
+                        Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(title)
+                    } inspector: {
+                        InspectableImage(
+                            image: Image(uiImage: UIImage(contentsOfFile: file.path) ?? image),
+                            label: title
+                        )
+                    }
+                case let .text(preview, file):
+                    EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
+                        ScrollView { text(preview, file: file).padding(12) }
+                    } inspector: {
+                        ScrollView { text(preview, file: file) }
+                    }
+                case let .media(player, _):
+                    EvidenceHeading(item: attachment, blind: request.blinded)
+                    media(player)
+                case let .file(file):
+                    EvidenceHeading(item: attachment, blind: request.blinded)
+                    document(file)
                 }
             }
         }
@@ -94,9 +115,6 @@ struct IOSAttachmentView: View {
         .onReceive(playbackFailures) { _ in fallBack() }
         .onDisappear {
             player?.pause()
-            if case .image = content {
-                content = .loading
-            }
         }
         .quickLookPreview($previewURL)
     }
@@ -165,7 +183,7 @@ struct IOSAttachmentView: View {
                 .compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }
                 .map { max($0.width, $0.height) }.max() ?? 1024
             let image = await Self.thumbnail(typed, edge: edge * scale)
-            return image.map { .image(UIImage(cgImage: $0)) } ?? .file(typed)
+            return image.map { .image(UIImage(cgImage: $0), typed) } ?? .file(typed)
         }
         if type.hasPrefix("text/") {
             return try await Self.preview(typed).map { .text($0, typed) } ?? .file(typed)

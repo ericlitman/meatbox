@@ -1,0 +1,160 @@
+import MeatboxCore
+import SwiftUI
+
+private struct EvidenceSelection {
+    let items: [Attachment]
+    let index: Binding<Int>
+}
+
+private extension EnvironmentValues {
+    @Entry var evidenceSelection: EvidenceSelection?
+}
+
+struct SupplementaryEvidenceSection<Content: View>: View {
+    let items: [Attachment]
+    @ViewBuilder let evidence: (Attachment) -> Content
+    @State private var index = 0
+
+    var body: some View {
+        if !items.isEmpty {
+            let item = items[items.indices.contains(index) ? index : 0]
+            VStack(alignment: .leading, spacing: 8) {
+                evidence(item).id(item.contentKey)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .environment(\.evidenceSelection, EvidenceSelection(items: items, index: $index))
+            .optionSurface()
+        }
+    }
+}
+
+struct ChoiceEvidenceSection<Content: View>: View {
+    let layout: DecisionCardPresentation.EvidenceLayout
+    let comparing: Bool
+    @ViewBuilder let evidence: (Attachment) -> Content
+
+    var body: some View {
+        ForEach(layout.choices, id: \.id) { owned in
+            let shown = !comparing || !layout.comparisonIDs.contains(owned.id)
+            if shown || owned.transcript != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: owned.labels.joined(separator: " / ")).font(Appearance.section)
+                    if shown {
+                        if let item = owned.item {
+                            evidence(item)
+                        } else {
+                            Label("Missing evidence", systemImage: "exclamationmark.triangle")
+                        }
+                    }
+                    if let transcript = owned.transcript {
+                        evidence(transcript)
+                    }
+                }
+                .environment(\.briefHeight, ReaderMeasurements.maximum)
+            }
+        }
+    }
+}
+
+struct EvidenceHeading: View {
+    let item: Attachment
+    let blind: Bool
+    var expand: (() -> Void)?
+    @Environment(\.evidenceSelection) private var selection
+    @Environment(\.palette) private var palette
+
+    private func label(_ item: Attachment) -> String {
+        if blind {
+            return item.isHTML ? "Brief" : "Sample"
+        }
+        return item.detailFilename == nil ? item.displayLabel : "Brief"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let selection, selection.items.count > 1 {
+                let items = selection.items
+                let current = items.firstIndex { $0.id == item.id } ?? 0
+                Menu {
+                    ForEach(items.indices, id: \.self) { index in
+                        Button("\(index + 1). \(label(items[index]))") {
+                            selection.index.wrappedValue = index
+                        }
+                    }
+                } label: {
+                    Text("\(label(item)) \(current + 1) of \(items.count)").monospacedDigit()
+                }
+                .frame(minHeight: Appearance.target)
+            } else {
+                Text(verbatim: label(item)).foregroundStyle(palette.detail)
+            }
+            if !blind, let filename = item.detailFilename {
+                Menu("Details", systemImage: "info.circle") {
+                    Text(verbatim: filename)
+                }.labelStyle(.iconOnly).frame(minHeight: Appearance.target)
+            }
+            Spacer(minLength: 0)
+            if let expand {
+                Button("Expand", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
+                    .buttonStyle(ReaderButton(link: true))
+                    .fixedSize()
+            }
+        }
+        .font(Appearance.section)
+        .padding(.horizontal, selection == nil ? 0 : 12)
+        .padding(.vertical, selection == nil ? 0 : 4)
+    }
+}
+
+struct EvidencePreview<Preview: View, Inspector: View>: View {
+    let item: Attachment
+    let blind: Bool
+    @Binding var expanded: Bool
+    @ViewBuilder let preview: () -> Preview
+    @ViewBuilder let inspector: () -> Inspector
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EvidenceHeading(item: item, blind: blind, expand: { expanded = true })
+            EvidenceWell(preview: preview)
+        }
+        .evidenceInspector(isPresented: $expanded, content: inspector)
+    }
+}
+
+struct EvidenceLoading: View {
+    let item: Attachment
+    let blind: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EvidenceHeading(item: item, blind: blind)
+            EvidenceWell { ProgressView("Loading evidence") }
+        }
+    }
+}
+
+private struct EvidenceWell<Preview: View>: View {
+    @ViewBuilder let preview: () -> Preview
+    @Environment(\.briefHeight) private var height
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ZStack {
+            if height > 0 {
+                preview()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(palette.well)
+        .clipped()
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ReaderMeasurements.self, value: .init(
+                    previews: [proxy.frame(in: .named("readerContent"))]
+                ))
+            }
+        }
+    }
+}

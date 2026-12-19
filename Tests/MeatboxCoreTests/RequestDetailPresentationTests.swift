@@ -163,6 +163,8 @@ private func detail(
     #expect(refusal.facts.first == "Declined")
     #expect(!refusal.canChange)
     for facts in [grant.facts, refusal.facts] {
+        #expect(facts.contains("Executor · \(spec.executorId)"))
+        #expect(facts.contains("If declined · \(spec.refusalOutcome)"))
         #expect(facts.contains("Project · \(request.presentation.projectDisplay)"))
         #expect(facts.contains("Expires \(approval.expiresAt.date.inboxTimestamp)"))
         let text = facts.joined(separator: "\n")

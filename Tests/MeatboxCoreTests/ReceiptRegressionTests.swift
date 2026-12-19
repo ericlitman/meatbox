@@ -60,6 +60,8 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
         #expect(detail.localFacts.last == "Confirmation uncertain. Refresh before trying again.")
         #expect(detail.localFacts.first?.hasPrefix(attempt) == true)
         #expect(detail.localFacts.contains("Action · \(spec.action)"))
+        #expect(detail.localFacts.contains("Executor · \(spec.executorId)"))
+        #expect(detail.localFacts.contains("If declined · \(spec.refusalOutcome)"))
         #expect(detail.localFacts.contains("Project · \(request.presentation.projectDisplay)"))
         #expect(detail.localFacts.contains("Expires \(approval.expiresAt.date.inboxTimestamp)"))
         let text = detail.localFacts.joined(separator: "\n")

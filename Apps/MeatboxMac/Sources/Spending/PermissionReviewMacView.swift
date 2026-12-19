@@ -31,6 +31,7 @@ struct PermissionReviewMacView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .decisionBoundary()
         .font(Appearance.body)
         .onKeyPress(.return) { .handled }
         .sheet(item: $session) { review in

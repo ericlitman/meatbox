@@ -11,6 +11,7 @@ struct MacEvidenceView: View {
         request.blinded
     }
 
+    @State private var expanded = false
     @State private var text: String?
     @State private var file: URL?
     @State private var failure = false
@@ -28,13 +29,13 @@ struct MacEvidenceView: View {
     private var ordinary: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !blind {
-                Text(item.displayLabel).font(Appearance.section)
                 if let date = item.asOf {
                     Text("As of \(date.local)").font(Appearance.metadata).monospacedDigit()
                 }
             }
             switch item.availability {
             case let .missing(reason):
+                EvidenceHeading(item: item, blind: blind)
                 Label(
                     blind ? "Missing evidence" : reason.reason,
                     systemImage: "exclamationmark.triangle"
@@ -43,10 +44,12 @@ struct MacEvidenceView: View {
                 if let file {
                     evidence(file)
                 } else if failure || workspace.media == nil {
+                    EvidenceHeading(item: item, blind: blind)
                     Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
                     Button("Retry") { failure = false }
                 } else {
-                    ProgressView().task(id: content.digest) { await load(content) }
+                    EvidenceLoading(item: item, blind: blind)
+                        .task(id: content.digest) { await load(content) }
                 }
             }
         }
@@ -82,11 +85,20 @@ struct MacEvidenceView: View {
 
     @ViewBuilder private func evidence(_ file: URL) -> some View {
         if item.mediaType.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
-            Image(nsImage: image).resizable().scaledToFit()
-                .accessibilityLabel(blind ? "Sample" : item.accessibleDescription)
+            let label = blind ? "Sample" : item.accessibleDescription
+            EvidencePreview(item: item, blind: blind, expanded: $expanded) {
+                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(label)
+            } inspector: {
+                InspectableImage(image: Image(nsImage: image), label: label)
+            }
         } else if let text {
-            Text(verbatim: text).readingText()
+            EvidencePreview(item: item, blind: blind, expanded: $expanded) {
+                ScrollView { Text(verbatim: text).readingText().padding(12) }
+            } inspector: {
+                ScrollView { Text(verbatim: text).readingText() }
+            }
         } else if let player {
+            EvidenceHeading(item: item, blind: blind)
             if blind {
                 if item.mediaType.hasPrefix("video/") {
                     BlindVideoView(player: player).frame(minHeight: 140)
@@ -99,6 +111,7 @@ struct MacEvidenceView: View {
                 VideoPlayer(player: player).frame(minHeight: 140)
             }
         } else {
+            EvidenceHeading(item: item, blind: blind)
             HStack {
                 Text("Preview unavailable")
                 if !blind {

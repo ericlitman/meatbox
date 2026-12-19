@@ -47,7 +47,7 @@ struct MacActionBar: View {
             }
         }
         .frame(
-            maxWidth: request.wide(ear: editor.surface.attachedEar) ? .infinity : 780,
+            maxWidth: editor.surface.wideReader ? .infinity : 780,
             alignment: .leading
         )
         .frame(maxWidth: .infinity)

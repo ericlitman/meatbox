@@ -14,7 +14,7 @@ struct IOSRequestReaderView: View {
     let retarget: (Bool) -> Void
     @State var correction: DraftSession?
     @State var asking = false
-    @State private var loaded = false
+    @State private var lifetime: ReaderLifetime?
     @State private var keyboard = false
     @State private var noteFocused = false
     @State private var sending = false
@@ -93,12 +93,13 @@ struct IOSRequestReaderView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header
                     status
-                    if supported, loaded {
+                    if supported, lifetime != nil {
                         VStack(alignment: .leading, spacing: 20) { details }
                     } else if !supported {
                         Label("Update Meatbox to review this request.",
                               systemImage: "arrow.up.circle")
                     }
+                    DecisionBackground(request: request)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
@@ -109,7 +110,7 @@ struct IOSRequestReaderView: View {
                 }
             }
             .modifier(ReaderScroll(
-                viewport: loaded && request.reviewsVisually ? draft.position : nil,
+                viewport: lifetime != nil && request.reviewsVisually ? draft.position : nil,
                 restore: !hasNotice
             ))
             .safeAreaPadding(.bottom, inline && showsFooter ? Appearance.inset : 0)
@@ -138,8 +139,12 @@ struct IOSRequestReaderView: View {
             refreshes += 1
         }
         .environment(\.attachmentRefreshes, refreshes)
-        .onAppear { draft.load(); loaded = true }
-        .onDisappear { draft.close() }
+        .onAppear {
+            if lifetime == nil {
+                draft.load()
+                lifetime = ReaderLifetime(draft)
+            }
+        }
         .onReceive(notifications.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboard = true
         }
@@ -238,16 +243,9 @@ extension IOSRequestReaderView {
     }
 
     @ViewBuilder private var details: some View {
-        if !request.blinded {
-            let inline = request.inlineAttachments
-            let comparing = embeds && kind == .choice
-            let shown = request.evidence.attachments.filter {
-                !inline.contains($0.id) || comparing && !$0.mediaType.hasPrefix("image/")
-            }
-            ForEach(shown, id: \.id) { item in
-                IOSAttachmentView(request: request, attachment: item, files: files,
-                                  label: item.displayLabel, askBack: askBack)
-            }
+        let layout = DecisionCardPresentation(request).evidence
+        SupplementaryEvidenceSection(items: layout.supplementary) { item in
+            attachment(item)
         }
         if embeds {
             embedded
@@ -258,6 +256,8 @@ extension IOSRequestReaderView {
 
         if case let .choice(spec) = request.interaction {
             UnifiedNoteField(text: draft.replyText, spec: spec).disabled(!editable)
+                .decisionBoundary(spec.noteRequired == true || embeds)
+            ChoiceEvidenceSection(layout: layout, comparing: embeds, evidence: attachment)
             draft.shelf(files: files).disabled(!editable)
         } else if editable, !correcting, kind != .permission, kind != .response {
             DisclosureGroup("Private note") {
@@ -270,6 +270,11 @@ extension IOSRequestReaderView {
             recovery(draft.document, labels: request)
         }
         ForEach(draft.recovered) { recovery($0.draft, labels: $0.request ?? request) }
+    }
+
+    private func attachment(_ item: Attachment) -> some View {
+        IOSAttachmentView(request: request, attachment: item, files: files,
+                          label: item.displayLabel, askBack: askBack)
     }
 
     private func recovery(_ saved: DraftDocument, labels: DecisionRequest) -> some View {
@@ -321,5 +326,17 @@ extension IOSRequestReaderView {
                 draft.report(error)
             }
         }
+    }
+}
+
+private final class ReaderLifetime {
+    let draft: ReaderDraft
+
+    init(_ draft: ReaderDraft) {
+        self.draft = draft
+    }
+
+    deinit {
+        Task { @MainActor [draft] in draft.close() }
     }
 }

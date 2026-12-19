@@ -73,7 +73,7 @@ struct UnifiedNoteField: View {
                 .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
                 .background(palette.well, in: shape)
                 .overlay {
-                    shape.strokeBorder(focused ? Color.meatbox : palette.separator,
+                    shape.strokeBorder(focused ? palette.accent : palette.controlBorder,
                                        lineWidth: focused ? 2 : 1 / scale)
                         .allowsHitTesting(false)
                 }
@@ -118,39 +118,62 @@ struct SourceLinksSection: View {
         let ordered = sources.filter { $0.kind == .issue } + sources
             .filter { $0.kind == .pullRequest }
         if !ordered.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
+            SourceRow {
                 ForEach(ordered.indices, id: \.self) { index in
                     let source = ordered[index]
-                    Link(destination: source.url.url) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            let issue = source.kind == .issue
-                            Image(systemName: issue ? "circle.dashed" : "arrow.triangle.pull")
-                                .frame(width: 18, alignment: .center)
-                                .foregroundStyle(palette.metadata)
-                                .accessibilityLabel(issue ? "Issue" : "Pull request")
-                            let label = Text(verbatim: source.label)
-                                .font(Appearance.effect.monospaced().weight(.semibold))
-                                .foregroundColor(.meatbox)
-                            if let title = source.title {
-                                let detail = Text(verbatim: title).foregroundColor(palette.detail)
-                                Text("\(label)  \(detail)")
-                            } else {
-                                label
-                            }
-                        }
-                        .font(Appearance.effect)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(
-                            maxWidth: .infinity,
-                            minHeight: Appearance.target,
-                            alignment: .leading
+                    let issue = source.kind == .issue
+                    let title = [source.label, source.title].compactMap(\.self)
+                        .joined(separator: " · ")
+                    Menu {
+                        Link(destination: source.url.url) { Text(verbatim: title) }
+                    } label: {
+                        Label(
+                            source.label,
+                            systemImage: issue ? "circle.dashed" : "arrow.triangle.pull"
                         )
-                        .contentShape(Rectangle())
+                        .font(Appearance.metadata).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(palette.well, in: Capsule())
+                        .frame(minHeight: Appearance.target)
                     }
                     .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityLabel(title)
+                    .help(title)
                 }
             }
+        }
+    }
+}
+
+private struct SourceRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews
+            .reduce(0) { $0 + $1.sizeThatFits(.unspecified).width + 8 }
+        return CGSize(width: width, height: frames(width, subviews).last?.maxY ?? 0)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()
+    ) {
+        for (view, frame) in zip(subviews, frames(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(_ width: CGFloat, _ views: Subviews) -> [CGRect] {
+        var origin = CGPoint.zero
+        var bottom: CGFloat = 0
+        return views.map { view in
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if origin.x > 0, origin.x + size.width > width {
+                origin = CGPoint(x: 0, y: bottom + 4)
+            }
+            let frame = CGRect(origin: origin, size: size)
+            bottom = max(bottom, frame.maxY)
+            origin.x = frame.maxX + 8
+            return frame
         }
     }
 }

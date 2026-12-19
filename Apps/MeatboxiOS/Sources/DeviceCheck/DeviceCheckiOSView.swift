@@ -30,7 +30,7 @@ struct DeviceCheckiOSView: View {
     private func form(_ engine: DeviceCheckEngine) -> some View {
         let missing = engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 16) {
-            build(engine, missing: missing).insetOptionSurface()
+            build(engine, missing: missing).insetOptionSurface().decisionBoundary()
             ForEach(engine.spec.checks, id: \.id) { check in
                 section(check, engine).insetOptionSurface().disabled(!writable || missing)
             }

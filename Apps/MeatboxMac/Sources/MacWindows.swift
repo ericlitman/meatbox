@@ -21,12 +21,16 @@ final class MacSurface {
     let workspace: MacWorkspace
     private(set) var page = Page.collapsed
     private(set) var resume: RequestId?
-    var detached = false
+    var detached = false {
+        didSet { attachedCard = nil }
+    }
+
     var sidebar = false
     var pinned = false
     var constrained = false
     var attachedEar: CGFloat = 0
     var measuredHeight: CGFloat?
+    private(set) var attachedCard: NotchGeometry.Visit?
 
     var searching = false
     var highlight: PendingDecisionSummary?
@@ -60,10 +64,33 @@ final class MacSurface {
         case .pairing: .pairing(details: false)
         case .setup: .setup
         case .inbox: .inbox
-        case let .review(request):
-            workspace.store?.cache.requests[request]?
-                .wide(ear: attachedEar) == true ? .wide : .detail
+        case .review: attachedCard?.body ?? .detail
         }
+    }
+
+    var wideReader: Bool {
+        guard detached else { return body == .wide }
+        guard let selection, let request = workspace.store?.cache.requests[selection] else {
+            return false
+        }
+        return DecisionCardPresentation(request).attachedSize(ear: 0).body == .wide
+    }
+
+    func measureCard(in geometry: NotchGeometry) {
+        guard !detached, let selection else {
+            attachedCard = nil
+            return
+        }
+        guard attachedCard?.fits(geometry, ear: attachedEar) != true,
+              let store = workspace.store, let request = store.cache.requests[selection]
+        else {
+            return
+        }
+        let detail = RequestDetailPresentation(request, cache: store.cache)
+        attachedCard = AttachedCardMeasurement.measure(
+            request: request, detail: detail, geometry: geometry, ear: attachedEar,
+            draft: store.unsynced.contains(selection)
+        )
     }
 
     var peekRow: PendingDecisionSummary? {
@@ -118,6 +145,7 @@ final class MacSurface {
         if page != next {
             searching = false
             measuredHeight = nil
+            attachedCard = nil
         }
         page = next
         changed = nil
@@ -172,17 +200,6 @@ extension DecisionRequest {
         switch interaction {
         case .choice, .response: return true
         default: return false
-        }
-    }
-
-    func wide(ear: CGFloat) -> Bool {
-        switch interaction {
-        case .rank, .rate: return true
-        default:
-            let width = NotchGeometry.detailWidth - 2 * (Appearance.inset + ear)
-            return reviewsVisually || evidence.attachments.contains {
-                CGFloat($0.webBrief?.minimumWidthPt ?? 0) > width
-            }
         }
     }
 }
