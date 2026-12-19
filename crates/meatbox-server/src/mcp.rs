@@ -17,15 +17,34 @@ fn manifest_schema(revision: bool) -> Value {
         "title":text,"url":text}});
     let presentation = json!({"type":"object","properties":{
         "question":{"type":"string","description":"Name the action or outcome to decide."},
-        "title":text,"summary":text,"lead":text,"context":text,"whatWaits":text,
-        "ifWrong":text,"toUndo":text,"projectDisplay":text,"provenance":text,"threadUrl":text,
+        "title":text,"summary":{"type":"string","description":
+            "Keep it short or structured. Prefer lead and context for blocks over 240 characters."},
+        "lead":{"type":"string","description":"State the observation that drives the decision."},
+        "context":{"type":"string","description":"Give supporting facts, their source and date."},
+        "whatWaits":text,
+        "ifWrong":{"type":"string","description":
+            "Name the concrete risk of a consequential action."},
+        "toUndo":{"type":"string","description":
+            "Give the recovery step or say what cannot be undone."},
+        "projectDisplay":text,"provenance":text,"threadUrl":text,
         "sources":{"type":"array","items":source}}});
-    let brief = json!({"type":"object","properties":{"desktopPreferred":boolean,
-        "minimumWidthPt":integer,"mobileSummary":text,"allowedFocusIds":strings}});
+    let brief = json!({"type":"object",
+        "description":"Use HTML when layout or tables convey more than text or images.",
+        "properties":{
+            "desktopPreferred":{"type":"boolean","description":"Offer review on desktop."},
+            "minimumWidthPt":{"type":"integer","description":
+                "Offer desktop review below this width in points."},
+            "mobileSummary":{"type":"string","description":"Summarize the finding for phones."},
+            "allowedFocusIds":{"type":"array","items":text,"description":
+                "List exact IDs for focus proposals. Use [] for none."}}});
     let attachment = json!({"type":"object",
         "description":concat!("Supply exactly one of contentText (UTF-8), contentBase64 ",
             "(standard base64) or authorized availability. Digest and byteSize must match."),
-        "properties":{"id":text,"mediaType":text,"label":text,"accessibleDescription":text,
+        "properties":{"id":text,"mediaType":text,
+        "label":{"type":"string","description":
+            "Use a human-readable name, never a generated filename."},
+        "accessibleDescription":{"type":"string","description":
+            "Explain what the evidence shows and why it matters."},
         "asOf":text,"widthPx":integer,"heightPx":integer,"durationMs":integer,"blindSafe":boolean,
         "webBrief":brief,"peaks":{"type":"array","items":integer},"transcriptAttachmentId":text,
         "contentText":text,"contentBase64":text,"digest":text,"byteSize":integer,
@@ -33,7 +52,10 @@ fn manifest_schema(revision: bool) -> Value {
             "digest":text,"byteSize":integer}}}});
     let choice = json!({"type":"object","properties":{
         "id":text,"label":text,"effect":{"type":"string","description":"What changes if selected."},
-        "attachmentIds":strings,"requiresFullCoverage":boolean,
+        "attachmentIds":{"type":"array","items":text,"description":
+            "For visual alternatives, list the candidate image IDs for this choice."},
+        "requiresFullCoverage":{"type":"boolean","description":
+            "Require both images for every expected pair in comparisonManifest."},
         "nonBindingEstimate":{"type":"object","properties":{
             "priceRange":text,"timeEstimate":text,"tradeoff":text}}}});
     let pair = json!({"type":"object","properties":{"id":text,"name":text,
@@ -45,8 +67,10 @@ fn manifest_schema(revision: bool) -> Value {
             "subset","rank","rate","buildCheck"]},
         "choices":{"type":"array","items":choice},"allowCustomResponse":boolean,
         "optionalScopes":strings,"recommendedChoiceId":text,"wrapUpChoiceId":text,
-        "noteRequired":boolean,"comparisonManifest":{"type":"object","properties":{
-            "pairs":{"type":"array","items":pair}}},
+        "noteRequired":boolean,"comparisonManifest":{"type":"object",
+            "description":concat!("Pair before and after images for visual changes. ",
+                "Keep an unrestricted rejection choice available."),
+            "properties":{"pairs":{"type":"array","items":pair}}},
         "promptHint":text,"suggestedNextSteps":strings,"allowWrapUp":boolean,
         "whatChanged":text,"sourceSummary":text,"action":text,"executorId":text,
         "batchId":text,"batchRevision":integer,"batchDigest":text,"payer":text,"vendor":text,
@@ -106,19 +130,28 @@ fn tools() -> Vec<Value> {
         ),
         (
             "check",
-            "Validate a creation manifest and inline attachments without writing.",
+            concat!(
+                "Validate a creation manifest and inline attachments without writing. ",
+                "Run before ask. Returns advisory presentation warnings."
+            ),
             "manifest",
             "project",
         ),
         (
             "ask",
-            "Submit a decision, staging it privately until delivery is ready.",
+            concat!(
+                "Submit the checked decision, staging it privately until delivery is ready. ",
+                "Returns advisory warnings without blocking valid requests."
+            ),
             "manifest idempotencyKey",
             "project",
         ),
         (
             "revise",
-            "Replace the current revision. Include a change summary and any clarification event.",
+            concat!(
+                "Replace the current revision at baseRevision. Requires manifest.changeSummary ",
+                "and, when answering a clarification, replyToEventId. Returns advisory warnings."
+            ),
             "requestId baseRevision manifest",
             "replyToEventId project",
         ),
