@@ -6,6 +6,7 @@ extension MacT3Integration {
         _ integration: T3Integration, client: T3MCPClient, owner: HTTPInboxTransport
     ) async throws {
         stopPublisherObservers()
+        hostNames = integration.names
         let account = try await owner.verifyIdentity()
         guard account.endpoint.scheme == "https" else { return }
         let migrationSeq = try await owner.sessionInfo().migrationSeq ?? 0
@@ -14,11 +15,11 @@ extension MacT3Integration {
                 url: account.endpoint.absoluteString, accountId: account.id.stringValue,
                 key: account.key, environment: host
             )
-            manualCommands[host] = command
             let runner: HostProviders.Runner
             switch publisher {
             case let .unavailable(reason):
                 publisherStatus[host] = "Publisher setup · \(reason.rawValue)"
+                manualCommands[host] = command
                 continue
             case let .ready(selected):
                 runner = selected
@@ -34,11 +35,12 @@ extension MacT3Integration {
                     publisherStatus[host] = "Publisher enrolled"
                 case .running:
                     publisherStatus[host] = "Publisher setup · compare the code in T3 Code"
-                    observePublisher(host, purpose: purpose, owner: owner)
+                    observePublisher(host, purpose: purpose, command: command, owner: owner)
                 }
             } catch {
                 try Task.checkCancellation()
                 publisherStatus[host] = "Publisher setup unavailable"
+                manualCommands[host] = command
             }
         }
     }
@@ -50,10 +52,11 @@ extension MacT3Integration {
         publisherObservers.removeAll()
         publisherStatus.removeAll()
         manualCommands.removeAll()
+        hostNames.removeAll()
     }
 
     private func observePublisher(
-        _ host: String, purpose: String, owner: HTTPInboxTransport
+        _ host: String, purpose: String, command: String, owner: HTTPInboxTransport
     ) {
         publisherObservers[host] = Task {
             do {
@@ -66,6 +69,7 @@ extension MacT3Integration {
             } catch {
                 guard !Task.isCancelled else { return }
                 publisherStatus[host] = "Publisher setup incomplete"
+                manualCommands[host] = command
             }
             publisherObservers[host] = nil
         }

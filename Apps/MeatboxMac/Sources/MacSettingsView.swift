@@ -152,39 +152,11 @@ struct MacSettingsView: View {
             }
             .disabled(workspace.switching || workspace.preview || workspace.setup
                 .step == .installing)
+            if workspace.transport != nil {
+                Section("T3 Code") { t3Controls }.disabled(workspace.preview)
+            }
             Section("Advanced") {
                 DisclosureGroup("Local Service") { helperControls }
-                if workspace.transport != nil {
-                    DisclosureGroup("T3 Code") {
-                        Text(workspace.t3Integration.state.rawValue)
-                        let connected = workspace.t3Integration.state == .connected
-                        if connected, !workspace.t3Integration.deliveryAvailable {
-                            Text("Unattended T3 outbound delivery unavailable")
-                        }
-                        ForEach(workspace.t3Integration.pending, id: \.self) { Text($0) }
-                        let integration = workspace.t3Integration
-                        ForEach(integration.publisherStatus.keys.sorted(), id: \.self) { host in
-                            Text("\(host) · \(integration.publisherStatus[host] ?? "")")
-                            if let command = integration.manualCommands[host] {
-                                Button("Copy publisher command") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(command, forType: .string)
-                                }
-                            }
-                        }
-                        if workspace.t3Integration.operating {
-                            Button("Cancel") { workspace.t3Integration.cancel() }
-                        } else {
-                            Button(connected ? "Edit projects" : "Connect…") {
-                                owner.setup(edit: true)
-                            }
-                            .disabled(workspace.setup.busy)
-                            Button("Uninstall", role: .destructive) {
-                                Task { await workspace.updateT3(.uninstall) }
-                            }.disabled(workspace.setup.busy)
-                        }
-                    }
-                }
             }.disabled(workspace.preview)
         }
         .formStyle(.grouped).tint(.meatbox)
@@ -211,6 +183,48 @@ struct MacSettingsView: View {
         Button("Add Account…") { owner.pair() }
         if workspace.transport != nil {
             Button("Add Device") { owner.showingCode = true }
+        }
+    }
+
+    @ViewBuilder private var t3Controls: some View {
+        let integration = workspace.t3Integration
+        let connected = integration.state == .connected
+        Text(integration.state.rawValue)
+        if connected, !integration.deliveryAvailable {
+            Text("Unattended T3 outbound delivery unavailable")
+        }
+        if integration.operating {
+            Button("Cancel") { integration.cancel() }
+        } else {
+            HStack {
+                Spacer()
+                Button(connected ? "Edit projects" : "Connect…") {
+                    owner.setup(edit: true)
+                }
+                .buttonStyle(.bordered)
+                .disabled(workspace.setup.busy)
+            }
+        }
+        ForEach(integration.pending, id: \.self) { Text(integration.name($0)) }
+        ForEach(integration.publisherStatus.keys.sorted(), id: \.self) { host in
+            LabeledContent(integration.name(host), value: integration.publisherStatus[host] ?? "")
+            if let command = integration.manualCommands[host] {
+                Button("Copy publisher command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(command, forType: .string)
+                }
+            }
+        }
+        if !integration.operating {
+            HStack {
+                Spacer()
+                Button("Uninstall", role: .destructive) {
+                    Task { await workspace.updateT3(.uninstall) }
+                }
+                .foregroundStyle(.red)
+                .buttonStyle(.bordered)
+                .disabled(workspace.setup.busy)
+            }
         }
     }
 
