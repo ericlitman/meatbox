@@ -53,7 +53,7 @@ public struct InboxCache: Codable, Sendable {
     }
 
     mutating func pruneHistory(now: Date) {
-        guard var history = clearedHistory else { return }
+        guard cursor != nil, var history = clearedHistory else { return }
         let projection = InboxOrdering.project(self, freshness: .live, now: now)
         let current = projection[.answered].filter { $0.historyDeadline > now }
         history.hidden.formIntersection(current.compactMap(\.settledIdentity))
@@ -150,7 +150,6 @@ public struct InboxCache: Codable, Sendable {
     }
 
     mutating func rescope(to tokenHash: String) {
-        clearedHistory = nil
         adoptServerState(of: Self())
         self.tokenHash = tokenHash
     }

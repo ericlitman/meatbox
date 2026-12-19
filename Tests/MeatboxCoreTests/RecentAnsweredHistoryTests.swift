@@ -80,9 +80,27 @@ func clearAndRestoreBufferedHistory(count: Int) async throws {
     #expect(!restarted.canUndoClearRecentHistory)
     #expect(restarted.recentAnswered().visible.map(\.id) == recent.visible.map(\.id))
     try await restarted.clearRecentHistory(recent.visible)
-    let changed = ReplayTransport(snapshot(receipts), token: "b")
+    try await checkHistoryScope(account, kept: receipts[0], hidden: restarted.cache.hiddenAnswered)
+    try AccountSessionManager(root: root, credentials: InMemoryCredentialStore()).revoke(owner)
+    #expect(!FileManager.default.fileExists(atPath: account.directory.path))
+}
+
+private func checkHistoryScope(
+    _ account: AccountDirectory, kept: DecisionRequest, hidden: Set<SettledReceiptIdentity>
+) async throws {
+    let changed = ReplayTransport(snapshot([kept]), token: "b")
     let rescoped = try SyncEngine(account: account, transport: changed)
-    #expect(try await rescoped.current().0.hiddenAnswered.isEmpty)
+    try await rescoped.mute(kept.identity.projectId, muted: false)
+    let before = try await rescoped.current().0
+    #expect(before.hiddenAnswered == hidden)
+    #expect(before.canUndoClearRecentHistory)
+    try await rescoped.synchronize()
+    let synced = try await rescoped.current().0
+    let identity = SettledReceiptIdentity.terminal(
+        requestId: kept.identity.requestId, status: .cancelled, settledAt: kept.revision.updatedAt
+    )
+    #expect(synced.hiddenAnswered == [identity])
+    #expect(synced.lastClearedAnswered == [identity])
 }
 
 @Test func historyUsesSettlementThenReceiptTime() throws {

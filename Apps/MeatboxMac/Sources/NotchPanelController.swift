@@ -104,8 +104,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         deferredCollapse = false
         panel.visiting = true
         if page != surface.page {
-            surface.heavyAttachmentsReady = !page.isReview ||
-                NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            surface.heavyAttachmentsReady = !page.isReview
         }
         surface.navigate(page)
         position()
@@ -200,7 +199,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         }
         let visible = panel.isVisible
         if visible, updated == layout {
-            if panel.motion?.moving != true {
+            if panel.motion == nil {
                 surface.heavyAttachmentsReady = true
             }
             return
@@ -214,7 +213,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             surface.heavyAttachmentsReady = true
         }
         panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
-        if panel.motion?.moving != true {
+        if panel.motion == nil {
             surface.heavyAttachmentsReady = true
         }
         if !visible {
