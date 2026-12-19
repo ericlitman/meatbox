@@ -59,6 +59,7 @@
             outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
             publishers = outcomes.mapValues { .unavailable($0) }
             names = hosts.mapValues { $0["label"]?.string ?? "" }
+            record.labels = hosts.compactMapValues { $0["label"]?.string }
             names[client.server.environmentId] = "This Mac"
             if let setup {
                 record.projectRule = setup.rule
@@ -387,6 +388,7 @@
             if pending.isEmpty {
                 record.selections = [:]
                 record.projectRule = nil
+                record.labels = nil
                 record.projects.knownIDs = nil
                 record.projects.owned = nil
                 try save()
