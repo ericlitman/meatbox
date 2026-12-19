@@ -8,6 +8,7 @@ Inbox displays pending decisions from the connected Meatbox server, supports liv
 - `inbox-search` filters visible rows by query text, displays `No matches` for unmatched queries, and restores rows when cleared.
 - `inbox-filters` opens the `Filters` menu and narrows or resets section and project scope.
 - `inbox-decision-card` opens a decision card, shows normalized choice labels without repeated effects, renders a concise summary lead with expandable `Background` and an HTML brief preview (`Design preview`, `Details` info menu, `Expand`/`Done`) or literal HTML source (`--html-source`), scrolls content, and returns to Inbox with `Escape` without submitting.
+- `inbox-submit` sends `Record cobalt` on the disposable card and reopens its receipt from Answered.
 - `inbox-refresh` triggers a manual sync with `Cmd+R` without producing `"Couldn’t load inbox"` or `"Server update required"`.
 - `inbox-stale-server-404` shows `"Server update required"`, `"Update your Meatbox server, then try again. If it’s already current, check the server address."`, and `Try Again` (with zero `"Couldn’t load inbox"` or raw error text) when `POST /v1/identity` returns HTTP 404 for a previously paired loopback account, and repeats `POST /v1/identity` when `Try Again` is pressed while the app stays responsive.
 
@@ -26,9 +27,11 @@ Preconditions:
 - No existing `Meatbox` app, `meatbox serve`, or port `7420` listener is running.
 - `fixtures/synthetic/walkthrough/manifest.json` is present in the checkout.
 
-- **Healthy seeded Inbox fuzz pass.** Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 20s --out <output-dir>` (adding `--gui-wrapper <path>` over SSH). Exit code is `0`, `summary.txt` reports `Violations: 0`, and `Coverage:` reports `inbox=yes`, `search=yes`, `filters=yes`, and `decision_card=yes`.
-- **Verify search and filter coverage in traces.** Run `bombadil trace --json <output-dir>/meatbox-mac-0.bin` and inspect states with `SetValue` actions (`""`, `"bars"`, `"chart"`, `"review"`, `"zzzz-no-match"`) and `AXMenuItem` presses inside `Filters`. Each state has `running: true`, `responsive: true`, `violations: []`, and neither `"Couldn’t load inbox"` nor `"Server update required"` in `windows`.
-- **Verify decision card open and scroll.** In the trace output, confirm a state showing seeded choice labels (`Add labels` / `Keep the chart` or `Looks ready` / `Hold for edits`) followed by `{ Scroll: { path, deltaY } }` and `Escape` returning to Inbox while both seeded cards remain open.
+- Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. Require exit `0`, `Violations: 0` and all coverage flags set to `yes`.
+- Inspect each numbered trace with `bombadil trace --json <output-dir>/meatbox-mac-0.bin`. Check for nonempty search input via `SetValue`, opening the Filters menu and a seeded row press that opens its reader.
+- On “Inspect the synthetic layout proof?”, confirm `Background` reveals `BMB-BG-42` and the image has the description “Bombadil evidence image with three blue bars”. For `html_brief=yes`, verify that the reader shows the synthetic inline preview (`screen=evidence`, `inlineWeb=true`) before `Expand` opens the sheet. Scrolling the inline preview or sheet must change the web heading positions or visibility. `Done` must restore the reader.
+- On “Record the disposable Bombadil answer?”, confirm `Record cobalt` precedes enabled `Send`. Check the return to Inbox and the answered row opening “Your answer” with “Record cobalt”. Match `seed-ids.json` to `post-run-readback.json` for the cobalt outcome and three open requests.
+- Run `bombadil trace --json <output-dir>/meatbox-mac-recovery.bin`. Confirm the update banner, exact recovery sentence and applied `Try Again` followed by a responsive state. In `recovery-stub.jsonl`, find an unauthenticated identity POST returning 404 between the two state timestamps. Trace timestamps use microseconds and the stub uses milliseconds. Exclude the 15-second background refresh and require zero requests to `/v1/sync` and `/v1/sync/snapshot`.
 - **Verify HTML brief, formatted summary, and `--html-source` decision cards (synthetic CLI submissions).** With the disposable account's local server running and `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset, create a synthetic HTML file named `ui-brief-a12b34.html` in a scratch directory outside the repo and submit a request with a multi-sentence summary beginning `Review the design.`:
 
   ```sh
@@ -44,30 +47,10 @@ Preconditions:
   ```
 
   Open the card in `Meatbox.app`. Confirm it shows `Approve` and `Reject` without repeated effect lines, a concise visible lead with expandable `Background` holding the full summary with `contrast` in bold, `spacing` in italics, and `ui-brief-a12b34.html` in monospace, `Design preview` as the attachment heading with `ui-brief-a12b34.html` accessible under the `Details` info menu, `Expand` opening the enlarged preview sheet and `Done` closing it, and reachable decision controls before expanding `Background`. Custom attachment labels take precedence over generated labels, and a short viewport can hide the inline preview while keeping `Expand` available. Then submit a separate synthetic request with `--html-source` added and the same `--attach "$BRIEF"`, open it, and confirm it renders literal HTML source instead of a preview (`--html-source` conflicts with an explicitly supplied `webBrief`).
-- **Verify stale-server HTTP 404 failure banner (separate check).** Require a previously paired loopback account on the disposable account (a fresh unpaired launch enters setup instead of Inbox). Stop any local service so port `7420` is free. Start a temporary loopback HTTP stub on `127.0.0.1:7420` that returns HTTP 200 `{"app":"Meatbox","schemaVersion":1,"endpoint":"http://127.0.0.1:7420"}` on `GET /health` and HTTP 404 on `POST /v1/identity`:
-
-  ```sh
-  python3 -c '
-  from http.server import BaseHTTPRequestHandler, HTTPServer
-  class H(BaseHTTPRequestHandler):
-      def do_GET(self):
-          if self.path == "/health":
-              body = b"{\"app\":\"Meatbox\",\"schemaVersion\":1,\"endpoint\":\"http://127.0.0.1:7420\"}"
-              self.send_response(200); self.send_header("Content-Type", "application/json")
-              self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-          else:
-              self.send_response(404); self.end_headers()
-      def do_POST(self):
-          self.send_response(404); self.end_headers()
-  HTTPServer(("127.0.0.1", 7420), H).serve_forever()
-  '
-  ```
-
-  Launch the disposable-account `Meatbox.app` against that stub, open Inbox (`Cmd+N`), and press `Cmd+R`. Confirm Inbox displays `"Server update required"`, `"Update your Meatbox server, then try again. If it’s already current, check the server address."`, and `Try Again`, with zero `"Couldn’t load inbox"` or raw error text. With cached rows the banner title may append `· Last synced …`; without cached rows the empty Inbox displays the title, recovery sentence, and `Try Again`. Confirm pressing `Try Again` keeps the app responsive and causes the stub to receive `POST /v1/identity` again, then stop `Meatbox.app` and the stub server and confirm port `7420` is free.
 
 ## Gotchas
 
-- `noInboxLoadError` in `scripts/bombadil/meatbox-mac.spec.ts` checks only the `"Couldn’t load inbox"` banner variants (`"Couldn’t load inbox"` and `"Couldn't load inbox"`), not `"Server update required"`. Run the stale-server HTTP 404 check separately rather than relying on the healthy-server fuzz spec, and verify healthy-server traces show neither banner.
-- Submitting an answer (`Send` / `Cmd+Return`) removes the card from the open queue. The fuzz spec blocks submission controls so seeded cards stay available across runs.
+- The healthy run rejects the update banner. The recovery run requires it and allows the `· Last synced …` suffix. Never use `Cmd+R` to simulate `Try Again`.
+- The harness never submits the chart, checklist or layout proof. It reuses an open disposable card if a previous run stopped before submission.
 - `MeatboxMac` auto-opens a single lightweight text-only request directly into review mode. Seeding two open requests (including the walkthrough chart manifest with an attachment) keeps the Inbox list view active for search and filter verification.
 - Unset `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` before invoking the helper CLI to seed against `~/.meatbox/active`, and confirm that account targets `http://127.0.0.1:7420`.

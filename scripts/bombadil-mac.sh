@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 SPEC_PATH="$REPO_ROOT/scripts/bombadil/meatbox-mac.spec.ts"
+RECOVERY_SPEC="$REPO_ROOT/scripts/bombadil/meatbox-mac-recovery.spec.ts"
 WALKTHROUGH_MANIFEST="$REPO_ROOT/fixtures/synthetic/walkthrough/manifest.json"
 EXPECTED_BOMBADIL_VERSION="bombadil 0.9.0"
 LOCAL_ENDPOINT="http://127.0.0.1:7420"
@@ -16,7 +17,8 @@ BOMBADIL_BIN="${BOMBADIL:-}"
 DRIVER_BIN="${BOMBADIL_MACOS_DRIVER:-}"
 GUI_WRAPPER="${BOMBADIL_GUI_WRAPPER:-}"
 DURATION="2m"
-RUN_LIMIT="20s"
+RUN_LIMIT="60s"
+RECOVERY_LIMIT="20s"
 OUT_DIR=""
 
 WORK_TMP=""
@@ -25,6 +27,7 @@ BOOTSTRAP_PID=""
 SEED_HELPER_PID=""
 SEED_FIFO_OPEN=0
 BOMBADIL_PID=""
+STUB_PID=""
 
 usage() {
   cat <<'EOF'
@@ -42,8 +45,8 @@ Options:
   --bombadil <path>     Path to bombadil CLI (default: $BOMBADIL or PATH)
   --driver <path>       Path to bombadil-macos driver (default: $BOMBADIL_MACOS_DRIVER or PATH)
   --gui-wrapper <path>  Optional GUI session wrapper (e.g. run-in-gui-session.sh)
-  --duration <dur>      Total fuzz campaign duration (default: 2m)
-  --run-limit <dur>     Per-run duration limit (default: 20s)
+  --duration <dur>      Healthy fuzz duration (default: 2m)
+  --run-limit <dur>     Per-run duration limit (default: 60s)
   --out <dir>           Directory for traces and summary; must hold no earlier traces
                         (default: unique temp dir)
   -h, --help            Show this help message
@@ -257,8 +260,9 @@ run_doctor() {
     return 1
   fi
 
-  if [ ! -f "$SPEC_PATH" ]; then
-    printf 'doctor: FAIL missing specification: %s\n' "$SPEC_PATH" >&2
+  if [ ! -f "$SPEC_PATH" ] || [ ! -f "$RECOVERY_SPEC" ] ||
+    [ ! -f "$SCRIPT_DIR/bombadil/meatbox-mac.ts" ]; then
+    printf 'doctor: FAIL missing healthy or recovery specification\n' >&2
     ok=0
   fi
 
@@ -333,6 +337,7 @@ cleanup() {
     stop_pid "$BOMBADIL_PID"
     BOMBADIL_PID=""
   fi
+  stop_pid "$STUB_PID"
   if [ "$SEED_FIFO_OPEN" -eq 1 ]; then
     exec 3>&- 2>/dev/null || true
     SEED_FIFO_OPEN=0
@@ -358,7 +363,10 @@ wait_until_ready() {
   local pid="$1" log="$2"
   shift 2
   until "$@"; do
-    kill -0 "$pid" 2>/dev/null || die "process $pid exited before it was ready (see $log)"
+    if ! kill -0 "$pid" 2>/dev/null; then
+      printf 'bombadil-mac.sh: process %s exited before it was ready (see %s)\n' "$pid" "$log" >&2
+      return 1
+    fi
     sleep 0.25
   done
 }
@@ -373,23 +381,23 @@ local_account_ready() {
 }
 
 require_local_active_account() {
-  python3 - "$HOME/.meatbox" "$LOCAL_ENDPOINT" <<'PY'
+  python3 - "$HOME/.meatbox" "$LOCAL_ENDPOINT" "$APP_BUNDLE_ID" <<'PY'
 import json
-import os
+import plistlib
+import subprocess
 import sys
+from pathlib import Path
 
-state, expected = sys.argv[1], sys.argv[2]
-try:
-    with open(os.path.join(state, "active"), encoding="utf-8") as handle:
-        account = handle.read().strip()
-    with open(os.path.join(state, "accounts", account, "profile.json"), encoding="utf-8") as handle:
-        url = json.load(handle).get("publicUrl")
-except (OSError, ValueError) as exc:
-    print(f"cannot read the active meatbox account: {exc}", file=sys.stderr)
-    sys.exit(1)
-if not isinstance(url, str) or url.rstrip("/") != expected:
-    print(f"active meatbox account targets {url!r}, not {expected}", file=sys.stderr)
-    sys.exit(1)
+state, expected, bundle = sys.argv[1:]
+root = Path(state)
+active = (root / "active").read_text().strip()
+profile = json.loads((root / "accounts" / active / "profile.json").read_bytes())
+defaults = plistlib.loads(subprocess.check_output(["defaults", "export", bundle, "-"]))
+accounts = json.loads(defaults["accounts"])
+if (not accounts or profile["publicUrl"] != expected or accounts[0]["endpoint"] != expected
+        or accounts[0]["id"] != profile["accountId"]
+        or defaults.get("managedAccount") != profile["accountId"]):
+    sys.exit("CLI and managed Mac account must match on " + expected)
 PY
 }
 
@@ -451,42 +459,110 @@ resolve_or_build_app() {
 }
 
 seed_requests() {
-  local second_manifest="$WORK_TMP/seed-review.json"
-  cat >"$second_manifest" <<'EOF'
-{
-  "project": "local",
-  "presentation": {
-    "question": "Review the synthetic release checklist before publishing?"
-  },
-  "interaction": {
-    "kind": "choice",
-    "choices": [
-      {
-        "id": "ready",
-        "label": "Looks ready",
-        "effect": "Mark the synthetic release checklist ready.",
-        "attachmentIds": []
-      },
-      {
-        "id": "hold",
-        "label": "Hold for edits",
-        "effect": "Keep the synthetic checklist open for revisions.",
-        "attachmentIds": []
-      }
-    ],
-    "allowCustomResponse": false,
-    "optionalScopes": []
-  }
-}
-EOF
-
   require_local_active_account || die "refusing to seed outside the local server"
-  "$HELPER_BIN" check --file "$WALKTHROUGH_MANIFEST" -p local >/dev/null
-  "$HELPER_BIN" ask --file "$WALKTHROUGH_MANIFEST" -p local --harness standalone --poll \
-    >"$OUT_DIR/seed-walkthrough.json"
-  "$HELPER_BIN" check --file "$second_manifest" -p local >/dev/null
-  "$HELPER_BIN" ask --file "$second_manifest" -p local --harness standalone --poll \
-    >"$OUT_DIR/seed-review.json"
+  python3 - "$HELPER_BIN" "$WALKTHROUGH_MANIFEST" "$WORK_TMP" "$OUT_DIR" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+helper = sys.argv[1]
+chart, work, out = map(Path, sys.argv[2:])
+
+def cli(*args):
+    return json.loads(subprocess.check_output([helper, *args]))
+
+def manifest(name, question, choices, summary=None, attachments=None):
+    presentation = {"question": question}
+    if summary:
+        presentation["summary"] = summary
+    data = {
+        "project": "local", "presentation": presentation,
+        "interaction": {"kind": "choice", "allowCustomResponse": False, "optionalScopes": [],
+                        "choices": [{"id": key, "label": label, "effect": effect,
+                                     "attachmentIds": ids} for key, label, effect, ids in choices]},
+    }
+    if attachments:
+        data["evidence"] = {"attachments": attachments}
+    path = work / (name + ".json")
+    path.write_text(json.dumps(data))
+    return path
+
+brief = work / "ui-brief-a12b34.html"
+brief.write_text("""<!doctype html><meta charset="utf-8"><title>Synthetic Layout Proof</title>
+<style>body {font: 18px system-ui} h1 {margin-bottom: 180vh}</style>
+<h1>Synthetic Layout Proof Top</h1><h2>Synthetic Layout Proof Bottom</h2>""")
+review = manifest("review", "Review the synthetic release checklist before publishing?", [
+    ("ready", "Looks ready", "Mark the synthetic release checklist ready.", []),
+    ("hold", "Hold for edits", "Keep the synthetic checklist open for revisions.", []),
+])
+evidence = manifest("evidence", "Inspect the synthetic layout proof?", [
+    ("approve", "Approve synthetic layout", "Approve synthetic layout", ["brief"]),
+    ("flag", "Flag layout issue", "Flag layout issue", []),
+], "Review the layout. Verify synthetic layout token BMB-BG-42.", [
+    {"id": "brief", "path": brief.name},
+    {"id": "bars", "path": str(chart.with_name("bars.png")), "widthPx": 240, "heightPx": 120,
+     "accessibleDescription": "Bombadil evidence image with three blue bars"},
+])
+disposable = manifest("disposable", "Record the disposable Bombadil answer?", [
+    ("cobalt", "Record cobalt", "Record cobalt", []),
+    ("amber", "Record amber", "Record amber", []),
+])
+opened = cli("list", "--state", "open", "-p", "local")["requests"]
+ids = {}
+for name, path in dict(walkthrough=chart, review=review, evidence=evidence,
+                       disposable=disposable).items():
+    spec = json.loads(path.read_bytes())
+    cli("check", "--file", path, "-p", "local")
+    for row in opened:
+        if row["question"] != spec["presentation"]["question"]:
+            continue
+        receipt = cli("get", row["requestId"])
+        request = receipt["request"]
+        if request["revision"]["state"] != "open":
+            continue
+        if (request["presentation"]["question"] != row["question"]
+                or request["interaction"] != spec["interaction"]):
+            sys.exit("Unexpected open fixture: " + name)
+        break
+    else:
+        receipt = cli("ask", "--file", path, "-p", "local", "--harness", "standalone", "--poll")
+    ids[name] = receipt["request"]["identity"]["requestId"]
+    (out / f"seed-{name}.json").write_text(json.dumps(receipt))
+(out / "seed-ids.json").write_text(json.dumps(ids))
+PY
+}
+
+readback() {
+  require_local_active_account || die "refusing to read outside the local server"
+  python3 - "$HELPER_BIN" "$OUT_DIR" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[2])
+ids = json.loads((out / "seed-ids.json").read_bytes())
+results = {name: json.loads(subprocess.check_output([sys.argv[1], "get", request_id]))
+           for name, request_id in ids.items()}
+(out / "post-run-readback.json").write_text(json.dumps(results))
+PY
+}
+
+with_seed_helper() {
+  local fifo="$WORK_TMP/$1.fifo" log="$OUT_DIR/$1-server.log"
+  mkfifo "$fifo"
+  exec 3<>"$fifo"
+  SEED_FIFO_OPEN=1
+  "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$fifo" 3>&- >/dev/null 2>"$log" &
+  SEED_HELPER_PID=$!
+  wait_until_ready "$SEED_HELPER_PID" "$log" local_server_healthy
+  "$1"
+  exec 3>&-
+  SEED_FIFO_OPEN=0
+  stop_pid "$SEED_HELPER_PID"
+  SEED_HELPER_PID=""
+  check_survivors || die "Meatbox process or port 7420 listener remained after $1"
 }
 
 bootstrap_and_seed() {
@@ -515,167 +591,215 @@ bootstrap_and_seed() {
     check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
   else
     printf 'Seeding synthetic requests into disposable local server...\n'
-    local seed_fifo="$WORK_TMP/seed-server.fifo"
-    mkfifo "$seed_fifo"
-    exec 3<>"$seed_fifo"
-    SEED_FIFO_OPEN=1
-    "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$seed_fifo" 3>&- \
-      >/dev/null 2>"$OUT_DIR/seed-server.log" &
-    SEED_HELPER_PID=$!
-
-    wait_until_ready "$SEED_HELPER_PID" "$OUT_DIR/seed-server.log" local_server_healthy
-    seed_requests
-
-    exec 3>&-
-    SEED_FIFO_OPEN=0
-    stop_pid "$SEED_HELPER_PID"
-    SEED_HELPER_PID=""
-    check_survivors || die "Meatbox process or port 7420 listener remained after seeding"
+    with_seed_helper seed_requests
   fi
+}
+
+start_recovery_stub() {
+  python3 - "$OUT_DIR/recovery-stub.jsonl" <<'PY' &
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
+
+class Stub(BaseHTTPRequestHandler):
+    def respond(self):
+        path = urlsplit(self.path).path
+        healthy = self.command == "GET" and path == "/health"
+        status = 200 if healthy else 404
+        print(json.dumps(dict(ts_ms=time.time_ns() // 1000000, method=self.command, path=path,
+                              has_auth="Authorization" in self.headers, status=status)),
+              file=log, flush=True)
+        body = b'{"app":"Meatbox","schemaVersion":1,"endpoint":"http://127.0.0.1:7420"}'
+        self.send_response_only(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body) if healthy else 0))
+        self.end_headers()
+        if healthy:
+            self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = respond
+
+with open(sys.argv[1], "w") as log, HTTPServer(("127.0.0.1", 7420), Stub) as server:
+    server.serve_forever()
+PY
+  STUB_PID=$!
+  wait_until_ready "$STUB_PID" "$OUT_DIR/recovery-stub.jsonl" local_server_healthy
 }
 
 summarize_traces() {
   python3 - "$BOMBADIL_BIN" "$OUT_DIR" <<'PY'
 import collections
-import glob
 import json
-import os
 import subprocess
 import sys
+from pathlib import Path
 
-bombadil_bin = sys.argv[1]
-out_dir = sys.argv[2]
-
-paths = sorted(glob.glob(os.path.join(out_dir, "meatbox-mac*.bin")))
-if not paths:
-    print(f"no Bombadil traces in {out_dir}", file=sys.stderr)
-    sys.exit(1)
-
-runs = 0
-total_states = 0
-total_steps = 0
-max_visible_windows = 0
+bombadil_bin, out_dir = sys.argv[1:]
+out = Path(out_dir)
+recovery = out / "meatbox-mac-recovery.bin"
+healthy = sorted(set(out.glob("meatbox-mac*.bin")) - {recovery})
+paths = healthy + ([recovery] if recovery.exists() else [])
+runs = len(paths)
+total_states = total_steps = max_visible_windows = 0
 action_counts = collections.Counter()
 violation_counts = collections.Counter()
-coverage = {
-    "inbox": False,
-    "settings": False,
-    "search": False,
-    "filters": False,
-    "decision_card": False,
-}
+coverage = dict.fromkeys((
+    "inbox", "settings", "search", "filters", "decision_card", "html_brief", "attachment",
+    "card_submission", "answered_history", "setup", "error_recovery",
+), False)
 
-SEEDED_CHOICE_LABELS = ("add labels", "keep the chart", "looks ready", "hold for edits")
-
-def is_seeded_choice_button(node):
-    if node.get("role") != "AXButton":
+def readback_matches():
+    ids = json.loads((out / "seed-ids.json").read_bytes())
+    cards = json.loads((out / "post-run-readback.json").read_bytes())
+    if set(ids) != {"walkthrough", "review", "evidence", "disposable"}:
         return False
-    for key in ("title", "description"):
-        raw = node.get(key)
-        if not isinstance(raw, str):
-            continue
-        text = raw.strip().lower()
-        if any(text == label or text.startswith(f"{label}, ") for label in SEEDED_CHOICE_LABELS):
-            return True
-    return False
+    for key, request_id in ids.items():
+        request = cards[key]["request"]
+        if request["identity"]["requestId"] != request_id:
+            return False
+        if request["revision"]["state"] != ("answered" if key == "disposable" else "open"):
+            return False
+    outcome = cards["disposable"].get("outcome") or {}
+    answer = outcome.get("submission", {}).get("answer", {})
+    return outcome.get("kind") == "answered" and answer.get("selectedChoiceId") == "cobalt"
 
-def walk_texts(node):
-    if not isinstance(node, dict):
-        return
-    for key in ("title", "description", "help", "placeholder", "identifier"):
-        val = node.get(key)
-        if isinstance(val, str) and val:
-            yield val.lower()
-    val = node.get("value")
-    if isinstance(val, str) and val:
-        yield val.lower()
-    for child in node.get("children") or []:
-        yield from walk_texts(child)
+def identity_times():
+    times = []
+    for line in (out / "recovery-stub.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        path = row["path"].partition("?")[0]
+        if path in ("/v1/sync", "/v1/sync/snapshot"):
+            return []
+        if row["method"] == "POST" and path == "/v1/identity":
+            if row["has_auth"] is not False or row["status"] != 404:
+                return []
+            times.append(row["ts_ms"])
+    return times
 
-def walk_nodes(node):
-    if not isinstance(node, dict):
-        return
-    yield node
-    for child in node.get("children") or []:
-        yield from walk_nodes(child)
+def correlated(start, end, times):
+    return any(times[0] <= start < retry <= end and retry - times[0] < 15000
+               for retry in times[1:])
+
+setup_steps = [
+    ("settings", "setup", "chooser"), ("chooser", "other", "other"),
+    ("other", "back", "chooser"), ("chooser", "inbox", "inbox"),
+]
 
 for path in paths:
-    runs += 1
-    proc = subprocess.run(
-        [bombadil_bin, "trace", "--json", path],
-        text=True,
-        capture_output=True,
-    )
-    if proc.returncode != 0:
-        print(f"bombadil trace failed for {path}: {proc.stderr.strip()}", file=sys.stderr)
-        sys.exit(1)
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError as exc:
-            print(f"undecodable trace record in {path}: {exc}", file=sys.stderr)
-            sys.exit(1)
-        meta = record.get("metadata")
-        if not isinstance(meta, dict):
-            continue
-        total_states += 1
-
-        action = meta.get("action")
-        if action is not None:
-            total_steps += 1
-            if isinstance(action, str):
-                action_counts[action] += 1
-            elif isinstance(action, dict) and action:
-                tag = next(iter(action.keys()))
+    is_recovery = path == recovery
+    before = None
+    background = inline_web = scrolled = expanding = expanded = selected = sent = returned = False
+    name = "banner" if is_recovery else "surface"
+    setup_step = 0
+    clean = True
+    if is_recovery:
+        retry = False
+        times = identity_times()
+    with subprocess.Popen([bombadil_bin, "trace", "--json", path],
+                          stdout=subprocess.PIPE, text=True) as trace:
+        for line in trace.stdout:
+            rec = json.loads(line)
+            meta = rec.get("metadata")
+            if meta is None:
+                err = rec.get("error")
+                if isinstance(err, dict) and err.get("kind") == "time_limit":
+                    continue
+                sys.exit(f"Unexpected Bombadil trace record in {path}: {err}")
+            state = meta.get("state")
+            if not isinstance(state, dict):
+                sys.exit(f"Missing Bombadil state in {path}")
+            after = next((s.get("value") for s in meta.get("snapshots") or []
+                          if s.get("name") == name), None)
+            if not isinstance(after, dict):
+                sys.exit(f"Missing {name} snapshot in {path}")
+            total_states += 1
+            windows = sum(not w.get("minimized") for w in state["windows"])
+            max_visible_windows = max(max_visible_windows, windows)
+            for violation in meta.get("violations") or []:
+                clean = False
+                violation_counts[violation["name"]] += 1
+            action = meta.get("action")
+            tag = next(iter(action)) if isinstance(action, dict) else action
+            if action is not None:
+                total_steps += 1
                 action_counts[tag] += 1
-                value = action[tag].get("value") if isinstance(action[tag], dict) else None
-                if tag == "SetValue" and isinstance(value, str) and value:
-                    coverage["search"] = True
-
-        for violation in meta.get("violations") or []:
-            name = violation.get("name") if isinstance(violation, dict) else str(violation)
-            violation_counts[name or "unknown"] += 1
-
-        state = meta.get("state")
-        if not isinstance(state, dict):
-            continue
-        windows = [
-            w for w in (state.get("windows") or [])
-            if isinstance(w, dict) and w.get("minimized") is not True
-        ]
-        if len(windows) > max_visible_windows:
-            max_visible_windows = len(windows)
-
-        for win in windows:
-            title = (win.get("title") or "").strip().lower()
-            if title == "settings":
-                coverage["settings"] = True
-            for node in walk_nodes(win):
-                role = node.get("role") or ""
-                hints = " ".join(
-                    str(node.get(k) or "").lower()
-                    for k in ("title", "placeholder", "description", "identifier")
-                )
-                is_search = role == "AXSearchField" or (role == "AXTextField" and "search" in hints)
-                value = node.get("value")
-                if is_search and isinstance(value, str) and value.strip():
-                    coverage["search"] = True
-                if role == "AXMenuItem":
-                    label = (node.get("title") or "").strip().lower()
-                    if label in ("all sections", "to answer", "waiting", "reference", "all projects", "local"):
+            applied = (before is not None and action is not None
+                       and meta.get("not_applied") is None and not state.get("actionError"))
+            args = action[tag] if applied and isinstance(action, dict) else {}
+            target = args.get("path")
+            timestamp = meta["timestamp"] // 1000
+            if is_recovery:
+                if (applied and tag == "Press" and target and target == before["path"]
+                        and state.get("responsive") is True and state.get("running") is True
+                        and correlated(previous_time, timestamp, times)):
+                    retry = True
+            else:
+                screen = after["screen"]
+                coverage["inbox"] |= screen == "inbox"
+                coverage["settings"] |= screen == "settings"
+                coverage["attachment"] |= screen == "evidence" and after["image"]
+                if applied:
+                    source = before["screen"]
+                    control = next((name for name, p in before["paths"].items()
+                                    if p == target), None)
+                    pressed = control if tag == "Press" else None
+                    if source == "inbox":
+                        if (tag == "SetValue" and control == "field" and args["value"].strip()
+                                and screen == "inbox" and after["query"] == args["value"]):
+                            coverage["search"] = True
+                        if ((pressed == "filters" and screen == "filters")
+                                or (pressed == "clear" and screen == "inbox"
+                                    and "clear" not in after["paths"])):
+                            coverage["filters"] = True
+                        if pressed in ("evidence", "walkthrough", "review", "disposable"):
+                            coverage["decision_card"] |= screen == pressed
+                        if returned and pressed == "history" and screen == "receipt":
+                            coverage["answered_history"] |= after["cobalt"]
+                    if source == "filters" and pressed and screen == "inbox":
                         coverage["filters"] = True
-                if is_seeded_choice_button(node):
-                    coverage["decision_card"] = True
-            for text in walk_texts(win):
-                if text in ("inbox", "to answer") or "label the bars" in text or "release checklist" in text:
-                    coverage["inbox"] = True
-                if text in ("clear filters", "all sections"):
-                    coverage["filters"] = True
-                if text in ("clear search", "no matches"):
-                    coverage["search"] = True
+                    if source == "evidence" and pressed == "background" and screen == source:
+                        background |= not before["token"] and after["token"]
+                    if (tag == "Scroll" and control == "web" and source == screen
+                            and source in ("evidence", "sheet") and before["position"]
+                            and after["position"] and before["position"] != after["position"]):
+                        scrolled = True
+                    if source == "evidence" and pressed == "expand":
+                        expanding = True
+                    if source == "sheet" and pressed == "done" and screen == "evidence":
+                        coverage["html_brief"] |= background and inline_web and expanded and scrolled
+                        expanded = False
+                    if source == "disposable" and pressed == "cobalt":
+                        selected = screen == source and after["selected"]
+                    if source == "disposable" and pressed == "send" and selected:
+                        sent = before["selected"]
+                        coverage["card_submission"] |= sent
+                    if sent and screen == "inbox" and pressed in ("send", "inbox"):
+                        returned = True
+                    if tag == "Press":
+                        step = (source, pressed, screen)
+                        setup_step = setup_step + 1 if step == setup_steps[setup_step] else 0
+                        if setup_step == len(setup_steps):
+                            coverage["setup"] = True
+                            setup_step = 0
+                expanding &= screen in ("sheet", "unknown")
+                if expanding and screen == "sheet":
+                    expanding, expanded = False, True
+                inline_web |= screen == "evidence" and after.get("inlineWeb") is True
+                if screen != "disposable":
+                    selected = False
+            before, previous_time = after, timestamp
+        if trace.wait() or before is None:
+            sys.exit(f"Missing or unreadable Bombadil states in {path}")
+    if is_recovery:
+        coverage["error_recovery"] = clean and retry
+
+try:
+    coverage["card_submission"] &= readback_matches()
+except (OSError, KeyError, TypeError, ValueError) as error:
+    print(f"Invalid server readback: {error}", file=sys.stderr)
+    coverage["card_submission"] = False
 
 lines = [
     f"Trace output directory: {out_dir}",
@@ -691,10 +815,8 @@ lines = [
 ]
 summary = "\n".join(lines) + "\n"
 print(summary, end="")
-with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as handle:
-    handle.write(summary)
-if total_states == 0:
-    print("Bombadil traces hold no states", file=sys.stderr)
+(out / "summary.txt").write_text(summary, encoding="utf-8")
+if violation_counts or not all(coverage.values()):
     sys.exit(1)
 PY
 }
@@ -739,9 +861,10 @@ DRIVER_CMD=()
 if [ -n "$GUI_WRAPPER" ]; then
   DRIVER_CMD+=("$GUI_WRAPPER")
 fi
-DRIVER_CMD+=("$DRIVER_BIN" --no-screenshots --include-main-menu -- "$APP_EXEC")
+DRIVER_CMD+=("$DRIVER_BIN" --no-screenshots --include-main-menu --enable-web-accessibility
+  -- "$APP_EXEC")
 
-printf 'Starting Bombadil macOS fuzz campaign (%s total, %s per run)...\n' "$DURATION" "$RUN_LIMIT"
+printf 'Starting Bombadil macOS fuzz campaign (%s healthy, %s per run)...\n' "$DURATION" "$RUN_LIMIT"
 "$BOMBADIL_BIN" external fuzz \
   --specification "$SPEC_PATH" \
   --parallelism 1 \
@@ -757,12 +880,36 @@ BOMBADIL_PID=""
 SURVIVOR_RC=0
 check_survivors || SURVIVOR_RC=1
 
+READBACK_RC=0
+RECOVERY_RC=0
+if [ "$SURVIVOR_RC" -eq 0 ]; then
+  with_seed_helper readback &
+  wait "$!" || READBACK_RC=$?
+fi
+if [ "$SURVIVOR_RC" -eq 0 ] && [ "$READBACK_RC" -eq 0 ]; then
+  if start_recovery_stub; then
+    "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
+      --output-path "$OUT_DIR/meatbox-mac-recovery.bin" -- "${DRIVER_CMD[@]}" &
+    BOMBADIL_PID=$!
+    wait "$BOMBADIL_PID" || RECOVERY_RC=$?
+    BOMBADIL_PID=""
+  else
+    RECOVERY_RC=1
+  fi
+  stop_pid "$STUB_PID"
+  STUB_PID=""
+  check_survivors || SURVIVOR_RC=1
+fi
+
 SUMMARY_RC=0
 summarize_traces || SUMMARY_RC=1
 
 if [ "$BOMBADIL_RC" -ne 0 ]; then
   exit "$BOMBADIL_RC"
 fi
-if [ "$SURVIVOR_RC" -ne 0 ] || [ "$SUMMARY_RC" -ne 0 ]; then
+if [ "$RECOVERY_RC" -ne 0 ]; then
+  exit "$RECOVERY_RC"
+fi
+if [ "$SURVIVOR_RC" -ne 0 ] || [ "$READBACK_RC" -ne 0 ] || [ "$SUMMARY_RC" -ne 0 ]; then
   exit 1
 fi
