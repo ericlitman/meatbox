@@ -70,12 +70,13 @@
         @Test func cleanUninstallForgetsSelections() async throws {
             let integration = try integration("""
             {"hosts":{},"selections":{"home":{"selected":{"_0":["a"]}}},
-             "projectRule":{"selected":{"_0":["repo:a"]}},
+             "projectRule":{"selected":{"_0":["repo:a"]}},"labels":{"home":"pro14"},
              "projects":{"repositories":{},"instances":{},"applied":{},"knownIDs":["repo:a"]}}
             """)
             #expect(integration.registered)
             try await integration.uninstall()
             #expect(!integration.registered)
+            #expect(try T3Record.load(folder.appending(component: "acct.json")).labels == nil)
             #expect(try !T3Integration.installed(in: folder))
         }
     }

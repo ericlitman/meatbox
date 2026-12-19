@@ -6,6 +6,13 @@
         case all(excluding: Set<String>)
         case selected(Set<String>)
 
+        var isUnrestricted: Bool {
+            switch self {
+            case let .all(excluded): excluded.isEmpty
+            case .selected: false
+            }
+        }
+
         func includes(_ project: String) -> Bool {
             switch self {
             case let .all(excluded): !excluded.contains(project)

@@ -3,12 +3,17 @@ import SwiftUI
 
 @MainActor @Observable
 final class PairingApproval {
+    typealias HostResolver = @MainActor (String, Set<String>) async -> PairingHost
+    static let noHost: HostResolver = { _, _ in PairingHost() }
+
     private(set) var request: PairRequest?
     private(set) var account: ServerAccount?
+    private(set) var host = PairingHost()
     private var transport: HTTPInboxTransport?
     private var watch: Task<Void, Never>?
     private var expiration: Task<Void, Never>?
     private var present: (() -> Void)?
+    private var resolveHost: HostResolver = noHost
     private var enrollment: OwnerEnrollment?
     var problem: String?
     var projects: [String: String] = [:]
@@ -16,13 +21,15 @@ final class PairingApproval {
 
     func start(
         _ client: HTTPInboxTransport?, enrollment: OwnerEnrollment,
-        present: @escaping () -> Void = {}
+        present: @escaping () -> Void = {},
+        resolveHost: @escaping HostResolver = noHost
     ) {
         if client !== transport {
             stop()
             transport = client
             self.enrollment = enrollment
             self.present = present
+            self.resolveHost = resolveHost
         }
         guard let client, watch == nil, request == nil else { return }
         watch = Task {
@@ -61,13 +68,17 @@ final class PairingApproval {
     private func loadProjects(_ next: PairRequest, client: HTTPInboxTransport) async throws {
         projects = [:]
         selected = []
-        if next.environmentId != nil, let config = try await client.config()?.config {
+        host = PairingHost()
+        guard let environment = next.environmentId else { return }
+        if let config = try await client.config()?.config {
             for item in config.projects {
                 if let id = item["projectId"]?.string {
                     projects[id] = item["displayName"]?.string ?? id
                 }
             }
         }
+        host = await resolveHost(environment, Set(projects.keys))
+        selected = host.selected
     }
 
     func stop() {
@@ -85,7 +96,7 @@ final class PairingApproval {
         request = nil
         problem = nil
         guard let enrollment, let present else { return }
-        start(transport, enrollment: enrollment, present: present)
+        start(transport, enrollment: enrollment, present: present, resolveHost: resolveHost)
     }
 
     func decide(_ approve: Bool) async {
@@ -112,42 +123,180 @@ struct PairingPrompt: View {
     let approval: PairingApproval
     @State private var deciding = false
 
+    private var sortedProjects: [(id: String, name: String)] {
+        approval.projects.map { (id: $0.key, name: $0.value) }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
     var body: some View {
         if let request = approval.request, let account = approval.account {
-            VStack(spacing: 16) {
-                Text("Allow \(request.deviceName) to join \(account.name)?").font(.headline)
-                if let host = request.environmentId {
-                    Text(request.purpose == "workflow_publisher" ?
-                        "Workflow publisher · \(host)" : "Publisher · \(host)")
-                    ForEach(approval.projects.keys.sorted(), id: \.self) { id in
-                        Toggle(approval.projects[id] ?? id, isOn: Binding(
-                            get: { approval.selected.contains(id) },
-                            set: { enabled in
-                                if enabled {
-                                    approval.selected.insert(id)
-                                } else {
-                                    approval.selected.remove(id)
-                                }
-                            }
-                        ))
+            VStack(alignment: .leading, spacing: 0) {
+                header(for: request, account: account)
+                if request.environmentId != nil {
+                    projectSection
+                }
+                footer(for: request, account: account)
+            }
+            .tint(.meatbox)
+            #if os(macOS)
+                .frame(width: 480)
+            #endif
+                .interactiveDismissDisabled()
+        }
+    }
+
+    private func header(for request: PairRequest, account: ServerAccount) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title(for: request, account: account))
+                .font(Appearance.subject)
+                .fixedSize(horizontal: false, vertical: true)
+            if let environment = request.environmentId {
+                let name = approval.host.name(environment: environment)
+                Text(
+                    "\(name)’s CLI will publish decisions to \(account.name)" +
+                        " in the projects you choose."
+                )
+                .font(Appearance.body)
+                .foregroundStyle(Appearance.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Appearance.inset)
+        .padding(.top, Appearance.inset)
+        .padding(.bottom, request.environmentId == nil ? 12 : 14)
+    }
+
+    private var projectSection: some View {
+        let items = sortedProjects
+        let selectedCount = items.count { approval.selected.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Toggle(sources: items.map { projectBinding($0.id) }, isOn: \.self) {
+                    Text("All projects")
+                        .font(Appearance.section)
+                }
+                .disabled(items.isEmpty)
+                Spacer(minLength: 8)
+                Text("\(selectedCount) of \(items.count)")
+                    .font(Appearance.metadata)
+                    .foregroundStyle(Appearance.detail)
+                    .monospacedDigit()
+            }
+            .frame(minHeight: Appearance.target)
+            .padding(.horizontal, Appearance.inset)
+            .padding(.vertical, 4)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(items, id: \.id) { item in
+                        Toggle(isOn: projectBinding(item.id)) {
+                            Text(item.name)
+                                .font(Appearance.body)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: Appearance.target,
+                            alignment: .leading
+                        )
                     }
                 }
-                Text("Approve only if this code matches the other device.")
-                Text(PairRequestCode.display(request.code(for: account)))
-                    .font(.title.monospaced())
-                HStack {
-                    Button("Deny", role: .destructive) { decide(false) }
-                    Button("Approve") { decide(true) }
-                        .disabled(request.environmentId != nil && approval.selected.isEmpty)
-                }.disabled(deciding)
-                if let problem = approval.problem {
+                .padding(.horizontal, Appearance.inset)
+                .padding(.vertical, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            #if os(macOS)
+                .frame(maxHeight: 320)
+                .fixedSize(horizontal: false, vertical: true)
+            #endif
+            Divider()
+        }
+        #if os(macOS)
+        .toggleStyle(.checkbox)
+        #endif
+    }
+
+    private func footer(for request: PairRequest, account: ServerAccount) -> some View {
+        let needsProject = request.environmentId != nil && approval.selected.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Approve only if this code matches the other device.")
+                .font(Appearance.metadata)
+                .foregroundStyle(Appearance.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    codeView(for: request, account: account)
+                    Spacer(minLength: 12)
+                    actions(approveDisabled: needsProject)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    codeView(for: request, account: account)
+                    actions(approveDisabled: needsProject)
+                }
+            }
+            if needsProject {
+                Text("Choose at least one project.")
+                    .font(Appearance.metadata)
+                    .foregroundStyle(Appearance.detail)
+            }
+            if let problem = approval.problem {
+                HStack(spacing: 12) {
                     Text(problem)
+                        .font(Appearance.metadata)
+                        .foregroundStyle(Appearance.problem)
+                    Spacer(minLength: 8)
                     Button("Dismiss") { approval.dismiss() }
                 }
             }
-            .padding(24)
-            .interactiveDismissDisabled()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Appearance.inset)
+        .padding(.top, request.environmentId == nil ? 4 : 14)
+        .padding(.bottom, Appearance.inset)
+    }
+
+    private func codeView(for request: PairRequest, account: ServerAccount) -> some View {
+        Text(PairRequestCode.display(request.code(for: account)))
+            .font(.title.monospaced())
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func actions(approveDisabled: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button("Deny", role: .destructive) { decide(false) }
+                .buttonStyle(.bordered)
+            Button("Approve") { decide(true) }
+                .buttonStyle(.borderedProminent)
+                .disabled(approveDisabled)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(deciding)
+    }
+
+    private func title(for request: PairRequest, account: ServerAccount) -> String {
+        guard let environment = request.environmentId else {
+            return "Allow \(request.deviceName) to join \(account.name)?"
+        }
+        let name = approval.host.name(environment: environment)
+        return request.purpose == "workflow_publisher"
+            ? "Approve workflow publisher on \(name)?"
+            : "Approve publisher on \(name)?"
+    }
+
+    private func projectBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { approval.selected.contains(id) },
+            set: { enabled in
+                if enabled {
+                    approval.selected.insert(id)
+                } else {
+                    approval.selected.remove(id)
+                }
+            }
+        )
     }
 
     private func decide(_ approve: Bool) {

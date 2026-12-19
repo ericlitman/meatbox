@@ -213,6 +213,15 @@ extension MacT3Integration {
         }
     }
 
+    func pairingHost(
+        _ environment: String, available: Set<String>, owner: HTTPInboxTransport?, root: URL
+    ) -> PairingHost {
+        guard let account = owner?.accountId else { return PairingHost() }
+        return T3Integration.pairingHost(
+            environment, available: available, file: installationFile(account, root)
+        )
+    }
+
     func projects(
         owner: HTTPInboxTransport, root: URL, keeping edits: ProjectSelection?
     ) async throws -> ProjectSelection {
@@ -260,9 +269,19 @@ extension MacT3Integration {
 extension MacWorkspace {
     func monitorApprovals() {
         guard NSApp.isActive, coordinator?.locked == false else { return }
-        approval.start(transport, enrollment: enrollment) { [weak self] in
-            self?.coordinator?.settings()
-        }
+        approval.start(
+            transport,
+            enrollment: enrollment,
+            present: { [weak self] in
+                self?.coordinator?.settings()
+            },
+            resolveHost: { [weak self] environment, available in
+                guard let self else { return PairingHost() }
+                return t3Integration.pairingHost(
+                    environment, available: available, owner: transport, root: root
+                )
+            }
+        )
     }
 
     func updateT3(_ action: MacT3Integration.Action) async {

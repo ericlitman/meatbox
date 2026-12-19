@@ -14,10 +14,22 @@
         var projects = T3ProjectSync()
         var selections: [String: T3Selection] = [:]
         var projectRule: T3Selection?
+        var labels: [String: String]?
 
         var registered: Bool {
             !hosts.isEmpty || !selections.isEmpty || projectRule != nil
                 || !(projects.owned ?? [:]).isEmpty
+        }
+
+        func publisherProjects(_ host: String, available: Set<String>) -> Set<String> {
+            guard hosts[host]?.revoked != true, let selection = selections[host] else { return [] }
+            if selection.isUnrestricted, (projectRule ?? .all(excluding: [])).isUnrestricted {
+                return available
+            }
+            let mapped = (projects.instances[host] ?? [:]).compactMap { instance, project in
+                selection.includes(instance) ? project : nil
+            }
+            return available.intersection(mapped)
         }
 
         static func load(_ file: URL) throws -> Self {
@@ -51,6 +63,20 @@
             } else {
                 try manager.moveItem(at: temp, to: file)
             }
+        }
+    }
+
+    public extension T3Integration {
+        nonisolated static func pairingHost(
+            _ environment: String,
+            available: Set<String>,
+            file: URL
+        ) -> PairingHost {
+            guard let record = try? T3Record.load(file) else { return PairingHost() }
+            return PairingHost(
+                label: record.labels?[environment],
+                selected: record.publisherProjects(environment, available: available)
+            )
         }
     }
 #endif
