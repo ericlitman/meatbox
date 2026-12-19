@@ -13,11 +13,12 @@ struct MacEvidenceView: View {
     }
 
     @State private var expanded = false
-    @State private var text: String?
+    @State private var text: EvidenceText?
     @State private var lease: PlaybackLease?
     @State private var failure = false
     @State private var player: AVPlayer?
     @State private var videoView: AVPlayerView?
+    @State private var poster: CGImage?
 
     var body: some View {
         if item.isHTML {
@@ -58,6 +59,7 @@ struct MacEvidenceView: View {
             player?.pause()
             player = nil
             videoView = nil
+            poster = nil
             lease = nil
             failure = false
         }
@@ -72,12 +74,17 @@ struct MacEvidenceView: View {
             guard let media = workspace.media else { throw InboxError.invalidMedia }
             let file = try await media.lease(for: content)
             try Task.checkCancellation()
-            text = preview?.text
+            text = preview.map { EvidenceText($0.text, item: item) }
             if type.hasPrefix("audio/") || type.hasPrefix("video/") {
                 let asset = AVURLAsset(
                     url: file.url,
                     options: [AVURLAssetOverrideMIMETypeKey: type]
                 )
+                if type.hasPrefix("video/") {
+                    let frame = await Self.posterFrame(asset)
+                    try Task.checkCancellation()
+                    poster = frame
+                }
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                 self.player = player
                 if type.hasPrefix("video/") {
@@ -92,8 +99,23 @@ struct MacEvidenceView: View {
         }
     }
 
+    private nonisolated static func posterFrame(_ asset: AVURLAsset) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        if let duration = try? await asset.load(.duration), duration.isNumeric {
+            let time = CMTime(seconds: min(1.5, duration.seconds * 0.2), preferredTimescale: 600)
+            if time > .zero, let frame = try? await generator.image(at: time) {
+                return frame.image
+            }
+        }
+        return try? await generator.image(at: .zero).image
+    }
+
     @ViewBuilder private func evidence(_ file: URL) -> some View {
-        if item.mediaType.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
+        let type = BlindMetadataSanitizer.mimeType(item.mediaType)
+        if type.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
             let label = blind ? "Sample" : item.accessibleDescription
             EvidencePreview(item: item, blind: blind, expanded: $expanded) {
                 Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(label)
@@ -102,9 +124,9 @@ struct MacEvidenceView: View {
             }
         } else if let text {
             EvidencePreview(item: item, blind: blind, expanded: $expanded) {
-                ScrollView { Text(verbatim: text).readingText().padding(12) }
+                EvidenceTextView(content: text)
             } inspector: {
-                ScrollView { Text(verbatim: text).readingText() }
+                ScrollView { EvidenceTextView(content: text) }
             }
         } else if let player, let current = player.currentItem {
             playback(player)
@@ -159,11 +181,27 @@ struct MacEvidenceView: View {
         return view
     }
 
-    private func video(_ view: AVPlayerView, _ player: AVPlayer) -> some View {
-        VStack {
-            EvidenceVideoView(view: view)
-            if blind {
-                transport(player)
+    @ViewBuilder private func video(_ view: AVPlayerView, _ player: AVPlayer) -> some View {
+        if let poster {
+            Button {
+                self.poster = nil
+                replay(player)
+            } label: {
+                Image(decorative: poster, scale: 1).resizable().scaledToFit()
+                    .overlay {
+                        Image(systemName: "play.fill").font(Appearance.question)
+                            .frame(width: Appearance.thumbnail, height: Appearance.thumbnail)
+                            .background(.regularMaterial, in: Circle())
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(blind ? "Play sample" : "Play \(item.displayLabel)")
+        } else {
+            VStack {
+                EvidenceVideoView(view: view)
+                if blind {
+                    transport(player)
+                }
             }
         }
     }

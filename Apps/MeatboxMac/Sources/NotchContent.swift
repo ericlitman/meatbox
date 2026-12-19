@@ -50,7 +50,6 @@ struct NotchContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .scrollIndicators(surface.detached ? .automatic : .hidden)
         .background(Color(sRGB: palette.tokens.background))
         .font(Appearance.body)
         .foregroundStyle(palette.text)

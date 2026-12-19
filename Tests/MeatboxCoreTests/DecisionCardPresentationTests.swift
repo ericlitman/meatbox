@@ -66,6 +66,58 @@ let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-card
     }
 }
 
+@Test(arguments: ["image/png", "image/jpeg", "Video/MP4; codecs=avc1", "text/html"])
+func supplementaryVisualEvidenceReservesPreview(type: String) throws {
+    let items = try [image("notes", type: "text/plain"), image("preview", type: type)]
+    let evidence = Evidence(declaredItemCount: nil, attachments: items)
+    let card = try DecisionCardPresentation(request(spec([choice("a", [])]), evidence))
+    #expect(card.attachedSize(ear: 10).heightRange.upperBound == 820)
+    let height = DecisionCardPresentation.evidencePreviewHeight(
+        viewport: 400, decisionEnd: 800,
+        previews: [CGRect(x: 0, y: 100, width: 560, height: 320)],
+        minimum: 150, maximum: 320, prioritize: card.prioritizesEvidence
+    )
+    #expect(height == 200)
+}
+
+@Test(arguments: ["text/plain", "text/markdown", "text/x-markdown"])
+func supplementaryTextUsesOrdinaryHeight(type: String) throws {
+    let file = try image("notes", type: type)
+    let evidence = Evidence(declaredItemCount: nil, attachments: [file])
+    let card = try DecisionCardPresentation(request(spec([choice("a", [])]), evidence))
+    #expect(!card.prioritizesEvidence)
+    #expect(card.attachedSize(ear: 10).heightRange == NotchGeometry.ordinaryHeightRange)
+}
+
+@Test(arguments: ["Text/Markdown; charset=utf-8", "text/x-markdown", "text/plain"])
+func markdownFormatsBlocksAndLinks(type: String) throws {
+    let name = type == "text/plain" ? "notes.md" : "notes"
+    let item = try image(name, type: type)
+    let source = "# Heading\n## Details\n### Plan\n- **First**\n* Second\n" +
+        "[Fix ticket](https://example.org)"
+    guard case let .markdown(blocks) = EvidenceText(source, item: item) else {
+        Issue.record("Expected Markdown")
+        return
+    }
+    #expect(blocks.map(\.kind) == [
+        .heading, .subheading, .subheading, .bullet, .bullet, .paragraph,
+    ])
+    #expect(blocks.map { String($0.text.characters) } == [
+        "Heading", "Details", "Plan", "First", "Second", "Fix ticket",
+    ])
+    #expect(blocks.last?.text.link?.absoluteString == "https://example.org")
+}
+
+@Test func plainEvidencePreservesMarkdownSyntax() throws {
+    let source = "# Heading\n\n- [Fix ticket](https://example.org)\n"
+    let item = try image("notes.txt", type: "text/plain")
+    guard case let .plain(text) = EvidenceText(source, item: item) else {
+        Issue.record("Expected verbatim text")
+        return
+    }
+    #expect(text == source)
+}
+
 @Test(arguments: [0, 1, 2, 3, 4])
 func comparisonOwnershipAndWidth(extra: Int) throws {
     let before = try image("before")

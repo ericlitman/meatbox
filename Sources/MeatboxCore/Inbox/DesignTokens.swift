@@ -139,13 +139,13 @@ public enum BriefStyle {
     public static let base = """
     @layer meatbox-base {
       :where(body) {
-        margin: 16px; color: var(--ink); background: var(--card);
+        margin: 14px; color: var(--ink); background: var(--card);
         font: -apple-system-body; font-family: var(--font-sans); line-height: 1.45;
         font-variant-numeric: tabular-nums; overflow-wrap: break-word;
         caret-color: var(--accent);
       }
       :where(html,body,.table-wrap) {
-        scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+        scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
       }
       :where(body) ::selection { color: var(--ink); background: var(--accent-soft) }
       :where(h1,h2,h3,p,figure) { margin: 0 0 12px }
@@ -167,7 +167,7 @@ public enum BriefStyle {
       :where(.option) { flex: 1 1 12rem; min-width: 0 }
       :where(.kpi-row) {
         display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
-        gap: 10px; margin: 0 0 14px;
+        gap: 10px; margin: 0 0 12px;
       }
       :where(.kpi) {
         display: flex; flex-direction: column; gap: 2px; padding: 12px; min-width: 0;
@@ -183,8 +183,8 @@ public enum BriefStyle {
       :where(.kpi-sub) { display: block; font-size: .75rem; color: var(--ink-2) }
       :where(.segmented) { display: inline-flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px }
       :where(.table-wrap) { overflow-x: auto; max-width: 100% }
-      :where(table,.compare-table) { width: 100%; border-collapse: collapse; margin: 0 0 14px }
-      :where(th,td) { padding: 8px; text-align: start; border-bottom: 1px solid var(--line) }
+      :where(table,.compare-table) { width: 100%; border-collapse: collapse; margin: 0 0 12px }
+      :where(th,td) { padding: 7px 8px; text-align: start; border-bottom: 1px solid var(--line) }
       :where(th) {
         font-size: .75rem; font-weight: 600; color: var(--ink-3);
         border-bottom: 1px solid var(--line-2);

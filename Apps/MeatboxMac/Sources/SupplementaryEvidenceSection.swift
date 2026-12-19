@@ -146,9 +146,50 @@ struct EvidencePreview<Preview: View, Inspector: View>: View {
         } else {
             VStack(spacing: 0) {
                 EvidenceHeading(item: item, blind: blind, expand: { expanded = true })
-                EvidenceWell(preview: preview)
+                EvidenceWell(fitsText: item.isTextEvidence, preview: preview)
             }
             .evidenceInspector(isPresented: $expanded, item: item, blind: blind, content: inspector)
+        }
+    }
+}
+
+struct EvidenceTextView: View {
+    let content: EvidenceText
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        switch content {
+        case let .plain(text):
+            Text(verbatim: text).readingText()
+        case let .markdown(blocks):
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(blocks.indices, id: \.self) { index in
+                    block(blocks[index])
+                }
+            }
+            .readingText().tint(palette.accent)
+            .environment(\.openURL, OpenURLAction { url in
+                switch url.scheme?.lowercased() {
+                case "https", "http": .systemAction
+                default: .discarded
+                }
+            })
+        }
+    }
+
+    @ViewBuilder private func block(_ block: EvidenceText.Block) -> some View {
+        let text = Text(block.text)
+        switch block.kind {
+        case .heading, .subheading:
+            text.font(block.kind == .heading ? Appearance.subject : Appearance.section)
+                .accessibilityAddTraits(.isHeader)
+        case .bullet:
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("•").accessibilityHidden(true)
+                text
+            }.padding(.leading, 8)
+        case .paragraph:
+            text
         }
     }
 }
@@ -189,24 +230,35 @@ struct EvidenceLoading: View {
 }
 
 private struct EvidenceWell<Preview: View>: View {
+    var fitsText = false
     @ViewBuilder let preview: () -> Preview
     @Environment(\.briefHeight) private var height
     @Environment(\.palette) private var palette
+    @State private var textHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
-            if height > 0 {
+            if fitsText {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) { preview() }
+                        .padding(12)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            textHeight = $0
+                        }
+                }.scrollBounceBehavior(.basedOnSize)
+            } else if height > 0 {
                 preview()
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: height)
+        .frame(height: fitsText ? max(ReaderMeasurements.minimumText, min(textHeight, height)) :
+            height)
         .background(palette.well)
         .clipped()
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(key: ReaderMeasurements.self, value: .init(
-                    previews: [proxy.frame(in: .named("readerContent"))]
+                    previews: [proxy.frame(in: .named("readerContent"))], hasTextPreview: fitsText
                 ))
             }
         }

@@ -51,7 +51,7 @@ public struct DecisionCardPresentation: Sendable {
         public let supplementary: [Attachment]
         public let choices: [ChoiceEvidence]
         public let comparisonIDs: Set<AttachmentId>
-        fileprivate let frameCount: Int
+        public let frameCount: Int
         fileprivate let hasBrief: Bool
         fileprivate let minimumWidth: CGFloat
 
@@ -104,7 +104,11 @@ public struct DecisionCardPresentation: Sendable {
     public var prioritizesEvidence: Bool {
         switch request.interaction {
         case .rank, .rate: true
-        default: composition == .htmlBrief
+        default:
+            composition == .htmlBrief || evidence.supplementary.contains { item in
+                let type = BlindMetadataSanitizer.mimeType(item.mediaType)
+                return item.isHTML || type.hasPrefix("image/") || type.hasPrefix("video/")
+            }
         }
     }
 

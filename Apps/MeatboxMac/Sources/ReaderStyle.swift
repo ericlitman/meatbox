@@ -79,6 +79,22 @@ struct ReaderDivider: View {
     }
 }
 
+struct ReaderFocusRing: ViewModifier {
+    let active: Bool
+    var outset: CGFloat = 0
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        content.focusEffectDisabled().overlay {
+            if active {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.accent, lineWidth: 2)
+                    .padding(-outset).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 struct ReaderButton: ButtonStyle {
     var primary = false
     var selected: Bool?
@@ -94,6 +110,7 @@ struct ReaderButton: ButtonStyle {
 
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var hovering = false
 
@@ -108,7 +125,7 @@ struct ReaderButton: ButtonStyle {
             let side = Appearance.target
         #endif
         let ink = enabled ? palette.accentInk : palette.metadata
-        let actionFill = enabled ? palette.accent : Color(sRGB: palette.tokens.raised)
+        let actionFill = enabled ? palette.accent : palette.well
         let tint = configuration.role == .destructive ? palette.problem : palette.accent
         let label = quietLink ? palette.detail : link || tinted ? tint : palette.text
         configuration.label
@@ -128,6 +145,9 @@ struct ReaderButton: ButtonStyle {
                 if bordered {
                     shape
                         .strokeBorder(palette.controlBorder)
+                        .allowsHitTesting(false)
+                } else if primary, !enabled {
+                    shape.strokeBorder(palette.separator, lineWidth: 1 / scale)
                         .allowsHitTesting(false)
                 }
             }
@@ -202,6 +222,7 @@ extension AnswerPayload {
 
 struct ReaderMeasurements: PreferenceKey, Equatable {
     static let defaultValue = ReaderMeasurements()
+    static let minimumText: CGFloat = 64
     #if os(macOS)
         static let maximum: CGFloat = 320
     #else
@@ -210,12 +231,14 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
     var decision: CGFloat?
     var content: CGFloat?
     var previews: [CGRect] = []
+    var hasTextPreview = false
 
     static func reduce(value: inout Self, nextValue: () -> Self) {
         let next = nextValue()
         value.decision = next.decision ?? value.decision
         value.content = next.content ?? value.content
         value.previews += next.previews
+        value.hasTextPreview = value.hasTextPreview || next.hasTextPreview
     }
 
     func previewHeight(available: CGFloat, prioritize: Bool) -> CGFloat {
@@ -227,7 +250,8 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
         #endif
         return DecisionCardPresentation.evidencePreviewHeight(
             viewport: available, decisionEnd: end, previews: previews,
-            minimum: minimum, maximum: Self.maximum, prioritize: prioritize
+            minimum: hasTextPreview ? Self.minimumText : minimum,
+            maximum: Self.maximum, prioritize: prioritize
         )
     }
 }
@@ -263,6 +287,7 @@ struct ReaderScroll: ViewModifier {
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
     @State private var measurements = ReaderMeasurements()
+    @State private var moreBelow = false
 
     func body(content: Content) -> some View {
         content
@@ -273,7 +298,18 @@ struct ReaderScroll: ViewModifier {
             )
             .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
         #if os(macOS)
-            .scrollIndicators(palette.coloredStatus ? .never : .automatic)
+            .scrollIndicators(.automatic)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY < geometry.contentSize.height - 1
+            } action: { _, value in moreBelow = value }
+            .overlay(alignment: .bottom) {
+                if moreBelow, palette.coloredStatus {
+                    LinearGradient(colors: [.clear, Color(sRGB: palette.tokens.background)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: Appearance.inset)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
         #endif
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.containerSize.height - geometry.contentInsets.top

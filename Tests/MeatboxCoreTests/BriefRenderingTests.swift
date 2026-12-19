@@ -7,15 +7,18 @@
     private final class BriefPage: NSObject, WKNavigationDelegate {
         private var loaded: CheckedContinuation<Void, Error>?
 
-        func render(_ html: String, width: Int) async throws -> WKWebView {
+        func render(
+            _ html: String, width: Int, height: Int = 480,
+            surface: DesignTokens.Surface = .attached
+        ) async throws -> WKWebView {
             _ = NSApplication.shared
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.userContentController.addUserScript(WKUserScript(
-                source: BriefStyle.injectionScript(for: DesignTokens(.attached)),
+                source: BriefStyle.injectionScript(for: DesignTokens(surface)),
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
             ))
-            let frame = CGRect(x: 0, y: 0, width: width, height: 480)
+            let frame = CGRect(x: 0, y: 0, width: width, height: height)
             let web = WKWebView(frame: frame, configuration: config)
             web.navigationDelegate = self
             try await withCheckedThrowingContinuation {
@@ -70,16 +73,34 @@
         #expect(fits == true)
     }
 
-    @MainActor
-    @Test(arguments: ["tokens", "raw-404", "artwork"], [390, 1440])
-    func authoredBriefStyles(name: String, width: Int) async throws {
+    private func briefHTML(_ name: String) throws -> String {
         let data = try Data(contentsOf: cardsFolder.appending(path: "inbox.json"))
         let rows = try JSONDecoder().decode([CardFixture].self, from: data)
         let row = try #require(rows.first { $0.request.identity.requestId.stringValue == name })
         let item = try #require(row.request.evidence.attachments.first)
         guard case let .present(media) = item.availability else { throw InboxError.invalidMedia }
         let path = "blobs/" + media.digest.stringValue.suffix(64)
-        let html = try String(contentsOf: cardsFolder.appending(path: path), encoding: .utf8)
+        return try String(contentsOf: cardsFolder.appending(path: path), encoding: .utf8)
+    }
+
+    @MainActor
+    @Test(arguments: DesignTokens.Surface.allCases)
+    func proofRunFitsPreview(surface: DesignTokens.Surface) async throws {
+        let attached = surface == .attached
+        let web = try await BriefPage().render(
+            briefHTML("semantic"), width: attached ? 560 : 780,
+            height: attached ? 320 : 300, surface: surface
+        )
+        let fits = try await web.evaluateJavaScript(
+            "document.documentElement.scrollHeight <= innerHeight"
+        )
+        #expect(fits as? Bool == true)
+    }
+
+    @MainActor
+    @Test(arguments: ["tokens", "raw-404", "artwork"], [390, 1440])
+    func authoredBriefStyles(name: String, width: Int) async throws {
+        let html = try briefHTML(name)
         let web = try await BriefPage().render(html, width: width)
         let themed = try await web.evaluateJavaScript("!!document.getElementById('meatbox-theme')")
         #expect(themed as? Bool == (name == "tokens"))

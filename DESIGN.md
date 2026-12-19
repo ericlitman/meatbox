@@ -25,7 +25,8 @@ accessibility sizes. Use native scrolling for long decisions. Never shrink requi
 
 Measure the attached Mac reader once before opening. Ordinary cards are 620 pt wide and
 320–680 pt high. Visual reviews are 840–1,104 pt wide and 480–800 pt high.
-HTML briefs and ranking and rating cards can grow to 820 pt high. Allow 280 pt per
+Cards with supplementary images, video or HTML briefs and ranking and rating cards
+can grow to 820 pt high. Allow 280 pt per
 comparison frame and 12 pt between frames. Include margins and ears. A declared brief
 minimum can widen a card. Clamp the panel to the screen. Keep its frame through downloads,
 draft restoration, disclosure changes and revision fetches. Measure again on a new visit,
@@ -79,8 +80,9 @@ from the verified revision. Distinguish an unconfirmed submission from authoriza
 
 Use one selector for supplementary files. Reserve the decision controls first. Use remaining
 space for a 150–320 pt preview on Mac or 240 pt on iOS. When space runs out, keep the
-selector and Expand. On Mac, keep at least 200 pt for primary evidence in HTML briefs,
-ranking and rating cards. Pin permission and build actions below the scrolling content.
+selector and Expand. On Mac, keep at least 200 pt for supplementary images, video,
+HTML briefs and primary evidence in ranking and rating cards. Fit text and Markdown to
+their content with a 64 pt minimum. Pin permission and build actions below the scrolling content.
 Fit images without cropping. Show a loading state, the missing reason or Retry in the
 same region. Preserve sample transcripts and blind labels.
 

@@ -47,7 +47,8 @@ struct AttachedCardMeasurement: View {
                 }
             }
             .readerTypography(.dark)
-            .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
+            .padding(.horizontal, Appearance.inset).padding(.top, 16)
+            .padding(.bottom, detail.status.editable ? 16 : 24)
             footer
         }
     }
@@ -59,9 +60,22 @@ struct AttachedCardMeasurement: View {
                 EvidenceProblem(item: item, blind: blind,
                                 message: blind ? "Missing evidence" : reason.reason)
             } else {
-                EvidenceLoading(item: item, blind: blind)
+                VStack(spacing: 0) {
+                    EvidenceHeading(item: item, blind: blind, expand: {})
+                    Color.clear.frame(height: previewHeight(item))
+                }
             }
         }
+    }
+
+    private func previewHeight(_ item: Attachment) -> CGFloat {
+        guard item.isTextEvidence, case let .present(media) = item.availability else {
+            return ReaderMeasurements.maximum
+        }
+        let bytesPerLine: CGFloat = item.isMarkdown ? 24 : 66
+        let lines = ceil(CGFloat(media.byteSize.value) / bytesPerLine)
+        let estimate = 24 + lines * (item.isMarkdown ? 28 : 20)
+        return min(ReaderMeasurements.maximum, max(ReaderMeasurements.minimumText, estimate))
     }
 
     @ViewBuilder private func controls(_ card: DecisionCardPresentation) -> some View {
@@ -75,11 +89,11 @@ struct AttachedCardMeasurement: View {
             OptionsGroup(options: spec.options(selected: nil), select: { _ in })
             OptionalAddonsSection(scopes: spec.optionalScopes) { _ in .constant(false) }
             UnifiedNoteField(text: .constant(""), spec: spec)
-            Color.clear.frame(height: Appearance.target)
+            Color.clear.frame(height: Appearance.actionHeight)
         case let .response(spec):
             SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: .constant(""))
             UnifiedNoteField(text: .constant(""), hint: spec.promptHint)
-            Color.clear.frame(height: Appearance.target)
+            Color.clear.frame(height: Appearance.actionHeight)
             if spec.allowWrapUp == true {
                 Toggle("Wrap up", isOn: .constant(false))
             }
@@ -122,9 +136,12 @@ struct AttachedCardMeasurement: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Evidence").sectionLabelStyle()
                     if card.request.reviewsVisually {
-                        Color.clear.frame(height: Appearance.comparisonHeight(
-                            NotchGeometry.visualHeightRange.upperBound
-                        ))
+                        Color.clear.frame(height: Appearance.evidenceHeight)
+                        Text("Your choice").font(Appearance.metadata)
+                        if card.evidence.frameCount > 1 {
+                            Text("Other options").sectionLabelStyle().padding(.top, 12)
+                            ReceiptAlternative(label: "Option", media: nil, files: nil)
+                        }
                     }
                     supplementary(card)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -156,6 +173,7 @@ struct AttachedCardMeasurement: View {
         if detail.status.editable {
             switch request.interaction {
             case .choice, .response:
+                ReaderDivider()
                 let document = DraftDocument(
                     request: request,
                     updatedAt: request.revision.updatedAt

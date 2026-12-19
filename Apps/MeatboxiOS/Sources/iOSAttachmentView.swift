@@ -12,7 +12,7 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage, URL), text(TextPreview, URL), media(AVPlayer, URL),
+    case loading, failed, image(UIImage, URL), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
          file(URL)
 
     var resolved: Bool {
@@ -39,7 +39,7 @@ struct IOSAttachmentView: View {
     @State private var retries = 0
 
     private var type: String {
-        attachment.mediaType.lowercased()
+        BlindMetadataSanitizer.mimeType(attachment.mediaType)
     }
 
     private var player: AVPlayer? {
@@ -89,11 +89,11 @@ struct IOSAttachmentView: View {
                             label: title
                         )
                     }
-                case let .text(preview, file):
+                case let .text(preview, truncated, file):
                     EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
-                        ScrollView { text(preview, file: file).padding(12) }
+                        text(preview, truncated: truncated, file: file)
                     } inspector: {
-                        ScrollView { text(preview, file: file) }
+                        ScrollView { text(preview, truncated: truncated, file: file) }
                     }
                 case let .media(player, _):
                     EvidenceHeading(item: attachment, blind: request.blinded)
@@ -186,7 +186,9 @@ struct IOSAttachmentView: View {
             return image.map { .image(UIImage(cgImage: $0), typed) } ?? .file(typed)
         }
         if type.hasPrefix("text/") {
-            return try await Self.preview(typed).map { .text($0, typed) } ?? .file(typed)
+            return try await Self.preview(typed).map {
+                .text(EvidenceText($0.text, item: attachment), $0.truncated, typed)
+            } ?? .file(typed)
         }
         if type.hasPrefix("audio/") || type.hasPrefix("video/") {
             let asset = AVURLAsset(url: typed,
@@ -213,9 +215,11 @@ struct IOSAttachmentView: View {
         try TextPreview(contentsOf: file)
     }
 
-    @ViewBuilder private func text(_ preview: TextPreview, file: URL) -> some View {
-        Text(verbatim: preview.text).readingText()
-        if preview.truncated {
+    @ViewBuilder private func text(
+        _ preview: EvidenceText, truncated: Bool, file: URL
+    ) -> some View {
+        EvidenceTextView(content: preview)
+        if truncated {
             Text("Preview shows the first \(Self.bytes(TextPreview.byteLimit))")
                 .foregroundStyle(.secondary)
             ShareLink("Open full file", item: file).frame(minHeight: 44)

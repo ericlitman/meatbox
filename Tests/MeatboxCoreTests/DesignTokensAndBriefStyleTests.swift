@@ -32,6 +32,9 @@ func nativeAndBriefContrast(surface: DesignTokens.Surface, increased: Bool) {
     #expect(css["--success"] == "var(--ok)")
     #expect(css["--primary"] == "var(--accent)")
     #expect(contrast(tokens.accentInk, tokens.accent) >= 4.5)
+    #expect(contrast(tokens.accent, tokens.background) > 5)
+    #expect(contrast(tokens.accent, tokens.card) > 5)
+    #expect(BriefStyle.base.contains("scrollbar-color: var(--line-2) transparent"))
     if surface == .attached {
         #expect(contrast(tokens.accentInk, tokens.accent) >= 7)
         #expect(tokens.background == 0)

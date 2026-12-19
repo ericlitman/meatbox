@@ -82,6 +82,7 @@ private struct ReviewModes: View {
     let title: String
     @Environment(\.layoutDirection) private var direction
     @FocusState private var focused: Bool
+    @FocusState private var focusedMode: Bool?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -93,6 +94,7 @@ private struct ReviewModes: View {
         .accessibilityLabel("Review")
         .focusable()
         .focused($focused)
+        .modifier(ReaderFocusRing(active: focused && focusedMode == nil))
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
             let value = (key.key == .rightArrow) == (direction == .leftToRight)
             if all != value {
@@ -120,6 +122,8 @@ private struct ReviewModes: View {
         }
         .buttonStyle(ReaderButton(primary: selected, selected: selected,
                                   height: Appearance.target))
+        .focused($focusedMode, equals: value)
+        .modifier(ReaderFocusRing(active: focusedMode == value, outset: 4))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

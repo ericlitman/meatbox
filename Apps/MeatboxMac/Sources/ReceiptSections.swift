@@ -98,7 +98,8 @@ struct OptionsGroup: View {
         let estimate = sharedEstimate
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Options").sectionLabelStyle().fixedSize()
+                Text(options.count > 4 ? "Options · \(options.count)" : "Options")
+                    .sectionLabelStyle().monospacedDigit().fixedSize()
                 if let estimate {
                     Spacer()
                     Text(verbatim: estimate).font(Appearance.metadata).monospacedDigit()
