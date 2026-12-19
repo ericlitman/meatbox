@@ -310,9 +310,11 @@ async fn publisher_state_tracks_cli_enrollment_for_one_environment() {
     );
     assert_eq!(state().await.2["publisher"], "absent");
 
+    let mut publishers = Vec::new();
     for (n, purpose, waiting, issued) in [
         (1, "workflow_publisher", "absent", "absent"),
         (2, "publisher", "pending", "enrolled"),
+        (3, "publisher", "pending", "enrolled"),
     ] {
         let id = format!("cred_{}", B64.encode([n; 16]));
         let token = format!("mbx_publisher_{id}.{}", B64.encode([n; 32]));
@@ -352,9 +354,12 @@ async fn publisher_state_tracks_cli_enrollment_for_one_environment() {
             "absent"
         );
         if purpose == "publisher" {
-            let revoke = format!("/v1/credentials/{id}/revoke");
-            assert_eq!(post(router.clone(), &revoke, owner, json!({})).await.0, 200);
-            assert_eq!(state().await.2["publisher"], "absent");
+            publishers.push(id);
         }
     }
+    for id in publishers {
+        let revoke = format!("/v1/credentials/{id}/revoke");
+        assert_eq!(post(router.clone(), &revoke, owner, json!({})).await.0, 200);
+    }
+    assert_eq!(state().await.2["publisher"], "absent");
 }
