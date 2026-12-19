@@ -117,7 +117,7 @@ Proof standards:
 To verify clean state manually after any verification run:
 
 ```sh
-lsof -nP -iTCP:7420 -sTCP:LISTEN
+lsof -w -nP -iTCP:7420 -sTCP:LISTEN
 scripts/bombadil-mac.sh --doctor
 ```
 
