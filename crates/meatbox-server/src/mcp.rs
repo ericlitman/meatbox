@@ -552,7 +552,9 @@ impl Session<'_> {
             if !input["presentation"].is_object() {
                 return Err(INVALID);
             }
-            if link.parse::<meatbox_core::ThreadUrl>().is_ok() {
+            if input["presentation"].get("threadUrl").is_none()
+                && link.parse::<meatbox_core::ThreadUrl>().is_ok()
+            {
                 input["presentation"]["threadUrl"] = json!(link);
             }
             input["returnRoute"] = route;

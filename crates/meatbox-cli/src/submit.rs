@@ -7,6 +7,7 @@ use meatbox_harness::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, Write},
     os::unix::fs::DirBuilderExt,
@@ -509,6 +510,10 @@ impl Files {
             copies: vec![],
         };
         let mut errors = vec![];
+        let mut ids: HashSet<String> = attachments
+            .iter()
+            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+            .collect();
         for (index, item) in attachments.iter_mut().enumerate() {
             let Some(fields) = item.as_object_mut() else {
                 continue;
@@ -585,9 +590,14 @@ impl Files {
                 continue;
             }
             fields.insert("availability".into(), availability);
-            fields
-                .entry("id")
-                .or_insert(json!(format!("file-{}", index + 1)));
+            if !fields.contains_key("id") {
+                let mut n = 1;
+                while ids.contains(&format!("file-{n}")) {
+                    n += 1;
+                }
+                ids.insert(format!("file-{n}"));
+                fields.insert("id".into(), json!(format!("file-{n}")));
+            }
             fields.entry("accessibleDescription").or_insert(json!(path
                 .file_name()
                 .and_then(|s| s.to_str())

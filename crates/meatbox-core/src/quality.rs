@@ -246,6 +246,7 @@ impl DecisionRequest {
                         .chain(spec.suggested_next_steps.iter().flatten())
                         .any(|s| consequential(s));
             }
+            InteractionSpec::BuildCheck(_) => {}
             _ => return warnings,
         }
         if action
@@ -393,9 +394,15 @@ mod tests {
         grant.presentation.if_wrong = None;
         grant.presentation.to_undo = None;
         assert_eq!(codes(&grant), ["missing_risk", "missing_recovery"]);
+        let mut build: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/approval.json"
+        ))
+        .unwrap();
+        assert!(codes(&build).is_empty());
+        build.presentation.question = "Deploy to production now?".into();
+        assert_eq!(codes(&build), ["missing_risk", "missing_recovery"]);
         for record in [
             include_str!("../../../skills/meatbox/references/examples/artifact.json"),
-            include_str!("../../../skills/meatbox/references/examples/approval.json"),
             include_str!("../../../skills/meatbox/references/examples/blinded_study.json"),
             include_str!("../../../skills/meatbox/references/examples/media_review.json"),
             include_str!("../../../skills/meatbox/references/examples/multi_select.json"),

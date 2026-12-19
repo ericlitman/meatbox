@@ -815,11 +815,6 @@ pub(super) fn revise_request(
         if r.authority.explicit_project_confirmed {
             manifest["explicitProjectConfirmed"] = json!(true);
         }
-        if let Some(link) =
-            t3_link(&r.return_route).filter(|s| s.parse::<core::ThreadUrl>().is_ok())
-        {
-            manifest["presentation"]["threadUrl"] = json!(link);
-        }
         build(raw, &manifest, clock()?)?
     };
     let kind = &json!(replacement.interaction)["kind"];

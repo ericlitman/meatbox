@@ -1127,6 +1127,36 @@ async fn local_html_attachments() {
             json!({"desktopPreferred":false,"allowedFocusIds":[]})
         );
     }
+    for (present, appended, expected) in [
+        (
+            vec!["file-2"],
+            vec!["--brief", "brief"],
+            ["file-2", "file-1"].as_slice(),
+        ),
+        (
+            vec!["file-1", "file-3"],
+            vec!["--attach", "report:1.txt", "--brief", "brief"],
+            &["file-1", "file-3", "file-2", "file-4"],
+        ),
+    ] {
+        let mut ids = data.clone();
+        ids["evidence"]["attachments"] = present
+            .iter()
+            .map(|id| json!({"path":name,"mediaType":"text/plain","id":id}))
+            .collect();
+        fs::write(root.join("ids.json"), ids.to_string()).unwrap();
+        let receipt = run(
+            cli(root).args(["ask", "--file", "ids.json"]).args(appended),
+            0,
+        );
+        let items = receipt["request"]["evidence"]["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(items, expected);
+    }
     for extra in [
         vec!["--brief", "brief", "--html-source"],
         vec!["--attach-label", "extra"],

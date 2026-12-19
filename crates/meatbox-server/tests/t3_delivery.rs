@@ -1738,6 +1738,17 @@ async fn mcp_authoring_revisions_and_replay() {
         revision["request"]["presentation"]["threadUrl"],
         ask["request"]["presentation"]["threadUrl"]
     );
+    let explicit = json!("https://example.com/threads/42");
+    let mut pinned = args.clone();
+    pinned["idempotencyKey"] = json!("pinned");
+    pinned["manifest"]["presentation"]["threadUrl"] = explicit.clone();
+    let pinned = f.rpc("ask", pinned).await;
+    assert_eq!(pinned["request"]["presentation"]["threadUrl"], explicit);
+    let mut repinned = update.clone();
+    repinned["requestId"] = pinned["requestId"].clone();
+    repinned["manifest"]["presentation"]["threadUrl"] = explicit.clone();
+    let repinned = f.rpc("revise", repinned).await;
+    assert_eq!(repinned["request"]["presentation"]["threadUrl"], explicit);
     f.bind(false).await;
     let published = f.rpc("ask", args).await;
     assert_eq!(published["revision"], 2, "{published}");
