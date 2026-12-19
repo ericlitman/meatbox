@@ -224,8 +224,10 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
     static let defaultValue = ReaderMeasurements()
     static let minimumText: CGFloat = 64
     #if os(macOS)
+        static let minimum: CGFloat = 150
         static let maximum: CGFloat = 320
     #else
+        static let minimum: CGFloat = 140
         static let maximum = Appearance.evidenceHeight
     #endif
     var decision: CGFloat?
@@ -243,14 +245,9 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
 
     func previewHeight(available: CGFloat, prioritize: Bool) -> CGFloat {
         guard let end = decision ?? content else { return Self.maximum }
-        #if os(macOS)
-            let minimum: CGFloat = 150
-        #else
-            let minimum = Self.maximum
-        #endif
         return DecisionCardPresentation.evidencePreviewHeight(
             viewport: available, decisionEnd: end, previews: previews,
-            minimum: hasTextPreview ? Self.minimumText : minimum,
+            minimum: hasTextPreview ? Self.minimumText : Self.minimum,
             maximum: Self.maximum, prioritize: prioritize
         )
     }
@@ -286,17 +283,23 @@ struct ReaderScroll: ViewModifier {
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
-    @State private var measurements = ReaderMeasurements()
+    @State private var briefHeight = ReaderMeasurements.maximum
     @State private var moreBelow = false
 
     func body(content: Content) -> some View {
         content
             .environment(\.readerHeight, height)
-            .environment(
-                \.briefHeight,
-                measurements.previewHeight(available: height, prioritize: prioritize)
-            )
-            .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
+            .environment(\.briefHeight, briefHeight)
+            .backgroundPreferenceValue(ReaderMeasurements.self) { measurements in
+                let next = measurements.previewHeight(
+                    available: height, prioritize: prioritize
+                )
+                Color.clear.onChange(of: next, initial: true) { _, value in
+                    if briefHeight != value {
+                        briefHeight = value
+                    }
+                }
+            }
         #if os(macOS)
             .scrollIndicators(.automatic)
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -312,8 +315,7 @@ struct ReaderScroll: ViewModifier {
             }
         #endif
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.height - geometry.contentInsets.top
-                    - geometry.contentInsets.bottom
+                geometry.containerSize.height
             } action: { _, value in height = value }
             .scrollPosition($position)
             .onChange(of: viewport != nil, initial: true) {

@@ -96,6 +96,26 @@ import Testing
     #expect(Set(codes).count == 4)
 }
 
+@Test func enrollmentKeychainGroupSkipsSimulatorAndInvalidValues() {
+    struct Case {
+        let raw: Any?
+        let simulator: Bool
+        let expected: String?
+    }
+    let cases = [
+        Case(raw: "SIMTEAM123.com.meatbox.enrollment", simulator: true, expected: nil),
+        Case(raw: "TEAM123456.com.meatbox.enrollment", simulator: false,
+             expected: "TEAM123456.com.meatbox.enrollment"),
+        Case(raw: "$(AppIdentifierPrefix)com.meatbox.enrollment", simulator: false, expected: nil),
+        Case(raw: "com.meatbox.enrollment", simulator: false, expected: nil),
+        Case(raw: nil, simulator: false, expected: nil),
+    ]
+    for entry in cases {
+        let actual = EnrollmentKeychain.resolvedGroup(entry.raw, simulator: entry.simulator)
+        #expect(actual == entry.expected)
+    }
+}
+
 #if os(macOS)
     @Test func inspectAllProviderInstancesBeforeInstalling() throws {
         func provider(_ kind: String, _ runnable: Bool) -> JSONValue {
