@@ -276,15 +276,52 @@ extension View {
     }
 }
 
+#if os(macOS)
+    private struct ReaderBottomFade: ViewModifier {
+        @Environment(\.palette) private var palette
+        @State private var moreBelow = false
+
+        func body(content: Content) -> some View {
+            content
+                .scrollIndicators(.automatic)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.maxY < geometry.contentSize.height - 1
+                } action: { _, value in moreBelow = value }
+                .overlay(alignment: .bottom) {
+                    if moreBelow, palette.coloredStatus {
+                        LinearGradient(colors: [.clear, Color(sRGB: palette.tokens.background)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: Appearance.inset)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+        }
+    }
+#endif
+
+private struct ReaderScrollRestore: ViewModifier {
+    let viewport: Binding<DraftViewport>?
+    let restore: Bool
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onChange(of: viewport != nil, initial: true) {
+                guard restore,
+                      let offset = viewport?.wrappedValue.scrollAnchor.flatMap(Double.init),
+                      offset.isFinite, offset > 0 else { return }
+                position.scrollTo(y: offset)
+            }
+    }
+}
+
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     var restore = true
     var prioritize = false
-    @Environment(\.palette) private var palette
-    @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
     @State private var briefHeight = ReaderMeasurements.maximum
-    @State private var moreBelow = false
 
     func body(content: Content) -> some View {
         content
@@ -300,36 +337,21 @@ struct ReaderScroll: ViewModifier {
                     }
                 }
             }
-        #if os(macOS)
-            .scrollIndicators(.automatic)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.visibleRect.maxY < geometry.contentSize.height - 1
-            } action: { _, value in moreBelow = value }
-            .overlay(alignment: .bottom) {
-                if moreBelow, palette.coloredStatus {
-                    LinearGradient(colors: [.clear, Color(sRGB: palette.tokens.background)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: Appearance.inset)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
-        #endif
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.containerSize.height
             } action: { _, value in height = value }
-            .scrollPosition($position)
-            .onChange(of: viewport != nil, initial: true) {
-                if restore, let offset = viewport?.wrappedValue.scrollAnchor.flatMap(Double.init) {
-                    position.scrollTo(y: offset)
-                }
-            }
             .onScrollPhaseChange { _, phase, context in
                 guard phase == .idle, let viewport else { return }
                 let geometry = context.geometry
-                let offset = max(0, geometry.contentOffset.y + geometry.contentInsets.top)
-                guard offset > 0 || viewport.wrappedValue.scrollAnchor != nil else { return }
-                viewport.wrappedValue.scrollAnchor = String(Double(offset))
+                let offset = Double(geometry.contentOffset.y + geometry.contentInsets.top)
+                var next = viewport.wrappedValue
+                guard next.updateScrollAnchor(offset: offset) else { return }
+                viewport.wrappedValue = next
             }
+            .modifier(ReaderScrollRestore(viewport: viewport, restore: restore))
+        #if os(macOS)
+            .modifier(ReaderBottomFade())
+        #endif
     }
 }
 

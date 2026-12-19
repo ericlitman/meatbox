@@ -233,6 +233,14 @@ public struct DraftViewport: Codable, Equatable, Sendable {
     public var panOffset: NormalizedPoint?
 
     public init() {}
+
+    public mutating func updateScrollAnchor(offset: Double) -> Bool {
+        guard offset.isFinite else { return false }
+        let next = offset > 0 ? String(offset) : nil
+        guard scrollAnchor != next else { return false }
+        scrollAnchor = next
+        return true
+    }
 }
 
 public struct LocalDraftRecord: Codable, Equatable, Sendable {

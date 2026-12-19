@@ -97,3 +97,81 @@ import Testing
     #expect(receipt.pins(for: source).first?.note == "Right edge")
     #expect(receipt.answer() == answer)
 }
+
+@Test func scrollAnchorUpdatesOnlyOnEffectiveChanges() {
+    struct Entry {
+        let initial: String?
+        let offset: Double
+        let changed: Bool
+        let expected: String?
+    }
+
+    let cases: [Entry] = [
+        Entry(initial: nil, offset: 0, changed: false, expected: nil),
+        Entry(initial: nil, offset: -0.0, changed: false, expected: nil),
+        Entry(initial: nil, offset: -12.5, changed: false, expected: nil),
+        Entry(initial: nil, offset: 240.0, changed: true, expected: "240.0"),
+        Entry(initial: "240.0", offset: 240.0, changed: false, expected: "240.0"),
+        Entry(initial: "240.0", offset: 0, changed: true, expected: nil),
+        Entry(initial: "240.0", offset: -5.0, changed: true, expected: nil),
+        Entry(initial: "0.0", offset: 0, changed: true, expected: nil),
+        Entry(initial: "240.0", offset: .nan, changed: false, expected: "240.0"),
+        Entry(initial: "240.0", offset: .infinity, changed: false, expected: "240.0"),
+        Entry(initial: "240.0", offset: -.infinity, changed: false, expected: "240.0"),
+    ]
+    for entry in cases {
+        var viewport = DraftViewport()
+        viewport.scrollAnchor = entry.initial
+        let changed = viewport.updateScrollAnchor(offset: entry.offset)
+        #expect(changed == entry.changed)
+        #expect(viewport.scrollAnchor == entry.expected)
+    }
+
+    var returning = DraftViewport()
+    let setPositive = returning.updateScrollAnchor(offset: 240.0)
+    #expect(setPositive)
+    let repeatPositive = returning.updateScrollAnchor(offset: 240.0)
+    #expect(!repeatPositive)
+    let clearedToZero = returning.updateScrollAnchor(offset: 0)
+    #expect(clearedToZero)
+    let repeatZero = returning.updateScrollAnchor(offset: 0)
+    #expect(!repeatZero)
+    #expect(returning.scrollAnchor == nil)
+
+    var legacy = DraftViewport()
+    legacy.scrollAnchor = "0.0"
+    let clearedLegacy = legacy.updateScrollAnchor(offset: 0)
+    #expect(clearedLegacy)
+    #expect(legacy.scrollAnchor == nil)
+    let repeatLegacy = legacy.updateScrollAnchor(offset: 0)
+    #expect(!repeatLegacy)
+    #expect(legacy.scrollAnchor == nil)
+}
+
+@Test func clearingScrollAnchorPersistsWithoutDisturbingViewportOrDraft() throws {
+    let request = try mixedRequests()[0]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(draft) { $0.generalNote = "Keep the framing" }
+    var viewport = DraftViewport()
+    viewport.zoomScale = 2.5
+    viewport.panOffset = try NormalizedPoint(x: 0.4, y: 0.6)
+    let setPositive = viewport.updateScrollAnchor(offset: 240.0)
+    #expect(setPositive)
+    try store.saveViewport(viewport, for: draft)
+    let saved = try #require(try store.load(draft.requestId, revision: draft.baseRevision))
+    #expect(saved.viewport.scrollAnchor == "240.0")
+    #expect(saved.unsynced)
+    let clearedAnchor = viewport.updateScrollAnchor(offset: 0)
+    #expect(clearedAnchor)
+    try store.saveViewport(viewport, for: draft)
+    let cleared = try #require(try store.load(draft.requestId, revision: draft.baseRevision))
+    #expect(cleared.viewport.scrollAnchor == nil)
+    #expect(cleared.viewport.zoomScale == 2.5)
+    #expect(cleared.viewport.panOffset == viewport.panOffset)
+    #expect(cleared.draft.generalNote == "Keep the framing")
+    #expect(cleared.unsynced)
+}
