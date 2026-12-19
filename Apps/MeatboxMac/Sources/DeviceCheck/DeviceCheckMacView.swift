@@ -107,14 +107,6 @@ struct BuildActions: View {
                 Text("Reject build").tag(Disposition.rejected as Disposition?)
                 Text("Later").tag(Disposition.later as Disposition?)
             }
-            .onAppear {
-                guard disposition == nil else { return }
-                let answer = request.outcome
-                guard case let .answered(record) = answer else { return }
-                if case let .buildCheck(value) = record.submission.answer {
-                    disposition = value.disposition
-                }
-            }
             send("Update answer", disposition.flatMap { engine.answer($0) })
                 .buttonStyle(ReaderButton(primary: true))
         } else {

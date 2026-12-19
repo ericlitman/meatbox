@@ -246,7 +246,7 @@ extension IOSRequestReaderView {
 
     @ViewBuilder private var details: some View {
         let layout = DecisionCardPresentation(request, comparing: embeds).evidence
-        SupplementaryEvidenceSection(items: layout.supplementary) { item in
+        SupplementaryEvidenceSection(items: request.blinded ? [] : layout.supplementary) { item in
             attachment(item)
         }
         if embeds {

@@ -178,6 +178,11 @@ final class MacReview {
     func correct() throws {
         guard case let .answered(record) = request.outcome else { return }
         primary = nil
+        if case let .buildCheck(value) = record.submission.answer {
+            disposition = value.disposition
+        } else {
+            disposition = nil
+        }
         replyFiles.cancelImports()
         correction = try Correction(inputs: recorded(record), eventId: record.eventId,
                                     session: DraftSession(correcting: request))
@@ -191,6 +196,7 @@ final class MacReview {
     func cancelCorrection() {
         guard !busy else { return }
         primary = nil
+        disposition = nil
         correction = nil
         replyFiles.cancelImports()
     }

@@ -191,12 +191,12 @@ struct ReceiptContent<EvidenceView: View>: View {
                                  draft: draft, save: { _ in }, viewport: .constant(DraftViewport()),
                                  receipt: true)
             }
-        }
-        ChoiceEvidenceSection(layout: card.evidence) {
-            evidence(original, $0)
-        }
-        SupplementaryEvidenceSection(items: card.evidence.supplementary) {
-            evidence(original, $0)
+            ChoiceEvidenceSection(layout: card.evidence) {
+                evidence(original, $0)
+            }
+            SupplementaryEvidenceSection(items: card.evidence.supplementary) {
+                evidence(original, $0)
+            }
         }
     }
 

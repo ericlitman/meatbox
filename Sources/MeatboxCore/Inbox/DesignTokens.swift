@@ -226,38 +226,8 @@ public enum BriefStyle {
         (() => {
           const root = document.documentElement;
           if (!root || document.getElementById("meatbox-theme")) return;
+          if (document.querySelector('style,link[rel~="stylesheet" i],[style]')) return;
           const values = \#(serialized(tokens));
-          const states = new RegExp("::[\\w-]+(\\([^)]*\\))?|:(focus-visible|focus-within|" +
-            "hover|focus|active|checked|visited|target)(?![\\w-])", "g");
-          const resolve = (selector, parent) => !parent ? selector :
-            selector.includes("&") ? selector.replace(/&/g, ":is(" + parent + ")") :
-              ":is(" + parent + ") :is(" + selector + ")";
-          const matches = selector => {
-            try {
-              const found = [...document.querySelectorAll(selector.replace(states, ""))];
-              if (found.length) return found;
-            } catch {}
-            return [root];
-          };
-          const unresolved = (elements, text) => [...text.matchAll(/var\(\s*(--[\w-]+)/g)]
-            .some(([, name]) => name in values && elements.some(element =>
-              !getComputedStyle(element).getPropertyValue(name).trim()));
-          const visit = (rules, parent) => [...rules].some(rule => {
-            try {
-              if (rule instanceof CSSImportRule) return visit(rule.styleSheet.cssRules, parent);
-              const selector = rule instanceof CSSStyleRule ?
-                resolve(rule.selectorText, parent) : parent;
-              return rule instanceof CSSStyleRule &&
-                unresolved(matches(selector), rule.style.cssText) ||
-                !!rule.cssRules && visit(rule.cssRules, selector);
-            } catch { return false; }
-          });
-          const plain = !document.querySelector('style,link[rel~="stylesheet" i],[style]');
-          const themed = plain || [...document.styleSheets].some(sheet => {
-            try { return visit(sheet.cssRules); } catch { return false; }
-          }) || [...document.querySelectorAll("[style]")]
-            .some(element => unresolved([element], element.style.cssText));
-          if (!themed) return;
           const style = Object.assign(document.createElement("style"), { id: "meatbox-theme" });
           const base = '\#(base.replacingOccurrences(of: "\n", with: " "))';
           globalThis.applyMeatboxTheme = properties => {

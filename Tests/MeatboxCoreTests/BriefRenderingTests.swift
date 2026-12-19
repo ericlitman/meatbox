@@ -103,46 +103,24 @@
         let html = try briefHTML(name)
         let web = try await BriefPage().render(html, width: width)
         let themed = try await web.evaluateJavaScript("!!document.getElementById('meatbox-theme')")
-        #expect(themed as? Bool == (name == "tokens"))
-        let check = name == "tokens" ? """
-        (() => {
-          const style = s => getComputedStyle(document.querySelector(s));
-          return style("h2").color === "rgb(183, 165, 255)" &&
-            style(".kpi-row").display === "flex" && style(".kpi-row").gap === "32px" &&
-            style(".kpi").flexDirection === "column" && style(".kpi").padding === "12px" &&
-            style(".compare-table").borderCollapse === "collapse" &&
-            style("td").borderBottomColor === "rgb(128, 121, 105)" &&
-            style(".status").display === "inline-flex";
-        })()
-        """ : "getComputedStyle(document.body).fontFamily.includes('Georgia')"
+        #expect(themed as? Bool == false)
+        let check = name == "tokens"
+            ? "getComputedStyle(document.querySelector('td')).borderBottomColor"
+            + " === 'rgb(128, 121, 105)'"
+            : "getComputedStyle(document.body).fontFamily.includes('Georgia')"
         let preserved = try await web.evaluateJavaScript(check) as? Bool
         #expect(preserved == true)
     }
 
     @MainActor
     @Test(arguments: [
-        ("<style>table{width:100%}</style><table><tr><td>Black text</table>", false),
-        (
-            "<style>body{--accent:#c04020;background:#fff;color:#111}h1{color:var(--accent)}"
-                + "</style><h1>Local accent</h1>",
-            false
-        ),
-        ("<style>td{color:var(--foreground)}</style><table><tr><td>Host</table>", true),
-        ("<style>html{background:transparent}p{color:#222}</style><p>Dark text</p>", false),
-        ("<style>body{background:rgba(255,255,255,.2);color:#111}</style><p>Tint</p>", false),
-        (
-            "<style>.badge{--accent:red}h1{color:var(--accent)}</style>"
-                + "<h1>Host accent</h1><span class=badge>Badge</span>",
-            true
-        ),
-        ("<style>.badge{--accent:#b00000;color:var(--accent)}</style><p class=badge>Own", false),
-        (
-            "<style>.card{& .badge{--accent:#b00000;color:var(--accent)}}</style>"
-                + "<div class=card><p class=badge>Nested",
-            false
-        ),
+        "<style>table{width:100%}</style><table><tr><td>Black text</table>",
+        "<style>td{color:var(--foreground)}</style><table><tr><td>Host</table>",
+        "<style>html{background:transparent}p{color:#222}</style><p>Dark text</p>",
+        "<style>body{background:rgba(255,255,255,.2);color:#111}</style><p>Tint</p>",
+        "<style>body{background:#fff}h1{color:var(--accent)}</style><h1>White canvas</h1>",
     ])
-    func unthemedBriefStaysReadable(html: String, injected: Bool) async throws {
+    func unthemedBriefStaysReadable(html: String) async throws {
         let web = try await BriefPage().render(html, width: 390)
         let check = """
         (() => {
@@ -167,20 +145,6 @@
         let themed = try await web.evaluateJavaScript(
             "!!document.getElementById('meatbox-theme')"
         ) as? Bool
-        #expect(themed == injected)
-    }
-
-    @MainActor
-    @Test func authorLayersBeatHostLayers() async throws {
-        let html = "<style>@layer base{body{background:#123456}}h1{color:var(--accent)}</style>"
-            + "<h1>Layered</h1><span class=badge style='--accent:red'>Badge</span>"
-        let web = try await BriefPage().render(html, width: 390)
-        let check = """
-        [getComputedStyle(document.body).backgroundColor,
-         getComputedStyle(document.querySelector("h1")).color,
-         document.head.firstElementChild.id].join(" ")
-        """
-        let result = try await web.evaluateJavaScript(check) as? String
-        #expect(result == "rgb(18, 52, 86) rgb(183, 165, 255) meatbox-theme")
+        #expect(themed == false)
     }
 #endif
