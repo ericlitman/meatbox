@@ -1,5 +1,5 @@
-import { always, next, now, type JSON } from "@antithesishq/bombadil";
-import { extract, type ActionTemplate } from "@antithesishq/bombadil/external";
+import { always, extract, next, now, type JSON } from "@antithesishq/bombadil";
+import type { ActionTemplate } from "@antithesishq/bombadil/external";
 
 type AxFrame = {
   x: number;
@@ -53,7 +53,12 @@ type HangEvent = {
 
 export type MacAppState = {
   actionError?: string | null;
-  alert?: unknown;
+  alert?: {
+    source?: string;
+    title?: string | null;
+    message?: string | null;
+    buttons?: unknown[];
+  } | null;
   running?: boolean | null;
   responsive?: boolean | null;
   windows?: AxNode[] | null;
@@ -165,7 +170,10 @@ export function activeWindow(state: MacAppState) {
   const sheets = windows.flatMap(tree).filter((n) =>
     n.onScreen !== false && (n.role === "AXSheet" || n.modal || n.subrole === "AXDialog"),
   );
-  if (sheets.length || state.alert || state.systemAlerts?.length) {
+  const alert = state.alert;
+  const blocking = alert && (alert.source !== "app_dialog" || alert.title || alert.message ||
+    alert.buttons?.length);
+  if (sheets.length || blocking || state.systemAlerts?.length) {
     const root = sheets.length === 1 && !state.systemAlerts?.length ? sheets[0] : null;
     return { modal: true, root };
   }
@@ -190,10 +198,10 @@ export const press = (path: string) => ({ Press: { path } });
 export const command = (key: string) => ({ Key: { key, modifiers: ["command"] } });
 
 export function openInbox(state: MacAppState, nodes: AxNode[]): ActionTemplate[] {
-  if (!state.foregroundApp?.isTarget) return ["Activate"];
   const open = nodes.find((n) => available(n) && n.role === "AXButton" &&
     (n.help === "Open Meatbox" || label(n) === "Open Meatbox"));
   if (open?.path) return [press(open.path)];
+  if (state.foregroundApp?.isTarget !== true) return ["Activate"];
   return visibleWindows(state).every((w) => !w.title && !w.children?.length)
     ? [command("n")] : [];
 }

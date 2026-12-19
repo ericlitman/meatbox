@@ -674,9 +674,6 @@ def identity_times():
             times.append(row["ts_ms"])
     return times
 
-def snapshot(meta, name):
-    return next(s["value"] for s in meta["snapshots"] if s["name"] == name)
-
 def correlated(start, end, times):
     return any(prior <= start < retry <= end and retry - prior < 15000
                for prior, retry in zip(times, times[1:]))
@@ -689,7 +686,8 @@ setup_steps = [
 for path in paths:
     is_recovery = path == recovery
     before = None
-    background = scrolled = expanded = selected = sent = returned = False
+    background = inline_web = scrolled = expanded = selected = sent = returned = False
+    name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
     if is_recovery:
@@ -698,13 +696,24 @@ for path in paths:
     with subprocess.Popen([bombadil_bin, "trace", "--json", path],
                           stdout=subprocess.PIPE, text=True) as trace:
         for line in trace.stdout:
-            meta = json.loads(line)["metadata"]
-            state = meta["state"]
-            after = snapshot(meta, "banner" if is_recovery else "surface")
+            rec = json.loads(line)
+            meta = rec.get("metadata")
+            if meta is None:
+                err = rec.get("error")
+                if isinstance(err, dict) and err.get("kind") == "time_limit":
+                    continue
+                sys.exit(f"Unexpected Bombadil trace record in {path}: {err}")
+            state = meta.get("state")
+            if not isinstance(state, dict):
+                sys.exit(f"Missing Bombadil state in {path}")
+            after = next((s.get("value") for s in meta.get("snapshots") or []
+                          if s.get("name") == name), None)
+            if not isinstance(after, dict):
+                sys.exit(f"Missing {name} snapshot in {path}")
             total_states += 1
             windows = sum(not w.get("minimized") for w in state["windows"])
             max_visible_windows = max(max_visible_windows, windows)
-            for violation in meta["violations"]:
+            for violation in meta.get("violations") or []:
                 clean = False
                 violation_counts[violation["name"]] += 1
             action = meta.get("action")
@@ -755,7 +764,7 @@ for path in paths:
                     if source == "evidence" and pressed == "expand" and screen == "sheet":
                         expanded = True
                     if source == "sheet" and pressed == "done" and screen == "evidence":
-                        coverage["html_brief"] |= background and expanded and scrolled
+                        coverage["html_brief"] |= background and inline_web and expanded and scrolled
                         expanded = False
                     if source == "disposable" and pressed == "cobalt":
                         selected = screen == source and after["selected"]
@@ -770,6 +779,7 @@ for path in paths:
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
+                inline_web |= screen == "evidence" and after.get("inlineWeb") is True
                 if screen != "disposable":
                     selected = False
             before, previous_time = after, timestamp

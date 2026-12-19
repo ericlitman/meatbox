@@ -2,10 +2,10 @@ import { extract, type JSON } from "@antithesishq/bombadil";
 import { actions } from "@antithesishq/bombadil/external";
 import {
   activeWindow, available, label, loadError, nodeTexts, openInbox, press, tree, type MacAppState,
-} from "./meatbox-mac";
+} from "./meatbox-mac.ts";
 export {
   staysRunning, staysResponsive, noCrashes, noHangs, noUnexpectedSystemAlerts, noFatalLogs,
-} from "./meatbox-mac";
+} from "./meatbox-mac.ts";
 
 export const noRawInboxLoadError = loadError(/couldn['’]t load inbox|serverUpdateRequired/i);
 
@@ -17,7 +17,7 @@ const banner = extract((raw: JSON) => {
   const { root, modal } = activeWindow(state);
   const nodes = root ? tree(root).filter((n) => n.onScreen === true) : [];
   const texts = nodes.flatMap(nodeTexts);
-  const ready = !modal && state.foregroundApp?.isTarget === true &&
+  const ready = !modal &&
     texts.some((t) => /^Server update required(?: · Last synced .+)?$/.test(t)) &&
     texts.includes(recovery);
   const retry = nodes.find((n) => available(n) && n.enabled === true &&

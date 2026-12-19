@@ -3,10 +3,10 @@ import { actions, weighted, type ActionTemplate } from "@antithesishq/bombadil/e
 import {
   activeWindow, available, command, label, loadError, nodeTexts, openInbox, press, tree,
   type AxNode, type MacAppState,
-} from "./meatbox-mac";
+} from "./meatbox-mac.ts";
 export {
   staysRunning, staysResponsive, noCrashes, noHangs, noUnexpectedSystemAlerts, noFatalLogs,
-} from "./meatbox-mac";
+} from "./meatbox-mac.ts";
 
 export const noInboxLoadError = loadError(/couldn['’]t load inbox|server update required/i);
 
@@ -49,10 +49,11 @@ function observe(state: MacAppState, previous: string) {
     if (node?.path) paths[key] = node.path;
   };
   const view = {
+    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false,
     screen: "unknown", paths, query: "", token: false, image: false, cobalt: false,
     position: "", listFocused: false, seededSelection: false, open: [] as ActionTemplate[],
   };
-  if (!state.foregroundApp?.isTarget || !root) {
+  if (!root) {
     if (!modal) view.open = openInbox(state, nodes);
     return view;
   }
@@ -73,11 +74,15 @@ function observe(state: MacAppState, previous: string) {
 
   const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
   if (menu) {
-    if (previous !== "inbox" && previous !== "filters") return view;
+    if (!["inbox", "filters", "more"].includes(previous)) return view;
     const items = tree(menu).filter((n) => n.role === "AXMenuItem" && available(n));
+    const settings = items.find((n) => label(n) === "Settings");
     if (items.some((n) => label(n) === "All sections" || label(n) === "All projects")) {
       view.screen = "filters";
       for (const item of items) if (filters.includes(label(item))) target(label(item), item);
+    } else if (settings) {
+      view.screen = "more";
+      target("settings", settings);
     }
     return view;
   }
@@ -110,6 +115,9 @@ function observe(state: MacAppState, previous: string) {
   } else if (inbox) {
     view.screen = "inbox";
     target("filters", filter);
+    target("more", controls.find((n) =>
+      ["AXMenuButton", "AXPopUpButton", "AXButton"].includes(n.role ?? "") &&
+      (label(n) === "More" || n.help === "More")));
     target("clear", button("Clear filters"));
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
@@ -155,6 +163,7 @@ function observe(state: MacAppState, previous: string) {
         view.screen = "unknown";
       }
     } else if (view.screen === "evidence") {
+      view.inlineWeb = !!web;
       view.token = visible.some((t) => t.includes("BMB-BG-42"));
       view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
         nodeTexts(n).includes(image));
@@ -175,6 +184,7 @@ let searched = false;
 let filtered = false;
 let background = false;
 let pictured = false;
+let sawInlineWeb = false;
 let scrolled = false;
 let expanded = false;
 let history = false;
@@ -188,6 +198,7 @@ const surface = extract((raw: JSON) => {
   const { screen } = view;
   const before = last;
   last = view;
+  sawInlineWeb ||= view.inlineWeb;
   if (!state.actionError && before) {
     searched ||= before.screen === "inbox" && !!before.paths.field && !!view.query;
     filtered ||= before.screen === "inbox" && screen === "filters";
@@ -206,8 +217,8 @@ const surface = extract((raw: JSON) => {
   selected = screen === "disposable" && before?.screen === "disposable" &&
     !!before.paths.cobalt && !state.actionError && (view.cobalt ||
       (!!view.paths.send && (!before.paths.send || selected)));
-  return { ...view, selected, searched, filtered, background, pictured, scrolled, expanded,
-    history, returning, setup };
+  return { ...view, selected, searched, filtered, background, pictured, sawInlineWeb, scrolled,
+    expanded, history, returning, setup };
 }).named("surface");
 
 const scroll = (path: string, deltaY: number) => ({ Scroll: { path, deltaY } });
@@ -226,18 +237,22 @@ const directed = actions((): ActionTemplate[] => {
       if (v.query && p.field) return [set(p.field, "")];
       if (!v.filtered) return choose(p.filters);
       if (!v.expanded && p.evidence) return choose(p.evidence);
-      return [command(",")];
+      if (v.isTarget) return [command(",")];
+      return p.more ? choose(p.more) : ["Activate"];
+    case "more": return choose(p.settings);
     case "filters": return ["Escape"];
     case "settings": return choose(p.setup);
     case "chooser": return choose(v.returning ? p.inbox : p.other);
     case "other": return choose(p.back);
     case "disposable": return choose(v.selected && p.send ? p.send : p.cobalt);
     case "receipt": return choose(p.inbox);
-    case "evidence":
+    case "evidence": {
       if (!v.background && p.background) return choose(p.background);
       if (v.expanded) return choose(p.inbox);
-      if (p.expand && v.pictured && v.background) return choose(p.expand);
-      return p.scroll ? [scroll(p.scroll, v.background ? -240 : 240)] : [{ Wait: {} }];
+      const ready = v.sawInlineWeb && v.pictured && v.background;
+      if (ready && p.expand) return choose(p.expand);
+      return p.scroll ? [scroll(p.scroll, !v.background || ready ? 240 : -240)] : [{ Wait: {} }];
+    }
     case "sheet":
       return v.scrolled ? choose(p.done) : [scroll(p.web, -240)];
     case "walkthrough":
@@ -259,11 +274,11 @@ const explore = actions((): ActionTemplate[] => {
       if (p.field) {
         for (const q of ["", "bars", "review", "zzzz-no-match"]) out.push(set(p.field, q));
       }
-      if (v.listFocused) {
+      if (v.isTarget && v.listFocused) {
         for (const key of ["down", "up"]) out.push({ Key: { key } });
         if (v.seededSelection) out.push({ Key: { key: "return" } });
       }
-      out.push(command("r"), command(","));
+      if (v.isTarget) out.push(command("r"), command(","));
       break;
     case "filters": add(...filters); break;
     case "settings": add(...Object.keys(p).filter((key) => key.startsWith("setting"))); break;
@@ -273,7 +288,10 @@ const explore = actions((): ActionTemplate[] => {
     case "disposable": add("inbox"); break;
     case "sheet": add("done"); break;
     case "walkthrough":
-    case "review": out.push("Escape"); break;
+    case "review":
+      if (v.isTarget) out.push("Escape");
+      else add("inbox");
+      break;
   }
   if (["other", "evidence", "receipt", "walkthrough", "review"].includes(v.screen) && p.scroll) {
     out.push(scroll(p.scroll, -240), scroll(p.scroll, 240));
