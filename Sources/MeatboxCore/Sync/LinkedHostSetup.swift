@@ -147,7 +147,7 @@
                 return receipt
             }
             let instruction = output == nil
-                ? "When the command exits, reply with its final output."
+                ? "Do not search for tools. When the command exits, reply with its final output."
                 : "Return the final public JSON object through t3_submit_output."
             var args: [String: JSONValue] = [
                 "environmentId": .string(host), "clientRequestId": .string(receipt.request),
@@ -156,8 +156,8 @@
                 Run only the command below, directly in this host's normal shell, in the \
                 foreground, and wait for it to exit. It may wait several minutes for approval \
                 on the Mac.
-                Do not look for a sandbox, a restricted user, or other tools. Never read \
-                credentials, settings, or the environment.
+                Do not look for a sandbox or a restricted user. Never read credentials, \
+                settings, or the environment.
                 Show any public comparison code in this thread as soon as the command prints it.
                 Never approve a pairing request or claim a server yourself.
                 \(instruction)
