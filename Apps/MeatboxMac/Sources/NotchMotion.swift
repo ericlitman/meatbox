@@ -7,6 +7,8 @@ struct NotchLayout: Equatable {
     let geometry: NotchGeometry
     let frame: CGRect
     let hideCollapsed: Bool
+    let displayID: NSNumber?
+    let reduced: Bool
 
     var hidden: Bool {
         mode == .collapsed && hideCollapsed
@@ -15,82 +17,74 @@ struct NotchLayout: Equatable {
 
 struct NotchMotion {
     struct State {
-        var rect: CGRect
+        var size: CGSize
         var shape: NotchShapeState
         var velocity = CGSize.zero
-        var progressVelocity: CGFloat = 0
+        var earVelocity: CGFloat = 0
+        var bottomVelocity: CGFloat = 0
+        var topVelocity: CGFloat = 0
         var opacity: CGFloat = 1
         var content: CGFloat = 0
         var slide: CGFloat = 0
+        var shadowOpacity: CGFloat = 0
+        var usesTargetShadow = true
     }
 
-    let geometry: NotchGeometry
+    let layout: NotchLayout
     let start: State
     let target: State
-    let hideAtSettle: Bool
     let bounds: CGRect
+    let moving: Bool
     var began = CACurrentMediaTime()
     private let spring: Spring
-    private let reduced: Bool
-    private let delta: CGSize
-    private let floor: CGSize
     private let duration: TimeInterval
-    private let delay: TimeInterval
-    private let fade: TimeInterval
-
-    static func fadeDuration(closing: Bool, reduced: Bool) -> TimeInterval {
-        reduced ? 0.1 : (closing ? 0.116 : 0.144)
-    }
+    private let replacingShadow: Bool
 
     init(
-        from current: State, to layout: NotchLayout, prior: NotchGeometry.Body, reduced: Bool
+        from current: State, to layout: NotchLayout, prior: NotchGeometry.Body,
+        replacingShadow: Bool
     ) {
-        let mode = layout.mode
-        let rect = layout.frame
-        geometry = layout.geometry
-        self.reduced = reduced
-        hideAtSettle = layout.hidden
-        let closing = mode == .collapsed
-        let shape = NotchShapeState(mode, flat: geometry.neck == nil)
-        target = State(rect: rect, shape: shape, opacity: layout.hidden ? 0 : 1,
-                       content: closing ? 0 : 1, slide: closing && !reduced ? 4 : 0)
+        self.layout = layout
+        self.replacingShadow = replacingShadow
+        let closing = layout.mode == .collapsed
+        let size = layout.frame.size
+        let shape = NotchShapeState(layout.mode, flat: layout.geometry.neck == nil)
+        target = State(size: size, shape: shape, opacity: layout.hidden ? 0 : 1,
+                       content: closing ? 0 : 1, slide: closing && !layout.reduced ? 4 : 0,
+                       shadowOpacity: closing ? 0 : 1)
         var origin = current
-        if reduced {
-            origin.rect = rect
-            origin.shape = shape
-            origin.velocity = .zero
-            origin.progressVelocity = 0
-            origin.slide = 0
+        if layout.reduced {
+            origin = State(size: size, shape: shape, opacity: current.opacity,
+                           content: current.content, shadowOpacity: current.shadowOpacity)
         } else if !closing, current.content == 0 {
             origin.slide = 6
         }
+        origin.usesTargetShadow = !replacingShadow
         start = origin
-        spring = mode.spring(from: prior)
-        delta = CGSize(
-            width: rect.width - origin.rect.width,
-            height: rect.height - origin.rect.height
+        let spring = layout.mode.spring(from: prior)
+        self.spring = spring
+        func settle(_ delta: CGFloat, _ velocity: CGFloat) -> TimeInterval {
+            spring.settlingDuration(target: delta, initialVelocity: velocity, epsilon: 0.001)
+        }
+        let width = size.width - origin.size.width
+        let height = size.height - origin.size.height
+        let settling = max(
+            settle(width, origin.velocity.width), settle(height, origin.velocity.height),
+            settle(shape.ear - origin.shape.ear, origin.earVelocity),
+            settle(shape.bottomRadius - origin.shape.bottomRadius, origin.bottomVelocity),
+            settle(shape.topRadius - origin.shape.topRadius, origin.topVelocity)
         )
-        delay = reduced ? 0 : (closing ? 0.012 : 0.026)
-        fade = Self.fadeDuration(closing: closing, reduced: reduced)
-        let moving = !reduced && (origin.rect != rect || origin.shape != shape)
-        let settling = moving ? max(
-            spring.settlingDuration(target: delta.animatableData, epsilon: 0.001),
-            spring.settlingDuration(target: 1.0, epsilon: 0.001)
-        ) : 0
-        duration = max(settling, delay + fade)
+        moving = settling > 0
+        duration = layout.reduced ? 0.1 : max(settling, settle(1, 0))
         let reach = CGSize(
-            width: Self.excursion(spring, distance: delta.width,
-                                  velocity: origin.velocity.width, until: duration),
-            height: Self.excursion(spring, distance: delta.height,
-                                   velocity: origin.velocity.height, until: duration)
+            width: Self.excursion(spring, distance: width, velocity: origin.velocity.width,
+                                  until: duration),
+            height: Self.excursion(spring, distance: height, velocity: origin.velocity.height,
+                                   until: duration)
         )
-        floor = CGSize(
-            width: min(origin.rect.width, rect.width, origin.rect.width + reach.width),
-            height: min(origin.rect.height, rect.height, origin.rect.height + reach.height)
-        )
-        bounds = geometry.frame(size: CGSize(
-            width: max(origin.rect.width, rect.width, origin.rect.width + reach.width),
-            height: max(origin.rect.height, rect.height, origin.rect.height + reach.height)
+        bounds = layout.geometry.frame(size: CGSize(
+            width: max(size.width, origin.size.width, origin.size.width + reach.width),
+            height: max(size.height, origin.size.height, origin.size.height + reach.height)
         ))
     }
 
@@ -114,34 +108,46 @@ struct NotchMotion {
         let elapsed = max(0, time - began)
         guard elapsed < duration else { return nil }
         var state = start
-        if !reduced {
-            let distance = spring.value(target: delta.animatableData,
-                                        initialVelocity: start.velocity.animatableData,
-                                        time: elapsed)
-            state.velocity.animatableData = spring.velocity(
-                target: delta.animatableData, initialVelocity: start.velocity.animatableData,
-                time: elapsed
+        func component(
+            _ from: CGFloat, _ destination: CGFloat, _ velocity: CGFloat
+        ) -> (CGFloat, CGFloat) {
+            let delta = destination - from
+            let value = spring.value(target: delta, initialVelocity: velocity, time: elapsed)
+            let speed = spring.velocity(target: delta, initialVelocity: velocity, time: elapsed)
+            return (from + value, speed)
+        }
+        if moving {
+            (state.size.width, state.velocity.width) = component(
+                start.size.width, target.size.width, start.velocity.width
             )
-            var size = start.rect.size
-            size.animatableData += distance
-            size.width = min(bounds.width, max(floor.width, size.width))
-            size.height = min(bounds.height, max(floor.height, size.height))
-            state.rect = geometry.frame(size: size)
-            let progress = spring.value(
-                target: 1, initialVelocity: start.progressVelocity, time: elapsed
+            (state.size.height, state.velocity.height) = component(
+                start.size.height, target.size.height, start.velocity.height
             )
-            state.progressVelocity = spring.velocity(
-                target: 1, initialVelocity: start.progressVelocity, time: elapsed
+            (state.shape.ear, state.earVelocity) = component(
+                start.shape.ear, target.shape.ear, start.earVelocity
             )
-            state.shape = start.shape.interpolated(
-                to: target.shape, progress: progress, size: state.rect.size
+            (state.shape.bottomRadius, state.bottomVelocity) = component(
+                start.shape.bottomRadius, target.shape.bottomRadius, start.bottomVelocity
+            )
+            (state.shape.topRadius, state.topVelocity) = component(
+                start.shape.topRadius, target.shape.topRadius, start.topVelocity
             )
         }
-        let fraction = min(1, max(0, (elapsed - delay) / fade))
-        let blend = fraction * fraction * (3 - 2 * fraction)
-        state.content += (target.content - start.content) * blend
-        state.opacity += (target.opacity - start.opacity) * blend
-        state.slide += (target.slide - start.slide) * blend
+        let progress = layout.reduced ? elapsed / duration :
+            min(1, max(0, spring.value(target: 1.0, time: elapsed)))
+        state.content += (target.content - start.content) * progress
+        state.opacity += (target.opacity - start.opacity) * progress
+        state.slide += (target.slide - start.slide) * progress
+        if replacingShadow {
+            state.usesTargetShadow = progress >= 0.5
+            let reveal = max(0, 2 * progress - 1)
+            state.shadowOpacity = start.shadowOpacity * max(0, 1 - 2 * progress)
+                + (layout.reduced ? reveal : reveal * reveal)
+        } else {
+            let reveal = layout.reduced ? progress : pow(progress, 4)
+            let blend = target.shadowOpacity == 0 ? progress : reveal
+            state.shadowOpacity += (target.shadowOpacity - start.shadowOpacity) * blend
+        }
         return state
     }
 }
@@ -176,14 +182,10 @@ extension NotchPanel {
     @objc private func tick(_ link: CADisplayLink) {
         guard link === driver, let motion else { return }
         if let state = motion.sample(at: link.targetTimestamp) {
-            draw(state, geometry: motion.geometry)
+            draw(state, transition: motion)
         } else {
             stopLink()
-            if motion.hideAtSettle {
-                orderOut(nil)
-            } else {
-                settle(motion)
-            }
+            settle(motion)
         }
     }
 }

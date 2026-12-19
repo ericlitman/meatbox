@@ -41,6 +41,29 @@
                                          unsynced: unsynced)
         }
 
+        public var canUndoClearRecentHistory: Bool {
+            cache.canUndoClearRecentHistory
+        }
+
+        public func recentAnswered(now: Date = Date()) -> RecentAnsweredHistory {
+            access(keyPath: \.projection)
+            let rows = InboxOrdering.project(cache, freshness: freshness, filter: filter,
+                                             now: now, unsynced: unsynced)
+            return InboxOrdering.recentAnswered(rows, cache: cache, now: now)
+        }
+
+        public func clearRecentHistory(_ rows: [PendingDecisionSummary]) async throws {
+            guard active else { throw CancellationError() }
+            try await InboxActionController(engine: engine).clearRecentHistory(rows)
+            try await reload()
+        }
+
+        public func undoClearRecentHistory() async throws {
+            guard active else { throw CancellationError() }
+            try await InboxActionController(engine: engine).undoClearRecentHistory()
+            try await reload()
+        }
+
         public func request(for row: PendingDecisionSummary) throws -> DecisionRequest {
             let request = try currentRequest(for: row)
             guard request.revision.revision == row.expectedRevision

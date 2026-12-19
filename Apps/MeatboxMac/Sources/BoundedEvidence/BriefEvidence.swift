@@ -2,6 +2,7 @@ import MeatboxCore
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry var heavyAttachmentsReady = true
     @Entry var attachmentRefreshes = 0
 }
 
@@ -29,7 +30,17 @@ struct BriefEvidence: View {
         @State private var handoff: String?
     #endif
 
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
+
     var body: some View {
+        if heavyAttachmentsReady {
+            content
+        } else {
+            EvidenceLoading(item: item, blind: request.blinded)
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let context {
                 Label(context.summary, systemImage: "scope")

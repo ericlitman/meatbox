@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
 import Foundation
 @testable import MeatboxCore
 import Testing
@@ -80,43 +83,45 @@ struct NotchGeometryTests {
         }
     }
 
-    @Test func shapeProgressIsIndependentOfSize() {
-        let lip = NotchShapeState(.collapsed, flat: false)
-        let peek = NotchShapeState(.peek(.row), flat: false)
-        let size = CGSize(width: 416, height: 96)
-        #expect(lip.interpolated(to: peek, progress: -1, size: size) == lip)
-        #expect(lip.interpolated(to: peek, progress: 2, size: size) == peek)
-        let halfway = lip.interpolated(to: peek, progress: 0.5, size: size)
-        #expect(halfway.ear == 8)
-        #expect(halfway.bottomRadius == 14)
-        #expect(halfway.topRadius == 0)
-        #expect(halfway.shadowOpacity == 0.11)
-        let flat = NotchShapeState(.collapsed, flat: true)
-        #expect(flat.topRadius == 12 && flat.bottomRadius == 12 && flat.ear == 0)
-        let narrow = CGSize(width: 8, height: 14)
-        #expect(lip.interpolated(to: peek, progress: 1, size: narrow).ear == 4)
-        let short = CGSize(width: 68, height: 10)
-        let clamped = peek.interpolated(to: flat, progress: 0.5, size: short)
-        #expect(clamped.ear == 0 && clamped.topRadius == 5 && clamped.bottomRadius == 5)
-    }
-
-    @Test(arguments: [true, false])
-    func flatAndNotchedEntriesNeverCombine(flatStart: Bool) {
-        let bodies: [NotchGeometry.Body] = [.collapsed, .peek(.status), .inbox, .wide]
-        let size = CGSize(width: 520, height: 600)
-        for origin in bodies {
-            for destination in bodies {
-                let start = NotchShapeState(origin, flat: flatStart)
-                let target = NotchShapeState(destination, flat: !flatStart)
-                for step in 0 ... 20 {
-                    let progress = CGFloat(step) / 20
-                    let shape = start.interpolated(to: target, progress: progress, size: size)
-                    #expect(!(shape.ear > 0 && shape.topRadius > 0))
-                    #expect(shape.flat == !flatStart)
+    #if canImport(CoreGraphics)
+        @Test(arguments: [true, false])
+        func continuousOutline(flat: Bool) {
+            let sizes = [CGSize(width: 210, height: 96), CGSize(width: 8, height: 4),
+                         CGSize(width: 1, height: 3), .zero]
+            for size in sizes {
+                let rect = CGRect(origin: CGPoint(x: -53, y: 18), size: size)
+                let shape = NotchShapeState(.peek(.row), flat: flat)
+                let path = NotchGeometry.outline(
+                    in: rect, ear: shape.ear, bottomRadius: shape.bottomRadius,
+                    topRadius: shape.topRadius
+                )
+                if rect.isEmpty {
+                    #expect(path.isEmpty)
+                    continue
+                }
+                var elements: [CGPathElementType] = []
+                path.applyWithBlock { elements.append($0.pointee.type) }
+                #expect(elements.first == .moveToPoint)
+                #expect(elements.last == .closeSubpath)
+                #expect(elements.filter { $0 == .moveToPoint }.count == 1)
+                #expect(elements.filter { $0 == .closeSubpath }.count == 1)
+                #expect(elements.filter { $0 == .addQuadCurveToPoint }.count == (flat ? 0 : 2))
+                #expect(elements.filter { $0 == .addCurveToPoint }.count == (flat ? 4 : 2))
+                #expect(rect.contains(path.boundingBox))
+                #expect(path.boundingBoxOfPath.width == rect.width)
+                if size.width > 1 {
+                    #expect(path.contains(CGPoint(x: rect.midX, y: rect.midY)))
+                    #expect(!path.contains(CGPoint(x: rect.minX + 0.1, y: rect.minY + 0.1)))
+                }
+                if size.width == 210 {
+                    let ear = CGPoint(x: rect.minX + 5, y: rect.maxY - 0.25)
+                    let edge = CGPoint(x: rect.minX + 5, y: rect.maxY - 5)
+                    #expect(path.contains(ear) == !flat)
+                    #expect(path.contains(edge) == flat)
                 }
             }
         }
-    }
+    #endif
 
     @Test func transitionEnvelopes() {
         let layout = geometry(screen)

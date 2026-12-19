@@ -5,6 +5,11 @@ struct AskBackSettlement: Codable, Equatable, Sendable {
     let anchors: [AttachmentId]
 }
 
+private struct ClearedHistoryState: Codable, Sendable {
+    var hidden: Set<SettledReceiptIdentity>
+    var lastCleared: [SettledReceiptIdentity]
+}
+
 public struct InboxCache: Codable, Sendable {
     public private(set) var cursor: UInt64?
     public private(set) var configVersion: UInt64?
@@ -18,6 +23,43 @@ public struct InboxCache: Codable, Sendable {
     public internal(set) var snoozed: [RequestId: Date] = [:]
     public private(set) var tokenHash: String?
     private var askBackSettlements: [AskBackSettlement]?
+
+    private var clearedHistory: ClearedHistoryState?
+
+    public var hiddenAnswered: Set<SettledReceiptIdentity> {
+        clearedHistory?.hidden ?? []
+    }
+
+    public var lastClearedAnswered: [SettledReceiptIdentity] {
+        clearedHistory?.lastCleared ?? []
+    }
+
+    public var canUndoClearRecentHistory: Bool {
+        !lastClearedAnswered.isEmpty
+    }
+
+    mutating func clearRecentHistory(_ identities: [SettledReceiptIdentity]) {
+        var hidden = hiddenAnswered
+        let added = identities.filter { hidden.insert($0).inserted }
+        if !added.isEmpty {
+            clearedHistory = ClearedHistoryState(hidden: hidden, lastCleared: added)
+        }
+    }
+
+    mutating func undoClearRecentHistory() {
+        let restored = lastClearedAnswered
+        clearedHistory?.hidden.subtract(restored)
+        clearedHistory?.lastCleared = []
+    }
+
+    mutating func pruneHistory(now: Date) {
+        guard var history = clearedHistory else { return }
+        let projection = InboxOrdering.project(self, freshness: .live, now: now)
+        let current = projection[.answered].filter { $0.historyDeadline > now }
+        history.hidden.formIntersection(current.compactMap(\.settledIdentity))
+        history.lastCleared = history.lastCleared.filter(history.hidden.contains)
+        clearedHistory = history.hidden.isEmpty ? nil : history
+    }
 
     var pendingAskBackSettlements: [AskBackSettlement] {
         get { askBackSettlements ?? [] }
@@ -108,6 +150,7 @@ public struct InboxCache: Codable, Sendable {
     }
 
     mutating func rescope(to tokenHash: String) {
+        clearedHistory = nil
         adoptServerState(of: Self())
         self.tokenHash = tokenHash
     }

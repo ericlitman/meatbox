@@ -97,6 +97,7 @@ private extension ScrollViewProxy {
 }
 
 struct MacRequestReaderView: View {
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
     @State private var players = EvidencePlayers()
@@ -265,7 +266,7 @@ extension MacRequestReaderView {
         let offer = { (answer: AnswerPayload?) in editor.review.primary = answer }
         switch request.interaction {
         case let .choice(spec):
-            if let media = workspace.media {
+            if heavyAttachmentsReady, let media = workspace.media {
                 ComparisonReview(request: request, attachments: media, writable: editor.writable,
                                  draft: editor.review.document.visualDraft,
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },

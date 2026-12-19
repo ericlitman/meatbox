@@ -60,7 +60,7 @@ public struct NotchGeometry: Equatable, Sendable {
     public let top: CGFloat
     public let center: CGFloat
     public let neck: CGRect?
-    private let scale: CGFloat
+    public let scale: CGFloat
 
     public init(
         frame: CGRect, visible: CGRect, scale: CGFloat, inset: CGFloat,
@@ -154,10 +154,9 @@ public struct NotchGeometry: Equatable, Sendable {
 }
 
 public struct NotchShapeState: Equatable, Sendable {
-    public private(set) var ear: CGFloat
-    public private(set) var bottomRadius: CGFloat
-    public private(set) var topRadius: CGFloat
-    public private(set) var shadowOpacity: CGFloat
+    public var ear: CGFloat
+    public var bottomRadius: CGFloat
+    public var topRadius: CGFloat
 
     public var flat: Bool {
         topRadius > 0
@@ -167,22 +166,56 @@ public struct NotchShapeState: Equatable, Sendable {
         ear = body.ear(flat: flat)
         topRadius = body.topRadius(flat: flat)
         bottomRadius = flat && body == .collapsed ? 12 : body.radius
-        shadowOpacity = body == .collapsed ? 0 : 0.22
-    }
-
-    public func interpolated(to target: Self, progress: CGFloat, size: CGSize) -> Self {
-        let unit = min(1, max(0, progress))
-        let limit = max(0, min(size.width, size.height) / 2)
-        func blend(_ key: KeyPath<Self, CGFloat>) -> CGFloat {
-            self[keyPath: key] * (1 - unit) + target[keyPath: key] * unit
-        }
-        let entry = flat == target.flat ? (ear: blend(\.ear), top: blend(\.topRadius)) :
-            (ear: target.ear, top: target.topRadius)
-        var shape = self
-        shape.ear = min(limit, entry.ear)
-        shape.bottomRadius = min(limit, blend(\.bottomRadius))
-        shape.topRadius = min(limit, entry.top)
-        shape.shadowOpacity = blend(\.shadowOpacity)
-        return shape
     }
 }
+
+#if canImport(CoreGraphics)
+    import CoreGraphics
+
+    public extension NotchGeometry {
+        static func outline(
+            in rect: CGRect, ear: CGFloat, bottomRadius: CGFloat, topRadius: CGFloat
+        ) -> CGPath {
+            let path = CGMutablePath()
+            guard !rect.isEmpty else { return path }
+            let ear = min(max(0, ear), rect.width / 2, rect.height / 2)
+            let upper = ear > 0 ? 0 : min(max(0, topRadius), rect.width / 2, rect.height / 2)
+            let inner = max(0, rect.width - 2 * ear)
+            let lower = min(max(0, bottomRadius), inner / 2, max(0, rect.height - ear - upper))
+            let left = rect.minX + ear
+            let right = rect.maxX - ear
+            let top = rect.maxY
+            let bottom = rect.minY
+            let tangent = 4 * (sqrt(CGFloat(2)) - 1) / 3
+            path.move(to: CGPoint(x: rect.minX + upper, y: top))
+            path.addLine(to: CGPoint(x: rect.maxX - upper, y: top))
+            if ear > 0 {
+                path.addQuadCurve(to: CGPoint(x: right, y: top - ear),
+                                  control: CGPoint(x: right, y: top))
+            } else {
+                path.addCurve(to: CGPoint(x: right, y: top - upper),
+                              control1: CGPoint(x: right - upper + tangent * upper, y: top),
+                              control2: CGPoint(x: right, y: top - upper + tangent * upper))
+            }
+            path.addLine(to: CGPoint(x: right, y: bottom + lower))
+            path.addCurve(to: CGPoint(x: right - lower, y: bottom),
+                          control1: CGPoint(x: right, y: bottom + lower - tangent * lower),
+                          control2: CGPoint(x: right - lower + tangent * lower, y: bottom))
+            path.addLine(to: CGPoint(x: left + lower, y: bottom))
+            path.addCurve(to: CGPoint(x: left, y: bottom + lower),
+                          control1: CGPoint(x: left + lower - tangent * lower, y: bottom),
+                          control2: CGPoint(x: left, y: bottom + lower - tangent * lower))
+            path.addLine(to: CGPoint(x: left, y: top - ear - upper))
+            if ear > 0 {
+                path.addQuadCurve(to: CGPoint(x: rect.minX, y: top),
+                                  control: CGPoint(x: left, y: top))
+            } else {
+                path.addCurve(to: CGPoint(x: left + upper, y: top),
+                              control1: CGPoint(x: left, y: top - upper + tangent * upper),
+                              control2: CGPoint(x: left + upper - tangent * upper, y: top))
+            }
+            path.closeSubpath()
+            return path
+        }
+    }
+#endif

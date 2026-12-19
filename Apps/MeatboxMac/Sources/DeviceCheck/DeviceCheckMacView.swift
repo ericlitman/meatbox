@@ -2,6 +2,7 @@ import MeatboxCore
 import SwiftUI
 
 struct DeviceCheckMacView: View {
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     let request: DecisionRequest
     let session: DraftSession
     let store: AttachmentStore?
@@ -50,7 +51,9 @@ struct DeviceCheckMacView: View {
                 if result.attachmentId == nil {
                     Text("Screenshot pending upload on iPhone")
                 } else if let store {
-                    CheckImage(media: screenshot, store: store).id(screenshot.digest)
+                    if heavyAttachmentsReady {
+                        CheckImage(media: screenshot, store: store).id(screenshot.digest)
+                    }
                 } else {
                     Text("Screenshot unavailable")
                 }

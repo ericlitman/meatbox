@@ -161,7 +161,7 @@ struct InboxRowContent: View {
             tokens.append(Text(verbatim: row.project.name))
         }
         switch row.status {
-        case .open, .reference, .received, .agent: break
+        case .open, .reference, .received: break
         case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
         default: tokens.append(Text(row.status.rawValue))
         }

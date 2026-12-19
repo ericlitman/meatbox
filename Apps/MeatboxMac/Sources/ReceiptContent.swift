@@ -2,6 +2,7 @@ import MeatboxCore
 import SwiftUI
 
 struct ReceiptContent<EvidenceView: View>: View {
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     let request: DecisionRequest
     let store: InboxStore
     let transport: HTTPInboxTransport?
@@ -80,7 +81,9 @@ struct ReceiptContent<EvidenceView: View>: View {
                     if store.failure != nil {
                         SyncBanner(store: store, refresh: refresh)
                     }
-                    screenshots(detail)
+                    if heavyAttachmentsReady {
+                        screenshots(detail)
+                    }
                     history(detail)
                     if !detail.options.isEmpty {
                         OptionsGroup(options: detail.options, local: detail.record == nil)
@@ -89,7 +92,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                         .foregroundStyle(Color.meatbox)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if let card, card.hasEvidence {
+                if heavyAttachmentsReady, let card, card.hasEvidence {
                     VStack(alignment: .leading, spacing: 8) {
                         attachments(card)
                     }
@@ -286,7 +289,7 @@ extension ReceiptContent {
             ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
                 Text(verbatim: detail.facts[index])
             }
-            if let answer = detail.record?.submission.answer {
+            if heavyAttachmentsReady, let answer = detail.record?.submission.answer {
                 ForEach(answer.replyAttachments, id: \.digest) { file in
                     ReplyFileLabel(file: file, files: self.files)
                 }

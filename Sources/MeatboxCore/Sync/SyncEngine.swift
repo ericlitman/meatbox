@@ -61,10 +61,11 @@ public actor SyncEngine {
         try account.access { (cache, freshness) }
     }
 
-    private func commit(_ change: (inout InboxCache) throws -> Void) throws {
+    private func commit(now: Date = Date(), _ change: (inout InboxCache) throws -> Void) throws {
         try account.access {
             var next = try account.load(InboxCache.self, at: file) ?? cache
             try change(&next)
+            next.pruneHistory(now: now)
             try account.write(next, to: file)
             cache = next
         }
@@ -82,6 +83,16 @@ public actor SyncEngine {
             waiter.resume()
         }
         waiters.removeAll()
+    }
+
+    public func clearRecentHistory(
+        _ identities: [SettledReceiptIdentity], now: Date = Date()
+    ) throws {
+        try commit(now: now) { $0.clearRecentHistory(identities) }
+    }
+
+    public func undoClearRecentHistory() throws {
+        try commit { $0.undoClearRecentHistory() }
     }
 
     public func mute(_ project: ProjectId, muted: Bool) throws {

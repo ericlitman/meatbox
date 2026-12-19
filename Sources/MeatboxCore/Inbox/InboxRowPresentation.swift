@@ -18,7 +18,7 @@ public struct ProjectMark: Equatable, Sendable {
     }
 }
 
-public enum InboxStatus: String, Sendable {
+public enum InboxStatus: String, Codable, Sendable {
     case open = "To answer"
     case update = "Update required"
     case conflict = "Not sent · Review changes"
@@ -47,8 +47,8 @@ public enum InboxStatus: String, Sendable {
         case .open, .update, .conflict: .toAnswer
         case .reference: .reference
         case .reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
-             .confirmation, .received, .retired, .cancelled, .expired, .replaced,
-             .handled: .answered
+             .confirmation: .waiting
+        case .received, .retired, .cancelled, .expired, .replaced, .handled: .answered
         }
     }
 
@@ -158,6 +158,11 @@ public enum RowCue: Equatable, Sendable {
     case duration(UInt64)
 }
 
+public enum SettledReceiptIdentity: Hashable, Codable, Sendable {
+    case answered(requestId: RequestId, eventId: EventId)
+    case terminal(requestId: RequestId, status: InboxStatus, settledAt: Timestamp)
+}
+
 public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let identity: Identity
     public let accountId: AccountId
@@ -173,6 +178,8 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let expiresAt: Timestamp?
     public let evidenceAsOf: Timestamp?
     public let status: InboxStatus
+    public let settledAt: Timestamp
+    public let settledIdentity: SettledReceiptIdentity?
     public let muted: Bool
     public let snoozed: Bool
     public let updated: Bool
@@ -219,6 +226,14 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         snoozed = (cache.snoozed[id] ?? .distantPast) > now
         updated = revision.revision > 1 || request.clarifications.contains { $0.reply != nil }
         status = .resolve(request, cache: cache, now: now, pending: pending)
+        settledAt = status == .expired ? expiresAt ?? updatedAt : updatedAt
+        if status.section != .answered {
+            settledIdentity = nil
+        } else if let answer = request.recordedAnswer {
+            settledIdentity = .answered(requestId: id, eventId: answer.eventId)
+        } else {
+            settledIdentity = .terminal(requestId: id, status: status, settledAt: settledAt)
+        }
         cue = Self.cue(request, media: attachments)
     }
 
