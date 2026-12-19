@@ -2,21 +2,67 @@ import MeatboxCore
 import SwiftUI
 
 struct ReaderPalette {
-    var text = Color.primary
-    var coloredStatus = false
-    var detail = Appearance.detail
-    var metadata = Appearance.detail
-    var well = Appearance.well
-    var separator = Appearance.separator
-    var hover = Appearance.hover
-    var selection = Appearance.selection
-    var received = Color.green
-    var attention = Color.orange
-    var problem = Appearance.problem
+    let tokens: DesignTokens
+    static let attached = ReaderPalette(tokens: DesignTokens(.attached))
+    var coloredStatus: Bool {
+        tokens.surface == .attached
+    }
+
+    var text: Color {
+        Color(sRGB: tokens.text)
+    }
+
+    var detail: Color {
+        Color(sRGB: tokens.detail)
+    }
+
+    var metadata: Color {
+        Color(sRGB: tokens.metadata)
+    }
+
+    var well: Color {
+        Color(sRGB: tokens.card)
+    }
+
+    var separator: Color {
+        Color(sRGB: tokens.separator)
+    }
+
+    var controlBorder: Color {
+        Color(sRGB: tokens.controlBorder)
+    }
+
+    var hover: Color {
+        Color(sRGB: tokens.hover)
+    }
+
+    var selection: Color {
+        Color(sRGB: tokens.selection)
+    }
+
+    var received: Color {
+        Color(sRGB: tokens.received)
+    }
+
+    var attention: Color {
+        Color(sRGB: tokens.attention)
+    }
+
+    var problem: Color {
+        Color(sRGB: tokens.problem)
+    }
+
+    var accent: Color {
+        Color(sRGB: tokens.accent)
+    }
+
+    var accentInk: Color {
+        Color(sRGB: tokens.accentInk)
+    }
 }
 
 extension EnvironmentValues {
-    @Entry var palette = ReaderPalette()
+    @Entry var palette = ReaderPalette(tokens: DesignTokens(.light))
     @Entry var readerHeight: CGFloat = 0
     @Entry var briefHeight: CGFloat = ReaderMeasurements.maximum
 }
@@ -30,6 +76,22 @@ struct ReaderDivider: View {
         Rectangle().fill(contrast == .increased ? palette.metadata : palette.separator)
             .frame(height: 1 / scale)
             .accessibilityHidden(true)
+    }
+}
+
+struct ReaderFocusRing: ViewModifier {
+    let active: Bool
+    var outset: CGFloat = 0
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        content.focusEffectDisabled().overlay {
+            if active {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.accent, lineWidth: 2)
+                    .padding(-outset).allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -48,9 +110,8 @@ struct ReaderButton: ButtonStyle {
 
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -60,21 +121,12 @@ struct ReaderButton: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: row ? 0 : 10, style: .continuous)
         #if os(macOS)
             let side = Appearance.actionHeight
-            let dark = scheme == .dark || palette.coloredStatus
-            let ink: Color = dark ? Color(sRGB: enabled ? 0x1A1530 : 0x8E8E99) :
-                (enabled ? .white : Color(sRGB: 0x59595F))
-            let darkDisabled = palette.coloredStatus ? 0x222228 : 0x2C2C32
-            let actionFill: Color = dark ? Color(sRGB: enabled ? 0xB7A5FF : darkDisabled) :
-                (enabled ? Color.meatbox : Color(sRGB: 0xE5E5EA))
         #else
             let side = Appearance.target
-            let ink: Color = enabled ? (scheme == .dark ? .black : .white) :
-                Color(sRGB: scheme == .dark ? 0x98989F : 0x59595F)
-            let disabled = scheme == .light ? 0xE5E5EA :
-                (palette.coloredStatus ? 0x1C1C22 : 0x1E1E24)
-            let actionFill = enabled ? Color.meatbox : Color(sRGB: disabled)
         #endif
-        let tint = configuration.role == .destructive ? palette.problem : Color.meatbox
+        let ink = enabled ? palette.accentInk : palette.metadata
+        let actionFill = enabled ? palette.accent : palette.well
+        let tint = configuration.role == .destructive ? palette.problem : palette.accent
         let label = quietLink ? palette.detail : link || tinted ? tint : palette.text
         configuration.label
             .font(quietLink ? .system(size: 13, weight: .medium) :
@@ -92,7 +144,10 @@ struct ReaderButton: ButtonStyle {
             .overlay {
                 if bordered {
                     shape
-                        .strokeBorder(contrast == .increased ? palette.metadata : palette.separator)
+                        .strokeBorder(palette.controlBorder)
+                        .allowsHitTesting(false)
+                } else if primary, !enabled {
+                    shape.strokeBorder(palette.separator, lineWidth: 1 / scale)
                         .allowsHitTesting(false)
                 }
             }
@@ -167,8 +222,9 @@ extension AnswerPayload {
 
 struct ReaderMeasurements: PreferenceKey, Equatable {
     static let defaultValue = ReaderMeasurements()
+    static let minimumText: CGFloat = 64
     #if os(macOS)
-        static let minimum: CGFloat = 220
+        static let minimum: CGFloat = 150
         static let maximum: CGFloat = 320
     #else
         static let minimum: CGFloat = 140
@@ -177,25 +233,39 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
     var decision: CGFloat?
     var content: CGFloat?
     var previews: [CGRect] = []
+    var hasTextPreview = false
 
     static func reduce(value: inout Self, nextValue: () -> Self) {
         let next = nextValue()
         value.decision = next.decision ?? value.decision
         value.content = next.content ?? value.content
         value.previews += next.previews
+        value.hasTextPreview = value.hasTextPreview || next.hasTextPreview
     }
 
-    func previewHeight(available: CGFloat, minimum: CGFloat = Self.minimum) -> CGFloat {
+    func previewHeight(available: CGFloat, prioritize: Bool) -> CGFloat {
         guard let end = decision ?? content else { return Self.maximum }
-        let before = previews.filter { $0.minY < end }
-        guard !before.isEmpty else { return Self.maximum }
-        let reserved = end - before.reduce(0) { $0 + $1.height }
-        let share = (available - reserved) / CGFloat(before.count)
-        return share >= minimum ? min(Self.maximum, share.rounded(.down)) : 0
+        return DecisionCardPresentation.evidencePreviewHeight(
+            viewport: available, decisionEnd: end, previews: previews,
+            minimum: hasTextPreview ? Self.minimumText : Self.minimum,
+            maximum: Self.maximum, prioritize: prioritize
+        )
     }
 }
 
 extension View {
+    func decisionBoundary(_ active: Bool = true) -> some View {
+        background {
+            if active {
+                GeometryReader { proxy in
+                    let bottom = proxy.frame(in: .named("readerContent")).maxY
+                    Color.clear.preference(key: ReaderMeasurements.self,
+                                           value: .init(decision: bottom))
+                }
+            }
+        }
+    }
+
     func readerContent() -> some View {
         coordinateSpace(name: "readerContent").background {
             GeometryReader { proxy in
@@ -209,11 +279,12 @@ extension View {
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     var restore = true
-    var minimumPreview = ReaderMeasurements.minimum
+    var prioritize = false
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
     @State private var briefHeight = ReaderMeasurements.maximum
+    @State private var moreBelow = false
 
     func body(content: Content) -> some View {
         content
@@ -221,7 +292,7 @@ struct ReaderScroll: ViewModifier {
             .environment(\.briefHeight, briefHeight)
             .backgroundPreferenceValue(ReaderMeasurements.self) { measurements in
                 let next = measurements.previewHeight(
-                    available: height, minimum: minimumPreview
+                    available: height, prioritize: prioritize
                 )
                 Color.clear.onChange(of: next, initial: true) { _, value in
                     if briefHeight != value {
@@ -230,7 +301,18 @@ struct ReaderScroll: ViewModifier {
                 }
             }
         #if os(macOS)
-            .scrollIndicators(palette.coloredStatus ? .never : .automatic)
+            .scrollIndicators(.automatic)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY < geometry.contentSize.height - 1
+            } action: { _, value in moreBelow = value }
+            .overlay(alignment: .bottom) {
+                if moreBelow, palette.coloredStatus {
+                    LinearGradient(colors: [.clear, Color(sRGB: palette.tokens.background)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: Appearance.inset)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
         #endif
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.containerSize.height

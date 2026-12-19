@@ -22,6 +22,7 @@ public struct PermissionReviewModel: Equatable, Sendable {
             .minute().timeZone())
         return [
             Row(label: "Action", value: spec.action),
+            Row(label: "Executor", value: spec.executorId),
             Row(label: "Vendor", value: spec.vendor),
             Row(label: "Payer", value: spec.payer),
             Row(label: "Quantity & cap", value: spec.quantityText + cap),
@@ -37,7 +38,6 @@ public struct PermissionReviewModel: Equatable, Sendable {
         [
             Row(label: "Batch", value: spec.batchId),
             Row(label: "Revision", value: String(spec.batchRevision)),
-            Row(label: "Executor", value: spec.executorId),
             Row(label: "Batch digest", value: spec.batchDigest.stringValue),
             Row(label: "Project ID", value: request.identity.projectId.stringValue),
             Row(label: "Expires (UTC)", value: expiresAt.stringValue),

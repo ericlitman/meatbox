@@ -197,15 +197,15 @@ extension ReviewBody {
             CandidatePicker(review: review, frame: lead)
             if selected != nil {
                 Label("Your choice · \(lead.label)", systemImage: "checkmark.circle.fill")
-                    .font(.footnote.weight(.medium)).foregroundStyle(Color.meatbox)
+                    .font(Appearance.metadata).foregroundStyle(Color.meatbox)
             } else {
-                Text(lead.label).font(.footnote)
+                Text(lead.label).font(Appearance.metadata)
             }
             if let source = review.activeSource(lead) {
                 let count = review.annotations.pins(for: source).count
                 if count > 0 {
                     Label(count == 1 ? "1 pin" : "\(count) pins", systemImage: "mappin")
-                        .font(.footnote).foregroundStyle(Appearance.detail)
+                        .font(Appearance.metadata).foregroundStyle(Appearance.detail)
                 }
             }
             if frames.count > 1 {
@@ -232,15 +232,7 @@ extension ReviewBody {
 
     private func otherOption(_ frame: VisualFrame, at index: Int, answered: Bool) -> some View {
         Button { inspect(index) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                if let media = frame.media {
-                    RowThumbnail(media: media, files: review.attachments, side: 72, height: 96)
-                        .id(media.digest)
-                } else {
-                    Image(systemName: "photo").frame(width: 72, height: 96)
-                }
-                Text(frame.label).font(.footnote).foregroundStyle(Appearance.detail)
-            }
+            ReceiptAlternative(label: frame.label, media: frame.media, files: review.attachments)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(review.chosen(frame) || !answered ?
@@ -250,5 +242,23 @@ extension ReviewBody {
     private func inspect(_ index: Int) {
         review.inspect(index)
         review.inspecting = true
+    }
+}
+
+struct ReceiptAlternative: View {
+    let label: String
+    let media: PresentMedia?
+    let files: AttachmentStore?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let media, let files {
+                RowThumbnail(media: media, files: files, side: 72, height: 96)
+                    .id(media.digest)
+            } else {
+                Image(systemName: "photo").frame(width: 72, height: 96)
+            }
+            Text(label).font(Appearance.metadata).foregroundStyle(Appearance.detail)
+        }
     }
 }

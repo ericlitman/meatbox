@@ -278,6 +278,11 @@ public extension Attachment {
         guard let filename = detailFilename else { return accessibleDescription }
         return filename.hasPrefix("ui-") ? "Design preview" : "Brief"
     }
+
+    func visibleLabel(blind: Bool) -> String {
+        guard blind else { return displayLabel }
+        return isHTML ? "Brief" : "Sample"
+    }
 }
 
 public extension ChoiceSpec {

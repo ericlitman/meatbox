@@ -73,7 +73,7 @@ struct UnifiedNoteField: View {
                 .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
                 .background(palette.well, in: shape)
                 .overlay {
-                    shape.strokeBorder(focused ? Color.meatbox : palette.separator,
+                    shape.strokeBorder(focused ? palette.accent : palette.controlBorder,
                                        lineWidth: focused ? 2 : 1 / scale)
                         .allowsHitTesting(false)
                 }
@@ -113,45 +113,103 @@ struct UnifiedNoteField: View {
 struct SourceLinksSection: View {
     let sources: [SourceReference]
     @Environment(\.palette) private var palette
+    @State private var available: CGFloat = 0
+    @State private var widths: [CGFloat] = []
 
     var body: some View {
         let ordered = sources.filter { $0.kind == .issue } + sources
             .filter { $0.kind == .pullRequest }
         if !ordered.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(ordered.indices, id: \.self) { index in
+            let count = visibleCount(ordered.count)
+            HStack(spacing: 8) {
+                ForEach(0 ..< count, id: \.self) { index in
                     let source = ordered[index]
-                    Link(destination: source.url.url) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            let issue = source.kind == .issue
-                            Image(systemName: issue ? "circle.dashed" : "arrow.triangle.pull")
-                                .frame(width: 18, alignment: .center)
-                                .foregroundStyle(palette.metadata)
-                                .accessibilityLabel(issue ? "Issue" : "Pull request")
-                            let label = Text(verbatim: source.label)
-                                .font(Appearance.effect.monospaced().weight(.semibold))
-                                .foregroundColor(.meatbox)
-                            if let title = source.title {
-                                let detail = Text(verbatim: title).foregroundColor(palette.detail)
-                                Text("\(label)  \(detail)")
-                            } else {
-                                label
-                            }
+                    Menu { link(source) } label: { chip(source) }
+                        .accessibilityLabel(title(source))
+                        .help(title(source))
+                }
+                if count < ordered.count {
+                    Menu {
+                        ForEach(count ..< ordered.count, id: \.self) { index in
+                            link(ordered[index])
                         }
-                        .font(Appearance.effect)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(
-                            maxWidth: .infinity,
-                            minHeight: Appearance.target,
-                            alignment: .leading
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    } label: { more(ordered.count - count) }
                 }
             }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+            .background {
+                HStack {
+                    ForEach(ordered.indices, id: \.self) { index in
+                        chip(ordered[index]).reportSourceWidth()
+                    }
+                    more(ordered.count).reportSourceWidth()
+                }
+                .fixedSize().hidden()
+                .onPreferenceChange(SourceWidths.self) { widths = $0 }
+            }
         }
+    }
+
+    private func visibleCount(_ count: Int) -> Int {
+        guard widths.count == count + 1 else { return 0 }
+        var used: CGFloat = 0
+        var visible = 0
+        for index in 0 ..< count {
+            used += widths[index] + (index == 0 ? 0 : 8)
+            if used > available {
+                break
+            }
+            if index == count - 1 || used + 8 + widths[count] <= available {
+                visible = index + 1
+            }
+        }
+        return visible
+    }
+
+    private func title(_ source: SourceReference) -> String {
+        [source.label, source.title].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private func link(_ source: SourceReference) -> some View {
+        Link(destination: source.url.url) { Text(verbatim: title(source)) }
+    }
+
+    private func chip(_ source: SourceReference) -> some View {
+        Label(source.label, systemImage: source.kind == .issue ?
+            "circle.dashed" : "arrow.triangle.pull").sourcePill(palette)
+    }
+
+    private func more(_ count: Int) -> some View {
+        Text("+\(count) more").monospacedDigit().sourcePill(palette)
+    }
+}
+
+private struct SourceWidths: PreferenceKey {
+    static let defaultValue: [CGFloat] = []
+    static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) {
+        value += nextValue()
+    }
+}
+
+private extension View {
+    func reportSourceWidth() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: SourceWidths.self, value: [proxy.size.width])
+            }
+        }
+    }
+
+    func sourcePill(_ palette: ReaderPalette) -> some View {
+        font(Appearance.metadata).lineLimit(1)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(palette.well, in: Capsule())
+            .frame(minHeight: Appearance.target).contentShape(Rectangle())
     }
 }
 
@@ -193,7 +251,7 @@ struct DecisionContextCard: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(16)
+            .padding(12)
             .background(palette.well, in: shape)
             .overlay { shape.strokeBorder(palette.separator, lineWidth: 1 / scale) }
         }
@@ -201,7 +259,8 @@ struct DecisionContextCard: View {
 
     private func section(_ label: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).textCase(.uppercase).sectionLabelStyle()
+            Text(label).textCase(.uppercase).font(Appearance.metadata.weight(.semibold))
+                .tracking(0.4).foregroundStyle(palette.detail).accessibilityAddTraits(.isHeader)
             Text(verbatim: text).font(Appearance.effect).textSelection(.enabled)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

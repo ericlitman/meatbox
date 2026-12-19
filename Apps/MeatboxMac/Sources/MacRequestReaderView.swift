@@ -99,6 +99,7 @@ private extension ScrollViewProxy {
 struct MacRequestReaderView: View {
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
+    @State private var players = EvidencePlayers()
     private var request: DecisionRequest {
         editor.request
     }
@@ -129,11 +130,12 @@ struct MacRequestReaderView: View {
     }
 
     private var reader: some View {
+        let card = DecisionCardPresentation(request, comparing: editor.visual)
         let bar = MacActionBar(editor: editor, inFlow: inFlow)
         let hasNotice = review.problem != nil || conflict != nil || review.replaced != nil
         return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
+            VStack(alignment: .leading, spacing: 16) {
+                MacDecisionHeader(request: request)
                 Group(subviews: notices) { items in
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 8) { items }.id("notices")
@@ -158,36 +160,40 @@ struct MacRequestReaderView: View {
                     if !review.correcting {
                         MacDraftRecovery(editor: editor)
                     }
-                    ForEach(request.supplementary, id: \.contentKey) { item in
+                    let layout = card.evidence
+                    SupplementaryEvidenceSection(items: layout.supplementary) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
                     if editor.embedsSubmission {
                         embedded
                     } else {
                         interaction.disabled(!editor.writable)
-                        choiceEvidence(images: true)
+                    }
+                    ChoiceEvidenceSection(layout: layout) { item in
+                        MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
                     clarifications
                 }
+                DecisionBackground(request: request)
                 if inFlow, bar.hasContent {
                     ReaderDivider()
                     bar
                 }
             }
             .frame(
-                maxWidth: request.wide(ear: editor.surface.attachedEar) ? .infinity : 780,
+                maxWidth: editor.surface.wideReader ? .infinity : 780,
                 alignment: .leading
             )
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .readerTypography(scheme)
             .readerContent()
+            .environment(\.evidencePlayers, players)
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
             viewport: editor.visual ? editor.viewport : nil,
-            restore: !hasNotice,
-            minimumPreview: editor.surface.detached ? ReaderMeasurements.minimum : 160
+            restore: !hasNotice, prioritize: card.prioritizesEvidence
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !inFlow, bar.hasContent {
@@ -228,8 +234,12 @@ struct MacRequestReaderView: View {
             }, replace: review.replaceLatest).padding(10)
         }
     }
+}
 
-    private var header: some View {
+struct MacDecisionHeader: View {
+    let request: DecisionRequest
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             IdentityHeader(request: request)
             let permission = InteractionKind(request.interaction) == .permission
@@ -264,8 +274,7 @@ extension MacRequestReaderView {
                                  replyAttachments: editor.review.document.replyAttachments,
                                  offer: offer, order: { editor.review.choiceOrder = $0 })
             }
-            choiceEvidence(images: false)
-            UnifiedNoteField(text: editor.replyText, spec: spec)
+            UnifiedNoteField(text: editor.replyText, spec: spec).decisionBoundary()
                 .disabled(!editor.writable)
             editor.shelf
                 .disabled(!editor.writable)
@@ -304,47 +313,20 @@ extension MacRequestReaderView {
                             offer: offer)
         default:
             DeviceCheckMacView(request: request, session: session, store: media,
-                               writable: editor.writable, correcting: correcting, submit: submit)
+                               writable: editor.writable)
         }
     }
 
     @ViewBuilder private var permission: some View {
         if let review = try? PermissionReviewModel(request) {
-            let store = editor.store
-            PermissionReviewMacView(
-                context: PermissionContext(review: review,
-                                           account: store.engine.drafts.account.accountId,
-                                           online: store.freshness == .live && editor.ownsLease,
-                                           revoked: false),
-                actions: InboxActionController(engine: store.engine),
-                refresh: { try await store.refresh() },
-                reload: { try await store.reload() }
-            )
+            VStack(alignment: .leading, spacing: 16) {
+                PermissionHeroCard(review: review)
+                PermissionTermsGroup(rows: review.rows)
+                VerificationDetailsDisclosure(review: review)
+            }
+            .decisionBoundary()
         } else if request.revision.state == .open {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
-        }
-    }
-
-    @ViewBuilder private func choiceEvidence(images: Bool) -> some View {
-        if case let .choice(spec) = request.interaction {
-            let choices = spec.orderedChoices
-            ForEach(choices.indices, id: \.self) { index in
-                let choice = choices[index]
-                let ids = choice.attachmentIds.filter { id in
-                    images || request.viewable(id)?.mediaType.hasPrefix("image/") != true
-                }
-                if !ids.isEmpty {
-                    Text(choice.displayLabel).font(.headline)
-                    ForEach(ids.indices, id: \.self) { row in
-                        if let item = request.viewable(ids[row]) {
-                            MacEvidenceView(request: request, item: item, workspace: workspace)
-                                .environment(\.briefHeight, ReaderMeasurements.maximum)
-                        } else {
-                            Label("Missing evidence", systemImage: "exclamationmark.triangle")
-                        }
-                    }
-                }
-            }
         }
     }
 

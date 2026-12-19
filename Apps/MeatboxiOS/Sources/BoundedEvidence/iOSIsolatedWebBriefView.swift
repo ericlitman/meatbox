@@ -79,6 +79,8 @@ private struct BriefWebView: UIViewRepresentable {
     let propose: (WebBridgeProposal) -> Void
     let failure: () -> Void
 
+    @Environment(\.palette) private var palette
+
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
@@ -87,6 +89,10 @@ private struct BriefWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
+        config.userContentController.addUserScript(WKUserScript(
+            source: BriefStyle.injectionScript(for: palette.tokens),
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
         switch policy.mode {
         case .legacyStatic:
             config.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -106,8 +112,13 @@ private struct BriefWebView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_: WKWebView, context: Context) {
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let changed = context.coordinator.tokens != palette.tokens
         context.coordinator.view = self
+        if changed {
+            context.coordinator.tokens = palette.tokens
+            context.coordinator.applyTheme(webView)
+        }
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -123,11 +134,13 @@ private struct BriefWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var view: BriefWebView
+        var tokens: DesignTokens
         private var active = Set<ObjectIdentifier>()
         private var loading: Task<Void, Never>?
 
         init(_ view: BriefWebView) {
             self.view = view
+            tokens = view.palette.tokens
         }
 
         func start(_ webView: WKWebView) {
@@ -168,6 +181,15 @@ private struct BriefWebView: UIViewRepresentable {
             for _: WKNavigationAction, windowFeatures _: WKWindowFeatures
         ) -> WKWebView? {
             nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
+            applyTheme(webView)
+        }
+
+        func applyTheme(_ webView: WKWebView) {
+            webView.evaluateJavaScript(BriefStyle.updateScript(for: tokens),
+                                       in: nil, in: .defaultClient, completionHandler: nil)
         }
 
         func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {

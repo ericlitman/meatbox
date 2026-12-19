@@ -6,10 +6,6 @@ struct DeviceCheckMacView: View {
     let session: DraftSession
     let store: AttachmentStore?
     let writable: Bool
-    let correcting: Bool
-    @State private var disposition: Disposition?
-    let submit: (AnswerPayload) -> Void
-    @Environment(\.palette) private var palette
 
     var body: some View {
         if case let .buildCheck(spec) = request.interaction {
@@ -23,34 +19,13 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.observe(build) }
         })
         return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Required build \(spec.requiredBuild)").font(Appearance.subject)
-                if let link = spec.appLink {
-                    Button("Open Build") { NSWorkspace.shared.open(link) }
-                }
-                Label("Hand off to iPhone", systemImage: "iphone")
-                TextField("Observed build", text: observed,
-                          prompt: Text("Observed build").foregroundStyle(palette.detail))
-                    .draftField().disabled(!writable)
-                if writable, engine.observedBuild.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Text("Enter the observed build to record results.")
-                        .font(Appearance.metadata).foregroundStyle(palette.detail)
-                }
-                ForEach(engine.previousLater, id: \.self) { build in
-                    Text("Unresolved checks from build \(build)")
-                }
-            }
-            .insetOptionSurface()
+            BuildEntry(engine: engine, observed: observed, writable: writable)
             ForEach(spec.checks, id: \.id) { item in
                 section(item, engine).insetOptionSurface()
             }
-            VStack(alignment: .leading, spacing: 8) {
-                dispositionControls(engine)
-                if let status = session.status {
-                    Text(status).foregroundStyle(.red)
-                }
+            if let status = session.status {
+                Text(status).foregroundStyle(.red)
             }
-            .disabled(!writable)
         }
         .onDisappear { Task { await session.flush() } }
     }
@@ -65,19 +40,12 @@ struct DeviceCheckMacView: View {
             record(spec) { $0.note(text, for: id, on: build) }
         })
         return VStack(alignment: .leading, spacing: 8) {
-            Text(item.label).font(Appearance.section)
-            Group {
-                Picker("Result", selection: status) {
-                    Text("Untouched").tag(CheckStatus.untouched)
-                    Text("Pass").tag(CheckStatus.pass)
-                    Text("Fail").tag(CheckStatus.fail)
-                    Text("Later").tag(CheckStatus.later)
-                }
-                TextField("Note", text: note,
-                          prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
-                    .draftField()
-            }
-            .disabled(!writable || build.trimmingCharacters(in: .whitespaces).isEmpty)
+            BuildResultFields(
+                heading: spec.heading(for: item, in: request),
+                status: status,
+                note: note,
+                enabled: writable && !build.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
             if let screenshot = result.screenshot {
                 if result.attachmentId == nil {
                     Text("Screenshot pending upload on iPhone")
@@ -102,6 +70,34 @@ struct DeviceCheckMacView: View {
         guard writable else { return }
         session.check(spec, edit)
     }
+}
+
+extension BuildCheckSpec {
+    func heading(for item: BuildCheck, in request: DecisionRequest) -> String? {
+        let question = request.presentation.question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return checks.count == 1 && label.caseInsensitiveCompare(question) == .orderedSame ?
+            nil : item.label
+    }
+}
+
+struct BuildActions: View {
+    let request: DecisionRequest
+    let spec: BuildCheckSpec
+    let session: DraftSession
+    let writable: Bool
+    let correcting: Bool
+    let submit: (AnswerPayload) -> Void
+    @Binding var disposition: Disposition?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let engine = DeviceCheckEngine(spec: spec, document: session.document)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { dispositionControls(engine) }
+            VStack(alignment: .leading, spacing: 8) { dispositionControls(engine) }
+        }
+    }
 
     @ViewBuilder private func dispositionControls(_ engine: DeviceCheckEngine) -> some View {
         if correcting {
@@ -111,32 +107,49 @@ struct DeviceCheckMacView: View {
                 Text("Reject build").tag(Disposition.rejected as Disposition?)
                 Text("Later").tag(Disposition.later as Disposition?)
             }
-            .onAppear {
-                let answer = request.outcome
-                guard case let .answered(record) = answer else { return }
-                if case let .buildCheck(value) = record.submission.answer {
-                    disposition = value.disposition
-                }
-            }
             send("Update answer", disposition.flatMap { engine.answer($0) })
                 .buttonStyle(ReaderButton(primary: true))
         } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions(engine) }
-                VStack(alignment: .leading, spacing: 8) { actions(engine) }
+            let approved = engine.answer(.approved)
+            if let hint = hint(engine, approved: approved) {
+                Text(hint).font(Appearance.metadata).foregroundStyle(palette.detail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
+            Menu("More") {
+                send("Reject build", engine.answer(.rejected), role: .destructive)
+                send("Submit as later", engine.answer(.later))
+            }
+            .menuStyle(.button).buttonStyle(ReaderButton(link: true))
+            send("Request changes", engine.answer(.needsChanges))
+                .buttonStyle(ReaderButton(height: Appearance.actionHeight))
+            send("Approve build", approved)
+                .buttonStyle(ReaderButton(primary: true))
         }
     }
 
-    @ViewBuilder private func actions(_ engine: DeviceCheckEngine) -> some View {
-        send("Approve build", engine.answer(.approved))
-            .buttonStyle(ReaderButton(primary: true))
-        send("Request changes", engine.answer(.needsChanges))
-            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
-        send("Reject build", engine.answer(.rejected), role: .destructive)
-            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
-        send("Submit as later", engine.answer(.later))
-            .buttonStyle(ReaderButton(tinted: true)).optionSurface()
+    private func hint(_ engine: DeviceCheckEngine, approved: BuildAnswer?) -> String? {
+        guard writable else { return nil }
+        if let approved {
+            return InboxActionController.issues(for: .buildCheck(approved), request: request,
+                                                correcting: false).first?.message
+        }
+        if engine.observedBuild.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter observed build"
+        }
+        if !engine.observedBuild.utf8.elementsEqual(spec.requiredBuild.utf8) {
+            return "Check the required build"
+        }
+        if spec.checks.contains(where: { engine.result(for: $0.id).status != .pass }) {
+            return "Mark all checks Pass to approve"
+        }
+        for check in spec.checks {
+            let result = engine.result(for: check.id)
+            if result.screenshot != nil, result.attachmentId == nil {
+                return "Finish screenshot uploads"
+            }
+        }
+        return "Build approval unavailable"
     }
 
     private func send(
@@ -173,5 +186,77 @@ private struct CheckImage: View {
             guard let bytes = try? await store.data(for: media) else { return }
             image = NSImage(data: bytes)
         }
+    }
+}
+
+struct BuildEntry: View {
+    let engine: DeviceCheckEngine
+    let observed: Binding<String>
+    let writable: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let spec = engine.spec
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Required build").font(Appearance.metadata).foregroundStyle(palette.detail)
+                Text(verbatim: spec.requiredBuild).font(Appearance.subject)
+                    .foregroundStyle(palette.text)
+            }
+            if let link = spec.appLink {
+                Button("Open Build") { NSWorkspace.shared.open(link) }
+            }
+            Label("Hand off to iPhone", systemImage: "iphone")
+            TextField("Observed build", text: observed,
+                      prompt: Text("Observed build").foregroundStyle(palette.detail))
+                .draftField().disabled(!writable)
+            ForEach(engine.previousLater, id: \.self) { build in
+                Text("Unresolved checks from build \(build)")
+            }
+        }
+        .insetOptionSurface().decisionBoundary()
+    }
+}
+
+struct BuildResultFields: View {
+    let heading: String?
+    let status: Binding<CheckStatus>
+    let note: Binding<String>
+    let enabled: Bool
+    @Environment(\.palette) private var palette
+
+    private var tint: Color {
+        switch status.wrappedValue {
+        case .untouched: palette.detail
+        case .pass: palette.received
+        case .fail: palette.problem
+        case .later: palette.attention
+        }
+    }
+
+    var body: some View {
+        if let heading {
+            Text(verbatim: heading).font(Appearance.section)
+        }
+        if enabled {
+            Picker("Result", selection: status) {
+                Text("Untouched").tag(CheckStatus.untouched)
+                Text("Pass").tag(CheckStatus.pass)
+                Text("Fail").tag(CheckStatus.fail)
+                Text("Later").tag(CheckStatus.later)
+            }
+        } else {
+            LabeledContent("Result") {
+                Text(status.wrappedValue.rawValue.capitalized)
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(status.wrappedValue == .untouched ?
+                        Color(sRGB: palette.tokens.raised) : tint.opacity(0.12), in: Capsule())
+            }
+        }
+        TextField("Note", text: note,
+                  prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
+            .draftField()
+            .disabled(!enabled)
     }
 }

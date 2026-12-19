@@ -1,10 +1,32 @@
 import MeatboxCore
 import SwiftUI
 
+private struct ReaderSurface: ViewModifier {
+    let control: Bool
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        content.background(palette.well).clipShape(shape)
+            .overlay {
+                shape.strokeBorder(control ? palette.controlBorder : palette.separator)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct SectionLabel: ViewModifier {
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        content.font(Appearance.section).foregroundStyle(palette.detail)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 extension View {
     func optionSurface() -> some View {
-        background(Appearance.well)
-            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        modifier(ReaderSurface(control: false))
     }
 
     func insetOptionSurface() -> some View {
@@ -12,18 +34,15 @@ extension View {
     }
 
     func draftField() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return textFieldStyle(.plain)
+        textFieldStyle(.plain)
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)
             .frame(maxWidth: .infinity, minHeight: Appearance.target, alignment: .leading)
-            .background(Appearance.well, in: shape)
-            .overlay { shape.strokeBorder(Appearance.detail).allowsHitTesting(false) }
+            .modifier(ReaderSurface(control: true))
     }
 
     func sectionLabelStyle() -> some View {
-        font(.footnote.weight(.semibold)).foregroundStyle(Appearance.detail)
-            .accessibilityAddTraits(.isHeader)
+        modifier(SectionLabel())
     }
 }
 
@@ -68,9 +87,25 @@ struct OptionsGroup: View {
     var select: ((String) -> Void)?
     @Environment(\.palette) private var palette
 
+    private var sharedEstimate: String? {
+        guard options.count > 1, let first = options.first?.estimate,
+              !first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              options.allSatisfy({ $0.estimate == first }) else { return nil }
+        return first
+    }
+
     var body: some View {
+        let estimate = sharedEstimate
         VStack(alignment: .leading, spacing: 8) {
-            Text("Options").sectionLabelStyle()
+            HStack(alignment: .firstTextBaseline) {
+                Text(options.count > 4 ? "Options · \(options.count)" : "Options")
+                    .sectionLabelStyle().monospacedDigit().fixedSize()
+                if let estimate {
+                    Spacer()
+                    Text(verbatim: estimate).font(Appearance.metadata).monospacedDigit()
+                        .foregroundStyle(palette.metadata).multilineTextAlignment(.trailing)
+                }
+            }
             VStack(spacing: 0) {
                 ForEach(options.indices, id: \.self) { index in
                     if index > 0 {
@@ -78,28 +113,22 @@ struct OptionsGroup: View {
                     }
                     let option = options[index]
                     if let select {
-                        Button { select(option.id) } label: { row(option) }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(option.selected ? .isSelected : [])
+                        Button { select(option.id) } label: { row(
+                            option,
+                            showEstimate: estimate == nil
+                        ) }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(option.selected ? .isSelected : [])
                     } else {
-                        row(option)
+                        row(option, showEstimate: estimate == nil)
                     }
                 }
             }
             .optionSurface()
         }
-        .background {
-            if select != nil {
-                GeometryReader { proxy in
-                    let bottom = proxy.frame(in: .named("readerContent")).maxY
-                    Color.clear.preference(key: ReaderMeasurements.self,
-                                           value: .init(decision: bottom))
-                }
-            }
-        }
     }
 
-    private func row(_ option: RequestDetailPresentation.Option) -> some View {
+    private func row(_ option: RequestDetailPresentation.Option, showEstimate: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             if select != nil {
                 Image(systemName: option.selected ? "checkmark.circle.fill" : "circle")
@@ -111,8 +140,8 @@ struct OptionsGroup: View {
                 if option.effect != option.label {
                     Text(option.effect).font(Appearance.effect).foregroundStyle(palette.detail)
                 }
-                if let estimate = option.estimate {
-                    Text(estimate).font(.footnote).foregroundStyle(palette.detail)
+                if showEstimate, let estimate = option.estimate {
+                    Text(estimate).font(Appearance.metadata).foregroundStyle(palette.detail)
                         .monospacedDigit()
                 }
                 if select == nil, option.selected {
@@ -144,15 +173,17 @@ struct ReceiptScreenshot: View {
     var body: some View {
         Group {
             if let image {
-                Button {
-                    expanded.toggle()
-                } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("Expand screenshot", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        expanded = true
+                    }
+                    .buttonStyle(ReaderButton(link: true))
                     image.resizable().scaledToFit()
+                        .frame(maxHeight: ReaderMeasurements.maximum)
+                        .accessibilityLabel("Screenshot")
                 }
-                .accessibilityLabel("Inspect screenshot")
-                .sheet(isPresented: $expanded) {
-                    ScrollView([.horizontal, .vertical]) { image }
-                    Button("Done") { expanded = false }.padding()
+                .evidenceInspector(isPresented: $expanded) {
+                    InspectableImage(image: image, label: "Screenshot")
                 }
             } else if failed {
                 Button("Retry screenshot") { attempt += 1 }
@@ -182,7 +213,7 @@ struct ReceiptScreenshot: View {
 }
 
 struct ReceiptFooterBar: View {
-    let request: DecisionRequest
+    let wide: Bool
     let canChange: Bool
     let retry: Bool
     let target: RequestId?
@@ -199,7 +230,7 @@ struct ReceiptFooterBar: View {
                     Spacer()
                     actions.buttonStyle(SecondaryAction(tinted: true))
                 }
-                .frame(maxWidth: request.reviewsVisually ? .infinity : 780, alignment: .leading)
+                .frame(maxWidth: wide ? .infinity : 780, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, Appearance.inset).frame(height: 52)
                 .background(palette.coloredStatus ? .black : Color(nsColor: .windowBackgroundColor))

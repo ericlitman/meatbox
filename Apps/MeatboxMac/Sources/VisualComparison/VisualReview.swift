@@ -128,6 +128,12 @@ final class VisualReview {
         frame.sources.contains { annotations.isSelected($0.candidateId) }
     }
 
+    var displayedFrame: VisualFrame? {
+        let frames = frames
+        let index = displayedIndex
+        return frames.indices.contains(index) ? frames[index] : nil
+    }
+
     var displayedIndex: Int {
         if peeking, viewedIndex == 0, frames.count > 1 {
             return 1

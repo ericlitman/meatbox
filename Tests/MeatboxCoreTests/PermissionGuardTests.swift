@@ -35,11 +35,12 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
     #expect(review.heroAmount == "$10.00")
     #expect(review.summary == "One-time spending limit for Studio")
     #expect(review.rows.map(\.label) == [
-        "Action", "Vendor", "Payer", "Quantity & cap", "Fees", "Retries", "If declined",
+        "Action", "Executor", "Vendor", "Payer", "Quantity & cap", "Fees", "Retries", "If declined",
         "Expires", "Project",
     ])
     #expect(review.rows.map(\.value) == [
-        spec.action, spec.vendor, spec.payer, "8 × \(spec.unit) · $1.25 per \(spec.unit)",
+        spec.action, spec.executorId, spec.vendor, spec.payer,
+        "8 × \(spec.unit) · $1.25 per \(spec.unit)",
         "Fees included in limits", "No retries", spec.refusalOutcome,
         review.expiresAt.date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()
             .timeZone()),
@@ -51,9 +52,9 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
     }
     let details = review.verificationDetails
     let inputs = spec.immutableInputs.indices.map { "Input \($0 + 1)" }
-    #expect(details.map(\.label) == ["Batch", "Revision", "Executor", "Batch digest", "Project ID",
+    #expect(details.map(\.label) == ["Batch", "Revision", "Batch digest", "Project ID",
                                      "Expires (UTC)"] + inputs)
-    let batch = [spec.batchId, String(spec.batchRevision), spec.executorId,
+    let batch = [spec.batchId, String(spec.batchRevision),
                  spec.batchDigest.stringValue, "prj_studio", review.expiresAt.stringValue]
     #expect(details.map(\.value) == batch + spec.immutableInputs.map(\.stringValue))
     let invalid = try altered(request, field: "interaction", key: "quantity", value: .number(9))

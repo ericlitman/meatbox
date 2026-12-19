@@ -3,6 +3,29 @@ import Foundation
 public struct NotchGeometry: Equatable, Sendable {
     public static let detailWidth: CGFloat = 620
 
+    public static let ordinaryHeightRange: ClosedRange<CGFloat> = 320 ... 680
+    public static let visualWidthRange: ClosedRange<CGFloat> = 840 ... 1104
+    public static let visualHeightRange: ClosedRange<CGFloat> = 480 ... 800
+
+    public struct Visit: Equatable, Sendable {
+        public let usableWidth: CGFloat
+        public let body: Body
+        public let size: CGSize
+
+        public init(
+            usableWidth: CGFloat, layout: DecisionCardPresentation.AttachedSize,
+            measuredHeight: CGFloat
+        ) {
+            self.usableWidth = usableWidth
+            body = layout.body
+            size = layout.size(measuredHeight: measuredHeight)
+        }
+
+        public func fits(_ geometry: NotchGeometry, ear: CGFloat) -> Bool {
+            usableWidth == geometry.available.width - 2 * ear
+        }
+    }
+
     public enum PeekStyle: Equatable, Sendable {
         case status, row
     }

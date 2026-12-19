@@ -24,14 +24,7 @@ struct IOSDecisionControlsView: View {
             UISelectionFeedbackGenerator().selectionChanged()
         }
         .disabled(!editable)
-        let choices = spec.orderedChoices
-        ForEach(choices.indices, id: \.self) { index in
-            let choice = choices[index]
-            ForEach(choice.attachmentIds.compactMap { shown($0) }, id: \.id) { attachment in
-                Text(choice.displayLabel).font(.headline)
-                evidence(attachment, label: attachment.displayLabel)
-            }
-        }
+        .decisionBoundary(spec.noteRequired != true)
         OptionalAddonsSection(scopes: spec.optionalScopes) { scope in
             Binding(get: { draft.document.includes(scope) },
                     set: { included in draft.edit { $0.include(scope, included) } })
@@ -42,7 +35,7 @@ struct IOSDecisionControlsView: View {
     private func response(_ spec: ResponseSpec) -> some View {
         Group {
             SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: draft.replyText)
-            UnifiedNoteField(text: draft.replyText, hint: spec.promptHint)
+            UnifiedNoteField(text: draft.replyText, hint: spec.promptHint).decisionBoundary()
             draft.shelf(files: files)
             if spec.allowWrapUp == true {
                 Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
@@ -56,22 +49,5 @@ struct IOSDecisionControlsView: View {
         if let summary = spec.sourceSummary {
             Text(summary).foregroundStyle(.secondary)
         }
-    }
-
-    private func evidence(_ attachment: Attachment, label: String) -> some View {
-        Group {
-            IOSAttachmentView(request: draft.request, attachment: attachment, files: files,
-                              label: label, askBack: askBack)
-            if let transcript = shown(attachment.transcriptAttachmentId) {
-                IOSAttachmentView(request: draft.request, attachment: transcript, files: files,
-                                  label: "\(label) transcript", askBack: askBack)
-            }
-        }
-        .environment(\.briefHeight, ReaderMeasurements.maximum)
-    }
-
-    private func shown(_ id: AttachmentId?) -> Attachment? {
-        let blind = draft.request.blinded
-        return draft.request.evidence.attachments.first { $0.id == id && (!blind || $0.blindSafe) }
     }
 }

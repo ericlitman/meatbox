@@ -175,6 +175,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         surface.constrained = geometry.constrained
         surface.attachedEar = surface.detached ? 0 :
             NotchGeometry.Body.expandedEar(flat: geometry.neck == nil)
+        surface.measureCard(in: geometry)
         let next = surface.detached ? .collapsed : surface.body
         let updated = NotchLayout(mode: next, geometry: geometry,
                                   frame: targetFrame(for: next, geometry: geometry),
@@ -196,6 +197,9 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     private func targetFrame(for mode: NotchGeometry.Body, geometry: NotchGeometry) -> CGRect {
+        if let visit = surface.attachedCard, !surface.detached {
+            return geometry.frame(size: visit.size)
+        }
         let frame = geometry.frame(for: mode)
         if mode == .collapsed, hoverExpanded, !hideCollapsed {
             return geometry.frame(size: CGSize(width: frame.width + 4, height: frame.height + 2))
