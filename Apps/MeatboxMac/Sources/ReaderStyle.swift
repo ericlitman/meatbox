@@ -213,16 +213,22 @@ struct ReaderScroll: ViewModifier {
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
-    @State private var measurements = ReaderMeasurements()
+    @State private var briefHeight = ReaderMeasurements.maximum
 
     func body(content: Content) -> some View {
         content
             .environment(\.readerHeight, height)
-            .environment(
-                \.briefHeight,
-                measurements.previewHeight(available: height, minimum: minimumPreview)
-            )
-            .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
+            .environment(\.briefHeight, briefHeight)
+            .backgroundPreferenceValue(ReaderMeasurements.self) { measurements in
+                let next = measurements.previewHeight(
+                    available: height, minimum: minimumPreview
+                )
+                Color.clear.onChange(of: next, initial: true) { _, value in
+                    if briefHeight != value {
+                        briefHeight = value
+                    }
+                }
+            }
         #if os(macOS)
             .scrollIndicators(palette.coloredStatus ? .never : .automatic)
         #endif
