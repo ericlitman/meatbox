@@ -40,6 +40,11 @@ let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-card
             let review = try PermissionReviewModel(request)
             #expect(review.rows[1].label == "Executor")
         }
+        if id == "tokens" {
+            let canonical = try #require(try request.canonicalContent())
+            #expect(request.revision.contentDigest.stringValue ==
+                "sha256:" + SHA256.hash(data: canonical).hex)
+        }
         if id == "raw-404" {
             #expect(request.backgroundText?.count == 850)
             #expect(request.overview.first?.count ?? 0 < 140)
