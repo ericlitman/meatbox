@@ -753,77 +753,157 @@ struct Revise {
 
 async fn revise(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
+        Ok(Json(revise_request(conn, account, caller, &rid, &input, None)?).into_response())
+    })
+    .await
+}
+
+pub(super) fn revise_request(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: &str,
+    input: &Value,
+    inline: Option<Vec<blobs::Inline>>,
+) -> Result<Value> {
+    let (base_revision, submitted) = if inline.is_some() {
+        (revision_number(&input["baseRevision"])?, None)
+    } else {
         let issues = core::validate_publish(&input["replacement"], clock()?);
         if !issues.is_empty() {
             return Err(Error::validation(issues));
         }
-        let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
-        let update = command.update;
-        check_request(&rid, &update.request_id)?;
-        let mut r = load(conn, account, caller, &rid)?;
-        caller.publisher(&r)?;
-        check_revision(&r, update.base_revision)?;
-        let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
-        if update.replacement.revision.revision != next {
+        let command: Revise = core::decode_write(input).map_err(Error::validation)?;
+        check_request(rid, &command.update.request_id)?;
+        (
+            command.update.base_revision,
+            Some(command.update.replacement),
+        )
+    };
+    let mut r = load(conn, account, caller, rid)?;
+    caller.publisher(&r)?;
+    check_revision(&r, base_revision)?;
+    let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
+    let mut replacement = if let Some(submitted) = submitted {
+        if submitted.revision.revision != next {
             return Err(Error::new(StatusCode::BAD_REQUEST, "invalid_revision"));
         }
-        let submitted = &update.replacement;
-        let kind = &json!(submitted.interaction)["kind"];
-        caller.operation(kind.as_str().ok_or(INVALID)?)?;
-        let state = if r.revision.state == RequestState::Staged {
-            RequestState::Staged
-        } else {
-            published_state(kind)
-        };
-        if submitted.identity != r.identity
-            || submitted.authority.publisher_id != r.authority.publisher_id
-            || submitted.authority.recipient_id != r.authority.recipient_id
-            || r.authority.explicit_project_confirmed
-                && !submitted.authority.explicit_project_confirmed
-            || submitted.return_route != r.return_route
-            || submitted.outcome.is_some()
-            || submitted.revision.state != state
+        submitted
+    } else {
+        let mut manifest = input["manifest"].clone();
+        let kind = manifest["interaction"]["kind"].as_str().ok_or(INVALID)?;
+        if kind == "permission" && manifest["explicitProjectConfirmed"] != true {
+            return Err(INVALID);
+        }
+        if kind == "permission"
+            || input.get("project").is_some()
+            || manifest.get("project").is_some()
         {
-            return Err(Error::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid_replacement",
-            ));
-        }
-        if state != RequestState::Staged {
-            events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
-        }
-        let mut replacement = update.replacement;
-        if let Some(event) = &command.reply_to_event_id {
-            if r.revision.state != RequestState::WaitingForReply {
-                return Err(INVALID);
+            let target = json!({"explicitProject":input["project"],"project":manifest["project"]});
+            if resolve(conn, account, caller, &target, kind)?.project_id
+                != r.identity.project_id.as_str()
+            {
+                return Err(FORBIDDEN);
             }
-            let summary = replacement.revision.change_summary.as_deref();
-            record_reply(conn, &mut r, event.as_str(), summary.ok_or(INVALID)?)?;
-        } else if r.revision.state == RequestState::WaitingForReply {
-            return Err(conflict("reply_required", &r));
         }
-        let at = clock()?;
-        replacement.revision.received_at = r.revision.received_at;
-        replacement.revision.updated_at = at;
-        replacement.presentation.project_display = r.presentation.project_display.clone();
-        replacement.clarifications = r.clarifications.clone();
-        r.revise(
-            core::RevisionUpdate {
-                request_id: update.request_id,
-                base_revision: update.base_revision,
-                replacement,
-            },
-            at,
-        )
-        .map_err(Error::validation)?;
-        conn.execute(
-            "UPDATE requests SET current_revision=? WHERE request_id=?",
-            params![next, rid],
-        )?;
-        store_revision(conn, &r)?;
-        Ok(Json(receipt(&r)).into_response())
-    })
-    .await
+        let mut raw = json!(r);
+        raw["revision"] = json!({"revision":next,"receivedAt":r.revision.received_at,
+            "state":revision_state(&r, &manifest["interaction"]["kind"])});
+        if let Some(version) = manifest.get("schemaVersion") {
+            raw["schemaVersion"] = version.clone();
+        }
+        if r.authority.explicit_project_confirmed {
+            manifest["explicitProjectConfirmed"] = json!(true);
+        }
+        if let Some(link) =
+            t3_link(&r.return_route).filter(|s| s.parse::<core::ThreadUrl>().is_ok())
+        {
+            manifest["presentation"]["threadUrl"] = json!(link);
+        }
+        build(raw, &manifest, clock()?)?
+    };
+    let kind = &json!(replacement.interaction)["kind"];
+    caller.operation(kind.as_str().ok_or(INVALID)?)?;
+    let state = revision_state(&r, kind);
+    if replacement.identity != r.identity
+        || replacement.authority.publisher_id != r.authority.publisher_id
+        || replacement.authority.recipient_id != r.authority.recipient_id
+        || r.authority.explicit_project_confirmed
+            && !replacement.authority.explicit_project_confirmed
+        || replacement.return_route != r.return_route
+        || replacement.outcome.is_some()
+        || replacement.revision.state != state
+    {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_replacement",
+        ));
+    }
+    if state != RequestState::Staged {
+        events::consumer_active(conn, account, r.identity.conversation_id.as_str(), None)?;
+    }
+    if state == RequestState::Open && matches!(r.interaction, InteractionSpec::Artifact(_)) {
+        if let Some(link) = t3_link(&r.return_route) {
+            let origin: Option<String> = conn.query_row(
+                "SELECT coalesce(q.t3_project_id,o.t3_project_id) FROM requests o
+                 LEFT JOIN t3_installation_requests q USING(request_id)
+                 WHERE o.request_id=?",
+                [rid],
+                |row| row.get(0),
+            )?;
+            if !t3_binding::ready(
+                conn,
+                account,
+                caller,
+                r.identity.conversation_id.as_str(),
+                link,
+                r.identity.project_id.as_str(),
+                origin.as_deref(),
+            )? {
+                return Err(conflict("t3_setup_required", &r));
+            }
+        }
+    }
+    if let Some(event) = input["replyToEventId"].as_str() {
+        if r.revision.state != RequestState::WaitingForReply {
+            return Err(INVALID);
+        }
+        let summary = replacement.revision.change_summary.as_deref();
+        record_reply(conn, &mut r, event, summary.ok_or(INVALID)?)?;
+    } else if r.revision.state == RequestState::WaitingForReply {
+        return Err(conflict("reply_required", &r));
+    }
+    let at = clock()?;
+    replacement.revision.received_at = r.revision.received_at;
+    replacement.revision.updated_at = at;
+    replacement.presentation.project_display = r.presentation.project_display.clone();
+    replacement.clarifications = r.clarifications.clone();
+    r.revise(
+        core::RevisionUpdate {
+            request_id: r.identity.request_id.clone(),
+            base_revision,
+            replacement,
+        },
+        at,
+    )
+    .map_err(Error::validation)?;
+    if let Some(files) = inline {
+        blobs::verify_inline(conn, account, &r, files, false)?;
+    }
+    conn.execute(
+        "UPDATE requests SET current_revision=? WHERE request_id=?",
+        params![next, rid],
+    )?;
+    store_revision(conn, &r)?;
+    Ok(receipt(&r))
+}
+
+fn revision_state(r: &DecisionRequest, kind: &Value) -> RequestState {
+    if r.revision.state == RequestState::Staged {
+        RequestState::Staged
+    } else {
+        published_state(kind)
+    }
 }
 
 #[derive(Deserialize, Serialize)]

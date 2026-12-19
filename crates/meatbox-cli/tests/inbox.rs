@@ -596,13 +596,141 @@ fn offline_examples() {
         let data = run(cli(dir.path()).args(["example", kind]), 0);
         fs::write(dir.path().join("example.json"), data.to_string()).unwrap();
         let at = data["revision"]["updatedAt"].as_str().unwrap();
-        assert_eq!(
-            run(
-                cli(dir.path()).args(["check", "--file", "example.json", "--now", at]),
-                0
-            )["pass"],
-            true
+        let checked = run(
+            cli(dir.path()).args(["check", "--file", "example.json", "--now", at]),
+            0,
         );
+        assert_eq!(checked["pass"], true);
+        assert_eq!(checked["warnings"], json!([]), "{kind}");
+    }
+}
+
+#[test]
+fn creation_examples() {
+    use std::collections::BTreeSet;
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills/meatbox/references/examples/create");
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        names.insert(name.to_owned());
+        let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(manifest.get("identity").is_none());
+        let checked = run(cli(dir.path()).args(["check", "--file"]).arg(&path), 0);
+        assert_eq!(checked["pass"], true, "{name}");
+        assert_eq!(checked["issues"], json!([]), "{name}");
+        assert_eq!(checked["warnings"], json!([]), "{name}");
+        let files = checked["files"].as_array().unwrap();
+        let items = manifest["evidence"]["attachments"].as_array().unwrap();
+        assert_eq!(files.len(), items.len());
+        let interaction = &manifest["interaction"];
+        let choices = &interaction["choices"];
+        let nonblank = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
+        let image = |id: &Value| {
+            items
+                .iter()
+                .any(|a| a["id"] == *id && a["mediaType"] == "image/png")
+        };
+        match name {
+            "advisory_choice" => {
+                assert_eq!(interaction["kind"], "choice");
+                assert!(nonblank(&interaction["recommendedChoiceId"]));
+                assert!(files.is_empty());
+            }
+            "before_after" | "phone_desktop" => {
+                let count = if name == "before_after" { 1 } else { 2 };
+                let pairs = interaction["comparisonManifest"]["pairs"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(pairs.len(), count);
+                assert_eq!(manifest["evidence"]["declaredItemCount"], count);
+                assert_eq!(files.len(), 2 * count);
+                assert_eq!(
+                    files
+                        .iter()
+                        .map(|v| v["digest"].as_str().unwrap())
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    files.len()
+                );
+                let mut ids = BTreeSet::new();
+                for pair in pairs {
+                    for key in ["beforeAttachmentId", "afterAttachmentId"] {
+                        assert!(image(&pair[key]));
+                        assert!(ids.insert(pair[key].as_str().unwrap()));
+                    }
+                }
+                if count == 2 {
+                    assert!(pairs
+                        .iter()
+                        .any(|pair| pair["isException"] == true
+                            && nonblank(&pair["exceptionSummary"])));
+                }
+                assert_eq!(choices[0]["requiresFullCoverage"], true);
+                assert_ne!(choices[1]["requiresFullCoverage"], true);
+            }
+            "visual_alternatives" => {
+                assert!(interaction.get("comparisonManifest").is_none());
+                assert_eq!(files.len(), 2);
+                for choice in choices.as_array().unwrap() {
+                    assert!(nonblank(&choice["label"]) && image(&choice["attachmentIds"][0]));
+                }
+            }
+            "html_brief" => {
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0]["mediaType"], "text/html");
+                let brief = &items[0]["webBrief"];
+                assert_eq!(brief["desktopPreferred"], true);
+                assert!(brief["minimumWidthPt"].as_u64().unwrap() > 0);
+                assert!(nonblank(&brief["mobileSummary"]));
+                assert_eq!(brief["allowedFocusIds"], json!([]));
+                let html =
+                    fs::read_to_string(root.join(items[0]["path"].as_str().unwrap())).unwrap();
+                let head = html.split_once("</head>").unwrap().0;
+                assert!(head.contains(r#"<meta name="meatbox-theme" content="tokens base">"#));
+                for needle in [
+                    "var(--card)",
+                    "var(--ink)",
+                    "var(--ink-2)",
+                    "var(--line)",
+                    r#"<table class="compare-table">"#,
+                    "<td>",
+                ] {
+                    assert!(html.contains(needle), "{needle}");
+                }
+            }
+            "permission" => {
+                assert_eq!(interaction["kind"], "permission");
+                assert_eq!(manifest["explicitProjectConfirmed"], true);
+                assert!(nonblank(&manifest["project"]) && nonblank(&manifest["expiresAt"]));
+                assert!(nonblank(&interaction["totalCap"]["amount"]));
+                assert!(nonblank(&interaction["refusalOutcome"]));
+            }
+            "open_response" => {
+                assert_eq!(interaction["kind"], "response");
+                assert!(nonblank(&manifest["presentation"]["lead"]));
+                assert!(nonblank(&interaction["promptHint"]));
+                assert!(nonblank(&interaction["suggestedNextSteps"][0]));
+                assert!(files.is_empty());
+            }
+            _ => {}
+        }
+    }
+    for name in [
+        "advisory_choice",
+        "before_after",
+        "phone_desktop",
+        "visual_alternatives",
+        "html_brief",
+        "permission",
+        "open_response",
+    ] {
+        assert!(names.contains(name), "missing {name}");
     }
 }
 
@@ -810,7 +938,7 @@ async fn local_html_attachments() {
     fs::write(root.join(name), &html).unwrap();
     let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&html)));
     let summary = format!("Review the design. {}", "x".repeat(831));
-    let ask = call(&[
+    let weak = [
         "ask",
         "-p",
         "demo",
@@ -824,7 +952,28 @@ async fn local_html_attachments() {
         "b:reject",
         "--attach",
         name,
-    ]);
+        "--idempotency-key",
+        "weak",
+    ];
+    let ask = call(&weak);
+    let replay = call(&weak);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["warnings"], ask["warnings"]);
+    assert_eq!(
+        ask["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "unstructured_summary",
+            "vague_question",
+            "generated_filename",
+            "repeated_effect",
+            "repeated_effect"
+        ]
+    );
     let request = &ask["request"];
     let item = &request["evidence"]["attachments"][0];
     assert_eq!(item["availability"]["digest"], digest);
@@ -840,6 +989,26 @@ async fn local_html_attachments() {
         call(&["check", "--file", "input.json", "--html-source"])["files"],
         json!([])
     );
+    assert_eq!(
+        call(&["check", "--file", "input.json"])["warnings"],
+        ask["warnings"]
+    );
+    for flag in [
+        "--lead",
+        "--context",
+        "--attach",
+        "--brief",
+        "--attach-label",
+        "--attach-description",
+    ] {
+        assert_eq!(
+            run(
+                cli(root).args(["check", "--file", "input.json", flag, name]),
+                2
+            )["code"],
+            "invalid_args"
+        );
+    }
     let mut full = request.clone();
     full["evidence"]["attachments"][0]["path"] = json!(name);
     fs::write(&file, full.to_string()).unwrap();
@@ -878,6 +1047,8 @@ async fn local_html_attachments() {
         "1",
         "--html-source",
     ]);
+    assert_eq!(revised["warnings"], call(&check)["warnings"]);
+    assert_eq!(revised["warnings"][0]["code"], "vague_question");
     let source = &revised["request"]["evidence"]["attachments"][0];
     assert_eq!(source["mediaType"], "text/plain");
     assert!(source.get("webBrief").is_none());
@@ -894,6 +1065,115 @@ async fn local_html_attachments() {
     data["evidence"]["attachments"][0] = json!({"path":name,"mediaType":"text/plain"});
     fs::write(&file, data.to_string()).unwrap();
     assert_eq!(call(&check[..3])["files"][0]["mediaType"], "text/plain");
+    fs::write(root.join("brief"), "<h1>Daily totals</h1>").unwrap();
+    fs::write(root.join("report:1.txt"), "June 4: 30%").unwrap();
+    data["presentation"] = json!({"question":"Which interval should we use?","lead":"Old lead",
+        "context":"Old context","summary":summary});
+    data["evidence"]["attachments"][0]["accessibleDescription"] =
+        json!("The first week averaged 90%.");
+    fs::write(&file, data.to_string()).unwrap();
+    let flags = [
+        "--file",
+        "input.json",
+        "--lead",
+        "June 4 had the lowest availability.",
+        "--context",
+        "All other days reached 100%.",
+        "--brief",
+        "brief",
+        "--attach-label",
+        "Totals",
+        "--attach",
+        "report:1.txt",
+        "--attach-description",
+        "June 4 reached 30%.",
+        "--attach-label",
+        "Trend",
+        "--attach-description",
+        "Daily totals reveal the outage.",
+    ];
+    let checked = run(cli(root).arg("check").args(flags), 0);
+    assert_eq!(checked["warnings"], json!([]));
+    let clean = run(cli(root).arg("ask").args(flags), 0);
+    assert_eq!(clean["warnings"], json!([]));
+    let updated = run(
+        cli(root)
+            .args([
+                "revise",
+                ask["requestId"].as_str().unwrap(),
+                "--expected-revision",
+                "2",
+            ])
+            .args(flags),
+        0,
+    );
+    assert_eq!(updated["warnings"], json!([]));
+    for receipt in [&clean, &updated] {
+        let request = &receipt["request"];
+        assert_eq!(request["presentation"]["lead"], flags[3]);
+        assert_eq!(request["presentation"]["context"], flags[5]);
+        let items = &request["evidence"]["attachments"];
+        assert_eq!(items[0]["availability"]["digest"], digest);
+        assert_eq!(items[1]["label"], "Totals");
+        assert_eq!(items[1]["accessibleDescription"], "June 4 reached 30%.");
+        assert_eq!(items[2]["label"], "Trend");
+        assert_eq!(
+            items[2]["accessibleDescription"],
+            "Daily totals reveal the outage."
+        );
+        assert_eq!(items[2]["mediaType"], "text/html");
+        assert_eq!(
+            items[2]["webBrief"],
+            json!({"desktopPreferred":false,"allowedFocusIds":[]})
+        );
+    }
+    for extra in [
+        vec!["--brief", "brief", "--html-source"],
+        vec!["--attach-label", "extra"],
+        vec!["--attach-description", "extra"],
+    ] {
+        assert_eq!(
+            run(cli(root).args(&check[..3]).args(extra), 2)["code"],
+            "invalid_args"
+        );
+    }
+    let reference = call(&[
+        "ready",
+        "--title",
+        "Ship?",
+        "--brief",
+        "brief",
+        "--attach-description",
+        "Daily totals reveal the outage.",
+    ]);
+    assert_eq!(reference["warnings"], json!([]));
+    let grant = grant_args(
+        &digest,
+        &[
+            "--batch-id",
+            "proof",
+            "--expires-at",
+            "2099-01-01T00:00:00Z",
+        ],
+    );
+    assert_eq!(call(&grant)["warnings"].as_array().unwrap().len(), 2);
+    let mut complete = grant;
+    complete.extend([
+        "--if-wrong",
+        "The proof may be wasted.",
+        "--to-undo",
+        "Cancel before printing.",
+    ]);
+    assert_eq!(call(&complete)["warnings"], json!([]));
+    for flag in ["--if-wrong", "--to-undo"] {
+        assert_eq!(
+            run(
+                cli(root).args(["request-permission", "--file", "input.json", flag, "x"]),
+                2
+            )["code"],
+            "invalid_args"
+        );
+    }
     task.abort();
 }
 

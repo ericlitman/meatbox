@@ -7,6 +7,92 @@ pub(super) fn routes() -> Router<App> {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
 }
 
+fn manifest_schema(revision: bool) -> Value {
+    let text = json!({"type":"string"});
+    let integer = json!({"type":"integer"});
+    let boolean = json!({"type":"boolean"});
+    let strings = json!({"type":"array","items":text});
+    let source = json!({"type":"object","properties":{
+        "kind":{"type":"string","enum":["issue","pullRequest"]},"label":text,
+        "title":text,"url":text}});
+    let presentation = json!({"type":"object","properties":{
+        "question":{"type":"string","description":"Name the action or outcome to decide."},
+        "title":text,"summary":text,"lead":text,"context":text,"whatWaits":text,
+        "ifWrong":text,"toUndo":text,"projectDisplay":text,"provenance":text,"threadUrl":text,
+        "sources":{"type":"array","items":source}}});
+    let brief = json!({"type":"object","properties":{"desktopPreferred":boolean,
+        "minimumWidthPt":integer,"mobileSummary":text,"allowedFocusIds":strings}});
+    let attachment = json!({"type":"object",
+        "description":concat!("Supply exactly one of contentText (UTF-8), contentBase64 ",
+            "(standard base64) or authorized availability. Digest and byteSize must match."),
+        "properties":{"id":text,"mediaType":text,"label":text,"accessibleDescription":text,
+        "asOf":text,"widthPx":integer,"heightPx":integer,"durationMs":integer,"blindSafe":boolean,
+        "webBrief":brief,"peaks":{"type":"array","items":integer},"transcriptAttachmentId":text,
+        "contentText":text,"contentBase64":text,"digest":text,"byteSize":integer,
+        "availability":{"type":"object","properties":{"kind":text,"reason":text,
+            "digest":text,"byteSize":integer}}}});
+    let choice = json!({"type":"object","properties":{
+        "id":text,"label":text,"effect":{"type":"string","description":"What changes if selected."},
+        "attachmentIds":strings,"requiresFullCoverage":boolean,
+        "nonBindingEstimate":{"type":"object","properties":{
+            "priceRange":text,"timeEstimate":text,"tradeoff":text}}}});
+    let pair = json!({"type":"object","properties":{"id":text,"name":text,
+        "beforeAttachmentId":text,"afterAttachmentId":text,"isException":boolean,
+        "exceptionSummary":text}});
+    let money = json!({"type":"object","properties":{"currency":text,"amount":text}});
+    let mut interaction = json!({"type":"object","properties":{
+        "kind":{"type":"string","enum":["choice","response","artifact","permission",
+            "subset","rank","rate","buildCheck"]},
+        "choices":{"type":"array","items":choice},"allowCustomResponse":boolean,
+        "optionalScopes":strings,"recommendedChoiceId":text,"wrapUpChoiceId":text,
+        "noteRequired":boolean,"comparisonManifest":{"type":"object","properties":{
+            "pairs":{"type":"array","items":pair}}},
+        "promptHint":text,"suggestedNextSteps":strings,"allowWrapUp":boolean,
+        "whatChanged":text,"sourceSummary":text,"action":text,"executorId":text,
+        "batchId":text,"batchRevision":integer,"batchDigest":text,"payer":text,"vendor":text,
+        "unit":text,"quantity":integer,"immutableInputs":strings,"perItemCap":money,
+        "totalCap":money,"feesIncluded":boolean,"maxRetries":integer,"refusalOutcome":text}});
+    let quantity = json!({"type":"object","properties":{"value":text,"unit":text}});
+    let study = json!({"type":"object","properties":{"id":text,"displayLabel":text,
+        "attachmentId":text,"attachmentDigest":text}});
+    let specialized = json!({"measurementTime":text,"baseline":quantity,"target":quantity,
+        "maximumGain":quantity,"maximumIsUpperBound":boolean,"sharedBlocksNote":text,
+        "exclusions":strings,"permittedAction":text,"sourceRevision":integer,"blind":boolean,
+        "completion":text,"allowNoPreference":boolean,"permittedExceptions":strings,
+        "sets":{"type":"array","items":{"type":"object","properties":{
+            "id":text,"variants":{"type":"array","items":study}}}},
+        "allowNegativeSkip":boolean,"items":{"type":"array","items":{"anyOf":[study,
+            {"type":"object","properties":{"id":text,"paths":strings,"estimatedGain":quantity,
+                "survives":text,"recovery":text}}]}},
+        "scale":{"type":"array","items":{"type":"object","properties":{
+            "id":text,"label":text,"meaning":text}}},
+        "requiredBuild":text,"previousLaterFromBuild":text,"appLinkUrl":text,
+        "checks":{"type":"array","items":{"type":"object","properties":{"id":text,"label":text}}}});
+    interaction["properties"]
+        .as_object_mut()
+        .unwrap()
+        .extend(specialized.as_object().unwrap().clone());
+    let mut properties = json!({"schemaVersion":integer,"project":text,
+        "presentation":presentation,"interaction":interaction,"requiredFeatures":strings,
+        "explicitProjectConfirmed":boolean,"expiresAt":text,"contentDigest":text,
+        "evidence":{"type":"object","properties":{"declaredItemCount":integer,
+            "attachments":{"type":"array","items":attachment}}}});
+    let mut required = vec!["presentation", "evidence", "interaction"];
+    if revision {
+        properties["changeSummary"] = text;
+        properties["invalidatedIds"] = strings;
+        required.push("changeSummary");
+    }
+    json!({"type":"object","additionalProperties":false,
+        "properties":properties,"required":required})
+}
+
+fn warnings(receipt: &Value) -> Value {
+    use serde::Deserialize;
+    let request = meatbox_core::DecisionRequest::deserialize(&receipt["request"]);
+    json!(request.map(|r| r.quality_warnings()).unwrap_or_default())
+}
+
 fn tools() -> Vec<Value> {
     let context = json!({"type":"object","additionalProperties":false,
         "properties":{"environmentId":{"type":"string"},"threadId":{"type":"string"},
@@ -29,6 +115,12 @@ fn tools() -> Vec<Value> {
             "Submit a decision, staging it privately until delivery is ready.",
             "manifest idempotencyKey",
             "project",
+        ),
+        (
+            "revise",
+            "Replace the current revision. Include a change summary and any clarification event.",
+            "requestId baseRevision manifest",
+            "replyToEventId project",
         ),
         (
             "get",
@@ -70,14 +162,8 @@ fn tools() -> Vec<Value> {
                 .chain(optional.split_whitespace())
             {
                 properties[key] = match key {
-                    "manifest" => json!({"type":"object","additionalProperties":false,
-                    "properties":{"schemaVersion":{"type":"integer"},"project":{"type":"string"},
-                    "presentation":{"type":"object"},"evidence":{"type":"object"},
-                    "interaction":{"type":"object"},"requiredFeatures":{"type":"array"},
-                    "explicitProjectConfirmed":{"type":"boolean"},"expiresAt":{"type":"string"},
-                    "contentDigest":{"type":"string"}},
-                    "required":["presentation","evidence","interaction"]}),
-                    "revision" => json!({"type":"integer","minimum":1}),
+                    "manifest" => manifest_schema(name == "revise"),
+                    "revision" | "baseRevision" => json!({"type":"integer","minimum":1}),
                     _ => json!({"type":"string","minLength":1}),
                 };
             }
@@ -215,7 +301,7 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 return Ok(invalid());
             }
             let write = !matches!(name, "context" | "check" | "get");
-            let files = if matches!(name, "ask" | "check") {
+            let files = if matches!(name, "ask" | "check" | "revise") {
                 blobs::normalize(&db.account, &mut args["manifest"], write)
             } else {
                 Ok(vec![])
@@ -246,7 +332,12 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 )
             });
             let (data, failed) = match outcome {
-                Ok(v) => (v, false),
+                Ok(mut v) => {
+                    if matches!(name, "ask" | "revise") {
+                        v["warnings"] = warnings(&v);
+                    }
+                    (v, false)
+                }
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
                 Err(Error(_, code, mut details)) => {
                     details["code"] = json!(code);
@@ -369,6 +460,16 @@ impl Session<'_> {
                     .as_ref()
                     .is_none_or(|p| p == r.identity.project_id.as_str()))
         };
+        let setup = |result: &mut Value, outbound: bool| -> Result<()> {
+            result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
+                    &account.account_id,&link),"next":"connect_return_route"});
+            if outbound {
+                let issue = json!({"context":ctx,"requestId":result["requestId"],
+                    "revision":result["revision"]});
+                result["setup"]["outbound"] = t3_binding::issue(conn, account, caller, &issue)?;
+            }
+            Ok(())
+        };
         if matches!(name, "context" | "ask" | "check") {
             let mut input = args.get("manifest").cloned().unwrap_or(json!({}));
             let permission = input["interaction"]["kind"] == "permission";
@@ -441,7 +542,9 @@ impl Session<'_> {
                 inbox::create_request(conn, account, caller, input, Some(files), check)?;
             if check {
                 return Ok(json!({"pass":true,"issues":[],"resolvedProject":project,
-                "attachments":result["request"]["evidence"]["attachments"],"routeReady":ready}));
+                "warnings":warnings(&result),
+                "attachments":result["request"]["evidence"]["attachments"],
+                "routeReady":ready}));
             }
             let rid = result["requestId"].as_str().ok_or(INTERNAL)?.to_owned();
             if result["replayed"] == true && !owns(&rid)? {
@@ -456,14 +559,7 @@ impl Session<'_> {
                     let revision = json!({"revision":result["revision"]});
                     return inbox::publish_request(conn, account, caller, rid, revision, None);
                 }
-                result["setup"] = json!({"schedule_task":meatbox_harness::webhook_task(
-                    &account.account_id,&link),"next":"connect_return_route"});
-                if origin.is_some() {
-                    let mut issue = args.clone();
-                    issue["requestId"] = json!(rid);
-                    issue["revision"] = result["revision"].clone();
-                    result["setup"]["outbound"] = t3_binding::issue(conn, account, caller, &issue)?;
-                }
+                setup(&mut result, origin.is_some())?;
             }
             return Ok(result);
         }
@@ -489,6 +585,17 @@ impl Session<'_> {
             return Err(FORBIDDEN);
         }
         match name {
+            "revise" => {
+                let mut result =
+                    inbox::revise_request(conn, account, caller, &rid, args, Some(files))?;
+                if result["state"] == "staged" {
+                    let outbound = !self
+                        .t3_projects(result["projectId"].as_str().ok_or(INTERNAL)?)?
+                        .is_empty();
+                    setup(&mut result, outbound)?;
+                }
+                Ok(result)
+            }
             "get" => {
                 let mut detail = inbox::request_detail(conn, account, caller, rid.clone())?;
                 if let Some(event) = args["eventId"].as_str() {

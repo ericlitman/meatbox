@@ -1,0 +1,30 @@
+{
+  "presentation": {
+    "question": "Which interval should the availability report use?",
+    "lead": "A weekly average hides the June 4 outage.",
+    "context": "On June 4 availability fell to 30%. The week averaged 90%."
+  },
+  "evidence": {
+    "attachments": []
+  },
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {
+        "id": "daily",
+        "label": "Daily",
+        "effect": "Show each day so readers can locate the outage.",
+        "attachmentIds": []
+      },
+      {
+        "id": "weekly",
+        "label": "Weekly",
+        "effect": "Show two averages for a shorter report.",
+        "attachmentIds": []
+      }
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": [],
+    "recommendedChoiceId": "daily"
+  }
+}

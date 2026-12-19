@@ -18,6 +18,7 @@ fn skill_examples_match_the_contract() {
             decode_write(&raw).unwrap_or_else(|issues| panic!("{}: {issues:?}", path.display()));
         let issues = request.validate(request.revision.updated_at);
         assert!(issues.is_empty(), "{}: {issues:?}", path.display());
+        assert_eq!(request.quality_warnings(), vec![], "{}", path.display());
         kinds.insert(raw["interaction"]["kind"].as_str().unwrap().to_owned());
         names.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
         for attachment in request.evidence.attachments {
@@ -34,6 +35,7 @@ fn skill_examples_match_the_contract() {
     }
     assert_eq!(kinds.len(), 8);
     for name in [
+        "artifact",
         "single_choice",
         "multi_select",
         "approval",
