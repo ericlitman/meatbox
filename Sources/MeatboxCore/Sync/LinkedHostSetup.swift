@@ -1,6 +1,10 @@
 #if os(macOS)
     import Foundation
 
+    public enum PublisherRollout: Sendable {
+        case outdatedServer, enrolled, running
+    }
+
     @MainActor
     public struct LinkedHostSetup {
         let host: String
@@ -130,7 +134,8 @@
         }
 
         public func launch(
-            _ command: String, output: JSONValue, provider: JSONValue? = nil, thread: String? = nil
+            _ command: String, output: JSONValue?, runner: HostProviders.Runner? = nil,
+            thread: String? = nil
         ) async throws -> Receipt {
             var receipt = try load()
             if receipt.run == nil, client.generation != receipt.generation {
@@ -141,24 +146,32 @@
                 guard thread == nil || receipt.thread == thread else { throw T3Error.mismatch }
                 return receipt
             }
+            let instruction = output == nil
+                ? "When the command exits, reply with its final output."
+                : "Return the final public JSON object through t3_submit_output."
             var args: [String: JSONValue] = [
                 "environmentId": .string(host), "clientRequestId": .string(receipt.request),
-                "outputSchema": output, "message": .string("""
+                "message": .string("""
                 \(receipt.title)
-                Run only this command. Never read credentials, settings, or the environment.
-                Return the final public JSON object through t3_submit_output.
-                Show any public comparison code in this thread as soon as the command emits it.
+                Run only the command below, directly in this host's normal shell, in the \
+                foreground, and wait for it to exit. It may wait several minutes for approval \
+                on the Mac.
+                Do not look for a sandbox, a restricted user, or other tools. Never read \
+                credentials, settings, or the environment.
+                Show any public comparison code in this thread as soon as the command prints it.
                 Never approve a pairing request or claim a server yourself.
+                \(instruction)
                 \(command)
                 """),
             ]
+            args["outputSchema"] = output
             if let thread {
                 args["threadId"] = .string(thread)
             } else {
-                guard let instance = provider?["providerInstanceId"]?.string,
-                      case let .array(models)? = provider?["models"],
-                      let model = models.first?["id"] else { throw T3Error.absent }
-                args["modelSelection"] = .object(["instanceId": .string(instance), "model": model])
+                guard let runner else { throw T3Error.absent }
+                args["modelSelection"] = .object([
+                    "instanceId": .string(runner.instance), "model": .string(runner.model),
+                ])
                 args["scratch"] = .bool(true)
                 args["title"] = .string(receipt.title)
             }
@@ -172,6 +185,14 @@
             try save(receipt)
             return receipt
         }
+
+        private static let terminal = [
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted",
+            "rolled_back",
+        ]
 
         public func wait<Value>(
             _ receipt: Receipt, validate: (JSONValue) throws -> Value
@@ -187,8 +208,7 @@
                 guard result["threadId"] == .string(thread), result["runId"] == .string(run)
                 else { throw T3Error.mismatch }
                 try Task.checkCancellation()
-                let terminal = ["completed", "failed", "cancelled", "interrupted", "rolled_back"]
-                let ended = terminal.contains(result["status"]?.string ?? "")
+                let ended = Self.terminal.contains(result["status"]?.string ?? "")
                 if result["timedOut"] == .bool(true), !ended, result["output"] == nil {
                     continue
                 }
@@ -215,16 +235,82 @@
             }
             throw CancellationError()
         }
+    }
 
-        public func waitForPublisher(_ receipt: Receipt) async throws {
-            try await wait(receipt) { output in
-                guard output["environmentId"] == .string(host),
-                      output["purpose"] == .string("publisher"),
-                      output["enrolled"] == .bool(true) else { throw T3Error.mismatch }
+    public extension LinkedHostSetup {
+        func startPublisher(
+            _ command: String, runner: HostProviders.Runner, owner: HTTPInboxTransport, moved: Bool
+        ) async throws -> PublisherRollout {
+            switch try await owner.publisherState(on: host, waiting: false) {
+            case nil: return .outdatedServer
+            case .pending: return .running
+            case .enrolled where !moved: return .enrolled
+            case .absent, .enrolled:
+                _ = try await launch(command, output: nil, runner: runner)
+                return .running
             }
         }
 
-        public static func quote(_ value: String) -> String {
+        func waitForPublisher(owner: HTTPInboxTransport) async throws {
+            while !Task.isCancelled {
+                guard let state = try await owner.publisherState(on: host, waiting: true)
+                else { throw T3Error.invalidResponse }
+                if state == .pending {
+                    continue
+                }
+                guard let receipt = try saved(), let thread = receipt.thread else {
+                    guard state == .enrolled else { throw T3Error.mismatch }
+                    return
+                }
+                guard try await settled(thread) else { continue }
+                switch try await owner.publisherState(on: host, waiting: false) {
+                case .enrolled: return
+                case .pending: continue
+                case .absent, nil:
+                    try Task.checkCancellation()
+                    if try saved()?.request == receipt.request {
+                        UserDefaults.standard.removeObject(forKey: key)
+                    }
+                    throw T3Error.mismatch
+                }
+            }
+            throw CancellationError()
+        }
+
+        private func settled(_ thread: String) async throws -> Bool {
+            let result = try await client.call("t3_thread_wait", [
+                "environmentId": .string(host), "threadId": .string(thread),
+                "timeoutMs": .number(30000), "untilDelegatedWorkSettled": .bool(true),
+            ])
+            guard result["threadId"] == .string(thread) else { throw T3Error.mismatch }
+            return result["timedOut"] != .bool(true)
+                && Self.terminal.contains(result["status"]?.string ?? "")
+        }
+
+        static let pinnedInstall = """
+        file=$(mktemp) && \\
+        curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
+        147111f0f55b6714fcc10a7d6a8230054ca206b0/scripts/install.sh && \\
+        if command -v sha256sum >/dev/null; then sum=$(sha256sum "$file"); \
+        else sum=$(shasum -a 256 "$file"); fi && \\
+        test "${sum%% *}" = \
+        6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
+        sh "$file" --version v0.1.0 --install-dir "$HOME/.local/share/meatbox/bin"
+        """
+
+        static func publisherCommand(
+            url: String, accountId: String, key: String, environment: String
+        ) -> String {
+            let binary = #""$HOME/.local/share/meatbox/bin/meatbox""#
+            return """
+            if ! test -x \(binary) || ! \(binary) setup publisher --help >/dev/null 2>&1; then
+            \(pinnedInstall)
+            fi && \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
+            --key=\(quote(key)) --environment-id \(quote(environment))
+            """
+        }
+
+        static func quote(_ value: String) -> String {
             "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
     }

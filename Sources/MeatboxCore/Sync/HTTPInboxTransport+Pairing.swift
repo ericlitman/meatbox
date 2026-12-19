@@ -7,6 +7,10 @@ public struct CreatedPairingOffer: Decodable, Sendable {
     public let expiresAt: Timestamp
 }
 
+public enum PublisherState: String, Decodable, Sendable {
+    case absent, pending, enrolled
+}
+
 public struct PairRequest: Decodable, Sendable, Identifiable {
     public var id: String {
         requestId
@@ -133,6 +137,18 @@ public extension HTTPInboxTransport {
         ])
         let (data, _) = try await send(call)
         return try JSONDecoder().decode(List.self, from: data).requests
+    }
+
+    func publisherState(on environment: String, waiting: Bool) async throws -> PublisherState? {
+        struct List: Decodable {
+            let publisher: PublisherState?
+        }
+        var query = [URLQueryItem(name: "publisherEnvironmentId", value: environment)]
+        if waiting {
+            query.append(URLQueryItem(name: "waitSeconds", value: "30"))
+        }
+        let list: List = try await read(request("v1/pair/requests", query: query))
+        return list.publisher
     }
 
     func decidePairingRequest(

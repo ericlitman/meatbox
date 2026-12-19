@@ -8,7 +8,9 @@
         var launches: [JSONValue] = []
         var entries: [String: JSONValue] = [:]
         var failed = false
-        var enrolled = true
+        var states: [PublisherState?] = []
+        var settled: [Bool] = []
+        var waits: [Bool] = []
 
         static func provider(_ kind: String) -> JSONValue {
             .object(["driverKind": .string(kind), "providerInstanceId": .string(kind),
@@ -70,12 +72,19 @@
             case "t3_thread_wait":
                 var result = ["threadId": JSONValue.string(host),
                               "runId": args["runId"] ?? .null, "timedOut": .bool(false)]
-                if failed {
+                if args["runId"] == nil {
+                    #expect(args["untilOutput"] == nil)
+                    #expect(args["untilDelegatedWorkSettled"] == .bool(true))
+                    #expect(args["timeoutMs"] == .number(30000))
+                    guard !settled.isEmpty else { throw T3Error.denied }
+                    let done = settled.removeFirst()
+                    result["timedOut"] = .bool(!done)
+                    result["status"] = .string(done ? "completed" : "running")
+                    result["runId"] = .string("later-run")
+                } else if failed {
                     result["status"] = .string("failed")
                 } else {
-                    result["output"] = .object(["environmentId": .string(host),
-                                                "purpose": .string("publisher"),
-                                                "enrolled": .bool(enrolled)])
+                    result["output"] = .object([:])
                 }
                 return .object(result)
             default:
@@ -94,6 +103,14 @@
                 "allowAllProjects":true,"allowedProjectIds":[],"allowedOperations":["*"],
                 "configVersion":1,"serverTime":"2026-01-01T00:00:00Z"}
                 """
+            } else if line.hasPrefix("GET /v1/pair/requests?publisherEnvironmentId=") {
+                waits.append(line.contains("&waitSeconds=30 "))
+                guard !states.isEmpty else { throw T3Error.invalidResponse }
+                if let state = states.removeFirst() {
+                    value = #"{"requests":[],"publisher":"\#(state.rawValue)"}"#
+                } else {
+                    value = #"{"requests":[]}"#
+                }
             } else if line.hasPrefix("GET /v1/projects ") {
                 value = #"{"bindings":[]}"#
             } else if line.hasPrefix("POST /v1/t3/installations ") {
@@ -121,10 +138,14 @@
         private let host = UUID().uuidString
         private let root = testDirectory()
 
-        private func server() throws -> RoutingServer {
-            try RoutingServer { [peer] line, data in
+        private let server: RoutingServer
+        private let url: URL
+
+        init() async throws {
+            server = try RoutingServer { [peer] line, data in
                 peer.withLock { try? $0.response(line, data) }
             }
+            url = try await server.start()
         }
 
         private func client(_ endpoint: URL) throws -> T3MCPClient {
@@ -141,17 +162,25 @@
             return try T3MCPClient(server: server, grant: grant)
         }
 
+        private let runner = HostProviders.Runner(instance: "pi", model: "model")
+
+        private func owner(_ url: URL) throws -> HTTPInboxTransport {
+            let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
+            let store = InMemoryCredentialStore()
+            store.setToken("mbx_owner_device_device.synthetic", for: account.accountId)
+            return try HTTPInboxTransport(endpoint: url, account: account,
+                                          publicKeyEd25519: serverSigningKey.publicKey
+                                              .rawRepresentation.base64URL, credentials: store)
+        }
+
         private func launch(_ setup: LinkedHostSetup) async throws -> LinkedHostSetup.Receipt {
-            try await setup.launch(setup.purpose, output: .object([:]),
-                                   provider: Peer.provider("pi"))
+            try await setup.launch(setup.purpose, output: .object([:]), runner: runner)
         }
 
         @Test(arguments: [true, false])
         func reconnectRecoversOrReplacesUnrecordedLaunch(accepted: Bool) async throws {
-            let server = try server()
             defer { withExtendedLifetime(server) {} }
             defer { LinkedHostSetup.finishInstallation(on: host) }
-            let url = try await server.start()
             let initial = try LinkedHostSetup(host: host, purpose: "inspect", client: client(url))
             let original = try initial.load()
             if accepted {
@@ -169,10 +198,8 @@
         }
 
         @Test func reconnectAdoptsServerRunOnTheInspectThread() async throws {
-            let server = try server()
             defer { withExtendedLifetime(server) {} }
             defer { LinkedHostSetup.finishInstallation(on: host) }
-            let url = try await server.start()
             let initial = try LinkedHostSetup(host: host, purpose: "server", client: client(url))
             let original = try initial.load()
             peer.withLock {
@@ -186,10 +213,9 @@
         }
 
         @Test func failedRunRetriesAndCompletedInstallStartsFresh() async throws {
-            let server = try server()
             defer { withExtendedLifetime(server) {} }
             defer { LinkedHostSetup.finishInstallation(on: host) }
-            let client = try await client(server.start())
+            let client = try client(url)
             let inspect = LinkedHostSetup(host: host, purpose: "inspect", client: client)
             let initial = try await launch(inspect)
             try await inspect.wait(initial) { _ in }
@@ -211,26 +237,84 @@
             try LinkedHostSetup.beginInstallation(on: host)
             #expect(try await launch(inspect).request != fresh.request)
         }
+    }
+
+    extension LinkedHostSetupTests {
+        @Test func publisherLaunchRequiresServerState() async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let owner = try owner(url)
+            let setup = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
+            defer { UserDefaults.standard.removeObject(forKey: setup.key) }
+            peer.withLock { $0.states = [.pending, .enrolled, nil, .absent, .absent] }
+            func start() async throws -> PublisherRollout {
+                try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+            }
+            #expect(try await start() == .running)
+            #expect(try await start() == .enrolled)
+            #expect(try await start() == .outdatedServer)
+            #expect(peer.withLock { $0.launches.isEmpty })
+            #expect(try await start() == .running)
+            #expect(try await start() == .running)
+            let launches = peer.withLock { $0.launches }
+            #expect(launches.count == 1)
+            let args = try #require(launches.first)
+            #expect(args["outputSchema"] == nil)
+            let message = try args.required("message")
+            #expect(message.contains("in the foreground, and wait for it to exit"))
+            #expect(!message.contains("t3_submit_output"))
+        }
+
+        @Test func publisherWaitsForLaterRunAndEnrollment() async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let owner = try owner(url)
+            let setup = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
+            defer { UserDefaults.standard.removeObject(forKey: setup.key) }
+            peer.withLock {
+                $0.states = [.absent, .absent, .pending, .enrolled, .enrolled]
+                $0.settled = [false, true]
+            }
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+            let request = try setup.load().request
+            try await setup.waitForPublisher(owner: owner)
+            #expect(try setup.load().request == request)
+            #expect(peer.withLock { $0.waits } == [false, true, true, true, false])
+            #expect(peer.withLock { $0.settled.isEmpty })
+        }
 
         @Test func failedPublisherRetries() async throws {
-            let server = try server()
-            let setup = try await LinkedHostSetup(host: host, purpose: "publisher.synthetic",
-                                                  client: client(server.start()))
             defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let owner = try owner(url)
+            let setup = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
             defer { UserDefaults.standard.removeObject(forKey: setup.key) }
-            peer.withLock { $0.enrolled = false }
-            let failed = try await launch(setup)
-            await #expect(throws: T3Error.mismatch) { try await setup.waitForPublisher(failed) }
-            peer.withLock { $0.enrolled = true }
-            let next = try await launch(setup)
-            #expect(next.request != failed.request)
-            try await setup.waitForPublisher(next)
+            peer.withLock {
+                $0.states = [.absent, .absent, .absent]
+                $0.settled = [false]
+            }
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+            let failed = try setup.load().request
+            await #expect(throws: T3Error.denied) { try await setup.waitForPublisher(owner: owner) }
+            #expect(try setup.load().request == failed)
+            peer.withLock {
+                $0.states = [.absent, .absent, .absent, .enrolled, .enrolled]
+                $0.settled = [true, true]
+            }
+            await #expect(throws: T3Error.mismatch) {
+                try await setup.waitForPublisher(owner: owner)
+            }
+            #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
+            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner, moved: false)
+            #expect(try setup.load().request != failed)
+            try await setup.waitForPublisher(owner: owner)
         }
 
         @Test func movedEndpointStartsAFreshPublisherRollout() async throws {
-            let server = try server()
             defer { withExtendedLifetime(server) {} }
-            let client = try await client(server.start())
+            defer { try? FileManager.default.removeItem(at: root) }
+            let owner = try owner(url)
+            let client = try client(url)
             func setup(_ endpoint: String, _ migrationSeq: UInt64) throws -> LinkedHostSetup {
                 let account = try ServerAccount(id: AccountId("synthetic"), name: "",
                                                 endpoint: #require(URL(string: endpoint)),
@@ -248,26 +332,30 @@
                     UserDefaults.standard.removeObject(forKey: item.key)
                 }
             }
-            let enrolled = try await launch(old)
-            try await old.waitForPublisher(enrolled)
-            #expect(try await launch(old).run == enrolled.run)
-            #expect(try await launch(moved).run != enrolled.run)
-            #expect(try await launch(returned).run != enrolled.run)
+            peer.withLock {
+                $0.states = [.absent] + Array(repeating: .enrolled, count: 6)
+                $0.settled = [true]
+            }
+            func start(_ setup: LinkedHostSetup) async throws -> String? {
+                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner,
+                                                   moved: setup.purpose != old.purpose)
+                return try setup.load().run
+            }
+            let enrolled = try await start(old)
+            try await old.waitForPublisher(owner: owner)
+            #expect(try await start(old) == enrolled)
+            let refreshed = try await start(moved)
+            #expect(refreshed != enrolled)
+            #expect(try await start(moved) == refreshed)
+            #expect(try await start(returned) != enrolled)
             #expect(peer.withLock { $0.launches.count } == 3)
         }
 
         @Test func registrationAndPublisherFailuresAreIndependent() async throws {
-            let server = try server()
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
-            let url = try await server.start()
             let client = try client(url)
-            let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
-            let store = InMemoryCredentialStore()
-            store.setToken("mbx_owner_device_device.synthetic", for: account.accountId)
-            let owner = try HTTPInboxTransport(endpoint: url, account: account,
-                                               publicKeyEd25519: serverSigningKey.publicKey
-                                                   .rawRepresentation.base64URL, credentials: store)
+            let owner = try owner(url)
             let integration = try T3Integration(owner: owner, client: client,
                                                 file: root.appending(path: "record.json"))
             let foreign = JSONValue.object(["enabled": .bool(true)])
@@ -282,7 +370,7 @@
                 return
             }
             for name in ["local", "linked", "empty"] {
-                guard case let .ready(provider) = integration.publishers[name] else {
+                guard case let .ready(runner) = integration.publishers[name] else {
                     Issue.record("Missing publisher for \(name)")
                     continue
                 }
@@ -292,9 +380,13 @@
                     client: client
                 )
                 defer { UserDefaults.standard.removeObject(forKey: setup.key) }
-                let receipt = try await setup.launch("publisher", output: .object([:]),
-                                                     provider: provider)
-                try await setup.waitForPublisher(receipt)
+                peer.withLock {
+                    $0.states = [.absent, .enrolled, .enrolled]
+                    $0.settled = [true]
+                }
+                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner,
+                                                   moved: false)
+                try await setup.waitForPublisher(owner: owner)
             }
             let providers = peer.withLock {
                 $0.launches.compactMap { $0["modelSelection"]?["instanceId"]?.string }

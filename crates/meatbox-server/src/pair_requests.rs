@@ -137,6 +137,7 @@ pub(super) fn comparison(message: &str) -> String {
 struct Wait {
     #[serde(default)]
     wait_seconds: u64,
+    publisher_environment_id: Option<String>,
 }
 
 fn deadline(seconds: u64) -> Result<Instant> {
@@ -145,20 +146,45 @@ fn deadline(seconds: u64) -> Result<Instant> {
         .ok_or(INVALID)
 }
 
+fn publisher_state(
+    conn: &Connection,
+    account: &Account,
+    environment: &str,
+    at: i64,
+) -> Result<String> {
+    Ok(conn.query_row(
+        r#"SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM credentials c
+            JOIN credential_project_grants g USING(account_id,credential_id)
+            WHERE c.account_id=?1 AND c.kind='publisher' AND c.label='T3 ' || ?2
+            AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?3)
+            AND c.workflow_environment_id IS NULL AND c.allowed_operations_json='["publish"]'
+            AND NOT c.allow_all_projects
+        ) THEN 'enrolled' WHEN EXISTS (
+            SELECT 1 FROM pair_requests WHERE account_id=?1 AND environment_id=?2
+            AND purpose='publisher' AND status IN ('pending','approved') AND expires_at>?3
+        ) THEN 'pending' ELSE 'absent' END"#,
+        params![account.account_id, environment, at],
+        |row| row.get(0),
+    )?)
+}
+
 async fn list(auth: Auth, Query(wait): Query<Wait>) -> Result<Response> {
     let end = deadline(wait.wait_seconds)?;
     loop {
         let changed = auth.db.changed.notified();
+        let environment = wait.publisher_environment_id.clone();
         let response = auth
             .clone()
-            .run(|conn, account, caller| {
+            .run(move |conn, account, caller| {
                 caller.require_owner()?;
                 let mut stmt = conn.prepare(
                     "SELECT request_id,device_name,proposed_credential_id,
                 proposed_token_hash,expires_at,purpose,environment_id FROM pair_requests WHERE account_id=?
                 AND status='pending' AND expires_at>? ORDER BY rowid",
                 )?;
-                let mut rows = stmt.query(params![account.account_id, now()])?;
+                let at = now();
+                let mut rows = stmt.query(params![account.account_id, at])?;
                 let mut requests = Vec::new();
                 while let Some(row) = rows.next()? {
                     requests.push(json!({
@@ -168,8 +194,17 @@ async fn list(auth: Auth, Query(wait): Query<Wait>) -> Result<Response> {
                         "expiresAt":timestamp(row.get(4)?)?, "purpose":row.get::<_,String>(5)?, "environmentId":row.get::<_,Option<String>>(6)?,
                     }));
                 }
-                let mut response = Json(json!({"requests":requests})).into_response();
-                response.extensions_mut().insert(requests.is_empty());
+                let mut body = json!({"requests":requests});
+                let waiting = if let Some(environment) = environment {
+                    let state = publisher_state(conn, account, &environment, at)?;
+                    let pending = state == "pending";
+                    body["publisher"] = Value::String(state);
+                    pending
+                } else {
+                    requests.is_empty()
+                };
+                let mut response = Json(body).into_response();
+                response.extensions_mut().insert(waiting);
                 Ok(response)
             })
             .await?;
