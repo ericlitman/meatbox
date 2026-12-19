@@ -31,10 +31,22 @@ public enum EnrollmentKeychain {
 
     private static let lock = NSRecursiveLock()
 
+    #if targetEnvironment(simulator)
+        private static let isSimulator = true
+    #else
+        private static let isSimulator = false
+    #endif
+
     static var group: String? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup")
-            as? String, group.hasSuffix(".com.meatbox.enrollment"),
-            !group.contains("$") else { return nil }
+        resolvedGroup(
+            Bundle.main.object(forInfoDictionaryKey: "EnrollmentAccessGroup"),
+            simulator: isSimulator
+        )
+    }
+
+    static func resolvedGroup(_ raw: Any?, simulator: Bool) -> String? {
+        guard !simulator, let group = raw as? String, group.hasSuffix(".com.meatbox.enrollment"),
+              !group.contains("$") else { return nil }
         return group
     }
 

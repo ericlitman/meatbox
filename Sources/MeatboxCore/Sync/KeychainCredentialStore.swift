@@ -104,11 +104,6 @@
         private func fallback(_ status: OSStatus, _ account: AccountId) -> URL? {
             #if DEBUG && (os(macOS) || targetEnvironment(simulator))
                 guard status == errSecMissingEntitlement else { return nil }
-                #if targetEnvironment(simulator)
-                    if EnrollmentKeychain.group != nil {
-                        return nil
-                    }
-                #endif
                 #if os(macOS)
                     var code: SecStaticCode?
                     var info: CFDictionary?
