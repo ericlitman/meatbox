@@ -168,8 +168,10 @@ extension AnswerPayload {
 struct ReaderMeasurements: PreferenceKey, Equatable {
     static let defaultValue = ReaderMeasurements()
     #if os(macOS)
+        static let minimum: CGFloat = 220
         static let maximum: CGFloat = 320
     #else
+        static let minimum: CGFloat = 140
         static let maximum = Appearance.evidenceHeight
     #endif
     var decision: CGFloat?
@@ -183,17 +185,13 @@ struct ReaderMeasurements: PreferenceKey, Equatable {
         value.previews += next.previews
     }
 
-    func previewHeight(available: CGFloat) -> CGFloat {
+    func previewHeight(available: CGFloat, minimum: CGFloat = Self.minimum) -> CGFloat {
         guard let end = decision ?? content else { return Self.maximum }
         let before = previews.filter { $0.minY < end }
         guard !before.isEmpty else { return Self.maximum }
         let reserved = end - before.reduce(0) { $0 + $1.height }
         let share = (available - reserved) / CGFloat(before.count)
-        #if os(macOS)
-            return share >= 220 ? min(Self.maximum, share.rounded(.down)) : 0
-        #else
-            return share >= Self.maximum ? Self.maximum : 0
-        #endif
+        return share >= minimum ? min(Self.maximum, share.rounded(.down)) : 0
     }
 }
 
@@ -211,6 +209,7 @@ extension View {
 struct ReaderScroll: ViewModifier {
     let viewport: Binding<DraftViewport>?
     var restore = true
+    var minimumPreview = ReaderMeasurements.minimum
     @Environment(\.palette) private var palette
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
@@ -219,14 +218,16 @@ struct ReaderScroll: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.readerHeight, height)
-            .environment(\.briefHeight, measurements.previewHeight(available: height))
+            .environment(
+                \.briefHeight,
+                measurements.previewHeight(available: height, minimum: minimumPreview)
+            )
             .onPreferenceChange(ReaderMeasurements.self) { measurements = $0 }
         #if os(macOS)
             .scrollIndicators(palette.coloredStatus ? .never : .automatic)
         #endif
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.height - geometry.contentInsets.top
-                    - geometry.contentInsets.bottom
+                geometry.containerSize.height
             } action: { _, value in height = value }
             .scrollPosition($position)
             .onChange(of: viewport != nil, initial: true) {
