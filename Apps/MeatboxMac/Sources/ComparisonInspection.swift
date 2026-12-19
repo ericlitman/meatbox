@@ -2,14 +2,15 @@ import MeatboxCore
 import SwiftUI
 
 extension View {
-    func inspection(_ review: VisualReview) -> some View {
+    func inspection(_ review: VisualReview, ready: Bool = true) -> some View {
         @Bindable var state = review
+        let presented = ready ? $state.inspecting : .constant(false)
         #if os(iOS)
-            return fullScreenCover(isPresented: $state.inspecting) {
+            return fullScreenCover(isPresented: presented) {
                 ComparisonInspection(review: review)
             }
         #else
-            return sheet(isPresented: $state.inspecting) {
+            return sheet(isPresented: presented) {
                 ComparisonInspection(review: review).frame(minWidth: 480, minHeight: 540)
             }
         #endif

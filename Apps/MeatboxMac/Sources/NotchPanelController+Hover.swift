@@ -23,7 +23,7 @@ extension NotchPanelController {
         guard let preferred = pinned ?? NSScreen.working else { return nil }
         let result = preferred.notch.frame(for: .inbox).isEmpty
             ? screens.first { !$0.notch.frame(for: .inbox).isEmpty } : preferred
-        if !deferredCollapse, panel.visiting || surface.page == .peek {
+        if panel.visiting || surface.page == .peek {
             screen = result
         }
         return result
@@ -89,6 +89,7 @@ extension NotchPanelController {
                 if NSEvent.pressedMouseButtons == 0, overBody {
                     screen = panel.screen
                     surface.navigate(.peek)
+                    surface.heavyAttachmentsReady = false
                 }
                 position()
             }

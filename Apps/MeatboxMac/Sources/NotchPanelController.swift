@@ -13,8 +13,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     var hoverTask: Task<Void, Never>?
     private var pendingVisit: MacSurface.Page?
     private var layout: NotchLayout?
-    private var generation = 0
-    private(set) var deferredCollapse = false
     private(set) var hideCollapsed = true
     var hoverExpanded = false
     private var outline: NSWindow?
@@ -101,11 +99,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                 screen = NSScreen.working
             }
         }
-        deferredCollapse = false
         panel.visiting = true
-        if page != surface.page {
-            surface.heavyAttachmentsReady = !page.isReview
+        if !panel.isVisible || page != surface.page {
             panel.captureOutgoing(host)
+            surface.heavyAttachmentsReady = false
         }
         surface.navigate(page)
         position()
@@ -132,13 +129,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if surface.detached {
             returnHost()
         }
-        guard !deferredCollapse else { return }
         panel.visiting = false
         panel.relinquishKey()
-        deferredCollapse = panel.isVisible && surface.page != .collapsed
-        if !deferredCollapse {
-            surface.navigate(.collapsed)
-        }
+        panel.captureOutgoing(host)
+        surface.navigate(.collapsed)
         screen = nil
         position()
         if keyboard, let previous, NSApp.isActive, !previous.isActive {
@@ -154,7 +148,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if surface.detached {
             returnHost()
         }
-        deferredCollapse = false
         panel.visiting = false
         panel.relinquishKey()
         surface.reset()
@@ -176,9 +169,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         guard let target = display() else {
             cancelHover()
             layout = nil
-            generation += 1
             panel.orderOut(nil)
-            finishCollapse()
             surface.trackReview(visible: false)
             return
         }
@@ -187,7 +178,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         surface.attachedEar = surface.detached ? 0 :
             NotchGeometry.Body.expandedEar(flat: geometry.neck == nil)
         surface.measureCard(in: geometry)
-        let next = surface.detached || deferredCollapse ? .collapsed : surface.body
+        let next = surface.detached ? .collapsed : surface.body
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let updated = NotchLayout(mode: next, geometry: geometry,
                                   frame: targetFrame(for: next, geometry: geometry),
@@ -195,26 +186,19 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                                   reduced: reduced)
         if updated.hidden {
             cancelHover()
-            guard panel.isVisible else {
-                finishCollapse()
-                return
-            }
+            guard panel.isVisible else { return }
         }
         let visible = panel.isVisible
         if visible, updated == layout, !panel.awaitingCrossfade {
             if panel.motion == nil {
-                finishCollapse()
                 surface.heavyAttachmentsReady = true
             }
             return
         }
         let prior = layout?.mode ?? .collapsed
         layout = updated
-        generation += 1
-        panel.didSettle = { [weak self, generation] in
-            guard let self, generation == self.generation else { return }
-            finishCollapse()
-            surface.heavyAttachmentsReady = true
+        panel.didSettle = { [weak self] in
+            self?.surface.heavyAttachmentsReady = true
         }
         panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
         if panel.motion == nil {
@@ -223,12 +207,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if !visible {
             visibilityChanged()
         }
-    }
-
-    private func finishCollapse() {
-        guard deferredCollapse else { return }
-        deferredCollapse = false
-        surface.navigate(.collapsed)
     }
 }
 
@@ -298,7 +276,6 @@ extension NotchPanelController {
         let window = DetachedReviewWindow()
         window.delegate = self
         detached = window
-        generation += 1
         panel.prepareDetach()
         surface.detached = true
         surface.heavyAttachmentsReady = true

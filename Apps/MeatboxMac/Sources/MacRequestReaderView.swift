@@ -97,7 +97,6 @@ private extension ScrollViewProxy {
 }
 
 struct MacRequestReaderView: View {
-    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     let editor: MacEditor
     @Environment(\.colorScheme) private var scheme
     @State private var players = EvidencePlayers()
@@ -193,7 +192,7 @@ struct MacRequestReaderView: View {
         }
         .modifier(ReaderMargins())
         .modifier(ReaderScroll(
-            viewport: editor.visual && heavyAttachmentsReady ? editor.viewport : nil,
+            viewport: editor.visual ? editor.viewport : nil,
             restore: !hasNotice, prioritize: card.prioritizesEvidence
         ))
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -266,7 +265,7 @@ extension MacRequestReaderView {
         let offer = { (answer: AnswerPayload?) in editor.review.primary = answer }
         switch request.interaction {
         case let .choice(spec):
-            if heavyAttachmentsReady, let media = workspace.media {
+            if let media = workspace.media {
                 ComparisonReview(request: request, attachments: media, writable: editor.writable,
                                  draft: editor.review.document.visualDraft,
                                  save: { draft in editor.edit { $0.setVisualDraft(draft) } },

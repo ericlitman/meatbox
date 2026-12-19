@@ -272,14 +272,8 @@ extension ReceiptContent {
                 ReceiptHeadline(detail: detail)
                 Spacer(minLength: 0)
                 if let thumbnail = thumbnail(detail), let files {
-                    if heavyAttachmentsReady {
-                        RowThumbnail(media: thumbnail, files: files,
-                                     side: Appearance.answerThumbnail)
-                            .id(thumbnail.digest)
-                    } else {
-                        Color.clear.frame(width: Appearance.answerThumbnail,
-                                          height: Appearance.answerThumbnail)
-                    }
+                    RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
+                        .id(thumbnail.digest)
                 }
             }
             if let record = detail.record, let status = detail.delivery {
@@ -295,7 +289,7 @@ extension ReceiptContent {
             ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
                 Text(verbatim: detail.facts[index])
             }
-            if heavyAttachmentsReady, let answer = detail.record?.submission.answer {
+            if let answer = detail.record?.submission.answer {
                 ForEach(answer.replyAttachments, id: \.digest) { file in
                     ReplyFileLabel(file: file, files: self.files)
                 }

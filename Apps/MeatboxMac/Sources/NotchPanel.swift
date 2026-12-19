@@ -3,12 +3,10 @@ import MeatboxCore
 
 final class NotchPanel: NSPanel {
     let body = NotchBodyView()
-    let mark = NSButton()
     private let decoration = NSWindow(contentRect: .zero, styleMask: .borderless,
                                       backing: .buffered, defer: true)
     private let shadow = CALayer()
     private let bridge = CALayer()
-    private let outgoing = CALayer()
     private weak var host: NSView?
     private var current = NotchMotion.State(size: .zero, shape: .init(.collapsed, flat: true))
     var motion: NotchMotion?
@@ -26,6 +24,10 @@ final class NotchPanel: NSPanel {
         visiting
     }
 
+    var mark: NSButton {
+        body.mark
+    }
+
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: true)
@@ -39,15 +41,6 @@ final class NotchPanel: NSPanel {
         contentView?.wantsLayer = true
         contentView?.addSubview(body)
         acceptsMouseMovedEvents = true
-        mark.wantsLayer = true
-        mark.isBordered = false
-        mark.imagePosition = .imageOnly
-        mark.imageScaling = .scaleNone
-        mark.appearance = NSAppearance(named: .darkAqua)
-        mark.focusRingType = .none
-        mark.setButtonType(.momentaryChange)
-        mark.toolTip = "Open Meatbox"
-        body.addSubview(mark)
         decoration.ignoresMouseEvents = true
         decoration.collectionBehavior = collectionBehavior
         decoration.level = level
@@ -60,12 +53,6 @@ final class NotchPanel: NSPanel {
         shadow.shadowOpacity = 0.22
         shadow.opacity = 0
         bridge.backgroundColor = NSColor.black.cgColor
-        outgoing.backgroundColor = NSColor.black.cgColor
-        outgoing.contentsGravity = .top
-        outgoing.masksToBounds = true
-        outgoing.opacity = 0
-        outgoing.zPosition = 1
-        body.layer?.addSublayer(outgoing)
         for window in [self, decoration] {
             window.hasShadow = false
             window.isOpaque = false
@@ -207,6 +194,7 @@ final class NotchPanel: NSPanel {
                                                     bottomRadius: shape.bottomRadius,
                                                     topRadius: shape.topRadius)
         shadow.opacity = Float(state.shadowOpacity)
+        let outgoing = body.outgoing
         outgoing.opacity = Float(state.outgoing)
         if state.outgoing > 0 {
             outgoing.position = CGPoint(x: local.midX, y: local.maxY - outgoing.bounds.height / 2)
@@ -247,28 +235,27 @@ extension NotchPanel {
 
     func captureOutgoing(_ host: NSView) {
         let state = motion.map { $0.sample(at: CACurrentMediaTime()) ?? $0.target } ?? current
-        guard isVisible, host.superview === body, !host.isHidden, state.content > 0,
-              let snapshot = host.bitmapImageRepForCachingDisplay(in: host.bounds)
-        else { return }
-        host.cacheDisplay(in: host.bounds, to: snapshot)
-        captureMotion()
-        current.outgoing = current.content
-        withoutActions {
-            outgoing.contents = snapshot.cgImage
-            outgoing.contentsScale = backingScaleFactor
-            let frame = host.layer?.frame ?? host.frame
-            outgoing.bounds = CGRect(origin: .zero, size: frame.size)
-            outgoing.position = CGPoint(x: frame.midX, y: frame.midY)
-            outgoing.opacity = Float(current.outgoing)
+        guard isVisible, host.superview === body, !host.isHidden,
+              state.content > 0 || state.outgoing > 0 else { return }
+        var live: CGImage?
+        if state.content > 0, let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: rep)
+            live = rep.cgImage
         }
+        let scale = max(backingScaleFactor, 1)
+        var installed = false
+        withoutActions {
+            installed = body.installOutgoing(live, size: host.bounds.size, state: state,
+                                             scale: scale)
+        }
+        guard installed else { return }
+        captureMotion()
+        current.outgoing = 1
     }
 
     private func prepareOutgoing(_ transition: NotchMotion) {
         guard current.outgoing > 0 else { return }
-        let layout = transition.layout
-        let rect = convertFromScreen(layout.mode == .collapsed ? transition.bounds : layout.frame)
-        outgoing.bounds = CGRect(origin: .zero, size: rect.size)
-        outgoing.contentsScale = layout.geometry.scale
+        body.sizeOutgoing(to: convertFromScreen(transition.bounds).size)
     }
 
     private func prepareEnvelope(_ transition: NotchMotion, reset: Bool) {
@@ -313,8 +300,7 @@ extension NotchPanel {
     private func dropOutgoing() {
         current.outgoing = 0
         withoutActions {
-            outgoing.opacity = 0
-            outgoing.contents = nil
+            body.clearOutgoing()
         }
     }
 
