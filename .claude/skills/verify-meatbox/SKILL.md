@@ -77,7 +77,7 @@ Add `--gui-wrapper <path-to-run-in-gui-session.sh>` when driving over SSH.
 - `staysRunning`: target process remains alive.
 - `staysResponsive`: Accessibility queries settle without timeout.
 - `noCrashes`: zero `.ips`, jetsam, or signal crash events.
-- `noHangs`: zero hang events, including recovered hangs.
+- `noHangs`: zero hang events, including recovered hangs and all post-launch events. On state 0 only, responsive `ax_attr_AXExtrasMenuBar` launch-probe artifacts (`recovered: false`, `< 500 ms` from `bombadil-macos`) are excluded.
 - `noUnexpectedSystemAlerts`: zero system alerts and no `com.apple.accessibility.universalAccessAuthWarn` focus steal.
 - `noFatalLogs`: zero `fatal` log entries, zero `os_log` `fault` entries, and zero messages containing `Fatal error:`, `Precondition failed:`, `Assertion failed:`, `EXC_BAD_ACCESS`, `EXC_CRASH`, `SIGABRT`, `SIGSEGV`, `SIGTRAP`, or `SIGBUS`. Diagnostics such as `AttributeGraph:` and `Thread Performance Checker:` warnings do not fail it.
 - `noInboxLoadError`: zero `"Couldn’t load inbox"` or `"Couldn't load inbox"` banners in visible windows.
@@ -124,5 +124,5 @@ scripts/bombadil-mac.sh --doctor
 ## Helpers
 
 - [`scripts/bombadil-mac.sh`](../../../scripts/bombadil-mac.sh): Preflight doctor, optional unsigned build, disposable local account bootstrap and synthetic seeding, Bombadil campaign execution, survivor check, and trace coverage summary.
-- [`scripts/bombadil/meatbox-mac.spec.ts`](../../../scripts/bombadil/meatbox-mac.spec.ts): Healthy-server Bombadil external TypeScript specification driving Inbox, Settings, search, filters, and decision cards. Outside Settings it blocks destructive, account, service, and answer-submission controls. Inside Settings it presses only disclosure triangles, `Refresh`, `Show at top of screen`, and `Preview on hover`.
+- [`scripts/bombadil/meatbox-mac.spec.ts`](../../../scripts/bombadil/meatbox-mac.spec.ts): Healthy-server Bombadil external TypeScript specification driving Inbox, Settings, search, filters, and decision cards. Outside Settings it blocks destructive, account, service, file-picker (`Attach files`, `Open file`), and answer-submission controls. Inside Settings it presses only disclosure triangles, `Refresh`, and `Preview on hover`.
 - [`features/README.md`](./features/README.md): Maintained feature map for Inbox and sync, Settings and local service, and Setup and discovery.
