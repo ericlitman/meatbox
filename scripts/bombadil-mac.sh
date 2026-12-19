@@ -464,12 +464,14 @@ seed_requests() {
       {
         "id": "ready",
         "label": "Looks ready",
-        "effect": "Mark the synthetic release checklist ready."
+        "effect": "Mark the synthetic release checklist ready.",
+        "attachmentIds": []
       },
       {
         "id": "hold",
         "label": "Hold for edits",
-        "effect": "Keep the synthetic checklist open for revisions."
+        "effect": "Keep the synthetic checklist open for revisions.",
+        "attachmentIds": []
       }
     ],
     "allowCustomResponse": false,
@@ -563,6 +565,20 @@ coverage = {
     "decision_card": False,
 }
 
+SEEDED_CHOICE_LABELS = ("add labels", "keep the chart", "looks ready", "hold for edits")
+
+def is_seeded_choice_button(node):
+    if node.get("role") != "AXButton":
+        return False
+    for key in ("title", "description"):
+        raw = node.get(key)
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip().lower()
+        if any(text == label or text.startswith(f"{label}, ") for label in SEEDED_CHOICE_LABELS):
+            return True
+    return False
+
 def walk_texts(node):
     if not isinstance(node, dict):
         return
@@ -651,11 +667,11 @@ for path in paths:
                     label = (node.get("title") or "").strip().lower()
                     if label in ("all sections", "to answer", "waiting", "reference", "all projects", "local"):
                         coverage["filters"] = True
+                if is_seeded_choice_button(node):
+                    coverage["decision_card"] = True
             for text in walk_texts(win):
                 if text in ("inbox", "to answer") or "label the bars" in text or "release checklist" in text:
                     coverage["inbox"] = True
-                if text in ("add labels", "keep the chart", "looks ready", "hold for edits"):
-                    coverage["decision_card"] = True
                 if text in ("clear filters", "all sections"):
                     coverage["filters"] = True
                 if text in ("clear search", "no matches"):
