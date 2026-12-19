@@ -50,8 +50,9 @@ function observe(state: MacAppState, previous: string) {
   };
   const view = {
     isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false,
-    screen: "unknown", paths, query: "", token: false, image: false, cobalt: false,
-    position: "", listFocused: false, seededSelection: false, open: [] as ActionTemplate[],
+    screen: "unknown", paths, query: "", token: false, backgroundOpen: false, image: false,
+    cobalt: false, position: "", listFocused: false, seededSelection: false,
+    open: [] as ActionTemplate[],
   };
   if (!root) {
     if (!modal) view.open = openInbox(state, nodes);
@@ -169,11 +170,16 @@ function observe(state: MacAppState, previous: string) {
     } else if (view.screen === "evidence") {
       view.inlineWeb = !!web;
       view.token = visible.some((t) => t.includes("BMB-BG-42"));
+      view.backgroundOpen = texts.some((t) => t.includes("BMB-BG-42"));
       view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
         nodeTexts(n).includes(image));
       target("background", controls.find((n) =>
         (n.role === "AXDisclosureTriangle" || n.role === "AXButton") && label(n) === "Background"));
-      if (texts.includes("Design preview")) target("expand", button("Expand"));
+      const preview = nodes.findIndex((n) => nodeTexts(n).includes("Design preview"));
+      if (preview >= 0) {
+        target("expand", nodes.slice(preview + 1).find((n) =>
+          available(n) && n.role === "AXButton" && label(n) === "Expand"));
+      }
     }
   } else if (!reader) {
     view.open = openInbox(state, nodes);
@@ -259,11 +265,11 @@ const directed = actions((): ActionTemplate[] => {
     case "disposable": return choose(v.selected && p.send ? p.send : p.cobalt);
     case "receipt": return choose(p.inbox);
     case "evidence": {
-      if (!v.background && p.background) return choose(p.background);
       if (v.expanded) return choose(p.inbox);
+      if (!v.background && !v.backgroundOpen && p.background) return choose(p.background);
       const ready = v.sawInlineWeb && v.pictured && v.background;
       if (ready && p.expand) return choose(p.expand);
-      return p.scroll ? [scroll(p.scroll, !v.background || ready ? 480 : -480)] : [{ Wait: {} }];
+      return p.scroll ? [scroll(p.scroll, ready ? 480 : -480)] : [{ Wait: {} }];
     }
     case "sheet":
       return v.scrolled ? choose(p.done) : [scroll(p.web, -240)];
