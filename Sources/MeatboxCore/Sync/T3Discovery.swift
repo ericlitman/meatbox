@@ -44,15 +44,50 @@
             return URL.homeDirectory.appending(path: ".t3")
         }
 
-        public static func command(_ arguments: [String], home: URL) async throws -> JSONValue {
+        private static func activeRuntime(_ home: URL) -> String? {
+            struct State: Decodable {
+                let activeVersion: String?
+            }
+            let file = home.appending(path: "runtime/service-state.json")
+            guard
+                let data = try? Data(contentsOf: file),
+                let version = try? JSONDecoder().decode(State.self, from: data).activeVersion,
+                !version.isEmpty,
+                !version.contains("/"),
+                version != ".",
+                version != ".."
+            else { return nil }
+            return home.appending(path: "runtime/versions").appending(component: version).path
+        }
+
+        private static func searchPath(home: URL, existing: String?) -> String {
+            var directories = existing?.split(separator: ":").map(String.init) ?? []
+            directories.append(home.appending(path: "bin").path)
+            if let runtime = activeRuntime(home) {
+                directories.append(runtime)
+            }
+            directories.append(contentsOf: [
+                URL.homeDirectory.appending(path: ".local/bin").path,
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+            ])
+            return directories.joined(separator: ":")
+        }
+
+        public static func command(
+            _ arguments: [String],
+            home: URL,
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) async throws -> JSONValue {
             try await Task.detached {
                 let task = Process()
                 let output = Pipe()
                 task.executableURL = URL(filePath: "/usr/bin/env")
                 task.arguments = ["t3"] + arguments
-                var environment = ProcessInfo.processInfo.environment
-                environment["T3CODE_HOME"] = home.path
-                task.environment = environment
+                var childEnvironment = environment
+                childEnvironment["T3CODE_HOME"] = home.path
+                childEnvironment["PATH"] = searchPath(home: home, existing: environment["PATH"])
+                task.environment = childEnvironment
                 task.standardOutput = output
                 task.standardError = FileHandle.nullDevice
                 try task.run()
@@ -80,17 +115,45 @@
             return info.origin.appending(path: "mcp")
         }
 
-        public static func discover(home: URL = home) async throws -> T3Server {
-            let endpoint: URL
+        private static func loopbackEndpoint(for endpoint: URL, home: URL) -> URL? {
+            guard
+                T3Server.valid(endpoint),
+                endpoint.path == "/mcp",
+                !T3Server.loopback(endpoint),
+                let local = try? runtime(home, failure: T3Error.stopped),
+                T3Server.loopback(local)
+            else { return nil }
+            return local
+        }
+
+        public static func discover(
+            home: URL = home,
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) async throws -> T3Server {
+            let candidate: URL
+            let connect: Bool
             do {
-                let result = try await command(["mcp", "url", "--json"], home: home)
+                let result = try await command(
+                    ["mcp", "url", "--json"],
+                    home: home,
+                    environment: environment
+                )
                 guard let raw = result["url"]?.string, let url = URL(string: raw) else {
                     throw T3Error.invalidResponse
                 }
-                endpoint = url
+                candidate = url
+                connect = result["connect"] == .bool(true)
             } catch {
-                endpoint = try runtime(home, failure: error)
+                candidate = try runtime(home, failure: error)
+                connect = false
             }
+            let file = home.appending(path: "userdata/environment-id")
+            let expected = try? String(contentsOf: file, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let pinned = connect && expected != nil
+            let endpoint = pinned
+                ? loopbackEndpoint(for: candidate, home: home) ?? candidate
+                : candidate
             guard T3Server.valid(endpoint), endpoint.path == "/mcp" else { throw T3Error.mismatch }
             let descriptor = endpoint.deletingLastPathComponent()
                 .appending(path: ".well-known/t3/environment")
@@ -98,9 +161,6 @@
             guard let identifier = info["environmentId"]?.string, !identifier.isEmpty else {
                 throw T3Error.invalidResponse
             }
-            let file = home.appending(path: "userdata/environment-id")
-            let expected = try? String(contentsOf: file, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
             if let expected, expected != identifier {
                 throw T3Error.mismatch
             }
