@@ -274,3 +274,92 @@ async fn publisher_is_bound_to_approved_purpose_environment_and_projects() {
         );
     }
 }
+
+#[tokio::test]
+async fn publisher_state_tracks_cli_enrollment_for_one_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.as_deref();
+    let get = |path: &str| send(router.clone(), request("GET", path, owner), Value::Null);
+    let state = || get("/v1/pair/requests?publisherEnvironmentId=demo");
+    assert!(get(PATH).await.2.get("publisher").is_none());
+    assert_eq!(state().await.2["publisher"], "absent");
+    let project = post(
+        router.clone(),
+        "/v1/projects",
+        owner,
+        json!({"slug":"test"}),
+    )
+    .await
+    .1;
+    let project = &project["projectId"];
+    let installation = json!({"environmentId":"demo","projects":{"instance":project}});
+    assert_eq!(
+        post(router.clone(), "/v1/t3/installations", owner, installation)
+            .await
+            .0,
+        201
+    );
+    assert_eq!(state().await.2["publisher"], "absent");
+
+    let mut publishers = Vec::new();
+    for (n, purpose, waiting, issued) in [
+        (1, "workflow_publisher", "absent", "absent"),
+        (2, "publisher", "pending", "enrolled"),
+        (3, "publisher", "pending", "enrolled"),
+    ] {
+        let id = format!("cred_{}", B64.encode([n; 16]));
+        let token = format!("mbx_publisher_{id}.{}", B64.encode([n; 32]));
+        let proposal = json!({
+            "deviceName":"T3 demo","purpose":purpose,"environmentId":"demo",
+            "proposedCredentialId":id,"proposedTokenHash":hex::encode(Sha256::digest(&token)),
+            "pollSecretHash":hex::encode(Sha256::digest("proof"))
+        });
+        let (status, pending) = post(router.clone(), PATH, None, proposal).await;
+        assert_eq!(status, 201);
+        assert_eq!(state().await.2["publisher"], waiting);
+        let rid = pending["requestId"].as_str().unwrap();
+        let approval =
+            json!({"approve":true,"code":pending["code"],"approvedProjectIds":[project]});
+        assert_eq!(
+            post(
+                router.clone(),
+                &format!("{PATH}/{rid}/decision"),
+                owner,
+                approval
+            )
+            .await
+            .0,
+            200
+        );
+        let approved = state().await.2;
+        assert_eq!(approved["requests"], json!([]));
+        assert_eq!(approved["publisher"], waiting);
+        let proof = json!({"pollSecret":"proof","proposedToken":token});
+        let result = post(router.clone(), &format!("{PATH}/{rid}/status"), None, proof).await;
+        assert_eq!(result.1["status"], "completed");
+        assert_eq!(state().await.2["publisher"], issued);
+        assert_eq!(
+            get("/v1/pair/requests?publisherEnvironmentId=other")
+                .await
+                .2["publisher"],
+            "absent"
+        );
+        if purpose == "publisher" {
+            publishers.push(id);
+        }
+    }
+    for id in publishers {
+        let revoke = format!("/v1/credentials/{id}/revoke");
+        assert_eq!(post(router.clone(), &revoke, owner, json!({})).await.0, 200);
+    }
+    assert_eq!(state().await.2["publisher"], "absent");
+}

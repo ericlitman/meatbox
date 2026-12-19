@@ -236,14 +236,7 @@ struct SetupServerView: View {
     }
 
     private static let install = """
-    file=$(mktemp) && \\
-    curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
-    147111f0f55b6714fcc10a7d6a8230054ca206b0/scripts/install.sh && \\
-    if command -v sha256sum >/dev/null; then sum=$(sha256sum "$file"); \
-    else sum=$(shasum -a 256 "$file"); fi && \\
-    test "${sum%% *}" = \
-    6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
-    sh "$file" --version v0.1.0 --install-dir "$HOME/.local/share/meatbox/bin" && \\
+    \(LinkedHostSetup.pinnedInstall) && \\
     "$HOME/.local/share/meatbox/bin/meatbox"
     """
     static let installer = install + " setup"

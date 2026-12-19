@@ -4,7 +4,7 @@
 
     @MainActor public final class T3Integration {
         public enum Publisher {
-            case ready(JSONValue)
+            case ready(HostProviders.Runner)
             case unavailable(InstallationOutcome)
         }
 
@@ -110,8 +110,10 @@
                 let result = local ? localCapabilities : try await client.call(
                     "orchestrator_capabilities", ["environmentId": .string(host)]
                 )
-                if let provider = try HostProviders(result).publisher {
-                    publishers[host] = .ready(provider)
+                let providers = try HostProviders(result)
+                if providers.needsPublisher {
+                    publishers[host] = providers.runner
+                        .map(Publisher.ready) ?? .unavailable(.restricted)
                 }
             } catch {
                 try Task.checkCancellation()
