@@ -163,7 +163,6 @@ struct NotchGeometryTests {
                 }
             }
         }
-
     #endif
 
     @Test func transitionEnvelopes() {
