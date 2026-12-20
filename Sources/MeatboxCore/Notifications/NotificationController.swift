@@ -7,7 +7,6 @@ open class NotificationController: NSObject {
     public internal(set) var route: NotificationRoute?
     let transport: any PushInboxTransport
     private let transportFor: @MainActor (AccountId) -> (any PushInboxTransport)?
-    private let pushRemoved: @MainActor (AccountId) -> Void
     let center: any NotificationCenterClient
     private let deviceId: DeviceId
     private let environment: PushEnvironment
@@ -37,12 +36,10 @@ open class NotificationController: NSObject {
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
         foreground: @escaping @MainActor () -> Bool, preferences: UserDefaults = .standard,
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil },
-        pushRemoved: @escaping @MainActor (AccountId) -> Void = { _ in },
         leaseRenewal: Duration = .seconds(60)
     ) {
         self.transport = transport
         self.transportFor = transportFor
-        self.pushRemoved = pushRemoved
         self.center = center
         self.deviceId = deviceId
         self.environment = environment
@@ -219,9 +216,6 @@ public extension NotificationController {
             do {
                 try await self.transport.deletePush(deviceId: self.deviceId)
                 self.removals.remove(self.transport.accountId)
-                if let account = self.transport.accountId {
-                    self.pushRemoved(account)
-                }
                 guard generation == self.registrationGeneration else { return }
                 self.cleanedUp = true
                 self.state.registration = .disabled
@@ -262,7 +256,7 @@ public extension NotificationController {
         }
         await serialize {
             await self.removals.retry(excluding: self.transport.accountId,
-                                      transportFor: self.transportFor, removed: self.pushRemoved)
+                                      transportFor: self.transportFor)
         }
         guard activeAccountId != nil else { return }
         await requestRegistration()

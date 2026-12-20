@@ -97,7 +97,6 @@ final class MacWorkspace {
                     }
                     try await activate(first)
                 } else {
-                    await retryRemovals()
                     coordinator?.panel.visit(.setup)
                     let discovery = Task { try await discover() }
                     bootstrap = discovery
@@ -281,8 +280,7 @@ extension MacWorkspace {
                     foreground: { [weak self] in
                         NSApp.isActive || self?.coordinator?.panel.active == true
                     },
-                    transportFor: { [weak self] in self?.pushTransport(for: $0) },
-                    pushRemoved: { [weak self] in try? self?.sessions.forget($0) }
+                    transportFor: { [weak self] in self?.pushTransport(for: $0) }
                 )
             }
         }
@@ -297,7 +295,7 @@ extension MacWorkspace {
         if let cached = pushTransports[id] {
             return cached
         }
-        guard let saved = (accounts + sessions.retired).first(where: { $0.id == id }),
+        guard let saved = accounts.first(where: { $0.id == id }),
               let transport = try? HTTPInboxTransport(
                   endpoint: saved.endpoint, account: AccountDirectory(root: root, accountId: id),
                   publicKeyEd25519: saved.key, credentials: credentials
@@ -325,23 +323,16 @@ extension MacWorkspace {
     private func revokeCurrent() async throws {
         guard let current, !switching, !joining, setup.step != .installing else { return }
         await updateT3(.uninstall)
-        try sessions.retire(current, device: .installed())
         await notifications?.disconnect()
         try reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()
+        try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
         try save(accounts.filter { $0.id != current.id })
         if let next = accounts.first {
             try await activate(next)
         }
         await refresh()
-        await retryRemovals()
-    }
-
-    private func retryRemovals() async {
-        guard notifications == nil else { return }
-        await NotificationController.retryRemovals(transportFor: { pushTransport(for: $0) },
-                                                   removed: { try? sessions.forget($0) })
     }
 
     func save(_ list: [SavedAccount]) throws {

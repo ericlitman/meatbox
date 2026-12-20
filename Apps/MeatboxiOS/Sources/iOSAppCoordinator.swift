@@ -240,8 +240,7 @@ extension IOSAppCoordinator {
         notifications = try sessions.transport.flatMap { transport in
             try IOSNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
-                transportFor: { [weak self] in self?.pushTransport(for: $0) },
-                pushRemoved: { [weak self] in try? self?.sessions.forget($0) }
+                transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
         monitorApprovals()
@@ -263,7 +262,7 @@ extension IOSAppCoordinator {
         if let cached = pushTransports[id] {
             return cached
         }
-        guard let saved = (accounts + sessions.retired).first(where: { $0.id == id }),
+        guard let saved = accounts.first(where: { $0.id == id }),
               let transport = try? HTTPInboxTransport(
                   endpoint: saved.endpoint,
                   account: AccountDirectory(root: .applicationSupportDirectory, accountId: id),
@@ -318,7 +317,6 @@ extension IOSAppCoordinator {
     func revoke(_ account: InboxAccount) async throws {
         guard !joining, demo == nil else { return }
         accountEpoch += 1
-        try sessions.retire(account, device: .installed())
         if account.id == accountId {
             approval.stop()
             cancelForeground()
@@ -327,11 +325,11 @@ extension IOSAppCoordinator {
             await notifications?.disconnect()
             notifications = nil
             attachments = nil
-            try sessions.close()
         }
         if let transport = pushTransports.removeValue(forKey: account.id) {
             await transport.stop()
         }
+        try sessions.revoke(account.id)
         SyncedEnrollmentStore.dismiss(account.id)
         accounts.removeAll { $0.id == account.id }
         try persist()
@@ -342,13 +340,6 @@ extension IOSAppCoordinator {
             settings = false
             await refresh()
         }
-        await retryRemovals()
-    }
-
-    func retryRemovals() async {
-        guard notifications == nil else { return }
-        await NotificationController.retryRemovals(transportFor: { pushTransport(for: $0) },
-                                                   removed: { try? sessions.forget($0) })
     }
 
     func replaceEndpoint(_ account: InboxAccount) {

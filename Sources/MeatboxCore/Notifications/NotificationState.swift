@@ -172,13 +172,4 @@ public extension NotificationController {
     func visitInbox() async {
         await reconnect()
     }
-
-    static func retryRemovals(
-        preferences: UserDefaults = .standard,
-        transportFor: (AccountId) -> (any PushInboxTransport)?, removed: (AccountId) -> Void
-    ) async {
-        guard let device = try? DeviceId.installed(preferences) else { return }
-        await PushRemovalRegistry(preferences: preferences, deviceId: device)
-            .retry(excluding: nil, transportFor: transportFor, removed: removed)
-    }
 }
