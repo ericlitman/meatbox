@@ -6,9 +6,9 @@ struct IOSDecisionFooterView: View {
     let request: DecisionRequest
     let embeds: Bool
     let inline: Bool
-    let base: EventId?
     @Binding var correcting: Bool
     @Binding var sending: Bool
+    let submit: @MainActor (AnswerPayload) async -> Void
     var body: some View {
         let visual = embeds && request.reviewsVisually
         let answer = visual ? draft.comparisonAnswer : draft.document.reply(
@@ -26,8 +26,11 @@ struct IOSDecisionFooterView: View {
                     correcting: correcting, enabled: enabled, hint: hint,
                     cancel: { correcting = false },
                     send: {
-                        if let answer {
-                            send(answer)
+                        guard let answer, !sending else { return }
+                        sending = true
+                        Task {
+                            defer { sending = false }
+                            await submit(answer)
                         }
                     }
                 )
@@ -45,22 +48,6 @@ struct IOSDecisionFooterView: View {
         } else {
             controls.background(.bar)
                 .overlay(alignment: .top) { ReaderDivider() }
-        }
-    }
-
-    private func send(_ answer: AnswerPayload) {
-        guard !sending else { return }
-        sending = true
-        let (target, base) = (request, correcting ? base : nil)
-        Task {
-            defer { sending = false }
-            do {
-                try await draft.store.perform {
-                    try await $0.submit(answer, for: target, correcting: base)
-                }
-            } catch {
-                draft.report(error)
-            }
         }
     }
 }

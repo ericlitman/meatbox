@@ -12,6 +12,7 @@ struct IOSRequestReaderView: View {
     @Binding var correcting: Bool
     let base: EventId?
     let retarget: (Bool) -> Void
+    let advance: (AnswerDestination) -> Void
     @State var correction: DraftSession?
     @State var asking = false
     @State private var lifetime: ReaderLifetime?
@@ -28,11 +29,12 @@ struct IOSRequestReaderView: View {
     init(
         store: InboxStore, request: DecisionRequest, files: AttachmentStore?,
         transport: HTTPInboxTransport?, correcting: Binding<Bool>, base: EventId?,
-        retarget: @escaping (Bool) -> Void
+        retarget: @escaping (Bool) -> Void, advance: @escaping (AnswerDestination) -> Void
     ) {
         _correcting = correcting
         self.base = base
         self.retarget = retarget
+        self.advance = advance
         let editing = correcting.wrappedValue
         _correction = State(initialValue: editing ? try? DraftSession(correcting: request) : nil)
         self.store = store
@@ -186,7 +188,22 @@ struct IOSRequestReaderView: View {
 
     private var footer: some View {
         IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, inline: inline,
-                              base: base, correcting: $correcting, sending: $sending)
+                              correcting: $correcting, sending: $sending, submit: delivery)
+    }
+
+    func send(
+        _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
+    ) async throws {
+        let earlier = store.projection
+        try await store.perform {
+            try await $0.submit(answer, for: target, correcting: base)
+        } committed: {
+            advance(store.projection.destination(
+                afterAnswering: target.identity.requestId,
+                correcting: base != nil,
+                from: earlier
+            ))
+        }
     }
 }
 
