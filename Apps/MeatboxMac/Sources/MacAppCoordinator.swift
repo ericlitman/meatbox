@@ -225,7 +225,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func togglePanel() {
-        if panel.active || panel.attachedOpen {
+        if panel.active || panel.panel.visiting {
             panel.dismiss(keyboard: true)
         } else {
             panel.resume()
