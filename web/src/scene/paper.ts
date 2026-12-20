@@ -219,7 +219,7 @@ export function createPaperFeed(desk: T.Group) {
   return {
     update,
     serial: () => serial,
-    roomForBurst: () => !incoming && !pending && stack.length <= 6,
+    roomForBurst: () => stack.length + pending + Number(!!incoming) <= 6,
     burst(count: number) {
       rapid += count
       pending += count

@@ -92,7 +92,7 @@ export function createSoundscape() {
   const trash = cycle('trash_nobody', 'trash_lost', 'trash_fine')
   const collapse = cycle('collapse_stop', 'collapse_why')
   const composure = cycle('composure_fine', 'composure_back')
-  let muted = false
+  let muted = true
   let unlocked = false
   let suspendTimer: number | undefined
   let lastCue: Cue | null = null

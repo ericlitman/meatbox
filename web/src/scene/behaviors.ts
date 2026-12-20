@@ -60,6 +60,7 @@ export function createBehaviors(
   const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
   let active: Behavior | null = null
+  let bag: Act[] = []
   let previous: Act | undefined
   let previousIdle: IdleAct | undefined
   let nextIdle = randFloat(6, 13)
@@ -585,14 +586,18 @@ export function createBehaviors(
       return idleEpisode(available[randInt(0, available.length - 1)])
     }
     if (next > 0) return
-    const choices = acts.filter(
-      (act) =>
-        act !== previous &&
-        (!busy || !needsRoom(act)) &&
-        (act !== 'foreheadDesk' || papers.roomForBurst()) &&
-        (act !== 'cooler' || papers.state().stackCount < 12),
-    )
+    const eligible = (act: Act) =>
+      act !== previous &&
+      (!busy || !needsRoom(act)) &&
+      (act !== 'foreheadDesk' || papers.roomForBurst()) &&
+      (act !== 'cooler' || papers.state().stackCount < 12)
+    let choices = bag.filter(eligible)
+    if (!choices.length) {
+      bag = [...acts]
+      choices = bag.filter(eligible)
+    }
     previous = choices[randInt(0, choices.length - 1)]
+    bag = bag.filter((act) => act !== previous)
     if (previous !== 'cooler') return episode(previous)
     return episode(Math.random() < 0.67 ? 'waterCoolerInterrupt' : 'waterCoolerCalm')
   }
