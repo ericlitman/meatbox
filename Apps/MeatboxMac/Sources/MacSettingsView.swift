@@ -118,7 +118,6 @@ struct MacSettingsView: View {
                 MacNotificationSettingsView(controller: notifications)
             }
             Section("Account") {
-                Button("Continue setup") { owner.setup() }
                 if let current = workspace.current {
                     LabeledContent("Name", value: current.name)
                     LabeledContent("Server", value: current.endpoint.serverHost)
@@ -126,6 +125,8 @@ struct MacSettingsView: View {
                     if let date = workspace.store?.lastRefresh {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
+                } else {
+                    Button("Continue setup") { owner.setup() }
                 }
                 ForEach(workspace.accounts) { account in
                     if workspace.current?.id != account.id {

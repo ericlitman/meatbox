@@ -48,7 +48,7 @@ function observe(state: MacAppState) {
     isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
     screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
-    listFocused: false,
+    listFocused: false, setupOffered: false,
     seededSelection: false, rows: [] as string[], headings: [] as string[], scope: "",
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
@@ -119,7 +119,9 @@ function observe(state: MacAppState) {
   if ([settings, chooser, other, inbox, reader].filter(Boolean).length > 1) return view;
   if (settings) {
     view.screen = "settings";
-    target("setup", button("Continue setup"));
+    const resume = button("Continue setup");
+    view.setupOffered = !!resume;
+    target("setup", resume);
     target("window", root);
     view.raised = root.main === true || root.focused === true;
   } else if (inbox) {
@@ -345,6 +347,7 @@ const controls = extract((raw: JSON) => {
   if (screen === "menu" && previous?.screen !== "menu") menuOrigin = previous?.screen ?? "";
   returning ||= screen === "chooser" && previous?.screen === "other";
   setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
+  setup ||= screen === "settings" && !view.setupOffered;
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
   const trigger = pending || moving ? "" : triggerFor(view);
