@@ -7,9 +7,7 @@ extension SetupSession {
 
     func leave() {
         if step == .complete {
-            reset()
-        } else if step == .deviceApproval, workspace.joining, workspace.store != nil {
-            back()
+            step = .launch
         }
     }
 }
