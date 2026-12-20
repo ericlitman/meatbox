@@ -4,137 +4,8 @@
     import os
     import Testing
 
-    private struct Peer {
-        var launches: [JSONValue] = []
-        var entries: [String: JSONValue] = [:]
-        var failed = false
-        var states: [PublisherState?] = []
-        var settled: [Bool] = []
-        var waits: [Bool] = []
-
-        static func provider(_ kind: String) -> JSONValue {
-            .object(["driverKind": .string(kind), "providerInstanceId": .string(kind),
-                     "models": .array([.object(["id": .string("model")])]),
-                     "canRunChildTask": .bool(true), "constraints": .array([])])
-        }
-
-        mutating func call(_ name: String, _ args: JSONValue) throws -> JSONValue {
-            let host = args["environmentId"]?.string ?? "local"
-            switch name {
-            case "t3_environment_read":
-                return .object(["environmentId": .string(host)])
-            case "t3_environment_links":
-                return .object(["links": .array(["linked", "empty", "probe"].map {
-                    .object(["environmentId": .string($0), "status": .string("reachable"),
-                             "access": .string("full-access")])
-                })])
-            case "orchestrator_capabilities":
-                if host == "probe" {
-                    throw T3Error.denied
-                }
-                let provider = Self.provider(host == "local" ? "muse" : "pi")
-                return .object(["runtimeMode": .string("full-access"),
-                                "providers": .array([provider])])
-            case "t3_project_list":
-                return .object(["projects": .array([]), "nextCursor": .null])
-            case "t3_mcp_servers_read":
-                let servers = entries[host].map { ["meatbox": $0] } ?? [:]
-                return .object(["servers": .object(servers)])
-            case "t3_mcp_server_update":
-                entries[host] = args["server"]
-                return .object([:])
-            default:
-                return try thread(name, args, host)
-            }
-        }
-
-        mutating func thread(
-            _ name: String, _ args: JSONValue, _ host: String
-        ) throws -> JSONValue {
-            switch name {
-            case "t3_thread_list":
-                let matches = launches.filter { $0["clientRequestId"] == args["titleContains"] }
-                return .object(["threads": .array(matches.map {
-                    .object(["title": $0["title"] ?? .null, "threadId": .string(host),
-                             "latestRunId": $0["clientRequestId"] ?? .null])
-                })])
-            case "t3_thread_read":
-                return .object(["hasMore": .bool(false), "items": .array(launches.map {
-                    .object([
-                        "text": $0["message"] ?? .null,
-                        "runId": $0["clientRequestId"] ?? .null,
-                    ])
-                })])
-            case "t3_thread_launch", "t3_thread_send":
-                launches.append(args)
-                return try .object(["threadId": .string(host),
-                                    "runId": .string(args.required("clientRequestId"))])
-            case "t3_thread_wait":
-                var result = ["threadId": JSONValue.string(host),
-                              "runId": args["runId"] ?? .null, "timedOut": .bool(false)]
-                if args["runId"] == nil {
-                    #expect(args["untilOutput"] == nil)
-                    #expect(args["untilDelegatedWorkSettled"] == .bool(true))
-                    #expect(args["timeoutMs"] == .number(30000))
-                    guard !settled.isEmpty else { throw T3Error.denied }
-                    let done = settled.removeFirst()
-                    result["timedOut"] = .bool(!done)
-                    result["status"] = .string(done ? "completed" : "running")
-                    result["runId"] = .string("later-run")
-                } else if failed {
-                    result["status"] = .string("failed")
-                } else {
-                    result["output"] = .object([:])
-                }
-                return .object(result)
-            default:
-                Issue.record("Unexpected tool \(name)")
-                throw T3Error.invalidResponse
-            }
-        }
-
-        mutating func response(_ line: String, _ body: Data) throws -> String {
-            let value: String
-            if line.hasPrefix("GET /v1/session ") {
-                value = """
-                {"accountId":"synthetic","accountDisplayName":"Example","credentialId":"device",
-                "publicKeyEd25519":"\(serverSigningKey.publicKey.rawRepresentation.base64URL)",
-                "publicUrl":"https://example.invalid","credentialKind":"owner_device","label":"Mac",
-                "allowAllProjects":true,"allowedProjectIds":[],"allowedOperations":["*"],
-                "configVersion":1,"serverTime":"2026-01-01T00:00:00Z"}
-                """
-            } else if line.hasPrefix("GET /v1/pair/requests?publisherEnvironmentId=") {
-                waits.append(line.contains("&waitSeconds=30 "))
-                guard !states.isEmpty else { throw T3Error.invalidResponse }
-                if let state = states.removeFirst() {
-                    value = #"{"requests":[],"publisher":"\#(state.rawValue)"}"#
-                } else {
-                    value = #"{"requests":[]}"#
-                }
-            } else if line.hasPrefix("GET /v1/projects ") {
-                value = #"{"bindings":[]}"#
-            } else if line.hasPrefix("POST /v1/t3/installations ") {
-                value = #"{"installationId":"id","credentialId":"credential","token":"synthetic"}"#
-            } else {
-                let rpc = try JSONDecoder().decode(JSONValue.self, from: body)
-                guard let params = rpc["params"], let args = params["arguments"],
-                      let identifier = rpc["id"] else { throw T3Error.invalidResponse }
-                let result: JSONValue
-                do {
-                    let content = try call(params.required("name"), args)
-                    result = .object(["structuredContent": content])
-                } catch {
-                    result = .object(["isError": .bool(true), "structuredContent": .object([:])])
-                }
-                value = try JSONValue.object(["id": identifier, "result": result]).canonicalJSON()
-            }
-            return "HTTP/1.1 200 OK\r\nX-Meatbox-Account-Id: synthetic\r\nConnection: close\r\n"
-                + "Content-Length: \(value.utf8.count)\r\n\r\n" + value
-        }
-    }
-
     @MainActor struct LinkedHostSetupTests {
-        private let peer = OSAllocatedUnfairLock(initialState: Peer())
+        private let peer = OSAllocatedUnfairLock(initialState: LinkedHostPeer())
         private let host = UUID().uuidString
         private let root = testDirectory()
 
@@ -240,19 +111,28 @@
     }
 
     extension LinkedHostSetupTests {
+        private func startPublisher(
+            _ setup: LinkedHostSetup, owner: HTTPInboxTransport
+        ) async throws -> PublisherStatus {
+            let scope = PublisherScope(allowAllProjects: false, projectIds: ["project"])
+            return try await setup.startPublisher(scope: scope, command: { grant in
+                LinkedHostSetup.publisherCommand(url: "https://example.invalid", accountId: "demo",
+                                                 key: "key", environment: host, grant: grant)
+            }, runner: runner, owner: owner)
+        }
+
         @Test func publisherLaunchRequiresServerState() async throws {
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
             let owner = try owner(url)
             let setup = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
             defer { UserDefaults.standard.removeObject(forKey: setup.key) }
-            peer.withLock { $0.states = [.pending, .enrolled, nil, .absent, .absent] }
-            func start() async throws -> PublisherRollout {
-                try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            peer.withLock { $0.states = [.pending, .enrolled, .absent, .absent, .enrolled] }
+            func start() async throws -> PublisherStatus {
+                try await startPublisher(setup, owner: owner)
             }
             #expect(try await start() == .running)
             #expect(try await start() == .enrolled)
-            #expect(try await start() == .outdatedServer)
             #expect(peer.withLock { $0.launches.isEmpty })
             #expect(try await start() == .running)
             #expect(try await start() == .running)
@@ -263,9 +143,40 @@
             let message = try args.required("message")
             #expect(message.contains("in the foreground, and wait for it to exit"))
             #expect(!message.contains("t3_submit_output"))
+            #expect(!message.contains("approval"))
+            #expect(!message.contains("comparison code"))
+            #expect(!message.contains("curl"))
+            #expect(message.contains("--grant='grant.synthetic'"))
+            let grant = JSONValue.object([
+                "environmentId": .string(host), "allowAllProjects": .bool(false),
+                "approvedProjectIds": .array([.string("project")]),
+            ])
+            #expect(peer.withLock { $0.grants } == [grant])
+            #expect(peer.withLock { $0.decisions } == 0)
+            #expect(try await start() == .enrolled)
+            #expect(peer.withLock { $0.organized.count } == 1)
+            #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
         }
 
-        @Test func publisherWaitsForLaterRunAndEnrollment() async throws {
+        @Test func publisherRecoversWithoutAnotherGrant() async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let owner = try owner(url)
+            let first = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
+            defer { UserDefaults.standard.removeObject(forKey: first.key) }
+            let receipt = try first.load()
+            peer.withLock { $0.states = [.absent, .absent] }
+            _ = try await startPublisher(first, owner: owner)
+            try UserDefaults.standard.set(JSONEncoder().encode(receipt), forKey: first.key)
+            let next = try LinkedHostSetup(host: host, purpose: "publisher", client: client(url))
+            #expect(try await startPublisher(next, owner: owner) == .running)
+            #expect(try next.load().thread == host)
+            #expect(peer.withLock { $0.grants.count } == 1)
+            #expect(peer.withLock { $0.launches.count } == 1)
+        }
+
+        @Test(arguments: [true, false])
+        func publisherWaitsForLaterRunAndEnrollment(archiveFails: Bool) async throws {
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
             let owner = try owner(url)
@@ -274,12 +185,18 @@
             peer.withLock {
                 $0.states = [.absent, .enrolled, .pending, .enrolled, .enrolled]
                 $0.settled = [false, true]
+                $0.archiveFails = archiveFails
             }
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            _ = try await startPublisher(setup, owner: owner)
             try await setup.waitForPublisher(owner: owner)
             #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
             #expect(peer.withLock { $0.waits } == [false, true, true, true, false])
             #expect(peer.withLock { $0.settled.isEmpty })
+            let archive = JSONValue.object([
+                "environmentId": .string(host), "threadId": .string(host),
+                "action": .string("archive"),
+            ])
+            #expect(peer.withLock { $0.organized } == [archive])
         }
 
         @Test func failedPublisherRetries() async throws {
@@ -292,7 +209,7 @@
                 $0.states = [.absent, .absent, .absent]
                 $0.settled = [false]
             }
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            _ = try await startPublisher(setup, owner: owner)
             let failed = try setup.load().request
             await #expect(throws: T3Error.denied) { try await setup.waitForPublisher(owner: owner) }
             #expect(try setup.load().request == failed)
@@ -304,13 +221,13 @@
                 try await setup.waitForPublisher(owner: owner)
             }
             #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            _ = try await startPublisher(setup, owner: owner)
             let enrolled = try setup.load().request
             #expect(enrolled != failed)
             try await setup.waitForPublisher(owner: owner)
             #expect(UserDefaults.standard.data(forKey: setup.key) == nil)
             peer.withLock { $0.states = [.absent] }
-            _ = try await setup.startPublisher("cmd", runner: runner, owner: owner)
+            _ = try await startPublisher(setup, owner: owner)
             #expect(try peer.withLock { $0.launches.compactMap { $0["clientRequestId"]?.string } }
                 == [failed, enrolled, setup.load().request])
         }
@@ -341,8 +258,8 @@
                 $0.states = [.absent, .enrolled, .enrolled, .enrolled, .absent, .absent]
                 $0.settled = [true]
             }
-            func start(_ setup: LinkedHostSetup) async throws -> PublisherRollout {
-                try await setup.startPublisher("publisher", runner: runner, owner: owner)
+            func start(_ setup: LinkedHostSetup) async throws -> PublisherStatus {
+                try await startPublisher(setup, owner: owner)
             }
             #expect(try await start(old) == .running)
             try await old.waitForPublisher(owner: owner)
@@ -371,8 +288,9 @@
                 Issue.record("Expected an independent provider probe failure")
                 return
             }
-            for name in ["local", "linked", "empty"] {
-                guard case let .ready(runner) = integration.publishers[name] else {
+            #expect(integration.publishers["empty"] == nil)
+            for name in ["local", "linked"] {
+                guard case let .ready(runner, scope) = integration.publishers[name] else {
                     Issue.record("Missing publisher for \(name)")
                     continue
                 }
@@ -386,13 +304,16 @@
                     $0.states = [.absent, .enrolled, .enrolled]
                     $0.settled = [true]
                 }
-                _ = try await setup.startPublisher("publisher", runner: runner, owner: owner)
+                #expect(scope.allowAllProjects)
+                #expect(scope.projectIds.isEmpty)
+                _ = try await setup.startPublisher(scope: scope, command: { $0 },
+                                                   runner: runner, owner: owner)
                 try await setup.waitForPublisher(owner: owner)
             }
             let providers = peer.withLock {
                 $0.launches.compactMap { $0["modelSelection"]?["instanceId"]?.string }
             }
-            #expect(providers == ["muse", "pi", "pi"])
+            #expect(providers == ["muse", "pi"])
             #expect(peer.withLock { $0.entries["local"] } == foreign)
             #expect(peer.withLock { $0.entries["linked"] } == foreign)
         }

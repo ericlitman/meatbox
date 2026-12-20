@@ -37,14 +37,27 @@ final class MacT3Integration {
     }
 
     var publisherObservers: [String: Task<Void, Never>] = [:]
-    var publisherStatus: [String: String] = [:]
+    var publisherStatus: [String: PublisherStatus] = [:]
     var manualCommands: [String: String] = [:]
+    var outcomes: [String: InstallationOutcome] = [:]
+    var projectRule = T3Selection.all(excluding: [])
     var hostNames: [String: String] = [:]
     private(set) var discovered: [URL] = []
 
-    func name(_ host: String) -> String {
-        let label = hostNames[host] ?? ""
-        return label.isEmpty ? host : label
+    var health: T3Health {
+        T3Health(names: hostNames, outcomes: outcomes, publishers: publisherStatus,
+                 commands: manualCommands, cleanup: state == .pending ? pending : [],
+                 rule: projectRule)
+    }
+
+    func destination(
+        for intent: T3SetupIntent, account: AccountId?, root: URL
+    ) throws -> T3SetupIntent.Destination {
+        guard intent == .connect, let account else {
+            return intent.destination(registered: false)
+        }
+        let file = installationFile(account, root)
+        return try intent.destination(registered: T3Integration.registered(in: file))
     }
 
     func discover() async {
@@ -144,6 +157,7 @@ final class MacT3Integration {
         do {
             try await client.start()
             if remove {
+                hostNames = integration.names
                 try await integration.uninstall()
             } else {
                 try await integration.sync()
@@ -165,7 +179,8 @@ final class MacT3Integration {
             }
             state = pending.isEmpty ? .disconnected : .pending
         } else {
-            state = integration.outcomes.values.contains(.configured) ? .connected : .unavailable
+            state = integration.pending.isEmpty || integration.outcomes.values.contains(.configured)
+                ? .connected : .unavailable
         }
     }
 }
@@ -241,7 +256,7 @@ extension MacT3Integration {
     }
 
     func install(
-        _ selections: ProjectSelection, owner: HTTPInboxTransport, root: URL
+        _ selections: ProjectSelection?, owner: HTTPInboxTransport, root: URL
     ) async throws -> [InstallationOutcome: [String]] {
         guard let id = owner.accountId else { throw PairingProblem.changed }
         await task?.value
@@ -250,11 +265,15 @@ extension MacT3Integration {
             let integration = try T3Integration(owner: owner, client: client,
                                                 file: installationFile(id, root))
             guard !integration.needsCleanup else { throw T3Error.foreignEntry }
-            try await integration.sync(selections)
+            if let selections {
+                try await integration.sync(selections)
+            } else {
+                try await integration.sync()
+            }
             try await rollout(integration, client: client, owner: owner)
             try Task.checkCancellation()
             pending = integration.pending.sorted()
-            if integration.outcomes.values.contains(.configured) {
+            if pending.isEmpty || integration.outcomes.values.contains(.configured) {
                 state = .connected
                 if let grant = try? store.read(client.server) {
                     share(grant, server: client.server, account: id)

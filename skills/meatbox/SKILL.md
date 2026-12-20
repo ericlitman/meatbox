@@ -176,11 +176,12 @@ short code on the phone. Both devices need access to the tailnet. Keep the old r
 while other clients verify the signed move. QR pairing also works without iCloud Keychain.
 
 Full-access linked hosts use HTTP MCP. Enabled, runnable Muse Code or Pi instances also get
-one CLI publisher setup per host. Compare the code and approve specific projects on the Mac.
-The CLI saves a private publisher profile and links the skill. It starts no background service.
-For linked installs, use `"$HOME/.local/share/meatbox/bin/meatbox"` if the CLI is off PATH.
-For restricted or offline hosts, copy the publisher command from T3 Code settings and run it
-on the intended host after restoring access.
+one CLI publisher setup per host. The Mac grants the selected projects automatically using
+a single-use grant that expires in five minutes. The installed CLI saves a private publisher
+profile and links the skill. It starts no background service. If setup fails, check the host's
+access and CLI version, then choose **Retry** in Settings → **T3 Code**. For manual setup,
+choose **Copy publisher command**, run it on the intended host, then compare the code and
+approve the projects on the Mac.
 
 ## Resume a T3 workflow
 

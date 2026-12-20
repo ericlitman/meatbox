@@ -2,6 +2,14 @@
     import Foundation
 
     extension HTTPInboxTransport {
+        func publisherGrant(environment: String, scope: PublisherScope) async throws -> String {
+            try await t3("pair/grants", method: "POST", body: .object([
+                "environmentId": .string(environment),
+                "allowAllProjects": .bool(scope.allowAllProjects),
+                "approvedProjectIds": .array(scope.projectIds.sorted().map(JSONValue.string)),
+            ])).required("grant")
+        }
+
         func t3(
             _ path: String,
             method: String = "GET",

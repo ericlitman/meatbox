@@ -184,7 +184,7 @@ struct SetupServerView: View {
             }
         } else {
             Button("Connect T3 Code to see linked hosts") {
-                session.returnToHost = true
+                session.intent = .chooseServerHost
                 session.step = .t3Approval
             }.buttonStyle(ReaderButton(link: true)).disabled(session.busy)
         }

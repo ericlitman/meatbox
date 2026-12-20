@@ -53,11 +53,11 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
         showingCode = false
     }
 
-    func setup(edit: Bool = false) {
+    func setup(_ intent: T3SetupIntent? = nil) {
         previous = .setup
         window?.close()
-        if edit {
-            coordinator.workspace.setup.editProjects()
+        if let intent {
+            coordinator.workspace.setup.begin(intent)
         }
     }
 
@@ -189,7 +189,8 @@ struct MacSettingsView: View {
     @ViewBuilder private var t3Controls: some View {
         let integration = workspace.t3Integration
         let connected = integration.state == .connected
-        Text(integration.state.rawValue)
+        let health = integration.health
+        Text(connected ? health.summary : integration.state.rawValue)
         if connected, !integration.deliveryAvailable {
             Text("Unattended T3 outbound delivery unavailable")
         }
@@ -199,21 +200,24 @@ struct MacSettingsView: View {
             HStack {
                 Spacer()
                 Button(connected ? "Edit projects" : "Connect…") {
-                    owner.setup(edit: true)
+                    owner.setup(connected ? .editProjects : .connect)
                 }
                 .buttonStyle(.bordered)
                 .disabled(workspace.setup.busy)
             }
         }
-        ForEach(integration.pending, id: \.self) { Text(integration.name($0)) }
-        ForEach(integration.publisherStatus.keys.sorted(), id: \.self) { host in
-            LabeledContent(integration.name(host), value: integration.publisherStatus[host] ?? "")
-            if let command = integration.manualCommands[host] {
-                Button("Copy publisher command") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(command, forType: .string)
+        ForEach(health.attention) { host in
+            LabeledContent(host.name, value: host.problem)
+            HStack {
+                Button("Retry") { Task { await workspace.updateT3(.refresh) } }
+                if let command = host.command {
+                    Button("Copy publisher command") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                    }
                 }
             }
+            .disabled(integration.operating || workspace.setup.busy)
         }
         if !integration.operating {
             HStack {

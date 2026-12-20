@@ -11,6 +11,7 @@ mod mcp;
 mod pair_requests;
 mod pairing;
 mod projects;
+mod publisher_grants;
 pub mod push;
 mod sync;
 mod t3_binding;
@@ -252,6 +253,7 @@ impl Service {
     pub fn router(&self) -> Router {
         Router::new()
             .merge(pair_requests::routes())
+            .merge(publisher_grants::routes())
             .merge(t3_installations::routes())
             .merge(mcp::routes())
             .merge(t3_binding::routes())

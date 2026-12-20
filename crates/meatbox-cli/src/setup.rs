@@ -44,6 +44,8 @@ pub enum Setup {
         environment_id: String,
         #[arg(long)]
         workflow: bool,
+        #[arg(long, conflicts_with = "workflow")]
+        grant: Option<String>,
     },
 }
 
@@ -169,7 +171,16 @@ impl Setup {
                 key,
                 environment_id,
                 workflow,
-            } => enroll(client, &url, &account_id, &key, &environment_id, workflow),
+                grant,
+            } => enroll(
+                client,
+                &url,
+                &account_id,
+                &key,
+                &environment_id,
+                workflow,
+                grant.as_deref(),
+            ),
         }
     }
 }
@@ -206,23 +217,23 @@ fn enroll(
     key: &str,
     environment: &str,
     workflow: bool,
+    grant: Option<&str>,
 ) -> Result<Value> {
     if !url.starts_with("https://") {
         return Err(invalid("publisher enrollment requires HTTPS"));
     }
-    let purpose = enroll_at(client, url, id, key, environment, workflow)?;
+    let result = enroll_at(client, url, id, key, environment, workflow, grant)?;
     if !workflow {
         install::apply(false)?;
     }
-    Ok(json!({"enrolled":true,"environmentId":environment,"purpose":purpose}))
+    Ok(result)
 }
 
 fn granted(session: &Value, environment: &str, workflow: bool) -> bool {
     session["credentialKind"] == "publisher"
-        && session["allowAllProjects"] == false
         && session["allowedProjectIds"]
             .as_array()
-            .is_some_and(|ids| !ids.is_empty())
+            .is_some_and(|ids| session["allowAllProjects"] == ids.is_empty())
         && session["workflowEnvironmentId"] == json!(workflow.then_some(environment))
 }
 
@@ -264,15 +275,19 @@ fn enroll_at(
     key: &str,
     environment: &str,
     workflow: bool,
-) -> Result<&'static str> {
+    grant: Option<&str>,
+) -> Result<Value> {
     client.identity(url, id, key, url)?;
     let purpose = if workflow {
         "workflow_publisher"
     } else {
         "publisher"
     };
-    if current_publisher(client, url, id, key, environment, workflow)? {
-        return Ok(purpose);
+    let result = json!({"enrolled":true,"environmentId":environment,"purpose":purpose});
+    if grant.is_some() {
+        client.saved_publisher_token(id, key)?;
+    } else if current_publisher(client, url, id, key, environment, workflow)? {
+        return Ok(result);
     }
     let credential = format!(
         "cred_{}",
@@ -285,56 +300,74 @@ fn enroll_at(
     };
     let token = format!("mbx_publisher_{credential}.{}", secret()?);
     let hash = hex::encode(Sha256::digest(&token));
-    let poll = secret()?;
-    let request = client.public_post(
-        url,
-        "/v1/pair/requests",
-        json!({
-            "deviceName": format!("T3 {environment}"),
-            "purpose": purpose,
-            "environmentId": environment,
-            "proposedCredentialId": credential,
-            "proposedTokenHash": hash,
-            "pollSecretHash": hex::encode(Sha256::digest(&poll))
-        }),
-    )?;
-    let code = comparison(
-        &request,
-        [id, key, url],
-        &credential,
-        &hash,
-        purpose,
-        environment,
-    )?;
-    println!(
-        "{}",
-        json!({"requestId":request["requestId"],"code":code,"purpose":purpose,"environmentId":environment})
-    );
-    io::stdout().flush()?;
-    let path = format!(
-        "/v1/pair/requests/{}/status",
-        segment(field(&request, "requestId")?)
-    );
-    loop {
-        let result = client.public_post(url, &path, json!({"pollSecret":poll,"waitSeconds":25}))?;
-        match field(&result, "status")? {
-            "pending" => continue,
-            "approved" => break,
-            _ => return Err("publisher enrollment denied".into()),
+    if let Some(grant) = grant {
+        let response = client.public_post(
+            url,
+            "/v1/pair/grants/exchange",
+            json!({
+                "grant": grant, "environmentId": environment,
+                "proposedCredentialId": credential, "proposedTokenHash": hash
+            }),
+        )?;
+        if response["status"] != "completed" {
+            return Err("publisher enrollment incomplete".into());
+        }
+    } else {
+        let poll = secret()?;
+        let request = client.public_post(
+            url,
+            "/v1/pair/requests",
+            json!({
+                "deviceName": format!("T3 {environment}"),
+                "purpose": purpose,
+                "environmentId": environment,
+                "proposedCredentialId": credential,
+                "proposedTokenHash": hash,
+                "pollSecretHash": hex::encode(Sha256::digest(&poll))
+            }),
+        )?;
+        let code = comparison(
+            &request,
+            [id, key, url],
+            &credential,
+            &hash,
+            purpose,
+            environment,
+        )?;
+        println!(
+            "{}",
+            json!({"requestId":request["requestId"],"code":code,"purpose":purpose,"environmentId":environment})
+        );
+        io::stdout().flush()?;
+        let path = format!(
+            "/v1/pair/requests/{}/status",
+            segment(field(&request, "requestId")?)
+        );
+        loop {
+            let result =
+                client.public_post(url, &path, json!({"pollSecret":poll,"waitSeconds":25}))?;
+            match field(&result, "status")? {
+                "pending" => continue,
+                "approved" => break,
+                _ => return Err("publisher enrollment denied".into()),
+            }
+        }
+        client.identity(url, id, key, url)?;
+        let completion =
+            client.public_post(url, &path, json!({"pollSecret":poll,"proposedToken":token}));
+        if completion.is_ok_and(|v| v["status"] != "completed") {
+            return Err("publisher enrollment incomplete".into());
         }
     }
-    client.identity(url, id, key, url)?;
-    let completion =
-        client.public_post(url, &path, json!({"pollSecret":poll,"proposedToken":token}));
-    if completion.is_ok_and(|v| v["status"] != "completed") {
-        return Err("publisher enrollment incomplete".into());
-    }
     let session = client.destination_session(url, &token, id, key, url)?;
-    if session["credentialId"] != credential || !granted(&session, environment, workflow) {
+    if session["credentialId"] != credential
+        || !granted(&session, environment, workflow)
+        || grant.is_some() && session["allowedOperations"] != json!(["publish"])
+    {
         return Err("publisher grant mismatch".into());
     }
     client.save_publisher(session, token)?;
-    Ok(purpose)
+    Ok(result)
 }
 
 fn comparison(
@@ -413,11 +446,14 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn publisher_setup_refreshes_a_moved_profile_and_reenrolls_a_revoked_one() {
+    async fn start_server(
+        dir: &tempfile::TempDir,
+    ) -> (
+        Owner,
+        tokio::task::JoinHandle<std::result::Result<(), meatbox_server::ServiceError>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let dir = tempfile::tempdir().unwrap();
         let service = meatbox_server::Service::open(
             dir.path().join("server"),
             url.clone(),
@@ -431,13 +467,63 @@ mod tests {
             token: service.bootstrap_token.clone().unwrap(),
         };
         let server = tokio::spawn(service.serve(listener, std::future::pending()));
+        (owner, server)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grant_enrolls_once_without_a_pair_request_or_secret_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, server) = start_server(&dir).await;
+        let session = owner.call("/v1/session", None);
+        let id = session["accountId"].as_str().unwrap();
+        let key = session["publicKeyEd25519"].as_str().unwrap();
+        let state = dir.path().join("cli");
+        let client = Client::new(state, None, Default::default());
+        let grant = owner.call(
+            "/v1/pair/grants",
+            Some(json!({
+                "environmentId":"demo","allowAllProjects":true,"approvedProjectIds":[]
+            })),
+        );
+        let enroll = || {
+            enroll_at(
+                &client,
+                &owner.url,
+                id,
+                key,
+                "demo",
+                false,
+                grant["grant"].as_str(),
+            )
+        };
+        let output = enroll().unwrap();
+        assert_eq!(
+            output,
+            json!({"enrolled":true,"environmentId":"demo","purpose":"publisher"})
+        );
+        let token = client.saved_publisher_token(id, key).unwrap().unwrap();
+        assert!(!output.to_string().contains(&token));
+        let session = client
+            .destination_session(&owner.url, &token, id, key, &owner.url)
+            .unwrap();
+        assert!(granted(&session, "demo", false));
+        assert!(enroll().is_err());
+        assert!(owner.pending(0).is_empty());
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publisher_setup_refreshes_a_moved_profile_and_reenrolls_a_revoked_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, server) = start_server(&dir).await;
+        let url = owner.url.clone();
         let session = owner.call("/v1/session", None);
         let id = session["accountId"].as_str().unwrap();
         let key = session["publicKeyEd25519"].as_str().unwrap();
         let project = owner.call("/v1/projects", Some(json!({"slug":"demo"})))["projectId"].clone();
         let state = dir.path().join("cli");
         let client = Client::new(state.clone(), None, Default::default());
-        let enroll = || enroll_at(&client, &url, id, key, "env-demo", true);
+        let enroll = || enroll_at(&client, &url, id, key, "env-demo", true, None);
         let approved = || {
             std::thread::scope(|scope| {
                 let enrolling = scope.spawn(enroll);
@@ -470,7 +556,7 @@ mod tests {
         edit_profile(&state, id, |saved| {
             saved["publicUrl"] = json!("http://127.0.0.1:1");
         });
-        assert_eq!(enroll().unwrap(), "workflow_publisher");
+        assert_eq!(enroll().unwrap()["purpose"], "workflow_publisher");
         assert!(owner.pending(0).is_empty());
         let moved: Value =
             serde_json::from_slice(&fs::read(profile_path(&state, id)).unwrap()).unwrap();

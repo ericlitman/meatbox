@@ -472,3 +472,34 @@ fn interrupted_local_install_and_scoped_publisher() {
         }
     }
 }
+
+#[test]
+fn publisher_failure_does_not_print_grant_or_token() {
+    let state = tempfile::tempdir().unwrap();
+    let grant = "grant_demo.synthetic-secret";
+    let output = Command::new(env!("CARGO_BIN_EXE_meatbox"))
+        .arg("--state-dir")
+        .arg(state.path())
+        .args([
+            "setup",
+            "publisher",
+            "--url",
+            "https://127.0.0.1:1",
+            "--account-id",
+            "demo",
+            "--key",
+            "key",
+            "--environment-id",
+            "demo",
+            "--grant",
+            grant,
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    for stream in [output.stdout, output.stderr] {
+        let text = String::from_utf8(stream).unwrap();
+        assert!(!text.contains(grant));
+        assert!(!text.contains("mbx_"));
+    }
+}

@@ -1,8 +1,21 @@
 #if os(macOS)
     import Foundation
 
-    public enum PublisherRollout: Sendable {
-        case outdatedServer, enrolled, running
+    public struct PublisherScope: Sendable, Equatable {
+        let allowAllProjects: Bool
+        let projectIds: Set<String>
+    }
+
+    public extension T3Integration {
+        enum Publisher {
+            case ready(HostProviders.Runner, PublisherScope)
+            case unavailable(InstallationOutcome)
+        }
+    }
+
+    public enum PublisherStatus: Sendable, Equatable {
+        case enrolled, running, incomplete
+        case unavailable(InstallationOutcome)
     }
 
     @MainActor
@@ -137,6 +150,12 @@
             _ command: String, output: JSONValue?, runner: HostProviders.Runner? = nil,
             thread: String? = nil
         ) async throws -> Receipt {
+            let receipt = try await prepare(thread: thread)
+            return try await launch(receipt, command: command, output: output, runner: runner,
+                                    thread: thread)
+        }
+
+        private func prepare(thread: String?) async throws -> Receipt {
             var receipt = try load()
             if receipt.run == nil, client.generation != receipt.generation {
                 receipt = try await recover(receipt, thread: thread)
@@ -144,22 +163,34 @@
             }
             if receipt.thread != nil, receipt.run != nil {
                 guard thread == nil || receipt.thread == thread else { throw T3Error.mismatch }
+            }
+            return receipt
+        }
+
+        private func launch(
+            _ receipt: Receipt, command: String, output: JSONValue?,
+            runner: HostProviders.Runner?, thread: String?
+        ) async throws -> Receipt {
+            if receipt.run != nil {
                 return receipt
             }
+            var receipt = receipt
             let instruction = output == nil
                 ? "Do not search for tools. When the command exits, reply with its final output."
-                : "Return the final public JSON object through t3_submit_output."
+                : """
+                It may wait several minutes for approval on the Mac.
+                Show any public comparison code in this thread as soon as the command prints it.
+                Never approve a pairing request or claim a server yourself.
+                Return the final public JSON object through t3_submit_output.
+                """
             var args: [String: JSONValue] = [
                 "environmentId": .string(host), "clientRequestId": .string(receipt.request),
                 "message": .string("""
                 \(receipt.title)
                 Run only the command below, directly in this host's normal shell, in the \
-                foreground, and wait for it to exit. It may wait several minutes for approval \
-                on the Mac.
+                foreground, and wait for it to exit.
                 Do not look for a sandbox or a restricted user. Never read credentials, \
                 settings, or the environment.
-                Show any public comparison code in this thread as soon as the command prints it.
-                Never approve a pairing request or claim a server yourself.
                 \(instruction)
                 \(command)
                 """),
@@ -239,27 +270,47 @@
 
     public extension LinkedHostSetup {
         func startPublisher(
-            _ command: String, runner: HostProviders.Runner, owner: HTTPInboxTransport
-        ) async throws -> PublisherRollout {
-            switch try await owner.publisherState(on: host, waiting: false) {
-            case nil: return .outdatedServer
-            case .pending: return .running
-            case .enrolled: return .enrolled
-            case .absent:
-                _ = try await launch(command, output: nil, runner: runner)
+            scope: PublisherScope, command: (String) -> String,
+            runner: HostProviders.Runner, owner: HTTPInboxTransport
+        ) async throws -> PublisherStatus {
+            let state = try await owner.publisherState(on: host, waiting: false)
+            if state == .pending {
                 return .running
             }
+            if state == .enrolled, try saved() == nil {
+                return .enrolled
+            }
+            let receipt = try await prepare(thread: nil)
+            if state == .enrolled {
+                try await archive(receipt)
+                return .enrolled
+            }
+            if receipt.run == nil {
+                let grant = try await owner.publisherGrant(environment: host, scope: scope)
+                _ = try await launch(receipt, command: command(grant), output: nil,
+                                     runner: runner, thread: nil)
+            }
+            return .running
+        }
+
+        private func archive(_ receipt: Receipt) async throws {
+            if let thread = receipt.thread {
+                _ = try? await client.call("t3_thread_organize", [
+                    "environmentId": .string(host), "threadId": .string(thread),
+                    "action": .string("archive"),
+                ])
+            }
+            try forget(receipt)
         }
 
         func waitForPublisher(owner: HTTPInboxTransport) async throws {
             while !Task.isCancelled {
-                guard let state = try await owner.publisherState(on: host, waiting: true)
-                else { throw T3Error.invalidResponse }
+                let state = try await owner.publisherState(on: host, waiting: true)
                 if state == .pending {
                     continue
                 }
                 let receipt = try saved()
-                guard let thread = receipt?.thread else {
+                guard let receipt, let thread = receipt.thread else {
                     guard state == .enrolled else { throw T3Error.mismatch }
                     try forget(receipt)
                     return
@@ -267,10 +318,10 @@
                 guard try await settled(thread) else { continue }
                 switch try await owner.publisherState(on: host, waiting: false) {
                 case .enrolled:
-                    try forget(receipt)
+                    try await archive(receipt)
                     return
                 case .pending: continue
-                case .absent, nil:
+                case .absent:
                     try Task.checkCancellation()
                     try forget(receipt)
                     throw T3Error.mismatch
@@ -307,14 +358,28 @@
         """
 
         static func publisherCommand(
-            url: String, accountId: String, key: String, environment: String
+            url: String, accountId: String, key: String, environment: String,
+            grant: String? = nil
         ) -> String {
             let binary = #""$HOME/.local/share/meatbox/bin/meatbox""#
+            let command = """
+            \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
+            --key=\(quote(key)) --environment-id \(quote(environment))
+            """
+            if let grant {
+                return """
+                if ! test -x \(binary) || ! \(binary) setup publisher --help 2>&1 \
+                | grep -q -- '--grant'; then
+                echo 'Install a Meatbox CLI with publisher grant support and retry.' >&2
+                exit 1
+                fi
+                \(command) --grant=\(quote(grant))
+                """
+            }
             return """
             if ! test -x \(binary) || ! \(binary) setup publisher --help >/dev/null 2>&1; then
             \(pinnedInstall)
-            fi && \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
-            --key=\(quote(key)) --environment-id \(quote(environment))
+            fi && \(command)
             """
         }
 

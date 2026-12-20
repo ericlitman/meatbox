@@ -139,9 +139,9 @@ public extension HTTPInboxTransport {
         return try JSONDecoder().decode(List.self, from: data).requests
     }
 
-    func publisherState(on environment: String, waiting: Bool) async throws -> PublisherState? {
+    func publisherState(on environment: String, waiting: Bool) async throws -> PublisherState {
         struct List: Decodable {
-            let publisher: PublisherState?
+            let publisher: PublisherState
         }
         var query = [URLQueryItem(name: "publisherEnvironmentId", value: environment)]
         if waiting {
