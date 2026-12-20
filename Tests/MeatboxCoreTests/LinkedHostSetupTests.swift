@@ -145,7 +145,7 @@
             #expect(!message.contains("t3_submit_output"))
             #expect(!message.contains("approval"))
             #expect(!message.contains("comparison code"))
-            #expect(!message.contains("curl"))
+            #expect(message.contains(LinkedHostSetup.pinnedInstall))
             #expect(message.contains("--grant='grant.synthetic'"))
             let grant = JSONValue.object([
                 "environmentId": .string(host), "allowAllProjects": .bool(false),
