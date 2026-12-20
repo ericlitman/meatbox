@@ -236,6 +236,16 @@ func viewportBudgetDoesNotDependOnLoadedHeight(remaining: Int) {
     }
 }
 
+@Test(arguments: [0, -1], [false, true])
+func unmeasuredViewportKeepsMaximumPreviewHeight(viewport: CGFloat, prioritize: Bool) {
+    let preview = CGRect(x: 0, y: 50, width: 620, height: 320)
+    let budget = DecisionCardPresentation.evidencePreviewHeight(
+        viewport: viewport, decisionEnd: 620, previews: [preview],
+        minimum: 150, maximum: 320, prioritize: prioritize
+    )
+    #expect(budget == 320)
+}
+
 private func verifyBlobs(_ request: DecisionRequest, legacy: Bool) throws {
     for item in request.evidence.attachments {
         guard case let .present(media) = item.availability else { continue }
