@@ -103,11 +103,7 @@ struct MacQueueView: View {
                         moving = false
                     }
                 }
-                .onAppear {
-                    if surface.page == .inbox {
-                        Task { await surface.workspace.refresh() }
-                    }
-                }
+                .onAppear { Task { await surface.workspace.refresh() } }
                 .onDisappear { moving = false }
                 .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
                 .onChange(of: rows, initial: true) { _, next in

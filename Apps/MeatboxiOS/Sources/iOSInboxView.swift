@@ -20,7 +20,6 @@ struct IOSInboxView: View {
     @State private var anchor: RequestId?
     @State private var buffer = HitTargetStabilityBuffer<InboxSnapshot?>(nil)
     @State private var scrolling = false
-    @State private var moving = false
     @State private var returned: RequestId?
     @State private var refreshes = 0
 
@@ -70,7 +69,6 @@ struct IOSInboxView: View {
                     }
                 }
         }
-        .onChange(of: phase) { moving = false }
         .task(id: phase == .active && !app.starting && app.notifications != nil) {
             guard phase == .active, !app.starting, !app.pairing, !app.joining,
                   let controller = app.notifications else { return }
@@ -97,9 +95,9 @@ struct IOSInboxView: View {
                 default: false
                 }
             }
-            .onChange(of: held, initial: true) { _, held in
-                app.summaries.setHolding(held)
-                buffer.holding = held
+            .onChange(of: scrolling, initial: true) { _, scrolling in
+                app.summaries.setHolding(scrolling)
+                buffer.holding = scrolling
             }
             .refreshable {
                 await app.refresh()
@@ -119,10 +117,6 @@ struct IOSInboxView: View {
 }
 
 extension IOSInboxView {
-    private var held: Bool {
-        scrolling || moving
-    }
-
     private var live: InboxSnapshot {
         InboxSnapshot(cache: store.cache, freshness: store.freshness, unsynced: store.unsynced)
     }
@@ -296,10 +290,8 @@ extension IOSInboxView {
             }
             .listStyle(.plain)
             .focusable(!buffer.visibleRows.isEmpty)
-            .onKeyPress(keys: [.upArrow, .downArrow], phases: .all) { press in
-                moving = press.phase != .up
-                guard moving, let next = buffer.neighbor(of: returned,
-                                                         down: press.key == .downArrow)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
                 else { return .ignored }
                 returned = next.id
                 proxy.scrollTo(next.id)
@@ -311,7 +303,6 @@ extension IOSInboxView {
                 open(row)
                 return .handled
             }
-            .onDisappear { moving = false }
             .onChange(of: anchor) {
                 if let anchor {
                     proxy.scrollTo(anchor)
