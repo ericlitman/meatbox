@@ -75,10 +75,6 @@ final class SetupSession {
         operation != nil
     }
 
-    var inProgress: Bool {
-        busy || (step != .launch && step != .complete)
-    }
-
     var servers: [SetupServer] {
         #if DEBUG
             if let fixtures {
