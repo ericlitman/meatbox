@@ -52,7 +52,7 @@ for built do
     <key>CFBundleExecutable</key>
     <string>meatbox</string>
     <key>CFBundleIdentifier</key>
-    <string>$PRODUCT_BUNDLE_IDENTIFIER</string>
+    <string>$PRODUCT_BUNDLE_IDENTIFIER.helper</string>
     <key>CFBundleName</key>
     <string>MeatboxHelper</string>
     <key>CFBundlePackageType</key>
