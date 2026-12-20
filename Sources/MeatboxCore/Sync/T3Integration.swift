@@ -11,7 +11,7 @@
         private var record: T3Record
         private var publisherScopes: [String: PublisherScope] = [:]
         public var names: [String: String] {
-            record.labels ?? [:]
+            (record.labels ?? [:]).merging([client.server.environmentId: "This Mac"]) { $1 }
         }
 
         public var projectRule: T3Selection {
