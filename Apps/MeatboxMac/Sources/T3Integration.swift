@@ -39,7 +39,14 @@ final class MacT3Integration {
     var publisherObservers: [String: Task<Void, Never>] = [:]
     var publisherStatus: [String: String] = [:]
     var manualCommands: [String: String] = [:]
+    var hostNames: [String: String] = [:]
     private(set) var discovered: [URL] = []
+
+    func name(_ host: String) -> String {
+        let label = hostNames[host] ?? ""
+        return label.isEmpty ? host : label
+    }
+
     func discover() async {
         discovered = await endpoints()
     }
