@@ -111,7 +111,9 @@ A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifie
 `DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The
 helper copies its version from the app's built `Info.plist`. On upgrades, LaunchServices can
 keep records of older helper copies registered under the app's ID (for example, old
-`DerivedData` builds) until `lsregister -u <path to that MeatboxHelper.app>` removes them.
+`DerivedData` builds) until
+`/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <path to that MeatboxHelper.app>`
+removes them.
 
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
