@@ -940,13 +940,19 @@ run_bombadil() {
 if [ "$MODE" != fuzz ]; then
   [ -f "$TRACE" ] || die "missing input trace: $TRACE"
   resolve_binaries
-  settings="$(python3 - "$TRACE" "$BOMBADIL_BIN" "$SPEC" "$CGEVENT" <<'PY'
+  {
+    read -r SPEC WEB MENU CGEVENT &&
+      IFS= read -r -d '' FIXTURES_INBOX &&
+      IFS= read -r -d '' GUI_WRAPPER &&
+      IFS= read -r -d '' APP_ARG
+  } < <(python3 - "$TRACE" "$BOMBADIL_BIN" "$SPEC" "$CGEVENT" "$GUI_WRAPPER" "$APP_ARG" <<'PY'
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-path, bombadil, requested, clicks = sys.argv[1:]
+path, bombadil, requested, clicks, wrapper, app = sys.argv[1:]
 trace = Path(path)
 metadata = trace.with_name("run-meta.json")
 if metadata.exists():
@@ -961,6 +967,20 @@ if metadata.exists():
     if int(clicks) and not events:
         sys.exit("--cgevent-clicks conflicts with run-meta.json")
     inbox = meta.get("fixture_inbox") or ""
+    if meta.get("gui_wrapper"):
+        recorded = Path(meta["gui_wrapper"])
+        if wrapper and Path(wrapper).resolve() != recorded:
+            sys.exit("--gui-wrapper conflicts with run-meta.json")
+        if not recorded.is_file() or not os.access(recorded, os.X_OK):
+            sys.exit(f"Recorded --gui-wrapper is not executable: {recorded}")
+        wrapper = str(recorded)
+    if meta.get("app"):
+        recorded = Path(meta["app"])
+        if app and Path(app).resolve() != recorded:
+            sys.exit("--app conflicts with run-meta.json")
+        if not recorded.exists():
+            sys.exit(f"Recorded --app does not exist: {recorded}")
+        app = str(recorded)
 else:
     first = subprocess.check_output([bombadil, "trace", "--json", "--state", "0", trace])
     snapshots = json.loads(first)["metadata"].get("snapshots") or []
@@ -976,10 +996,10 @@ if spec == "fixtures" and metadata.exists() and not inbox:
     sys.exit("Missing fixture inbox in run-meta.json")
 if spec == "fixtures" and menu:
     sys.exit("Fixture traces must omit the main menu")
-print(spec, int(web), int(menu), int(events), inbox)
+print(spec, int(web), int(menu), int(events))
+print(inbox, wrapper, app, sep="\0", end="\0")
 PY
-)" || die "cannot resolve trace settings"
-  read -r SPEC WEB MENU CGEVENT FIXTURES_INBOX <<< "$settings"
+) || die "cannot resolve trace settings"
 else
   SPEC="${SPEC:-healthy}"
   if [ "$SPEC" = fixtures ]; then MENU=0; fi
@@ -1042,13 +1062,17 @@ elif [ "$SPEC" = recovery ]; then
   SPEC_PATH="$RECOVERY_SPEC"
 fi
 
-python3 - "$SPEC" "$WEB" "$MENU" "$CGEVENT" "$FIXTURES_INBOX" >"$OUT_DIR/run-meta.json" <<'PY'
+python3 - "$SPEC" "$WEB" "$MENU" "$CGEVENT" "$FIXTURES_INBOX" "$GUI_WRAPPER" "$APP_ARG" \
+  >"$OUT_DIR/run-meta.json" <<'PY'
 import json
 import sys
+from pathlib import Path
 
-spec, web, menu, events, inbox = sys.argv[1:]
+spec, web, menu, events, inbox, wrapper, app = sys.argv[1:]
 meta = dict(spec=spec, enable_web_accessibility=web == "1", include_main_menu=menu == "1",
-            cgevent_clicks=events == "1")
+            cgevent_clicks=events == "1",
+            gui_wrapper=str(Path(wrapper).resolve()) if wrapper else None,
+            app=str(Path(app).resolve()) if app else None)
 if spec == "fixtures":
     meta["fixture_inbox"] = inbox
 print(json.dumps(meta))

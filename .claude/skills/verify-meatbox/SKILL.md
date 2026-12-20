@@ -204,7 +204,8 @@ bombadil trace --screenshots "$OUT-extracted" "$OUT-images/meatbox-mac-reproduce
 
 Choose the property named in the violation. Omit `--property` for a single violated property.
 Only shrink accepts `--time-limit`, for example `--time-limit 10m`. A short limit can interrupt
-calibration. Replay and shrink restore the specification and driver flags from `run-meta.json`.
+calibration. Replay and shrink restore the specification, driver flags, GUI wrapper and any
+explicit `--app` path from `run-meta.json`. If the original run built the app, omit `--app` to rebuild.
 For older traces the harness reads snapshot names. Supply `--spec healthy`, `--spec recovery` or
 `--spec fixtures` if needed. Use `--cgevent-clicks` for a campaign or older trace that needs real
 mouse clicks. Conflicting settings fail before launch. Healthy and recovery traces still require
