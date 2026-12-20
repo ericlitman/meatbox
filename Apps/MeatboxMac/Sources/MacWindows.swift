@@ -142,6 +142,9 @@ final class MacSurface {
     }
 
     func navigate(_ next: Page) {
+        if page == .setup, next != .setup {
+            workspace.setup.leave()
+        }
         let previous = selection
         if page != next {
             searching = false

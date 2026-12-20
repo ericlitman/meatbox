@@ -119,7 +119,7 @@ function observe(state: MacAppState) {
   if ([settings, chooser, other, inbox, reader].filter(Boolean).length > 1) return view;
   if (settings) {
     view.screen = "settings";
-    target("setup", button("Continue setup"));
+    target("setup", button("Continue setup") ?? button("Configure Server…"));
     target("window", root);
     view.raised = root.main === true || root.focused === true;
   } else if (inbox) {

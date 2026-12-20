@@ -118,7 +118,11 @@ struct MacSettingsView: View {
                 MacNotificationSettingsView(controller: notifications)
             }
             Section("Account") {
-                Button("Continue setup") { owner.setup() }
+                if workspace.current == nil || workspace.setup.inProgress {
+                    Button("Continue setup") { owner.setup() }
+                } else {
+                    Button("Configure Server…") { owner.setup() }
+                }
                 if let current = workspace.current {
                     LabeledContent("Name", value: current.name)
                     LabeledContent("Server", value: current.endpoint.serverHost)
