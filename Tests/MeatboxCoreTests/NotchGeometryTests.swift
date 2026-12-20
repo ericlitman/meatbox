@@ -49,7 +49,7 @@ struct NotchGeometryTests {
 
     @Test func cameraAndMenuBar() {
         let layout = geometry(screen)
-        #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 542, width: 212, height: 20))
+        #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 534, width: 212, height: 28))
         #expect(layout.frame(for: .peek(.row)) == CGRect(x: -1008, y: 466, width: 416, height: 96))
         #expect(layout.frame(for: .peek(.status)).height == 86)
         #expect(layout.bridge == nil)
@@ -119,7 +119,7 @@ struct NotchGeometryTests {
                                        inset: height, left: first, right: second)
             #expect(layout.neck == nil)
             #expect(layout.frame(for: .peek(.row)).size == CGSize(width: 396, height: 96))
-            let pill = CGRect(x: -834, y: 570, width: 68, height: 24)
+            let pill = CGRect(x: -834, y: 566, width: 68, height: 28)
             #expect(layout.frame(for: .collapsed) == pill)
             #expect(layout.frame(for: .wide).maxY == pill.maxY)
         }
@@ -163,6 +163,7 @@ struct NotchGeometryTests {
                 }
             }
         }
+
     #endif
 
     @Test func transitionEnvelopes() {
@@ -214,6 +215,109 @@ struct NotchGeometryTests {
             #expect(frame.minY >= area.minY + 16 - tolerance)
             #expect(abs(frame.maxY - layout.top) <= tolerance)
             for edge in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                #expect(abs(edge * scale - (edge * scale).rounded()) < 0.0001)
+            }
+        }
+    }
+}
+
+extension NotchGeometryTests {
+    #if canImport(CoreGraphics)
+        @Test(arguments: [true, false])
+        func collapsedOutline(flat: Bool) {
+            let layout = NotchGeometry(
+                frame: screen, visible: screen, scale: 2,
+                inset: flat ? 0 : 38, left: flat ? nil : left, right: flat ? nil : right
+            )
+            let rect = layout.frame(for: .collapsed)
+            let shape = NotchShapeState(.collapsed, flat: flat)
+            let path = NotchGeometry.outline(
+                in: rect, ear: shape.ear, bottomRadius: shape.bottomRadius,
+                topRadius: shape.topRadius
+            )
+            #expect(rect.height == 28)
+            #expect(path.contains(CGPoint(x: rect.midX, y: rect.midY)))
+            if flat {
+                #expect(shape.ear == 0 && shape.topRadius == 12 && shape.bottomRadius == 12)
+                let outsideCorners = [
+                    (3.0, 3.0), (rect.width - 3.0, 3.0),
+                    (3.0, rect.height - 3.0), (rect.width - 3.0, rect.height - 3.0),
+                ]
+                for (offsetX, offsetY) in outsideCorners {
+                    #expect(!path.contains(CGPoint(x: rect.minX + offsetX, y: rect.minY + offsetY)))
+                }
+                let insideCorners = [
+                    (4.0, 4.0), (rect.width - 4.0, 4.0),
+                    (4.0, rect.height - 4.0), (rect.width - 4.0, rect.height - 4.0),
+                ]
+                for (offsetX, offsetY) in insideCorners {
+                    #expect(path.contains(CGPoint(x: rect.minX + offsetX, y: rect.minY + offsetY)))
+                }
+                #expect(path.contains(CGPoint(x: rect.minX + 0.5, y: rect.midY)))
+                #expect(path.contains(CGPoint(x: rect.maxX - 0.5, y: rect.midY)))
+            } else {
+                #expect(shape.ear == 6 && shape.topRadius == 0 && shape.bottomRadius == 10)
+                #expect(path.contains(CGPoint(x: rect.minX + 3, y: rect.maxY - 0.25)))
+                #expect(path.contains(CGPoint(x: rect.maxX - 3, y: rect.maxY - 0.25)))
+                #expect(path.contains(CGPoint(x: rect.minX + 5, y: rect.maxY - 0.25)))
+                #expect(path.contains(CGPoint(x: rect.maxX - 5, y: rect.maxY - 0.25)))
+                for sampleY in [rect.minY + 0.5, rect.minY + 11, rect.maxY - 6.1] {
+                    #expect(!path.contains(CGPoint(x: rect.minX + 0.5, y: sampleY)))
+                    #expect(!path.contains(CGPoint(x: rect.minX + 5.5, y: sampleY)))
+                    #expect(!path.contains(CGPoint(x: rect.maxX - 5.5, y: sampleY)))
+                    #expect(!path.contains(CGPoint(x: rect.maxX - 0.5, y: sampleY)))
+                }
+                #expect(path.contains(CGPoint(x: rect.minX + 6.5, y: rect.maxY - 6.1)))
+                #expect(path.contains(CGPoint(x: rect.maxX - 6.5, y: rect.maxY - 6.1)))
+            }
+        }
+    #endif
+
+    @Test func collapsedAlignmentAndHotZones() {
+        let flush = geometry(screen)
+        let flushCollapsed = flush.frame(for: .collapsed)
+        #expect(flush.bridge == nil)
+        #expect(flushCollapsed.maxY == flush.top && flushCollapsed.midX == flush.center)
+        #expect(flush.hotZoneContains(CGPoint(x: flush.center, y: flush.top + 0.5)))
+        #expect(!flush.hotZoneContains(CGPoint(x: flush.center, y: flush.top)))
+
+        let bridged = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
+        let bridgedCollapsed = bridged.frame(for: .collapsed)
+        #expect(bridged.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
+        #expect(bridgedCollapsed == CGRect(x: -906, y: 522, width: 212, height: 28))
+        #expect(bridgedCollapsed.maxY == bridged.bridge?.minY)
+        #expect(bridgedCollapsed.midX == bridged.center)
+        #expect(bridged.hotZoneContains(CGPoint(x: bridged.center, y: bridged.top + 0.5)))
+        #expect(!bridged.hotZoneContains(CGPoint(x: bridged.center, y: bridged.top)))
+
+        let flat = NotchGeometry(frame: screen, visible: screen, scale: 2,
+                                 inset: 0, left: nil, right: nil)
+        let flatCollapsed = flat.frame(for: .collapsed)
+        #expect(flat.bridge == nil)
+        #expect(flatCollapsed.maxY == flat.top && flatCollapsed.midX == flat.center)
+        #expect(flat.hotZoneContains(CGPoint(x: flatCollapsed.minX, y: screen.maxY)))
+        #expect(!flat.hotZoneContains(CGPoint(x: flatCollapsed.maxX, y: screen.maxY)))
+        #expect(!flat.hotZoneContains(CGPoint(x: flat.center, y: screen.maxY - 1)))
+    }
+
+    @Test(arguments: [1.0, 1.25, 1.5, 2, 3])
+    func collapsedConstrainedAndScaled(scale: CGFloat) {
+        let short = geometry(CGRect(x: 20, y: 30, width: 280, height: 30), scale: scale)
+        #expect(short.constrained)
+        #expect(short.frame(for: .collapsed).height == short.available.height)
+        let narrow = geometry(CGRect(x: 20, y: 30, width: 80, height: 240), scale: scale)
+        #expect(narrow.constrained)
+        #expect(narrow.frame(for: .collapsed).size == CGSize(width: 48, height: 28))
+        let fractional = CGRect(x: -1456.3, y: -387.9, width: 1380.7, height: 898.8)
+        let notched = geometry(fractional, scale: scale)
+        let flat = NotchGeometry(frame: screen, visible: fractional, scale: scale,
+                                 inset: 0, left: nil, right: nil)
+        let tolerance = 0.501 / scale
+        for layout in [notched, flat] {
+            let collapsed = layout.frame(for: .collapsed)
+            #expect(abs(collapsed.maxY - layout.top) <= tolerance)
+            #expect(abs(collapsed.height - 28) <= 1 / scale + 0.0001)
+            for edge in [collapsed.minX, collapsed.maxX, collapsed.minY, collapsed.maxY] {
                 #expect(abs(edge * scale - (edge * scale).rounded()) < 0.0001)
             }
         }
