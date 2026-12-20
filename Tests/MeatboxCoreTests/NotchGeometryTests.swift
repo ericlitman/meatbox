@@ -52,9 +52,6 @@ struct NotchGeometryTests {
         #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 542, width: 212, height: 20))
         #expect(layout.frame(for: .peek(.row)) == CGRect(x: -1008, y: 466, width: 416, height: 96))
         #expect(layout.frame(for: .peek(.status)).height == 86)
-        let lip = layout.frame(for: .collapsed)
-        let hover = layout.frame(size: CGSize(width: lip.width + 4, height: lip.height + 2))
-        #expect(hover == CGRect(x: -908, y: 540, width: 216, height: 22))
         #expect(layout.bridge == nil)
         let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
         #expect(lower.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
@@ -64,6 +61,51 @@ struct NotchGeometryTests {
         #expect(lower.frame(for: .detail).size == CGSize(width: 620, height: 680))
         #expect(lower.frame(for: .inbox).size == CGSize(width: 520, height: 600))
         #expect(lower.detached().size == CGSize(width: 1080, height: 760))
+    }
+
+    @Test func hotZones() {
+        let cutout = geometry(screen)
+        let visible = CGRect(x: -1600, y: -400, width: 1600, height: 950)
+        let bridged = geometry(visible)
+        func flat(_ frame: CGRect, _ visible: CGRect) -> NotchGeometry {
+            NotchGeometry(frame: frame, visible: visible, scale: 2, inset: 0, left: nil, right: nil)
+        }
+        let menu = flat(screen, visible)
+        let row = flat(screen, screen)
+        let above = screen.offsetBy(dx: 0, dy: screen.height)
+        let short = CGRect(x: -1600, y: 540, width: 1600, height: 10)
+        let cases: [(NotchGeometry, [(CGPoint, Bool)])] = [
+            (cutout, [
+                (CGPoint(x: -800, y: 580), true),
+                (CGPoint(x: -800, y: screen.maxY), true),
+                (CGPoint(x: -800, y: cutout.top), false),
+                (CGPoint(x: -800, y: cutout.top - 0.5), false),
+                (CGPoint(x: left.maxX, y: 580), true),
+                (CGPoint(x: right.minX, y: 580), false),
+                (CGPoint(x: left.maxX - 1, y: 580), false),
+            ]),
+            (bridged, [
+                (CGPoint(x: -800, y: bridged.top + 0.5), true),
+                (CGPoint(x: -800, y: bridged.top), false),
+            ]),
+            (menu, [
+                (CGPoint(x: -834, y: 551), true),
+                (CGPoint(x: -766, y: 551), false),
+                (CGPoint(x: -800, y: 550), false),
+            ]),
+            (row, [
+                (CGPoint(x: -800, y: 599), false),
+                (CGPoint(x: -800, y: 599.5), true),
+                (CGPoint(x: -800, y: screen.maxY), true),
+            ]),
+            (flat(above, above), [(CGPoint(x: -800, y: screen.maxY), false)]),
+            (flat(screen, short), [(CGPoint(x: -800, y: screen.maxY), false)]),
+        ]
+        for (layout, samples) in cases {
+            for (point, expected) in samples {
+                #expect(layout.hotZoneContains(point) == expected)
+            }
+        }
     }
 
     @Test func invalidCutoutUsesFlatEntry() {

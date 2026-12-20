@@ -7,7 +7,6 @@ import SwiftUI
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     let workspace = MacWorkspace()
     lazy var panel = NotchPanelController(workspace: workspace)
-    private lazy var status = StatusItemController(coordinator: self)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
     private var restored = false
     private(set) var locked = false
@@ -226,7 +225,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func togglePanel() {
-        if panel.active || panel.panel.visiting {
+        if panel.active || panel.attachedOpen {
             panel.dismiss(keyboard: true)
         } else {
             panel.resume()
@@ -258,7 +257,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             workspace.setup.lock()
         }
         panel.visibilityChanged()
-        if locked, !panel.surface.visiting {
+        if locked, !panel.surface.visiting || panel.hover.isOpen {
             panel.dismiss()
         }
     }
@@ -292,12 +291,13 @@ extension MacAppCoordinator {
     func updateAttention() {
         let count = workspace.count
         let hideSurround = UserDefaults.standard.bool(forKey: "hideSurround")
-        let hide = hideSurround || !restored || count.isZero
-        status.update(count, showCount: hideSurround)
-        if !hide {
+        let enabled = restored && !hideSurround
+        let hideCollapsed = !enabled || count.isZero
+        let previewOnHover = UserDefaults.standard.object(forKey: "previewOnHover") as? Bool ?? true
+        if !hideCollapsed {
             panel.panel.update(count)
         }
-        panel.setHideCollapsed(hide)
+        panel.setAttention(hideCollapsed: hideCollapsed, hoverEnabled: enabled && previewOnHover)
     }
 
     func resetSurfaces() {
