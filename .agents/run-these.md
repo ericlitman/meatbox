@@ -25,6 +25,14 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
 
 ## Live proof
 
+Run the two-minute disposable-account Bombadil macOS smoke pass on `miniclaw`, the dedicated
+disposable macOS test host whose `~/.meatbox` and `com.meatbox.mac` defaults no real Meatbox
+setup uses. Never run `--disposable-account` on `studio1`, which holds a real publisher profile
+in `~/.meatbox`. Build `meatbox-cli` (release) and unsigned `MeatboxMac` on a build host such
+as `studio1`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `miniclaw`, and run
+`caffeinate -u -i -d -s scripts/bombadil-mac.sh --disposable-account --app <Meatbox.app> --duration 2m --run-limit 60s --gui-wrapper "$HOME/.local/bin/bombadil-run-in-gui-session"`
+with pre- and post-run `--doctor` checks.
+
 Run `cargo run -p meatbox-cli -- serve` and expect schema 1 at `http://127.0.0.1:7420`.
 `curl http://127.0.0.1:7420/health` returns the app name, schema and endpoint as JSON.
 `serve --check --bind invalid` exits 2.
