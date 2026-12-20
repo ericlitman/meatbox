@@ -289,3 +289,33 @@ import Testing
     #expect(harness.removals.accounts.isEmpty)
     #expect(credentials.token(for: first) == nil)
 }
+
+@Test @MainActor func lastAccountRemovedOfflineIsRetriedWithoutAController() async throws {
+    let harness = try ControllerHarness()
+    let account = harness.request.authority.recipientId
+    let credentials = InMemoryCredentialStore()
+    credentials.setToken("token", for: account)
+    let sessions = AccountSessionManager(
+        root: URL.temporaryDirectory.appending(component: UUID().uuidString),
+        credentials: credentials, preferences: harness.defaults
+    )
+    let endpoint = try #require(URL(string: "http://127.0.0.1:7420"))
+    await harness.register()
+    await harness.server.failDeletes(true)
+    try sessions.retire(ServerAccount(id: account, name: "Only", endpoint: endpoint, key: "key"),
+                        device: DeviceId("test"))
+    await harness.controller.disconnect()
+    #expect(credentials.token(for: account) == "token")
+    await harness.server.failDeletes(false)
+    let server = harness.server
+    harness.defaults.set("test", forKey: "notifications.deviceId")
+    await NotificationController.retryRemovals(
+        preferences: harness.defaults,
+        transportFor: { id in sessions.retired.contains { $0.id == id } ? server : nil },
+        removed: { try? sessions.forget($0) }
+    )
+    #expect(await server.deletes == 2)
+    #expect(harness.removals.accounts.isEmpty)
+    #expect(credentials.token(for: account) == nil)
+    #expect(sessions.retired.isEmpty)
+}

@@ -97,6 +97,7 @@ final class MacWorkspace {
                     }
                     try await activate(first)
                 } else {
+                    await retryRemovals()
                     coordinator?.panel.visit(.setup)
                     let discovery = Task { try await discover() }
                     bootstrap = discovery
@@ -334,6 +335,13 @@ extension MacWorkspace {
             try await activate(next)
         }
         await refresh()
+        await retryRemovals()
+    }
+
+    private func retryRemovals() async {
+        guard notifications == nil else { return }
+        await NotificationController.retryRemovals(transportFor: { pushTransport(for: $0) },
+                                                   removed: { try? sessions.forget($0) })
     }
 
     func save(_ list: [SavedAccount]) throws {

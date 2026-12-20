@@ -342,6 +342,13 @@ extension IOSAppCoordinator {
             settings = false
             await refresh()
         }
+        await retryRemovals()
+    }
+
+    func retryRemovals() async {
+        guard notifications == nil else { return }
+        await NotificationController.retryRemovals(transportFor: { pushTransport(for: $0) },
+                                                   removed: { try? sessions.forget($0) })
     }
 
     func replaceEndpoint(_ account: InboxAccount) {
