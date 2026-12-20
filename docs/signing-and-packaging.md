@@ -95,19 +95,25 @@ lacks `com.meatbox.enrollment`. Reauthorize T3 to create a grant generation for 
 installation. For an installed signed build, quit the GUI and verify an outbound wake through
 the managed service.
 
-The helper bundle shares the app's `com.apple.application-identifier` so macOS accepts its
-provisioning profile. That identifier lets it read every item in the app-ID Keychain group, so
-the GUI keeps owner tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the
-device-only, nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed
-first in the signed entitlements. At launch, and again before it starts or registers the
-helper, the app moves every such item from the app-ID group or the legacy file keychain into
-that group and deletes the old copy. If that move fails, the helper does not start. Reads,
-writes and removals also move or delete any old copy, and fail instead of reporting a missing
-or removed item when the keychain refuses.
+The helper bundle has its own bundle ID, the app ID plus `.helper`, so LaunchServices and
+Notification Center resolve the app's ID only to `Meatbox.app`, while it keeps the app's
+`com.apple.application-identifier` for its provisioning profile and Keychain group. That
+identifier lets it read every item in the app-ID Keychain group, so the GUI keeps owner
+tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the device-only,
+nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed first in the
+signed entitlements. At launch, and again before it starts or registers the helper, the app
+moves every such item from the app-ID group or the legacy file keychain into that group and
+deletes the old copy. If that move fails, the helper does not start. Reads, writes and
+removals also move or delete any old copy, and fail instead of reporting a missing or removed
+item when the keychain refuses.
 
 A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifierPrefix` or
 `DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The
-helper copies its version from the app's built `Info.plist`.
+helper copies its version from the app's built `Info.plist`. On upgrades, LaunchServices can
+keep records of older helper copies registered under the app's ID (for example, old
+`DerivedData` builds) until
+`/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <path to that MeatboxHelper.app>`
+removes them.
 
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3

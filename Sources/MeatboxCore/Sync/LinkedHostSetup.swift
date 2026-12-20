@@ -349,12 +349,12 @@
         static let pinnedInstall = """
         file=$(mktemp) && \\
         curl -fsSL -o "$file" https://raw.githubusercontent.com/ericlitman/meatbox/\
-        147111f0f55b6714fcc10a7d6a8230054ca206b0/scripts/install.sh && \\
+        37f4846268ae3c568947304fbd31f4c88902ce81/scripts/install.sh && \\
         if command -v sha256sum >/dev/null; then sum=$(sha256sum "$file"); \
         else sum=$(shasum -a 256 "$file"); fi && \\
         test "${sum%% *}" = \
         6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1 && \\
-        sh "$file" --version v0.1.0 --install-dir "$HOME/.local/share/meatbox/bin"
+        sh "$file" --version v0.1.2 --install-dir "$HOME/.local/share/meatbox/bin"
         """
 
         static func publisherCommand(
@@ -366,20 +366,22 @@
             \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
             --key=\(quote(key)) --environment-id \(quote(environment))
             """
-            if let grant {
-                return """
-                if ! test -x \(binary) || ! \(binary) setup publisher --help 2>&1 \
-                | grep -q -- '--grant'; then
-                echo 'Install a Meatbox CLI with publisher grant support and retry.' >&2
-                exit 1
-                fi
-                \(command) --grant=\(quote(grant))
-                """
+            let ready = grant == nil
+                ? "\(binary) setup publisher --help >/dev/null 2>&1"
+                : "\(binary) setup publisher --help 2>&1 | grep -q -- '--grant'"
+            let install = """
+            if ! test -x \(binary) || ! \(ready); then
+            \(pinnedInstall)
+            fi
+            """
+            guard let grant else {
+                return "\(install) && \(command)"
             }
             return """
-            if ! test -x \(binary) || ! \(binary) setup publisher --help >/dev/null 2>&1; then
-            \(pinnedInstall)
-            fi && \(command)
+            \(install) && if ! \(ready); then
+            echo 'Install a Meatbox CLI with publisher grant support and retry.' >&2
+            exit 1
+            fi && \(command) --grant=\(quote(grant))
             """
         }
 

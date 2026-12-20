@@ -26,6 +26,7 @@
 				B00000000000000000000139,
 				B0000000000000000000013A,
 				B0000000000000000000013B,
+				B00000000000000000000147,
 				B00000000000000000000004,
 				B00000000000000000000003,
 			);
@@ -193,7 +194,7 @@
 		B00000000000000000000146 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (B00000000000000000000148);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B000000000000000000000CD = {
@@ -396,6 +397,17 @@
 			isa = PBXBuildFile;
 			productRef = B00000000000000000000142;
 		};
+		B00000000000000000000147 = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder;
+			name = "decision-cards";
+			path = "../fixtures/synthetic/decision-cards";
+			sourceTree = "<group>";
+		};
+		B00000000000000000000148 = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000147;
+		};
 		B00000000000000000000144 = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -406,7 +418,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\"\n";
+			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\" && /bin/sh \"$SRCROOT/MeatboxMac/check-bundle-identity.sh\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
 		};
 	};
 	rootObject = B00000000000000000000001;

@@ -176,7 +176,7 @@
             lastRefresh = Date()
         }
 
-        func close() throws {
+        public func close() throws {
             engine.drafts.close()
             active = false
             deadlineTask?.cancel()

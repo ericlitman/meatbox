@@ -30,6 +30,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         if Bundle.main.bundleURL.pathExtension == "app" {
             workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
                 NSApplication.shared.registerForRemoteNotifications()
+            } received: { [weak self] in
+                Task { await self?.workspace.refresh() }
             }
         }
         workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
@@ -279,6 +281,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 }
 
 extension MacAppCoordinator {
+    func application(_: NSApplication, didReceiveRemoteNotification _: [String: Any]) {
+        Task { await workspace.refresh() }
+    }
+
     private func observeAttention() {
         withObservationTracking {
             _ = workspace.count

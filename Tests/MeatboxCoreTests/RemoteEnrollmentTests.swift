@@ -201,4 +201,84 @@ import Testing
             #expect(!files.fileExists(atPath: output.path))
         }
     }
+
+    enum PublisherCLI: String, Sendable {
+        case lacking = "Usage: meatbox setup publisher"
+        case granted = "      --grant <GRANT>"
+
+        var script: String {
+            """
+            #!/bin/sh
+            if [ "$*" = "setup publisher --help" ]; then echo '\(rawValue)'; exit 0; fi
+            printf '%s\\n' "$@" > "$HOME/arguments"
+            """
+        }
+
+        static func host(installed: Self?, release: Self, home: URL) throws -> URL {
+            let bin = home.appending(path: ".local/share/meatbox/bin")
+            let files = FileManager.default
+            try files.createDirectory(at: bin, withIntermediateDirectories: true)
+            func write(_ url: URL, _ script: String) throws {
+                try script.write(to: url, atomically: true, encoding: .utf8)
+                try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            }
+            try write(bin.appending(path: "curl"), """
+            #!/bin/sh
+            printf '%s' "$4" > "$HOME/download"
+            cp "$HOME/installer" "$3"
+            """)
+            try write(bin.appending(path: "sha256sum"), """
+            #!/bin/sh
+            echo "6c1658c0445dbdb594f02e202f0fc5d1486340d7862cf34d107f043c5f079ae1  $1"
+            """)
+            try write(home.appending(path: "installer"), """
+            printf '%s\\n' "$@" > "$HOME/install"
+            cp "$HOME/release" "$4/meatbox"
+            """)
+            try write(home.appending(path: "release"), release.script)
+            if let installed {
+                try write(bin.appending(path: "meatbox"), installed.script)
+            }
+            return bin
+        }
+    }
+
+    @MainActor @Test(arguments: [
+        (nil, .granted), (.lacking, .granted), (.granted, .lacking), (.lacking, .lacking),
+    ] as [(PublisherCLI?, PublisherCLI)])
+    func grantedPublisherInstallsPinnedRelease(
+        installed: PublisherCLI?, release: PublisherCLI
+    ) throws {
+        let home = testDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let bin = try PublisherCLI.host(installed: installed, release: release, home: home)
+        let shell = Process()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", LinkedHostSetup.publisherCommand(
+            url: "https://example.invalid", accountId: "account", key: "key",
+            environment: "host", grant: "grant 'value'"
+        )]
+        shell.environment = ["HOME": home.path, "PATH": "\(bin.path):/usr/bin:/bin",
+                             "TMPDIR": home.path]
+        try shell.run()
+        shell.waitUntilExit()
+        let upgraded = installed != .granted
+        let ready = upgraded ? release : installed
+        #expect(shell.terminationStatus == (ready == .granted ? 0 : 1))
+        func read(_ name: String) -> String? {
+            try? String(contentsOf: home.appending(path: name), encoding: .utf8)
+        }
+        if upgraded {
+            #expect(read("download") == "https://raw.githubusercontent.com/ericlitman/meatbox/"
+                + "37f4846268ae3c568947304fbd31f4c88902ce81/scripts/install.sh")
+            #expect(read("install") == "--version\nv0.1.2\n--install-dir\n\(bin.path)\n")
+        } else {
+            #expect(read("download") == nil)
+        }
+        let arguments = [
+            "setup", "publisher", "--url", "https://example.invalid", "--account-id", "account",
+            "--key=key", "--environment-id", "host", "--grant=grant 'value'", "",
+        ]
+        #expect(read("arguments") == (ready == .granted ? arguments.joined(separator: "\n") : nil))
+    }
 #endif

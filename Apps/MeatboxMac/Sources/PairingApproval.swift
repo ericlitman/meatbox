@@ -313,12 +313,13 @@ struct RequestApproval: View {
     let address: String
     let request: (ServerAccount, @escaping @MainActor @Sendable (String) -> Void) async throws
         -> Void
+    var active: Binding<Bool>?
     @State private var code: String?
     @State private var problem: PairingProblem?
     @State private var attempt: Task<Void, Never>?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let stack = VStack(alignment: .leading, spacing: 8) {
             if attempt != nil {
                 if let code {
                     Text("Match this code on a connected device.")
@@ -345,6 +346,13 @@ struct RequestApproval: View {
             }
         }
         .onDisappear { cancel() }
+        #if os(iOS)
+            if attempt != nil || !candidates.isEmpty || canEnterAddress || problem != nil {
+                stack
+            }
+        #else
+            stack
+        #endif
     }
 
     private var canEnterAddress: Bool {
@@ -354,11 +362,13 @@ struct RequestApproval: View {
 
     private func begin(_ candidate: ServerAccount?) {
         problem = nil
+        active?.wrappedValue = true
         attempt = Task {
             defer {
                 if !Task.isCancelled {
                     attempt = nil
                     code = nil
+                    active?.wrappedValue = false
                 }
             }
             do {
@@ -384,5 +394,6 @@ struct RequestApproval: View {
         attempt?.cancel()
         attempt = nil
         code = nil
+        active?.wrappedValue = false
     }
 }
