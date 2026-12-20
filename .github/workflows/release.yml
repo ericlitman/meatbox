@@ -191,6 +191,7 @@ jobs:
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             PROVISIONING_PROFILE_SPECIFIER="$MAC_PROFILE_NAME" ENABLE_HARDENED_RUNTIME=YES \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp" MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
             MEATBOX_MAC_ENTITLEMENTS=MeatboxMac/MeatboxMacPush.entitlements \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_MAC_PROFILE_PATH="$MAC_PROFILE_PATH" \
@@ -227,6 +228,8 @@ jobs:
           assert helper["keychain-access-groups"] == [delivery]
           assert "com.apple.developer.aps-environment" not in helper and "aps-environment" not in helper
           assert "keychain-access-groups" not in cli
+          for bundle in (app, helper, cli):
+              assert "com.apple.security.get-task-allow" not in bundle
           PY
       - name: Package and notarize Meatbox.dmg
         if: steps.gate.outputs.enabled == 'true'
