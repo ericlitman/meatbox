@@ -789,7 +789,7 @@ for path in paths:
     menu = menu_origin = ""
     stepped = None
     background = opening_bg = inline_web = scrolled = expanded = False
-    selected = sent = returned = raised = False
+    selected = sent = raised = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -837,7 +837,7 @@ for path in paths:
             if not applied:
                 pending = None
                 menu = ""
-                selected = raised = False
+                raised = False
             elif tag != "Wait":
                 pending = None
                 if is_recovery:
@@ -846,8 +846,6 @@ for path in paths:
                         pending = previous_time
                 else:
                     control = next((key for key, p in before["paths"].items() if p == target), None)
-                    if tag != "Scroll" and (tag != "Press" or control != "send"):
-                        selected = False
                     if tag != "CloseWindow":
                         raised = False
                     if control:
@@ -891,7 +889,7 @@ for path in paths:
                         coverage["filters"] |= pressed == "filters" and screen == "filters"
                         if pressed in ("evidence", "walkthrough", "review", "disposable"):
                             coverage["decision_card"] |= screen == pressed
-                        if returned and pressed == "history" and screen == "receipt":
+                        if sent and pressed == "history" and screen == "receipt":
                             coverage["answered_history"] |= after["cobalt"]
                     if (source == "filters" and screen == "inbox" and pressed == trigger
                             and pressed in sections and after["scope"] == sections[pressed]):
@@ -900,9 +898,10 @@ for path in paths:
                         rows = len(after["rows"])
                         if pressed == "all":
                             restored = after["rows"]
-                            result = (len(origin["baseline"]) > 0
+                            result = (origin["scope"] not in ("", "All") and after["consistent"]
+                                      and len(origin["baseline"]) > 0
                                       and set(origin["baselineHeadings"]) <= headings
-                                      and all(row in restored or (row == "disposable"
+                                      and all(row in restored or (row == "disposable" and sent
                                                                   and "history" in restored)
                                               for row in origin["baseline"]))
                         else:
@@ -945,12 +944,10 @@ for path in paths:
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
                             and origin["cobalt"] and not origin["amber"]):
-                        returned = (screen == "inbox" and "history" in after["rows"]
-                                    and "disposable" not in after["rows"])
-                        if returned or (screen == "receipt" and after["cobalt"]):
+                        if ((screen == "inbox" and "history" in after["rows"]
+                                and "disposable" not in after["rows"])
+                                or (screen == "receipt" and after["cobalt"])):
                             sent = coverage["card_submission"] = coverage["send_receipt"] = True
-                    if sent and source == "receipt" and pressed == "inbox" and screen == "inbox":
-                        returned = True
                     if (kind == "Press" and screen != source and screen != "unknown"
                             and stepped is not pending):
                         stepped = pending

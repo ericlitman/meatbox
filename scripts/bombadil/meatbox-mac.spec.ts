@@ -218,9 +218,10 @@ function observe(state: MacAppState) {
 
 type View = ReturnType<typeof observe>;
 
-function facts(v: View, baseline: string[], baselineHeadings: string[]) {
+function facts(v: View, baseline: string[], baselineHeadings: string[], sent: boolean) {
   return {
-    baseline, baselineHeadings, screen: v.screen, empty: !v.query, searched: v.query === query,
+    baseline, baselineHeadings, sent,
+    screen: v.screen, empty: !v.query, searched: v.query === query,
     rows: v.rows,
     noMatches: v.noMatches, scope: v.scope, headings: v.headings,
     consistent: v.consistent,
@@ -243,10 +244,10 @@ const results = {
   to_answer: (s: Facts) => isolated(s, "To answer"),
   answered: (s: Facts) => isolated(s, "Answered"),
   reference: (s: Facts) => isolated(s, "Reference"),
-  all: (s: Facts) => s.screen === "inbox" && s.scope === "All" && s.baseline.length > 0 &&
-    s.baselineHeadings.every((h) => s.headings.includes(h)) &&
+  all: (s: Facts) => s.screen === "inbox" && s.scope === "All" && s.consistent &&
+    s.baseline.length > 0 && s.baselineHeadings.every((h) => s.headings.includes(h)) &&
     s.baseline.every((row) => s.rows.includes(row) ||
-      (row === "disposable" && s.rows.includes("history"))),
+      (row === "disposable" && s.sent && s.rows.includes("history"))),
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
   send: (s: Facts) => (s.screen === "receipt" && s.cobalt) ||
     (s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
@@ -290,7 +291,7 @@ function triggerFor(v: View): Phase | "" {
       if (p.to_answer && !completed.has("to_answer")) return "to_answer";
       if (p.answered && hasAnswers && !completed.has("answered")) return "answered";
       if (p.reference && !completed.has("reference")) return "reference";
-      if (p.all && !completed.has("all")) return "all";
+      if (p.all && v.scope && v.scope !== "All" && !completed.has("all")) return "all";
       break;
     case "settings":
       if (p.window && !completed.has("window_raise")) return "window_raise";
@@ -314,12 +315,15 @@ function triggerFor(v: View): Phase | "" {
 const controls = extract((raw: JSON) => {
   const view = observe(raw as MacAppState);
   const { screen } = view;
-  if (screen === "filters") view.query = previous?.query ?? "";
+  if (screen === "filters") {
+    view.query = previous?.query ?? "";
+    view.scope = previous?.scope ?? "";
+  }
   if (screen === "inbox" && view.scope !== "All") {
     view.consistent &&= view.headings.every((h) => h === view.scope) &&
       !(completed.has("send") && view.rows.includes("disposable"));
   }
-  const state = facts(view, baseline, baselineHeadings);
+  const state = facts(view, baseline, baselineHeadings, completed.has("send"));
   if (pending && results[pending](state)) {
     completed.add(pending);
     pending = "";
@@ -350,7 +354,7 @@ const controls = extract((raw: JSON) => {
     background, pictured, inline, hasAnswers, history, returning, setup };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
-  ...facts(v, v.baseline, v.baselineHeadings), trigger: v.trigger,
+  ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send")), trigger: v.trigger,
 })).named("surface");
 
 function transition(phase: Phase) {
@@ -465,6 +469,8 @@ const explore = actions((): ActionTemplate[] => {
     case "other": add("inbox", "back"); break;
     case "evidence": add("inbox", "background"); break;
     case "disposable":
+      if (!v.cobalt || v.completed.includes("send")) add("inbox");
+      break;
     case "receipt":
     case "walkthrough":
     case "review": add("inbox"); break;
