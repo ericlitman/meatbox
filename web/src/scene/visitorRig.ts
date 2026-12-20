@@ -199,7 +199,7 @@ function leg(root: T.Group, side: number, pants: T.Material, kind: VisitorKind) 
     bone.scale.y = axis.length()
     bone.quaternion.setFromUnitVectors(up, axis.normalize())
   }
-  return (hip: T.Vector3, reach: number, lift: number, length: number, tread = 0) => {
+  function step(hip: T.Vector3, reach: number, lift: number, length: number, tread = 0) {
     const top = hip.clone()
     top.x += side * 0.089
     top.y -= 0.035
@@ -216,6 +216,7 @@ function leg(root: T.Group, side: number, pants: T.Material, kind: VisitorKind) 
     align(upper, top, knee.position)
     align(lower, knee.position, ankle)
   }
+  return { step, foot }
 }
 
 export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
@@ -241,7 +242,7 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
       kind !== 'deliveryGuy',
     )
     sleeve.shoulder.position.set(side * (suit ? 0.191 : 0.169), 0.454, 0.063)
-    return { side, sleeve, step: leg(root, side, pants, kind) }
+    return { side, sleeve, ...leg(root, side, pants, kind) }
   })
   const pose = {
     elevation: 0,
@@ -291,12 +292,28 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
     sleeve.reach([...wrist.toArray(), 0, 0.25 + (curl - 0.25) * weight], 0, angle, elbow)
   }
 
-  function draw(time: number) {
-    const { stride, swing, crouch, bend, turn, nod, twist } = pose
+  const feet = limbs.map(({ foot }) => foot)
+  function placeFeet() {
+    const { stride, swing, crouch } = pose
     const lift = Math.abs(swing)
-    const breath = sin(time * 1.88)
     const hipHeight = height + pose.elevation - 0.262 * crouch + 0.026 * lift
     pelvis.position.set(0.021 * swing, hipHeight, -0.123 * crouch)
+    for (const { side, step } of limbs) {
+      const leg = side > 0 ? 1 : 0
+      step(
+        pelvis.position,
+        side * stride * pose.stepLength + pose.footing[leg],
+        Math.max(0, side * swing) * (kind === 'janitor' ? 0.044 : 0.077),
+        (height - 0.096) / 2,
+        pose.treads[leg],
+      )
+    }
+    return feet
+  }
+
+  function draw(time: number) {
+    const { stride, swing, bend, turn, nod, twist } = pose
+    const breath = sin(time * 1.88)
     torso.rotation.set(
       hunch + bend + 0.009 * breath,
       twist + stride * 0.057,
@@ -316,18 +333,11 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
       eye.pupil.scale.z = 1 - blink * 0.4
       eye.pupil.position.x = turn * 0.011
     }
-    for (const { side, step } of limbs) {
-      const leg = side > 0 ? 1 : 0
-      step(
-        pelvis.position,
-        side * stride * pose.stepLength + pose.footing[leg],
-        Math.max(0, side * swing) * (kind === 'janitor' ? 0.044 : 0.077),
-        (height - 0.096) / 2,
-        pose.treads[leg],
-      )
+    placeFeet()
+    for (const { side } of limbs) {
       grip(side, new T.Vector3(), 0)
     }
   }
-  return { kind, group, root, world, pose, draw, grip, mouth }
+  return { kind, group, root, world, pose, draw, grip, mouth, placeFeet }
 }
 export type VisitorRig = ReturnType<typeof createVisitorRig>

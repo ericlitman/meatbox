@@ -9,6 +9,13 @@ export const hallway: Stop[] = [
   [-3.95, -3.56],
   [-3.34, -2.39],
 ]
+export const sideHall: Stop[] = [
+  [6.2, -0.2],
+  [7.36, -0.246],
+  [8.61, -0.56],
+  [9.77, -1.133],
+  [10.06, -2.56],
+]
 export const behind: Stop[] = [...hallway, [-2.52, -1.95], [-0.73, -1.89]]
 export function beat(phase: string, duration: number, render: (t: number) => void): Step {
   return { phase, duration, run: (p) => render(T.MathUtils.smoothstep(p, 0, 1)) }

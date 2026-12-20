@@ -291,6 +291,18 @@ export function createCoolerTrip(
     }
   }
 
+  const feet = [leftLeg.foot, rightLeg.foot]
+  function placeFeet() {
+    if (!away) return []
+    const { roll, stand, yaw, press } = body
+    root.position.copy(path.getPointAt(body.walk))
+    root.position.z += (1 - roll) * 0.277 - roll * (1 - stand) * 0.303
+    root.position.x -= 0.165 * press
+    root.rotation.y = yaw
+    legs()
+    return feet
+  }
+
   function draw(time: number) {
     const cup = new T.Vector3(...location)
     for (const { shadow } of soles) shadow.visible = away
@@ -300,11 +312,7 @@ export function createCoolerTrip(
     }
     const { roll, stand, stride, yaw, crouch, reach, press, sip, anger, crush, gaze } = body
     base.position.z -= roll * 0.626
-    root.position.copy(path.getPointAt(body.walk))
-    root.position.z += (1 - roll) * 0.277 - roll * (1 - stand) * 0.303
-    root.position.x -= 0.165 * press
-    root.rotation.y = yaw
-    legs()
+    placeFeet()
     for (const { leg, shadow } of soles) {
       leg.foot.getWorldPosition(shadow.position)
       shadow.material.opacity =
@@ -399,6 +407,7 @@ export function createCoolerTrip(
   return {
     perform,
     visitPoster,
+    placeFeet,
     draw,
     update: water.update,
     water,

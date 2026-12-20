@@ -255,7 +255,7 @@ export function createTrashOverflow(
     yield move('returnToDesk', 0.78, { chair: 0, left: restLeft, right: restRight }, 0.156)
     papers.release()
   }
-  return { perform, state: basket.state }
+  return { perform, basket, state: basket.state }
 }
 
 const gathered = new T.Vector3(0.05, 0.863, -0.063)

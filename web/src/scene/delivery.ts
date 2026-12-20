@@ -2,7 +2,7 @@ import * as T from 'three'
 import { emitCue } from './cues'
 import type { createDesk } from './desk'
 import { createCart, ream, thickness } from './mailCart'
-import { beat, turn, walk, type Stop } from './visitorMotion'
+import { beat, sideHall, turn, walk, type Stop } from './visitorMotion'
 import type { VisitorRig } from './visitorRig'
 
 const { PI, sin, cos } = Math
@@ -156,7 +156,9 @@ export function createDelivery(rig: VisitorRig, desk: ReturnType<typeof createDe
     yield* push(
       'enter',
       [
-        [5.78, -1.68],
+        ...sideHall.slice().reverse(),
+        [4.99, -0.72],
+        [3.52, -1.61],
         [2.324, -1.68],
       ],
       true,

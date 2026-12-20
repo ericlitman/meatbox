@@ -163,6 +163,24 @@ export function createFoley(context: AudioContext, room: AudioNode) {
         knock(0, 0.104, 362, 207, 0.047)
         click(0, 1470, 0.049)
         break
+      case 'paperCrush':
+        for (let i = 0; i < 9; i++) {
+          rustle(i * 0.014, 0.084, 2400 + Math.random() * 3500, 0.2)
+        }
+        knock(0.054, 0.098, 270, 130, 0.084)
+        break
+      case 'paperKick':
+        click(0, 3100, 0.132)
+        rustle(0.008, 0.19, 4200, 0.19, 0.012, 1220)
+        rustle(0.12, 0.53, 960, 0.14, 0.057, 3400)
+        break
+      case 'wireRattle':
+        for (const t of [0, 0.2, 0.45, 0.71, 0.92]) {
+          click(t, 3850, 0.096)
+          knock(t, 0.32, 1380, 1352, 0.029)
+          knock(t + 0.025, 0.25, 2160, 2130, 0.021)
+        }
+        break
       case 'paperFold':
         rustle(0, 0.27, 1400, 0.23, 0.085, 4700)
         rustle(0.09, 0.16, 3500, 0.17, 0.035, 1750)

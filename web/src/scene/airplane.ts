@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { floorMotion, halfSpan, nose, tail, trackShoes, wingStart } from './floorPhysics'
 import { emitCue } from './cues'
 import { contact, material, mesh } from './model'
 import { pageY, workZ, type createPaperFeed } from './paper'
@@ -19,13 +20,13 @@ function foldedPaper(scene: T.Scene) {
     for (const side of [-1, 1]) {
       const offset = 4 + side * 4
       const inset = 4 + side * 2
-      vertices.setXYZ(offset, lerp(-0.196, 0.119, corners), 0.046 * wings, side * 0.152)
-      vertices.setXYZ(offset + 1, 0.196, 0.044 * wings, side * 0.152)
-      vertices.setXYZ(inset, -0.196, 0, side * lerp(0.055, 0.002, corners))
-      vertices.setXYZ(inset + 1, 0.196, 0, side * lerp(0.055, 0.019, wings))
+      vertices.setXYZ(offset, lerp(nose, wingStart, corners), 0.046 * wings, side * halfSpan)
+      vertices.setXYZ(offset + 1, tail, 0.044 * wings, side * halfSpan)
+      vertices.setXYZ(inset, nose, 0, side * lerp(0.055, 0.002, corners))
+      vertices.setXYZ(inset + 1, tail, 0, side * lerp(0.055, 0.019, wings))
     }
-    vertices.setXYZ(4, -0.196, 0, 0)
-    vertices.setXYZ(5, 0.196, -0.061 * wings, 0)
+    vertices.setXYZ(4, nose, 0, 0)
+    vertices.setXYZ(5, tail, -0.061 * wings, 0)
     vertices.needsUpdate = true
     geometry.computeVertexNormals()
     geometry.computeBoundingSphere()
@@ -39,6 +40,7 @@ function foldedPaper(scene: T.Scene) {
     }
     plane.position.y = 0.002 - bottom
     shadow.position.set(plane.position.x, 0.003, plane.position.z)
+    shadow.rotation.set(-Math.PI / 2, plane.rotation.y, 0, 'YXZ')
     shadow.material.opacity = 0.46
   }
   return { plane, shadow, crease, land }
@@ -52,15 +54,23 @@ export function createAirplane(
   ritual: ReturnType<typeof createRitual>,
 ) {
   const { move } = ritual
-  const wreckage: Craft[] = []
+  const wreckage: (Craft & ReturnType<typeof floorMotion>)[] = []
   const recycled: Craft[] = []
+  let track = trackShoes()
 
-  function collect(craft: Craft) {
+  function update(dt: number, feet: T.Group[]) {
+    const shoes = track(feet, dt)
+    for (const craft of wreckage) craft.update(dt, shoes)
+  }
+
+  function collect(craft: (typeof wreckage)[number]) {
     const index = wreckage.indexOf(craft)
     if (index < 0) return
     wreckage.splice(index, 1)
+    if (!wreckage.length) track = trackShoes()
     craft.plane.visible = false
     craft.plane.scale.setScalar(1)
+    craft.shadow.scale.setScalar(1)
     craft.shadow.material.opacity = 0
     recycled.push(craft)
   }
@@ -225,11 +235,11 @@ export function createAirplane(
       plane.rotation.x = -0.23 * (1 - t)
       land()
     })
-    wreckage.push(craft)
+    wreckage.push({ ...craft, ...floorMotion(plane, shadow) })
     yield move('observeWreck', 0.66, {})
     emitCue('airplaneVerdict')
     yield move('defeat', 1.46, { right: restRight, turn: -0.105, look: -0.47, nod: 0.37, sigh: 1 })
   }
 
-  return { perform, wreckage, collect, count: () => wreckage.length }
+  return { perform, wreckage, update, collect, count: () => wreckage.length }
 }

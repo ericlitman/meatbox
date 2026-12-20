@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { emitCue } from './cues'
 import { box, curve, joint, material } from './model'
-import { beat, behind, hallway, turn, walk } from './visitorMotion'
+import { beat, behind, hallway, sideHall, turn, walk } from './visitorMotion'
 import type { VisitorRig } from './visitorRig'
 import type { createWater } from './water'
 
@@ -135,7 +135,8 @@ export function createSuitMan(rig: VisitorRig) {
         [-0.92, 1.11],
         [0.43, 1.105],
         [1.79, 0.762],
-        [4.8, 1],
+        [4.36, 0.09],
+        ...sideHall,
       ],
       { enter: true },
     )

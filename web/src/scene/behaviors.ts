@@ -1,7 +1,6 @@
 import * as T from 'three'
 import { socket, type Fluorescent } from './fluorescent'
-import { createVisitors } from './visitors'
-import type { VisitorKind } from './visitorRig'
+import { createVisitors, type Visit } from './visitors'
 import { createAirplane } from './airplane'
 import { createSeated } from './seated'
 import type { createCharacter } from './character'
@@ -57,7 +56,7 @@ export function createBehaviors(
   const trash = createTrashOverflow(scene, papers, ritual)
   const trip = createCoolerTrip(scene, worker, props, papers, ritual)
   const paperAirplane = createAirplane(scene, papers, ritual)
-  const visitors = createVisitors(scene, desk, trip.water, paperAirplane, fixture)
+  const visitors = createVisitors(scene, desk, trip.water, paperAirplane, fixture, trash.basket)
   const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
   let active: Behavior | null = null
@@ -65,6 +64,7 @@ export function createBehaviors(
   let previousIdle: IdleAct | undefined
   let nextIdle = randFloat(6, 13)
   let next = randFloat(11, 18)
+  let doorGlance = 0
   let stare = 0
   let twitch = 0
   let raised = 0
@@ -162,6 +162,17 @@ export function createBehaviors(
     emitCue('cameraStareEnd')
   }
 
+  function lookAtDoor() {
+    const aim = new T.Quaternion().setFromEuler(new T.Euler(0.024, 1.514, -0.032, 'YXZ'))
+    neck.rotation.y = lerp(neck.rotation.y, 0.41, doorGlance)
+    const inverse = neck.getWorldQuaternion(new T.Quaternion()).invert()
+    head.quaternion.slerp(inverse.multiply(aim), doorGlance)
+    for (const eye of [left, right]) {
+      eye.pupil.position.x = lerp(eye.pupil.position.x, 0.009, doorGlance)
+      eye.pupil.position.y *= 1 - doorGlance
+    }
+  }
+
   function drawStare() {
     const direction = camera.position.clone().sub(head.getWorldPosition(new T.Vector3()))
     const yaw = Math.atan2(direction.x, direction.z)
@@ -197,7 +208,11 @@ export function createBehaviors(
     }
     emitCue('spiralVocal')
     for (let i = 0; i < times; i++) {
-      const strike: Point = [-0.292 + i * 0.084, desktop, i % 2 ? 0.133 : 0.014]
+      const strike: Point = [
+        -0.292 + i * 0.084 + randFloat(-0.033, 0.033),
+        desktop,
+        (i % 2 ? 0.133 : 0.014) + randFloat(-0.048, 0.048),
+      ]
       const speed = 1 - i * 0.092
       if (forehead) {
         yield move('swing', 0.16, {}, 0, (t) => {
@@ -532,7 +547,7 @@ export function createBehaviors(
     fixture.update(dt, !reduced && !blocked && !visitors.active())
     visitors.update(dt, blocked, reduced || reserved)
     const visitor = visitors.active()
-    marks.update(dt)
+    doorGlance = T.MathUtils.damp(doorGlance, active ? 0 : visitors.doorGlance(), 11, dt)
     trip.update(dt)
     if (!active) {
       next -= dt
@@ -542,7 +557,7 @@ export function createBehaviors(
     const { stackCount, queueCount } = papers.state()
     if (fixture.needsCall()) return callMaintenance()
     const busy = visitor || fixture.reserved()
-    if (visitor === 'deliveryGuy' || (busy && reserved)) return
+    if (visitor === 'janitorTrash' || visitor === 'deliveryGuy' || (busy && reserved)) return
     if (stackCount >= overflowThreshold && !busy) {
       if (request?.kind === 'trashOverflow') requests.shift()
       return episode('trashOverflow')
@@ -583,6 +598,7 @@ export function createBehaviors(
   }
 
   function draw(time: number) {
+    if (doorGlance > 0.001) lookAtDoor()
     if (active === 'callMaintenance') drawCall()
     if (stare) drawStare()
     if (raised) drawStamp()
@@ -596,6 +612,11 @@ export function createBehaviors(
   }
   return {
     schedule,
+    updateWreckage(dt: number) {
+      if (paperAirplane.count()) {
+        paperAirplane.update(dt, [...visitors.placeFeet(), ...trip.placeFeet()])
+      }
+    },
     takeBreak,
     draw,
     active: () => active,
@@ -603,7 +624,7 @@ export function createBehaviors(
       if (kind === 'callMaintenance') fixture.triggerBulbOutage()
       else requests.push({ kind, options })
     },
-    triggerVisitor(kind: VisitorKind) {
+    triggerVisitor(kind: Visit) {
       visitors.triggerVisitor(kind, needsRoom(active))
     },
     getVisitorState: visitors.getVisitorState,
@@ -611,5 +632,6 @@ export function createBehaviors(
     getCupCount: trip.count,
     getPuddleOpacity: trip.opacity,
     getForeheadMarkOpacity: marks.opacity,
+    getStampCounts: marks.counts,
   }
 }

@@ -30,11 +30,11 @@ export function impression(word: string) {
 }
 
 function foreheadDecal() {
-  const patch = new T.PlaneGeometry(0.154, 0.046, 24, 6)
+  const patch = new T.PlaneGeometry(0.192, 0.076, 40, 12)
   const vertices = patch.attributes.position
   for (let i = 0; i < vertices.count; i++) {
     const x = vertices.getX(i)
-    const y = vertices.getY(i) + 0.09 + x * 0.05
+    const y = vertices.getY(i) + 0.096
     const high = y > 0.089
     const t = (y - 0.089) / (high ? 0.061 : 0.065)
     const width = 0.14 + t * (high ? -0.018 : 0.006)
@@ -45,49 +45,48 @@ function foreheadDecal() {
   return patch
 }
 
-export function createInkMarks(head: T.Group, desk: T.Group) {
-  const decals = new Map(verdicts.map((word) => [word, impression(word)]))
-  const initial = decals.get(verdicts[0])!
-  function mark(parent: T.Group, geometry: T.BufferGeometry, map: T.Texture) {
-    const surface = new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false })
-    const print = new T.Mesh(geometry, surface)
-    parent.add(print)
-    print.visible = false
-    surface.opacity = 0
-    let age = Infinity
-    return {
-      print,
-      hit() {
-        age = 0
-      },
-      update(dt: number, fade: number, end: number, strength = 1) {
-        age += dt
-        surface.opacity = strength * (1 - T.MathUtils.smoothstep(age, fade, end))
-        print.visible = surface.opacity > 0
-      },
-    }
+function layer(parent: T.Group, shape: T.PlaneGeometry, resolution: number) {
+  const map = texture(resolution, resolution / 2, () => {})
+  const surface = new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false })
+  const print = new T.Mesh(shape, surface)
+  parent.add(print)
+  print.visible = false
+  const ctx = map.image.getContext('2d')!
+  const { width, height } = shape.parameters
+  let count = 0
+  function stamp(die: HTMLCanvasElement, x: number, y: number, angle: number, size: number) {
+    ctx.save()
+    ctx.translate(map.image.width / 2, map.image.height / 2)
+    ctx.scale(map.image.width / width, map.image.height / height)
+    ctx.translate(x, y)
+    ctx.rotate(angle)
+    ctx.globalCompositeOperation = 'multiply'
+    ctx.globalAlpha = 0.69
+    ctx.drawImage(die, -size / 2, -size * 0.19, size, size * 0.38)
+    ctx.restore()
+    count++
+    map.needsUpdate = true
+    print.visible = true
   }
-  const forehead = mark(head, foreheadDecal(), initial)
-  const prints = Array.from({ length: 5 }, () =>
-    mark(desk, new T.PlaneGeometry(0.116, 0.047), initial),
-  )
-  let index = 0
+  return { print, stamp, count: () => count }
+}
+
+export function createInkMarks(head: T.Group, desk: T.Group) {
+  const dies = new Map(verdicts.map((word) => [word, impression(word).image]))
+  const next = () => dies.get(randomVerdict())!
+  const brow = layer(head, foreheadDecal(), 512)
+  const top = layer(desk, new T.PlaneGeometry(1.9, 0.87), 2048)
+  top.print.position.y = desktop + 0.0007
+  top.print.rotation.x = -Math.PI / 2
+  const jitter = T.MathUtils.randFloatSpread
   return {
     forehead() {
-      forehead.print.material.map = decals.get(randomVerdict())!
-      forehead.hit()
+      brow.stamp(next(), jitter(0.076), jitter(0.026), jitter(0.27), 0.103)
     },
-    opacity: () => forehead.print.material.opacity,
+    opacity: () => Number(brow.print.visible),
+    counts: () => ({ desk: top.count(), forehead: brow.count() }),
     desk([x, , z]: Point, yaw: number) {
-      const spot = prints[index++ % prints.length]
-      spot.print.position.set(x, desktop + 0.0007, z)
-      spot.print.material.map = decals.get(randomVerdict())!
-      spot.print.rotation.set(-Math.PI / 2, yaw + Math.PI, 0, 'YXZ')
-      spot.hit()
-    },
-    update(dt: number) {
-      forehead.update(dt, 25, 33)
-      for (const spot of prints) spot.update(dt, 6, 21, 0.76)
+      top.stamp(next(), x, z, -(yaw + Math.PI), 0.116)
     },
   }
 }

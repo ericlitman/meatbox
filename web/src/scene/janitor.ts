@@ -66,7 +66,22 @@ type Debris = {
   mesh: T.Mesh
   shadow: T.Mesh
   flat: boolean
+  sweep?(): void
   collect(): void
+}
+
+const frontRoute: Stop[] = [...hallway, [-1.97, -0.83], [-1.66, 1.14]]
+
+function approachRoute([x, z]: Stop) {
+  if (x < -1.2) return hallway
+  return z > 0 ? frontRoute : behind
+}
+
+function sweepAngle({ x, z }: T.Vector3) {
+  if (z > 7.13 || (Math.abs(x) < 1.23 && z < 0)) return -2.35
+  if (x < -5.84 || (x > 0 && x < 1.78 && Math.abs(z) < 0.71)) return PI / 2
+  if (x > 6.41 || (x < 0 && x > -1.78 && Math.abs(z) < 0.71)) return -0.82
+  return 0
 }
 
 export function createJanitor(
@@ -81,12 +96,13 @@ export function createJanitor(
   const bristles = new T.Vector3()
   let planted = 0
   let working = 0
+  let direction = 0
   const up = new T.Vector3(0, 1, 0)
   function draw() {
     const lift = 1 - planted
     handle.position.copy(world(-0.355, 0.31, 0.449)).lerp(pan, working)
     handle.position.y = 0.083 + 0.226 * lift
-    handle.rotation.y = lerp(root.rotation.y - PI / 2, 0.57, working)
+    handle.rotation.y = lerp(root.rotation.y - PI / 2, 0.57 + direction, working)
     pivot.rotation.x = (PI / 2) * lift
     shadow.position.set(handle.position.x, 0.003, handle.position.z)
     shadow.material.opacity = 0.66 * planted
@@ -116,43 +132,56 @@ export function createJanitor(
         mesh: craft.plane,
         shadow: craft.shadow,
         flat: true,
+        sweep: craft.sweep,
         collect: () => airplanes.collect(craft),
       })),
     ].sort((a, b) => a.mesh.position.x - b.mesh.position.x)
-    let first = true
-    let stop: Stop = [0, 0]
+    let stop: Stop | undefined
+    let route = hallway
     do {
       const seed = pending.shift()
-      const center = seed?.mesh.position.clone() ?? new T.Vector3(0.96, 0.04, -2.22)
+      const center = seed?.mesh.position ?? new T.Vector3(0.96, 0.04, -2.22)
       const cluster = [seed]
       while (
-        pending.length &&
+        !seed?.flat && pending.length && !pending[0].flat &&
         pending[0].mesh.position.x - center.x < 0.235 &&
         Math.abs(pending[0].mesh.position.z - center.z) < 0.35
       ) {
         cluster.push(pending.shift())
       }
-      const x = (center.x + (cluster.at(-1)?.mesh.position.x ?? center.x)) / 2
       cluster.sort((a, b) => (b?.mesh.position.z ?? 0) - (a?.mesh.position.z ?? 0))
-      const spots = cluster.map((item) => item?.mesh.position.clone() ?? center)
-      const front = Math.max(...spots.map((p) => p.z))
-      const onLeft = x < -1.2
-      const next: Stop = [x - 0.412, onLeft ? front + 0.41 : Math.min(-1.61, front + 0.41)]
-      if (first) {
-        yield* walk(rig, 'enter', [...(onLeft ? hallway : behind), next], { enter: true })
-      } else if (stop[0] < -1.2 && !onLeft) {
-        yield* walk(rig, 'reposition', [stop, [-2.52, -1.95], [-0.73, -1.89], next])
-      } else {
-        yield* walk(rig, 'reposition', [stop, next], { speed: 0.51 })
+      const spots = cluster.map((item) => item?.mesh.position ?? center)
+      const offset = (x: number, z: number) => new T.Vector3(x, 0, z).applyAxisAngle(up, direction)
+      function approach(): Stop {
+        direction = seed?.flat ? sweepAngle(center) : 0
+        const at = offset(-0.412, 0.41).add(center)
+        return [at.x, seed?.flat ? at.z : Math.min(-1.61, spots[0].z + 0.41)]
       }
-      first = false
+      const next = approach()
+      const path = approachRoute(next)
+      if (!stop) {
+        yield* walk(rig, 'enter', [...path, next], { enter: true })
+      } else if (path === route) {
+        yield* walk(rig, 'reposition', [stop, next], { speed: 0.51 })
+      } else {
+        const out = route.slice(hallway.length).reverse()
+        const back = path.slice(hallway.length)
+        yield* walk(rig, 'reposition', [stop, ...out, ...back, next])
+      }
       stop = next
-      yield turn(rig, 1.97, 0.38)
-      pan.set(x + 0.185, 0.083, front + 0.329)
-      bristles.copy(spots[0])
+      seed?.sweep?.()
+      const target = approach()
+      if (Math.hypot(target[0] - stop[0], target[1] - stop[1]) > 0.14) {
+        yield* walk(rig, 'followPaper', [stop, target])
+        stop = target
+      }
+      route = approachRoute(stop)
+      yield turn(rig, 1.97 + direction, 0.38)
+      const x = (center.x + Math.max(...spots.map((p) => p.x))) / 2
+      pan.set(x, 0.083, spots[0].z).add(offset(0.185, 0.329))
+      const behindPaper = offset(-0.058, -0.088)
+      bristles.copy(spots[0]).add(behindPaper)
       bristles.y = 0.097
-      bristles.x -= 0.058
-      bristles.z -= 0.088
       yield beat('dustpanSet', 0.77, (t) => {
         working = smoothstep(t, 0, 0.75)
         planted = smoothstep(t, 0.17, 1)
@@ -161,17 +190,17 @@ export function createJanitor(
       })
       emitCue('dustpanSet')
       for (const [i, item] of cluster.entries()) {
-        const start = spots[i]
+        const start = spots[i].clone()
+        const startScale = item?.mesh.scale.clone()
         const startYaw = item?.mesh.rotation.y ?? 0
         const from = bristles.clone()
         yield beat('readyBroom', 0.46, (t) => {
           bristles.lerpVectors(from, start, t)
-          bristles.x -= 0.058 * t
-          bristles.z -= 0.088 * t
+          bristles.addScaledVector(behindPaper, t)
           bristles.y = lerp(from.y, 0.002, t) + 0.082 * sin(PI * t)
           pose.twist = lerp(i ? 0.165 : 0, -0.105, t)
         })
-        const brushEnd = pan.clone().add(new T.Vector3(-0.107, 0, -0.172))
+        const brushEnd = pan.clone().add(offset(-0.107, -0.172))
         emitCue('broomSweep')
         yield beat('broomSweep', 0.74, (t) => {
           const travel = smoothstep(t, 0.055, 0.94)
@@ -180,15 +209,16 @@ export function createJanitor(
             ? lerp(start.y, 0.044, travel)
             : 0.039 + 0.008 * Math.abs(sin(PI * travel * 3)) + 0.014 * travel
           bristles.lerpVectors(start, brushEnd, Math.min(1, travel * 1.25))
-          bristles.x -= 0.058 * (1 - travel)
-          bristles.z -= 0.088 * (1 - travel)
+          bristles.addScaledVector(behindPaper, 1 - travel)
           bristles.y = 0.002
           pose.twist = lerp(-0.105, 0.165, t)
           if (!item) return
           item.mesh.position.copy(at)
           if (item.flat) {
             item.mesh.rotation.y = startYaw + travel * 0.55
-            item.mesh.scale.setScalar(1 - 0.58 * smoothstep(travel, 0.55, 1))
+            const scale = 1 - 0.58 * smoothstep(travel, 0.55, 1)
+            if (startScale) item.mesh.scale.copy(startScale).multiplyScalar(scale)
+            item.shadow.rotation.set(-PI / 2, item.mesh.rotation.y, 0, 'YXZ')
           } else {
             item.mesh.rotation.x = travel * 6.3
           }
@@ -213,8 +243,7 @@ export function createJanitor(
         pose.nod = -0.06 * (1 - t)
       })
     } while (pending.length)
-    const exit = stop[0] < -1.2 ? hallway : behind
-    yield* walk(rig, 'exit', [stop, ...exit.slice().reverse()])
+    yield* walk(rig, 'exit', [stop, ...route.slice().reverse()])
   }
   return { perform, draw }
 }

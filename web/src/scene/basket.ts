@@ -5,6 +5,7 @@ export const stowedX = -1.035
 export const pulledX = -1.855
 export const basketZ = -0.615
 export const rimHeight = 0.386
+const fullThreshold = 16
 const rimRadius = 0.18
 const baseRadius = 0.135
 
@@ -32,7 +33,7 @@ function wireMesh() {
   })
 }
 
-function foldedSheet() {
+export function foldedSheet() {
   const paper = new T.PlaneGeometry(0.19, 0.166, 6, 5)
   paper.rotateX(-Math.PI / 2)
   const points = paper.attributes.position
@@ -49,7 +50,7 @@ export function createBasket(scene: T.Scene) {
   const basket = joint(scene, 'wastebasket', [stowedX, 0, basketZ])
   basket.visible = false
   const steel = material(0x383e43, { metalness: 0.48, roughness: 0.37 })
-  contact(basket, [0, 0.003, 0], 0.65, 0.54, 0.75)
+  const shadow = contact(basket, [0, 0.003, 0], 0.65, 0.54, 0.75)
   cylinder(basket, steel, [0, 0.014, 0], baseRadius, 0.028)
   const rim = new T.TorusGeometry(rimRadius, 0.009, 10, 56)
   mesh(basket, rim, steel, [0, rimHeight, 0]).rotation.x = Math.PI / 2
@@ -65,7 +66,9 @@ export function createBasket(scene: T.Scene) {
   }
 
   const paper = material(0xfffdf4, { side: T.DoubleSide, flatShading: true })
-  const scraps = Array.from({ length: 16 }, () => mesh(basket, foldedSheet(), paper, [0, 0, 0]))
+  const scraps = Array.from({ length: fullThreshold }, () =>
+    mesh(basket, foldedSheet(), paper, [0, 0, 0]),
+  )
   let count = 0
   function fill(amount: number) {
     count += amount
@@ -84,10 +87,21 @@ export function createBasket(scene: T.Scene) {
   fill(10)
 
   return {
+    basket,
+    shadow,
+    scraps,
     fill,
-    slide(t: number) {
+    isFull: () => count >= fullThreshold,
+    topUp() {
+      if (count < fullThreshold) fill(fullThreshold - count)
+    },
+    empty() {
+      count = 0
+      for (const scrap of scraps) scrap.visible = false
+    },
+    slide(t: number, end = pulledX) {
       basket.visible = t > 0
-      basket.position.x = T.MathUtils.lerp(stowedX, pulledX, t)
+      basket.position.x = T.MathUtils.lerp(stowedX, end, t)
     },
     state: () => ({
       position: basket.visible ? 'pulledOut' : 'stowed',

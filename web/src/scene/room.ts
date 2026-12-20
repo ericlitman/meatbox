@@ -134,6 +134,49 @@ function exitDoor(room: T.Group) {
   box(door, jamb, [0.25, 0.05, -0.012], [13.5, 0.1, 0.024])
 }
 
+function sideDoor(room: T.Group) {
+  const jamb = material(0x515953)
+  const steel = material(0x959b99, { metalness: 0.39 })
+  const enamel = material(0x798582)
+  const frame = joint(room, 'side entrance', [7, 0, -0.2])
+  for (const side of [-1, 1]) {
+    const z = side * 0.828
+    box(frame, jamb, [0.082, 1.12, z], [0.242, 2.24, 0.096])
+    box(frame, steel, [0.066, 1.1, side * 0.773], [0.04, 2.2, 0.018])
+  }
+  box(frame, jamb, [0.082, 2.255, 0], [0.242, 0.09, 1.752])
+  box(frame, steel, [0.08, 0.004, 0], [0.246, 0.008, 1.56])
+  const recess = joint(frame, 'recessed door frame', [0.747, 0, 0])
+  recess.rotation.y = 0.605
+  for (const side of [-1, 1]) {
+    box(recess, jamb, [0, 1.1, side * 0.803], [0.102, 2.2, 0.084])
+  }
+  box(frame, enamel, [0.694, 2.27, 0], [1.097, 0.078, 1.49])
+  box(recess, jamb, [0, 2.233, 0], [0.102, 0.066, 1.69])
+  box(frame, enamel, [0.157, 1.1, -0.71], [0.235, 2.2, 0.116])
+  box(frame, enamel, [0.638, 1.1, 0.705], [1.15, 2.2, 0.104])
+  const door = joint(recess, 'open steel door', [0.06, 0, 0.754])
+  door.rotation.y = -T.MathUtils.degToRad(106)
+  box(door, enamel, [0, 1.104, -0.759], [0.053, 2.19, 1.52], 0.005)
+  for (const y of [0.23, 1.14, 2.03]) {
+    box(door, steel, [0, y, 0], [0.065, 0.118, 0.056], 0.01)
+  }
+  for (const side of [-1, 1]) {
+    const x = side * 0.032
+    box(door, steel, [x, 0.144, -0.76], [0.01, 0.23, 1.46])
+    box(door, jamb, [x, 1.59, -1.117], [0.014, 0.68, 0.248])
+    box(door, material(0x394141), [x * 1.3, 1.59, -1.117], [0.01, 0.63, 0.203])
+    box(door, steel, [x, 1, -1.39], [0.021, 0.28, 0.082])
+    box(door, steel, [side * 0.071, 1, -1.33], [0.068, 0.032, 0.18], 0.01)
+  }
+  box(frame, jamb, [-0.013, 0.052, -1.88], [0.026, 0.104, 2.04])
+  box(frame, jamb, [-0.013, 0.052, 4.48], [0.026, 0.104, 7.24])
+  box(frame, jamb, [3.76, 0.052, -0.8], [0.028, 0.104, 4.2])
+  const light = new T.PointLight(0xe1f2ff, 3.15, 3.6, 1.7)
+  light.position.set(2.58, 2.49, -0.49)
+  frame.add(light)
+}
+
 export function createRoom(scene: T.Scene) {
   const room = joint(scene, 'office')
   const wall = concrete(false)
@@ -149,7 +192,10 @@ export function createRoom(scene: T.Scene) {
     for (let i = 0; i < positions.count; i++) {
       point.fromBufferAttribute(positions, i).applyMatrix4(panel.matrix)
       const { x, y, z } = point
-      const corridor = T.MathUtils.smoothstep(-z, 2.4, 9.3) * T.MathUtils.smoothstep(-x, 2.6, 5)
+      const corridor = Math.max(
+        T.MathUtils.smoothstep(-z, 2.4, 9.3) * T.MathUtils.smoothstep(-x, 2.6, 5),
+        0.75 * T.MathUtils.smoothstep(x, 6.95, 10.6),
+      )
       const edgeDistance = pitch
         ? Math.min(Math.abs(x + 6.5), Math.hypot(Math.min(x + 2.6, 0), z - backWall))
         : Math.min(y, height - y)
@@ -169,7 +215,19 @@ export function createRoom(scene: T.Scene) {
   partition(-6.5, -1, 18, Math.PI / 2, 0xf5f8f4)
   partition(-2.6, -6.55, 6.9, -Math.PI / 2, 0x838789)
   partition(-4.55, -10, 3.9, 0, 0x696d71)
-  partition(7, 2.45, 11.1, -Math.PI / 2, 0xbabebe)
+  const inward = -Math.PI / 2
+  partition(7, -2.08, 2.04, inward, 0xbabebe)
+  partition(7, 4.28, 7.24, inward, 0xbabebe)
+  const lintel = wall.clone()
+  lintel.repeat.set(1.72 / height, 0.66 / height)
+  lintel.offset.y = 2.24 / height
+  plane(material(0xbabebe, { map: lintel }), [7, 2.57, -0.2], 1.72, 0.66, 0, inward)
+  partition(8.89, 1.1, 3.78, Math.PI, 0x848d8e)
+  partition(10.78, -1, 4.2, inward, 0xaeb5b7)
+  partition(8.89, backWall, 3.78, 0, 0x696d71)
+  partition(7, -2.08, 2.04, -inward, 0x838789)
+  partition(7, 0.88, 0.44, -inward, 0x838789)
+  sideDoor(room)
 
   partition(0.25, 7.9, 13.5, Math.PI, 0xd0d5d1)
   exitDoor(room)
