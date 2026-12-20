@@ -11,11 +11,14 @@ You need macOS 15 or later and Xcode 16 or later. You do not need Rust. Run thes
 the repository root to download the prebuilt helper, build the Mac app, and launch it.
 
 ```sh
-sh scripts/install.sh --install-dir target/release
+sh scripts/install.sh --version v0.1.1 --install-dir target/release
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 open DerivedData/Build/Products/Debug/Meatbox.app
 ```
+
+If your checkout changes the Rust code after `v0.1.1`, build the helper from source instead, as
+[Docs and development](#docs-and-development) describes.
 
 If Meatbox finds no existing server on your Mac or network, it starts a local server on first
 launch. It installs the bundled agent skill and places the `meatbox` CLI at
@@ -30,8 +33,8 @@ review to open it in a resizable window. Choose **Reattach** to return it to the
 
 ## Send a decision
 
-Keep Meatbox open on your Mac, open Terminal, and send a test decision to the `local` project
-that Mac setup created.
+If this Mac started a fresh local server and has no earlier active CLI account, keep Meatbox
+open, open Terminal, and send a test decision to the `local` project.
 
 ```sh
 "$HOME/.local/share/meatbox/bin/meatbox" ask -p local --wait \
@@ -42,6 +45,9 @@ that Mac setup created.
   --if-wrong "The new colors may make text harder to read." \
   --to-undo "Revert the color changes."
 ```
+
+If you connected to an existing server or already have another active CLI account, pass
+`--account <account-id>` and your project slug (`-p <slug>`), or install the CLI below first.
 
 Open Meatbox on your Mac and pick an option. Terminal prints the decision event after you submit
 your answer.
@@ -91,9 +97,9 @@ xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/Me
 xcrun simctl launch "$UDID" com.meatbox.ios
 ```
 
-QR codes require HTTPS, so pair the simulator against the local Mac server on `127.0.0.1:7420`.
-Choose **Request Approval** in the simulator and compare the code on your Mac to approve the
-device.
+Pair the simulator with the address your Mac server advertises: `http://127.0.0.1:7420` before
+HTTPS setup, or your Tailscale HTTPS address after **Use HTTPS**. Choose **Request Approval** in
+the simulator and compare the code on your Mac to approve the device.
 
 </details>
 
@@ -102,8 +108,12 @@ device.
 Install the prebuilt binary and bundled skill on another Mac or Linux host without Rust.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ericlitman/meatbox/main/scripts/install.sh | sh
-"$HOME/.local/bin/meatbox" install
+installer=$(mktemp) &&
+  curl -fsSL -o "$installer" \
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.1/scripts/install.sh &&
+  sh "$installer" --version v0.1.1 &&
+  "$HOME/.local/bin/meatbox" install &&
+  rm "$installer"
 ```
 
 The installer downloads the prebuilt binary for macOS or Linux on `arm64` or `x64`, verifies its
