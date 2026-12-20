@@ -72,7 +72,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
         polling?.cancel()
         polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -80,14 +79,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 try? await Task.sleep(for: .seconds(15))
             }
         }
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
         coordinator.monitorApprovals()
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }
 
     private func refreshIgnoringCancellation() async {
-        let coordinator = coordinator
-        _ = await Task { await coordinator?.refresh() }.value
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        _ = await Task { await coordinator.refresh() }.value
     }
 }
 
