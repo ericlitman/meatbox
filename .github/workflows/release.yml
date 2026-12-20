@@ -141,6 +141,11 @@ jobs:
         with:
           pattern: meatbox-darwin-*
           path: artifacts
+      - name: Select Xcode 16.4
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_16.4.app
+          xcodebuild -version
       - name: Build universal helper
         if: steps.gate.outputs.enabled == 'true'
         run: |

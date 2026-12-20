@@ -2,25 +2,20 @@
 set -eu
 umask 077
 
-read_secret() {
-    if [ -f "$1" ]; then
-        cat "$1"
-    else
-        printenv "$1"
-    fi
-}
-
 case "$1" in
 version)
     python3 - <<'PY'
 import os, re
 
+identifiers = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+prerelease = False
 if os.environ["GITHUB_EVENT_NAME"] == "push":
     tag = os.environ["GITHUB_REF_NAME"]
-    match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag)
+    match = re.fullmatch(rf"v([0-9]+\.[0-9]+\.[0-9]+)(-{identifiers})?(\+{identifiers})?", tag)
     if not match:
-        raise SystemExit("Expected vMAJOR.MINOR.PATCH with an optional prerelease suffix")
+        raise SystemExit("Expected vMAJOR.MINOR.PATCH[-prerelease][+build]")
     version = match[1]
+    prerelease = match[2] is not None
 else:
     version = os.getenv("INPUT_VERSION")
     if not version:
@@ -30,6 +25,7 @@ else:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Expected MAJOR.MINOR.PATCH")
 print(f"MARKETING_VERSION={version}")
+print(f"PRERELEASE={str(prerelease).lower()}")
 print(f"CURRENT_PROJECT_VERSION={os.environ['GITHUB_RUN_NUMBER']}")
 PY
     ;;
@@ -38,9 +34,9 @@ setup-keychain)
     mkdir -p "$state"
     keychain="$state/signing.keychain-db"
     password=$(openssl rand -hex 32)
-    read_secret "$3" > "$state/certificate.b64"
+    printenv "$3" > "$state/certificate.b64"
     base64 -D -i "$state/certificate.b64" -o "$state/certificate.p12"
-    passphrase=$(read_secret "$4")
+    passphrase=$(printenv "$4")
     security list-keychains -d user > "$state/search-list"
     printf '%s\n' "$keychain" > "$state/keychain"
     security create-keychain -p "$password" "$keychain"

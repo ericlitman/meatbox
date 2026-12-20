@@ -8,28 +8,41 @@ on:
         description: Marketing version (defaults to the workspace version)
         type: string
         required: false
-concurrency:
-  group: testflight-upload
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      marketing_version: ${{ steps.version.outputs.MARKETING_VERSION }}
+      current_project_version: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+      eligible: ${{ github.event_name == 'workflow_dispatch' || steps.version.outputs.PRERELEASE == 'false' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.marketing_version }}
+        run: scripts/apple-signing.sh version >> "$GITHUB_OUTPUT"
   upload:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')
+    needs: prepare
+    if: needs.prepare.outputs.eligible == 'true'
+    concurrency:
+      group: testflight-upload-${{ needs.prepare.outputs.marketing_version }}
+      cancel-in-progress: false
     runs-on: macos-15
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       BUNDLE_PREFIX: ${{ vars.MEATBOX_BUNDLE_PREFIX }}
+      MARKETING_VERSION: ${{ needs.prepare.outputs.marketing_version }}
+      CURRENT_PROJECT_VERSION: ${{ needs.prepare.outputs.current_project_version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Select newest Xcode and set version
-        env:
-          INPUT_VERSION: ${{ inputs.marketing_version }}
+      - name: Select Xcode 26.3
         run: |
-          sudo xcode-select --switch "$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -1)"
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          scripts/apple-signing.sh version >> "$GITHUB_ENV"
       - name: Install Apple Distribution certificate and app profile
         id: app
         env:
@@ -72,7 +85,7 @@ jobs:
             MEATBOX_IOS_ENTITLEMENTS=MeatboxiOS/MeatboxiOSPush.entitlements \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_IOS_APP_PROFILE="$IOS_APP_PROFILE_NAME" \
             MEATBOX_IOS_WIDGETS_PROFILE="$IOS_WIDGETS_PROFILE_NAME" \
-            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER"
+            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION"
       - name: Verify archive and prepare export
         env:
           APP_ID_PREFIX: ${{ steps.app.outputs.APP_ID_PREFIX }}
@@ -95,7 +108,7 @@ jobs:
               info = plistlib.loads((path / "Info.plist").read_bytes())
               assert info["CFBundleIdentifier"] == identifier
               assert info["CFBundleShortVersionString"] == os.environ["MARKETING_VERSION"]
-              assert info["CFBundleVersion"] == os.environ["GITHUB_RUN_NUMBER"]
+              assert info["CFBundleVersion"] == os.environ["CURRENT_PROJECT_VERSION"]
           info = plistlib.loads((app / "Info.plist").read_bytes())
           assert info["ITSAppUsesNonExemptEncryption"] is False
           assert set(info["UISupportedInterfaceOrientations~ipad"]) == {
@@ -106,6 +119,12 @@ jobs:
           assert signed["aps-environment"] == "production"
           assert os.environ["APP_ID_PREFIX"] + "com.meatbox.enrollment" in signed["keychain-access-groups"]
           assert "aps-environment" not in entitlements(widgets)
+          privacy = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
+          assert privacy["NSPrivacyTracking"] is False
+          reasons = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
+                     for item in privacy["NSPrivacyAccessedAPITypes"]}
+          assert "CA92.1" in reasons["NSPrivacyAccessedAPICategoryUserDefaults"]
+          assert "C617.1" in reasons["NSPrivacyAccessedAPICategoryFileTimestamp"]
           with (temp / "ExportOptions.plist").open("wb") as options:
               plistlib.dump({
                   "method": "app-store-connect",
