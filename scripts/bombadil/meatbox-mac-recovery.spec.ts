@@ -27,14 +27,18 @@ const controls = extract((raw: JSON) => {
   const attempt = !!path && !attempted;
   attempted ||= attempt;
   const responsive = state.running === true && state.responsive === true;
-  return { path, attempt, ready, responsive, open: modal || ready || attempted ? [] : openInbox(state, nodes) };
+  return {
+    path, attempt, ready, canRetry: !!path, responsive,
+    open: modal || ready || attempted ? [] : openInbox(state, nodes),
+  };
 }).named("retryControls").setStateKeyBehavior("excluded");
-const banner = controls.map(({ attempt, ready, responsive }) => ({
-  attempt, ready, responsive,
+const banner = controls.map(({ attempt, ready, canRetry, responsive }) => ({
+  attempt, ready, canRetry, responsive,
 })).named("banner");
 
 export const retryKeepsBanner = always(now(() => banner.current.attempt).implies(
-  next(eventually(() => banner.current.ready && banner.current.responsive).within(5, "seconds")),
+  next(eventually(() => banner.current.ready && banner.current.canRetry &&
+    banner.current.responsive).within(5, "seconds")),
 ));
 
 export const recoveryActions = actions(() => {

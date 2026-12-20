@@ -115,7 +115,9 @@ function observe(state: MacAppState) {
   const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
   const detached = root?.title === "Meatbox" && !!button("Reattach");
   const raised = detached && (root.main === true || root.focused === true);
-  if (closing && !windows.some((w) => w.title === "Meatbox")) finished.add("artifact");
+  if (closing && !(state.windows ?? []).some((w) => w.title === "Meatbox")) {
+    finished.add("artifact");
+  }
   const raise = card === "artifact" && detached && !raising;
   raising ||= raise;
   closing ||= card === "artifact" && raised && !raise;
@@ -129,6 +131,8 @@ function observe(state: MacAppState) {
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
   const { paths, offscreen, add } = targets(root);
+  const area = card === "inbox"
+    ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
   if (card === "inbox") {
     for (const [key, title] of Object.entries(rows)) {
@@ -173,6 +177,8 @@ function observe(state: MacAppState) {
   return {
     moving: closingMenu || (card !== "unknown" && buttons.some((n) => n.help === "Open Meatbox")),
     paths, offscreen, semantic, modal, raise,
+    list: area?.path && area.frame
+      ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",
     root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
     open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
@@ -192,7 +198,7 @@ export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
 
 export const fixtureActions = actions((): ActionTemplate[] => {
-  const { paths: p, offscreen, semantic: v, open, raise } = controls.current;
+  const { paths: p, offscreen, semantic: v, open, raise, list } = controls.current;
   const wait = [{ Wait: {} }];
   const choose = (name: string) => p[name] ? [press(p[name])] :
     offscreen[name] ? [scroll(offscreen[name])] : wait;
@@ -204,6 +210,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     if (cards.length) return cards.map((k) => press(p[k]));
     const next = Object.keys(rows).find((k) => offscreen[k] && !v.finished.includes(k));
     if (next) return choose(next);
+    if (list && Object.keys(rows).some((k) => !v.finished.includes(k))) return [scroll(list)];
     const explore = Object.keys(rows).filter((k) => p[k]);
     return explore.length ? explore.map((k) => press(p[k])) : wait;
   }

@@ -786,8 +786,10 @@ for path in paths:
     is_recovery = path == recovery
     before = pending = None
     baseline = []
-    menu = ""
-    background = inline_web = scrolled = expanded = selected = sent = returned = raised = False
+    menu = menu_origin = ""
+    stepped = None
+    background = opening_bg = inline_web = scrolled = expanded = False
+    selected = sent = returned = raised = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -844,7 +846,7 @@ for path in paths:
                         pending = previous_time
                 else:
                     control = next((key for key, p in before["paths"].items() if p == target), None)
-                    if tag != "Press" or control != "send":
+                    if tag != "Scroll" and (tag != "Press" or control != "send"):
                         selected = False
                     if tag != "CloseWindow":
                         raised = False
@@ -853,7 +855,8 @@ for path in paths:
                     if tag != "Press" or control not in ("menu_inbox", "menu_settings"):
                         menu = ""
             if is_recovery:
-                if (pending is not None and after["ready"] and after["responsive"]
+                if (pending is not None and after["ready"] and after["canRetry"]
+                        and after["responsive"]
                         and state.get("responsive") is True and state.get("running") is True
                         and correlated(pending, timestamp, times)):
                     retry = True
@@ -896,17 +899,22 @@ for path in paths:
                         headings = set(after["headings"])
                         rows = len(after["rows"])
                         if pressed == "all":
-                            result = (rows >= len(origin["baseline"]) and rows > 0
-                                      and "To answer" in headings)
+                            restored = after["rows"]
+                            result = (len(origin["baseline"]) > 0
+                                      and set(origin["baselineHeadings"]) <= headings
+                                      and all(row in restored or (row == "disposable"
+                                                                  and "history" in restored)
+                                              for row in origin["baseline"]))
                         else:
                             result = after["consistent"] and (
                                 (rows > 0 and headings == {title}) or
                                 (pressed == "reference" and not rows and after["noMatches"]))
                         coverage["filter_" + pressed] |= result
                     if pressed in ("file", "app") and screen == "menu":
-                        menu = pressed
+                        menu, menu_origin = pressed, source
                     if source == "menu" and trigger == pressed:
-                        if pressed == "menu_inbox" and menu == "file" and screen == "inbox":
+                        if (pressed == "menu_inbox" and menu == "file" and menu_origin != "inbox"
+                                and screen == "inbox"):
                             coverage[pressed] = True
                         if pressed == "menu_settings" and menu == "app" and screen == "settings":
                             coverage[pressed] = True
@@ -915,10 +923,11 @@ for path in paths:
                             raised = screen == "settings" and after["raised"]
                             coverage[trigger] |= raised
                         if (kind == "CloseWindow" and trigger == "window_close" and raised
-                                and not after["settings"]):
+                                and all(w.get("title") != "Settings"
+                                        for w in state.get("windows") or [])):
                             coverage[trigger] = True
-                    if source == "evidence" and pressed == "background" and screen == source:
-                        background |= not origin["token"] and after["token"]
+                    if source == "evidence" and pressed == "background":
+                        opening_bg = not origin["backgroundOpen"]
                     if (kind == "Scroll" and control == "web" and source == screen == "sheet"
                             and origin["position"] and after["position"]
                             and origin["position"] != after["position"]):
@@ -932,7 +941,7 @@ for path in paths:
                         coverage["html_brief"] |= background and inline_web and expanded and scrolled
                     if (source == screen == "disposable" and pressed == trigger == "cobalt"
                             and not origin["cobalt"] and not origin["amber"] and after["cobalt"]
-                            and not after["amber"] and "send" in after["paths"]):
+                            and not after["amber"] and after["send"]):
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
                             and origin["cobalt"] and not origin["amber"]):
@@ -942,14 +951,17 @@ for path in paths:
                             sent = coverage["card_submission"] = coverage["send_receipt"] = True
                     if sent and source == "receipt" and pressed == "inbox" and screen == "inbox":
                         returned = True
-                    if kind == "Press" and screen != source and screen != "unknown":
+                    if (kind == "Press" and screen != source and screen != "unknown"
+                            and stepped is not pending):
+                        stepped = pending
                         step = (source, pressed, screen)
                         setup_step = setup_step + 1 if step == setup_steps[setup_step] else 0
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
-                        if pressed != "send" or sent:
-                            pending = None
+                opening_bg &= screen == "evidence"
+                if opening_bg and after["token"]:
+                    opening_bg, background = False, True
             before, previous_time = after, timestamp
         if trace.wait() or before is None:
             sys.exit(f"Missing or unreadable Bombadil states in {path}")

@@ -207,7 +207,8 @@ def summarize(bombadil, out):
                 if key == "RaiseWindow" and card == "artifact" and after["raised"]:
                     raised = True
                     coverage["window_raise"] = True
-                if key == "CloseWindow" and raised and "Meatbox" not in controls["windows"]:
+                if key == "CloseWindow" and raised and all(
+                        w.get("title") != "Meatbox" for w in state.get("windows") or []):
                     coverage["window_close"] = True
                     raised = False
                 if origin == "inbox" and key == card:
