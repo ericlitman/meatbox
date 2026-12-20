@@ -22,3 +22,22 @@ public extension InboxProjection {
         return .request(first.id)
     }
 }
+
+public enum MacAnswerNavigation: Equatable, Sendable {
+    case review(RequestId)
+    case attachedInbox
+    case detachedInbox
+}
+
+public extension AnswerDestination {
+    func navigation(
+        answered: RequestId, showing selection: RequestId?, sameInbox: Bool, detached: Bool
+    ) -> MacAnswerNavigation? {
+        guard sameInbox, selection == answered else { return nil }
+        switch self {
+        case .receipt: return nil
+        case let .request(next): return .review(next)
+        case .inbox: return detached ? .detachedInbox : .attachedInbox
+        }
+    }
+}

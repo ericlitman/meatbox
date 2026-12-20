@@ -13,6 +13,7 @@ struct PermissionReviewMacView: View {
     let actions: InboxActionController
     let refresh: () async throws -> Void
     let reload: () async throws -> Void
+    let prepareAdvance: () -> () async -> Void
     @Bindable var state: PermissionReviewState
 
     var body: some View {
@@ -71,6 +72,7 @@ struct PermissionReviewMacView: View {
     private func submit(_ review: PermissionReviewSession?) {
         guard state.phase.acceptsDecision, context.canSubmit(at: Date()) else { return }
         state.phase = .submitting
+        let advance = prepareAdvance()
         state.submission = Task {
             let outcome: Result<String?, any Error>
             do {
@@ -82,7 +84,10 @@ struct PermissionReviewMacView: View {
             state.submission = nil
             closeReview()
             state.phase = .submitted(outcome, deadline: context.deadline, now: Date())
-            if case .success = outcome {
+            if case let .success(value) = outcome {
+                if value != nil {
+                    await advance()
+                }
                 try? await refresh()
             } else {
                 try? await reload()

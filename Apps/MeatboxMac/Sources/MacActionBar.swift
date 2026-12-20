@@ -41,7 +41,7 @@ struct MacActionBar: View {
     @ViewBuilder private var actions: some View {
         switch specialized {
         case let .permission(review):
-            let store = editor.store
+            let (store, id) = (editor.store, editor.id)
             PermissionReviewMacView(
                 context: PermissionContext(review: review,
                                            account: store.engine.drafts.account.accountId,
@@ -50,6 +50,18 @@ struct MacActionBar: View {
                 actions: InboxActionController(engine: store.engine),
                 refresh: { try await store.refresh() },
                 reload: { try await store.reload() },
+                prepareAdvance: {
+                    let earlier = store.projection
+                    return {
+                        try? await store.reload()
+                        workspace.coordinator?.panel.advance(
+                            store.projection.destination(
+                                afterAnswering: id, correcting: false, from: earlier
+                            ),
+                            answered: id, in: store
+                        )
+                    }
+                },
                 state: editor.review.permission
             )
         case let .check(spec, session):
