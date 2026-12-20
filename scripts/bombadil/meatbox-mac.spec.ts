@@ -48,7 +48,8 @@ function observe(state: MacAppState) {
     isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
     screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
     image: false, cobalt: false, amber: false, position: "", listFocused: false,
-    seededSelection: false, rows: 0, headings: [] as string[], scope: "", noMatches: false,
+    seededSelection: false, rows: [] as string[], headings: [] as string[], scope: "",
+    noMatches: false, consistent: true,
     settings: visibleWindows(state).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
     open: [] as ActionTemplate[],
@@ -132,25 +133,31 @@ function observe(state: MacAppState) {
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
     view.query = typeof search?.value === "string" ? search.value : "";
-    view.rows = nodes.filter((n) => n.role === "AXRow" &&
-      tree(n).some((child) => child.role === "AXButton")).length;
-    let submittedSection = false;
+    let section = "";
     for (const n of nodes) {
       if (n.role === "AXHeading") {
         const heading = Object.values(sections).find((name) => matches(n, name));
         if (heading) {
           view.headings.push(heading);
-          submittedSection = heading === "Answered";
+          section = heading;
         }
       }
-      if (!["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
-      for (const [key, q] of Object.entries(questions)) {
-        if (!matches(n, q)) continue;
-        const history = key === "disposable" && (submittedSection ||
-          /\bAnswered\b|Saved · Waiting for agent/.test(label(n)));
-        const name = history ? "history" : key;
-        if (!paths[name] && !offscreen[name]) target(name, n);
-        view.seededSelection ||= !!n.selected;
+      if (n.role !== "AXRow") continue;
+      const row = tree(n).find((child) => child.role === "AXButton");
+      if (!row) continue;
+      const key = Object.entries(questions).find(([, q]) => matches(row, q))?.[0];
+      const text = label(row);
+      const status = text.match(/, (To answer|Answered|Reference)(?:, |$)/)?.[1] ??
+        (text.includes("Saved · Waiting for agent") ? "Answered" : "");
+      const history = key === "disposable" && (section || status) === "Answered" &&
+        (!status || status === "Answered");
+      const name = history ? "history" : key;
+      view.rows.push(name ?? "row:" + text);
+      view.consistent &&= !!section && (!status || status === section) &&
+        (!key || section === (history ? "Answered" : "To answer"));
+      if (name) {
+        if (!paths[name] && !offscreen[name]) target(name, row);
+        view.seededSelection ||= !!row.selected || !!n.selected;
       }
     }
     view.listFocused = !search?.focused && controls.some((n) =>
@@ -210,10 +217,11 @@ function observe(state: MacAppState) {
 
 type View = ReturnType<typeof observe>;
 
-function facts(v: View, baseline: number) {
+function facts(v: View, baseline: string[]) {
   return {
     baseline, screen: v.screen, empty: !v.query, searched: v.query === query, rows: v.rows,
     noMatches: v.noMatches, scope: v.scope, headings: v.headings,
+    consistent: v.consistent,
     cobalt: v.cobalt, amber: v.amber, send: !!v.paths.send,
     inlineWeb: v.inlineWeb, raised: v.raised, settings: v.settings,
   };
@@ -221,21 +229,23 @@ function facts(v: View, baseline: number) {
 
 type Facts = ReturnType<typeof facts>;
 const isolated = (s: Facts, name: string) => s.screen === "inbox" && s.scope === name &&
-  s.headings.every((h) => h === name) && (
-    (s.rows > 0 && s.headings.includes(name)) ||
-    (name === "Reference" && s.noMatches && s.rows === 0)
+  s.consistent && (
+    (s.rows.length > 0 && s.headings.includes(name)) ||
+    (name === "Reference" && s.noMatches && !s.rows.length)
   );
 const results = {
-  search: (s: Facts) => s.screen === "inbox" && s.searched && s.noMatches && s.rows === 0,
-  reset: (s: Facts) => s.screen === "inbox" && s.empty && s.rows > 0 &&
-    s.rows >= s.baseline && !s.noMatches,
+  search: (s: Facts) => s.screen === "inbox" && s.searched && s.noMatches && !s.rows.length,
+  reset: (s: Facts) => s.screen === "inbox" && s.empty && !s.noMatches &&
+    s.baseline.length > 0 && s.rows.length >= s.baseline.length &&
+    s.baseline.every((row) => s.rows.includes(row)),
   to_answer: (s: Facts) => isolated(s, "To answer"),
   answered: (s: Facts) => isolated(s, "Answered"),
   reference: (s: Facts) => isolated(s, "Reference"),
-  all: (s: Facts) => s.screen === "inbox" && s.scope === "All" && s.rows > 0 &&
-    s.rows >= s.baseline && s.headings.includes("To answer"),
+  all: (s: Facts) => s.screen === "inbox" && s.scope === "All" && s.rows.length > 0 &&
+    s.rows.length >= s.baseline.length && s.headings.includes("To answer"),
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
-  send: (s: Facts) => s.screen === "receipt" && s.cobalt,
+  send: (s: Facts) => (s.screen === "receipt" && s.cobalt) ||
+    (s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
   expand: (s: Facts) => s.screen === "sheet",
   done: (s: Facts) => s.screen === "evidence",
   menu_inbox: (s: Facts) => s.screen === "inbox",
@@ -248,7 +258,7 @@ let pending: Phase | "" = "";
 const completed = new Set<Phase>();
 let previous: View | undefined;
 let hasAnswers = false;
-let baseline = 0;
+let baseline: string[] = [];
 let background = false;
 let pictured = false;
 let inline = false;
@@ -263,15 +273,16 @@ function triggerFor(v: View): Phase | "" {
     case "menu": return p.menu_inbox ? "menu_inbox" : "menu_settings";
     case "inbox":
       if (v.query === query && p.clear) return "reset";
-      if (p.field && !v.query && v.rows && v.scope === "All" && !completed.has("search")) {
+      if (p.field && !v.query && v.rows.length && v.scope === "All" && !completed.has("search")) {
         return "search";
       }
       break;
     case "filters":
+      if (v.query) break;
       if (p.to_answer && !completed.has("to_answer")) return "to_answer";
       if (p.answered && hasAnswers && !completed.has("answered")) return "answered";
       if (p.reference && !completed.has("reference")) return "reference";
-      if (p.all) return "all";
+      if (p.all && !completed.has("all")) return "all";
       break;
     case "settings":
       if (p.window && !completed.has("window_raise")) return "window_raise";
@@ -295,7 +306,12 @@ function triggerFor(v: View): Phase | "" {
 const controls = extract((raw: JSON) => {
   const view = observe(raw as MacAppState);
   const { screen } = view;
-  if (!pending && screen === "inbox" && !view.query && view.scope === "All" && view.rows) {
+  if (screen === "filters") view.query = previous?.query ?? "";
+  if (screen === "inbox" && view.scope !== "All") {
+    view.consistent &&= view.headings.every((h) => h === view.scope) &&
+      !(completed.has("send") && view.rows.includes("disposable"));
+  }
+  if (!pending && screen === "inbox" && !view.query && view.scope === "All" && view.rows.length) {
     baseline = view.rows;
   }
   const state = facts(view, baseline);
@@ -311,7 +327,8 @@ const controls = extract((raw: JSON) => {
   }
   if (screen === "sheet" && previous?.screen === screen && previous.position &&
       view.position && previous.position !== view.position) scrolled = true;
-  history ||= screen === "receipt" && view.cobalt && previous?.screen === "inbox";
+  history ||= completed.has("send") && screen === "receipt" && view.cobalt &&
+    previous?.screen === "inbox";
   returning ||= screen === "chooser" && previous?.screen === "other";
   setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
   previous = view;
@@ -337,6 +354,11 @@ export const searchResets = transition("reset");
 export const toAnswerIsolated = transition("to_answer");
 export const answeredIsolated = transition("answered");
 export const referenceIsolated = transition("reference");
+export const filterScopeConsistent = always(() => {
+  const s = surface.current;
+  return s.screen !== "inbox" || !["To answer", "Answered", "Reference"].includes(s.scope) ||
+    s.consistent;
+});
 export const allSectionsRestored = transition("all");
 export const cobaltEnablesSend = transition("cobalt");
 export const sendShowsReceipt = transition("send");
@@ -414,14 +436,34 @@ const explore = actions((): ActionTemplate[] => {
   const v = controls.current;
   const p = v.paths;
   const out: ActionTemplate[] = [];
-  for (const key of ["search", "filters", "settings", "evidence", "walkthrough", "review"]) {
-    if (p[key]) out.push(press(p[key]));
+  const add = (...names: string[]) => {
+    for (const name of names) if (p[name]) out.push(press(p[name]));
+  };
+  switch (v.screen) {
+    case "inbox":
+      add("search", "filters", "settings", "clear", "evidence", "history", "walkthrough", "review");
+      if (v.isTarget && v.listFocused) {
+        for (const key of ["down", "up"]) out.push({ Key: { key } });
+        if (v.seededSelection) out.push({ Key: { key: "return" } });
+      }
+      if (v.isTarget) out.push(command("r"));
+      break;
+    case "filters": add(...Object.keys(sections)); break;
+    case "settings": add("setup"); break;
+    case "chooser": add("inbox", "other"); break;
+    case "other": add("inbox", "back"); break;
+    case "evidence": add("inbox", "background"); break;
+    case "disposable":
+    case "receipt":
+    case "walkthrough":
+    case "review": add("inbox"); break;
   }
-  if (v.isTarget && v.listFocused) {
-    for (const key of ["down", "up"]) out.push({ Key: { key } });
-    if (v.seededSelection) out.push({ Key: { key: "return" } });
+  for (const up of [true, false]) {
+    if (p.scroll && v.scrollHeight) {
+      out.push(scroll({ path: p.scroll, height: v.scrollHeight, up }));
+    }
+    if (p.web && v.webHeight) out.push(scroll({ path: p.web, height: v.webHeight, up }));
   }
-  if (v.isTarget) out.push(command("r"));
   return out;
 });
 const queries = weighted([
@@ -433,7 +475,7 @@ const queries = weighted([
 }).when(() => !!controls.current.paths.field);
 const exploration = weighted([[1, explore], [1, queries]]).when(() => {
   const v = controls.current;
-  return !v.trigger && !v.waiting && v.screen === "inbox" && !v.query && v.scope === "All";
+  return !v.trigger && !v.waiting;
 });
 
 export const meatboxMacActions = weighted([[4, goals], [1, exploration]]);

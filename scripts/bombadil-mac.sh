@@ -785,6 +785,7 @@ setup_steps = [
 for path in paths:
     is_recovery = path == recovery
     before = pending = None
+    baseline = []
     menu = ""
     background = inline_web = scrolled = expanded = selected = sent = returned = raised = False
     name = "banner" if is_recovery else "surface"
@@ -870,6 +871,8 @@ for path in paths:
                     pressed = control if kind == "Press" else None
                     if source == screen == "inbox" and control == "field":
                         value = params.get("text") if kind == "TypeText" else params.get("value")
+                        if trigger == "search" and kind == "TypeText":
+                            baseline = origin["rows"]
                         if (value and after["query"] == value and origin["query"] != value
                                 and kind in ("TypeText", "SetValue")):
                             coverage["type_text"] |= kind == "TypeText"
@@ -877,8 +880,9 @@ for path in paths:
                                                    and value == "zzmeatboxnomatch"
                                                    and after["noMatches"] and not after["rows"])
                     if (trigger == "reset" and pressed == "clear" and source == screen == "inbox"
-                            and origin["query"] and not after["query"] and after["rows"] > 0
-                            and after["rows"] >= origin["baseline"] and not after["noMatches"]):
+                            and origin["query"] and not after["query"] and not after["noMatches"]
+                            and baseline and len(after["rows"]) >= len(baseline)
+                            and set(baseline).issubset(after["rows"])):
                         coverage["search_reset"] = True
                     if source == "inbox":
                         coverage["filters"] |= pressed == "filters" and screen == "filters"
@@ -890,13 +894,14 @@ for path in paths:
                             and pressed in sections and after["scope"] == sections[pressed]):
                         title = sections[pressed]
                         headings = set(after["headings"])
-                        rows = after["rows"]
+                        rows = len(after["rows"])
                         if pressed == "all":
-                            result = rows >= origin["baseline"] and rows > 0 and "To answer" in headings
+                            result = (rows >= len(origin["baseline"]) and rows > 0
+                                      and "To answer" in headings)
                         else:
-                            result = (rows > 0 and headings == {title}) or (
-                                pressed == "reference" and not rows and after["noMatches"]
-                                and headings <= {title})
+                            result = after["consistent"] and (
+                                (rows > 0 and headings == {title}) or
+                                (pressed == "reference" and not rows and after["noMatches"]))
                         coverage["filter_" + pressed] |= result
                     if pressed in ("file", "app") and screen == "menu":
                         menu = pressed
@@ -930,9 +935,11 @@ for path in paths:
                             and not after["amber"] and "send" in after["paths"]):
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
-                            and origin["cobalt"] and not origin["amber"] and screen == "receipt"
-                            and after["cobalt"]):
-                        sent = coverage["card_submission"] = coverage["send_receipt"] = True
+                            and origin["cobalt"] and not origin["amber"]):
+                        returned = (screen == "inbox" and "history" in after["rows"]
+                                    and "disposable" not in after["rows"])
+                        if returned or (screen == "receipt" and after["cobalt"]):
+                            sent = coverage["card_submission"] = coverage["send_receipt"] = True
                     if sent and source == "receipt" and pressed == "inbox" and screen == "inbox":
                         returned = True
                     if kind == "Press" and screen != source and screen != "unknown":
@@ -941,7 +948,8 @@ for path in paths:
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
-                        pending = None
+                        if pressed != "send" or sent:
+                            pending = None
             before, previous_time = after, timestamp
         if trace.wait() or before is None:
             sys.exit(f"Missing or unreadable Bombadil states in {path}")
