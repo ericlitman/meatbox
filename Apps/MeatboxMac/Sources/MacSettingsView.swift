@@ -100,6 +100,7 @@ struct MacSettingsView: View {
                 )).tint(Color.meatbox)
                     .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
                 Toggle("Preview on hover", isOn: $hover).tint(Color.meatbox)
+                    .onChange(of: hover) { workspace.coordinator?.updateAttention() }
                     .disabled(hidden)
                 let shortcut = workspace.shortcut
                 Picker("Open Meatbox", selection: Binding(

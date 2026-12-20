@@ -61,6 +61,7 @@ public struct NotchGeometry: Equatable, Sendable {
     public let center: CGFloat
     public let neck: CGRect?
     public let scale: CGFloat
+    private var hotZone = CGRect.zero
 
     public init(
         frame: CGRect, visible: CGRect, scale: CGFloat, inset: CGFloat,
@@ -83,6 +84,15 @@ public struct NotchGeometry: Equatable, Sendable {
             center = frame.midX
             neck = nil
         }
+        guard !self.frame(for: .inbox).isEmpty else { return }
+        let span = neck ?? self.frame(for: .collapsed)
+        let bottom = neck == nil ? min(visible.maxY, frame.maxY - 1) : top
+        hotZone = CGRect(x: span.minX, y: bottom, width: span.width, height: frame.maxY - bottom)
+    }
+
+    public func hotZoneContains(_ point: CGPoint) -> Bool {
+        point.x >= hotZone.minX && point.x < hotZone.maxX &&
+            point.y > hotZone.minY && point.y <= hotZone.maxY
     }
 
     public var available: CGSize {
