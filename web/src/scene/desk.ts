@@ -165,8 +165,12 @@ export function createDesk(scene: T.Scene) {
   box(desk, trim, [0.44, 0.716, 0], [0.972, 0.03, 0.804])
   box(desk, trim, [-0.69, 0.716, 0], [0.47, 0.03, 0.804])
   contact(desk, [0, 0.001, 0], 3.5, 2.1, 0.67)
+  const service = joint(desk, 'maintenance', [0.385, 0.687, -0.361])
+  box(service, steel, [0, 0, 0], [0.092, 0.036, 0.086], 0.005)
+  cylinder(service, trim, [0, -0.021, 0], 0.031, 0.01)
+  const button = cylinder(service, material(0x9a3725), [0, -0.032, 0], 0.022, 0.016)
   createTop(desk)
   const feeder = serviceBay(desk, steel, trim, 0.685)
   const output = serviceBay(desk, steel, trim, -0.685)
-  return { desk, feeder, output, ...createDrawer(desk, steel), ...createStamp(desk) }
+  return { desk, button, feeder, output, ...createDrawer(desk, steel), ...createStamp(desk) }
 }

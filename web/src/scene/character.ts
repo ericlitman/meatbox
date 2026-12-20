@@ -438,12 +438,15 @@ export function createCharacter(scene: T.Scene) {
   const right = arm(torso, -1, 'right')
   const leftLeg = leg(pelvis, 1, 'left')
   const rightLeg = leg(pelvis, -1, 'right')
+  const features = face(neck)
+  const bridge = joint(features.head, 'eyeBridge', [0, 0.017, 0.12])
   return {
     root,
     pelvis,
     torso,
     neck,
-    ...face(neck),
+    ...features,
+    bridge,
     ...chair(scene),
     reachLeft: left.reach,
     reachRight: right.reach,

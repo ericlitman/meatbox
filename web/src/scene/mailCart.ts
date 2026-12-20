@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { impression } from './ink'
+import { impression, randomVerdict } from './ink'
 import { box, contact, curve, cylinder, joint, material, mesh } from './model'
 import { form } from './paper'
 
@@ -23,15 +23,20 @@ export function ream(parent: T.Group, approved: boolean, height = thickness) {
   const page = material(0xffffff, { map: form(approved ? 496 : 781) })
   mesh(stack, new T.PlaneGeometry(0.304, 0.392), page, [0, height + 0.0003, 0]).rotation.x =
     -Math.PI / 2
-  if (approved) {
-    const red = material(0xffffff, { map: impression('APPROVED'), alphaTest: 0.35 })
+  const red = approved ? material(0xffffff, { alphaTest: 0.35 }) : null
+  if (red) {
     mesh(stack, new T.PlaneGeometry(0.184, 0.071), red, [0, height + 0.0008, 0]).rotation.set(
       -Math.PI / 2,
       0,
       0.132,
     )
   }
-  return stack
+  function stamp() {
+    if (!red) return
+    red.map?.dispose()
+    red.map = impression(randomVerdict())
+  }
+  return { stack, stamp }
 }
 
 export function createCart(group: T.Group) {
@@ -87,10 +92,15 @@ export function createCart(group: T.Group) {
     const base = side > 0 ? 0.173 : 0.109
     const pile = joint(bin, 'pile')
     pile.rotation.y = Math.PI / 2
-    ream(pile, side < 0, base)
-    return joint(pile, 'top', [0, base, 0])
+    const { stamp } = ream(pile, side < 0, base)
+    return { top: joint(pile, 'top', [0, base, 0]), stamp }
   }
   const fresh = basket(1, 0.704)
   const approved = basket(-1, 0.628)
-  return { cart, handle, wheels, fresh, approved }
+  return {
+    cart, handle, wheels,
+    fresh: fresh.top,
+    approved: approved.top,
+    stampCart: approved.stamp,
+  }
 }

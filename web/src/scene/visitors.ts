@@ -3,6 +3,8 @@ import type { createAirplane } from './airplane'
 import { createCoolerWoman, createSuitMan } from './coworkers'
 import { createDelivery } from './delivery'
 import type { createDesk } from './desk'
+import type { Fluorescent } from './fluorescent'
+import { createRepair } from './repair'
 import { createJanitor } from './janitor'
 import type { Step } from './ritual'
 import { createVisitorRig, type VisitorKind } from './visitorRig'
@@ -15,10 +17,12 @@ export function createVisitors(
   desk: ReturnType<typeof createDesk>,
   water: ReturnType<typeof createWater>,
   airplanes: ReturnType<typeof createAirplane>,
+  fixture: Fluorescent,
 ) {
   function create(kind: VisitorKind) {
     const rig = createVisitorRig(scene, kind)
     const make = {
+      repairGuy: () => createRepair(rig, fixture),
       janitor: () => createJanitor(rig, water, airplanes),
       coolerWoman: () => createCoolerWoman(rig, water),
       deliveryGuy: () => createDelivery(rig, desk),
@@ -55,11 +59,14 @@ export function createVisitors(
   }
 
   function update(dt: number, blocked: boolean, pauseRotation: boolean) {
-    if (!current && !pauseRotation) next -= dt
+    if (fixture.due()) triggerVisitor('repairGuy', blocked)
+    if (!current && !pauseRotation && !fixture.reserved()) next -= dt
     if (!current && !blocked) {
-      const request = requests.shift()
+      const request = !fixture.reserved() || requests[0] === 'repairGuy'
+        ? requests.shift()
+        : undefined
       if (request) start(request)
-      else if (next <= 0 && !pauseRotation) start(choose())
+      else if (next <= 0 && !pauseRotation && !fixture.reserved()) start(choose())
     }
     if (!current || !step) return
     time += dt
@@ -75,6 +82,18 @@ export function createVisitors(
       }
     }
   }
+  function triggerVisitor(kind: VisitorKind, blocked: boolean) {
+    if (kind === 'repairGuy') {
+      if (current?.kind === kind || requests.includes(kind)) return
+      fixture.dispatch()
+      if (current || blocked) requests.unshift(kind)
+      else start(kind)
+    } else if (kinds.includes(kind)) {
+      if (current || blocked || requests.length || fixture.reserved()) requests.push(kind)
+      else start(kind)
+    }
+  }
+
   return {
     update,
     draw(time: number) {
@@ -82,11 +101,7 @@ export function createVisitors(
       current?.act.draw()
     },
     active: () => current?.kind,
-    triggerVisitor(kind: VisitorKind, blocked: boolean) {
-      if (!kinds.includes(kind)) return
-      if (current || blocked || requests.length) requests.push(kind)
-      else start(kind)
-    },
+    triggerVisitor,
     getVisitorState: () => ({
       active: current?.kind ?? null,
       phase: step?.phase ?? 'idle',

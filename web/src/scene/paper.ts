@@ -61,6 +61,8 @@ const edge = material(0xbbb8ae)
 
 function sheet(parent: T.Group, serial: number, stack: number) {
   const map = form(serial)
+  map.center.set(0.5, 0.5)
+  map.rotation = Math.PI
   const surface = material(0xffffff, { map, side: T.DoubleSide, shadowSide: T.BackSide })
   const geometry = new T.PlaneGeometry(width, length, columns, rows)
   const page = mesh(parent, geometry, surface, [0.64, desktop, slot])

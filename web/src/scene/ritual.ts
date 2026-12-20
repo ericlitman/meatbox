@@ -371,14 +371,26 @@ export function createRitual(
   let step: Step | undefined
   let time = 0
 
-  function update(dt: number, episode?: Generator<Step>) {
+  function* processWithBreaks(sheet: Sheet, takeBreak: () => Generator<Step> | undefined) {
+    for (const action of process(sheet)) {
+      yield action
+      const pause = takeBreak()
+      if (pause) yield* pause
+    }
+  }
+
+  function update(
+    dt: number,
+    episode: Generator<Step> | undefined,
+    takeBreak: () => Generator<Step> | undefined,
+  ) {
     if (episode) {
       sequence = episode
       step = sequence.next().value
     } else if (!sequence) {
       const sheet = papers.take()
       if (!sheet) return
-      sequence = process(sheet)
+      sequence = processWithBreaks(sheet, takeBreak)
       step = sequence.next().value
     }
     if (!step) return

@@ -9,6 +9,7 @@ import { createRitual } from './ritual'
 import { createCharacter } from './character'
 import { createDesk } from './desk'
 import { createProps } from './props'
+import { createPointOfView } from './pointOfView'
 import { createRoom } from './room'
 
 type Soundscape = ReturnType<typeof createSoundscape>
@@ -17,6 +18,12 @@ type CameraView = 'default' | 'drawer' | 'deskCloseup' | 'faceCloseup'
 declare global {
   interface Window {
     __meatbox: {
+      getCameraMode: ReturnType<typeof createPointOfView>['getCameraMode']
+      getBlinkClosure(): number
+      enterFirstPerson(): void
+      exitFirstPerson(): void
+      triggerBulbOutage(): void
+      getBulbState: ReturnType<typeof createRoom>['fixture']['getBulbState']
       getAudioState: Soundscape['getState']
       getSpeechLevel(): number
       setSpeechLevel(level: number | null): void
@@ -55,7 +62,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(30, 1, 0.05, 40)
   let view: CameraView = 'default'
-  const dim = createRoom(scene)
+  const { fixture, dim } = createRoom(scene)
   const props = createProps(scene)
   const desk = createDesk(scene)
   const worker = createCharacter(scene)
@@ -63,10 +70,11 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const clock = createClock(props)
   const papers = createPaperFeed(desk.desk)
   const ritual = createRitual(desk, papers)
-  const director = createBehaviors(scene, camera, worker, desk, props, papers, ritual)
+  const director = createBehaviors(scene, camera, worker, desk, props, papers, ritual, fixture)
   onCue((cue) => audio.play(cue, director.active()))
   const actor = createPerformance(worker, dim)
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const pov = createPointOfView(canvas, camera, worker, motion, render)
   const dt = 1 / 120
   let frames = 0
   let remainder = 0
@@ -82,7 +90,8 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       frames++
       clock.update(dt)
       papers.update(dt, director.active() !== 'foreheadDesk')
-      ritual.update(dt, director.schedule(dt, motion.matches))
+      ritual.update(dt, director.schedule(dt, motion.matches), director.takeBreak)
+      pov.update(dt)
       actor.update(frames * dt, ritual.phase())
     }
   }
@@ -92,7 +101,9 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
     actor.draw(ritual.pose, frames * dt, ritual.phase(), motion.matches)
     worker.speak(getSpeechLevel())
     director.draw(frames * dt)
-    renderer.render(scene, camera)
+    actor.startle(pov.startleAge())
+    pov.draw()
+    renderer.render(scene, pov.camera)
   }
 
   function resize() {
@@ -153,6 +164,12 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   document.addEventListener('visibilitychange', playback)
   motion.addEventListener('change', playback)
   window.__meatbox = {
+    getCameraMode: pov.getCameraMode,
+    getBlinkClosure: pov.getBlinkClosure,
+    enterFirstPerson: pov.enterFirstPerson,
+    exitFirstPerson: pov.exitFirstPerson,
+    getBulbState: fixture.getBulbState,
+    triggerBulbOutage: fixture.triggerBulbOutage,
     getAudioState: audio.getState,
     getSpeechLevel,
     setSpeechLevel(level) {
@@ -203,5 +220,5 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const observer = new ResizeObserver(resize)
   observer.observe(canvas)
   canvas.addEventListener('webglcontextrestored', render)
-  return { scene, camera, worker, props, desk, render }
+  return { scene, camera: pov.camera, worker, props, desk, render }
 }

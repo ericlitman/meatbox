@@ -24,6 +24,7 @@ export function turn(rig: VisitorRig, yaw: number, duration = 0.62) {
 }
 
 const gait = {
+  repairGuy: { speed: 1.07, stride: 0.388, cue: 'footstep' },
   janitor: { speed: 0.92, stride: 0.363, cue: 'janitorFootstep' },
   coolerWoman: { speed: 1.08, stride: 0.404, cue: 'womanFootstep' },
   suitMan: { speed: 1.48, stride: 0.535, cue: 'suitFootstep' },

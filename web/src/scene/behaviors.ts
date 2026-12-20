@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { socket, type Fluorescent } from './fluorescent'
 import { createVisitors } from './visitors'
 import type { VisitorKind } from './visitorRig'
 import { createAirplane } from './airplane'
@@ -30,7 +31,12 @@ const idleActs = ['fingerDrum', 'clockWatch', 'ceilingStare', 'tieTug'] as const
 type IdleAct = (typeof idleActs)[number]
 type Act = (typeof acts)[number]
 export type Behavior =
-  IdleAct | Exclude<Act, 'cooler'> | 'waterCoolerCalm' | 'waterCoolerInterrupt' | 'trashOverflow'
+  | IdleAct
+  | Exclude<Act, 'cooler'>
+  | 'waterCoolerCalm'
+  | 'waterCoolerInterrupt'
+  | 'trashOverflow'
+  | 'callMaintenance'
 export type Options = { paperBurstCount?: number }
 const { randFloat, randInt, lerp, smoothstep } = T.MathUtils
 
@@ -42,6 +48,7 @@ export function createBehaviors(
   props: ReturnType<typeof createProps>,
   papers: ReturnType<typeof createPaperFeed>,
   ritual: ReturnType<typeof createRitual>,
+  fixture: Fluorescent,
 ) {
   const { pose, move } = ritual
   const { head, neck, left, right } = worker
@@ -50,7 +57,7 @@ export function createBehaviors(
   const trash = createTrashOverflow(scene, papers, ritual)
   const trip = createCoolerTrip(scene, worker, props, papers, ritual)
   const paperAirplane = createAirplane(scene, papers, ritual)
-  const visitors = createVisitors(scene, desk, trip.water, paperAirplane)
+  const visitors = createVisitors(scene, desk, trip.water, paperAirplane, fixture)
   const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
   let active: Behavior | null = null
@@ -69,6 +76,68 @@ export function createBehaviors(
   let tug = 0
   let breath = 0
   let shake = 0
+
+  let lookUp = 0
+  let disbelief = 0
+  let palmUp = 0
+
+  function* callMaintenance() {
+    active = 'callMaintenance'
+    const resume = { ...pose }
+    yield move('lookAtBulb', 0.62, { turn: -0.48, lean: -0.047 }, 0, (t) => {
+      lookUp = t
+    })
+    yield move('deadBulb', 0.74, {})
+    yield move('disbelief', 1.32, { sigh: 1 }, 0, (_, p) => {
+      disbelief = 0.26 * Math.sin(p * Math.PI * 4) * Math.sin(p * Math.PI)
+    })
+    yield move('pullHandBack', 0.72, {
+      left: [0.35, 0.83, -0.575, 0, 0],
+      turn: 0.22, lean: 0.1, nod: 0.24, look: 0.76, tilt: 0, sigh: 0,
+    }, 0.075, (t) => {
+      lookUp = 1 - t
+    })
+    yield move('underDesk', 0.49, {
+      left: [0.386, 0.588, -0.542, 0, 0.12], lean: 0.18, bend: -0.12,
+    }, 0, (t) => {
+      palmUp = t
+    })
+    yield move('findSwitch', 0.36, { left: [0.385, 0.6, -0.418, 0, 0.1] })
+    yield move('pressButton', 0.16, { left: [0.385, 0.637, -0.418, 0, 0.1] }, 0, (t) => {
+      desk.button.position.y = -0.032 + 0.008 * t
+    })
+    fixture.press()
+    yield move('holdButton', 0.25, {})
+    yield move('releaseButton', 0.4, { left: [0.38, 0.587, -0.553, 0, 0] }, 0, (t) => {
+      desk.button.position.y = -0.024 - 0.008 * smoothstep(t, 0, 0.18)
+    })
+    yield move('clearEdge', 0.47, { left: [0.34, 0.838, -0.574, 0, 0], bend: 0 }, 0, (t) => {
+      palmUp = 1 - t
+    })
+    yield move('resumeWork', 0.72, resume, 0, (t) => {
+      pose.left[1] += 0.071 * Math.sin(Math.PI * t)
+    })
+    active = null
+  }
+
+  function takeBreak() {
+    if (fixture.needsCall()) return callMaintenance()
+  }
+
+  function drawCall() {
+    if (lookUp) {
+      const target = socket.clone().sub(head.getWorldPosition(new T.Vector3()))
+      const yaw = Math.atan2(target.x, target.z) + disbelief
+      const pitch = -Math.atan2(target.y, Math.hypot(target.x, target.z))
+      const aim = new T.Quaternion().setFromEuler(new T.Euler(pitch, yaw, -0.05, 'YXZ'))
+      const inverse = neck.getWorldQuaternion(new T.Quaternion()).invert()
+      head.quaternion.slerp(inverse.multiply(aim), lookUp)
+    }
+    if (palmUp) {
+      const rotation = new T.Quaternion().setFromEuler(new T.Euler(0, 0, Math.PI))
+      worker.reachLeft(pose.left, 0, rotation, new T.Vector3(0.41, 0.74, -0.635), palmUp)
+    }
+  }
 
   function* cameraStare() {
     emitCue('cameraStareStart')
@@ -459,7 +528,9 @@ export function createBehaviors(
   function schedule(dt: number, reduced: boolean) {
     const request = requests[0]
     const reserved = request && needsRoom(request.kind)
-    visitors.update(dt, needsRoom(active), reduced || reserved)
+    const blocked = needsRoom(active)
+    fixture.update(dt, !reduced && !blocked && !visitors.active())
+    visitors.update(dt, blocked, reduced || reserved)
     const visitor = visitors.active()
     marks.update(dt)
     trip.update(dt)
@@ -469,8 +540,10 @@ export function createBehaviors(
     }
     if (!ritual.idle()) return
     const { stackCount, queueCount } = papers.state()
-    if (visitor === 'deliveryGuy' || (visitor && reserved)) return
-    if (stackCount >= overflowThreshold && !visitor) {
+    if (fixture.needsCall()) return callMaintenance()
+    const busy = visitor || fixture.reserved()
+    if (visitor === 'deliveryGuy' || (busy && reserved)) return
+    if (stackCount >= overflowThreshold && !busy) {
       if (request?.kind === 'trashOverflow') requests.shift()
       return episode('trashOverflow')
     }
@@ -492,7 +565,7 @@ export function createBehaviors(
     }
     if (stackCount <= 2 && nextIdle <= 0) {
       const available = idleActs.filter(
-        (act) => act !== previousIdle && (!visitor || !needsRoom(act)),
+        (act) => act !== previousIdle && (!busy || !needsRoom(act)),
       )
       return idleEpisode(available[randInt(0, available.length - 1)])
     }
@@ -500,7 +573,7 @@ export function createBehaviors(
     const choices = acts.filter(
       (act) =>
         act !== previous &&
-        (!visitor || !needsRoom(act)) &&
+        (!busy || !needsRoom(act)) &&
         (act !== 'foreheadDesk' || papers.roomForBurst()) &&
         (act !== 'cooler' || papers.state().stackCount < 12),
     )
@@ -510,6 +583,7 @@ export function createBehaviors(
   }
 
   function draw(time: number) {
+    if (active === 'callMaintenance') drawCall()
     if (stare) drawStare()
     if (raised) drawStamp()
     shadow.material.opacity = 0.69 * slump ** 7
@@ -522,10 +596,12 @@ export function createBehaviors(
   }
   return {
     schedule,
+    takeBreak,
     draw,
     active: () => active,
     triggerBehavior(kind: Behavior, options?: Options) {
-      requests.push({ kind, options })
+      if (kind === 'callMaintenance') fixture.triggerBulbOutage()
+      else requests.push({ kind, options })
     },
     triggerVisitor(kind: VisitorKind) {
       visitors.triggerVisitor(kind, needsRoom(active))

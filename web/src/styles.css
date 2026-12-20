@@ -40,6 +40,7 @@ canvas,
   inset: 0;
 }
 .overlay {
+  isolation: isolate;
   box-sizing: border-box;
   padding: max(env(safe-area-inset-top), var(--inset)) max(env(safe-area-inset-right), var(--edge))
     max(env(safe-area-inset-bottom), var(--inset)) max(env(safe-area-inset-left), var(--edge));
@@ -47,6 +48,12 @@ canvas,
   flex-direction: column;
   justify-content: space-between;
   pointer-events: none;
+}
+.overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background:
     linear-gradient(to bottom, #f3f3f578 6%, transparent 16%),
     radial-gradient(ellipse 47% 58% at 8% 51%, #f3f3f572 54%, transparent 86%), var(--floor);
@@ -151,7 +158,7 @@ footer {
 }
 
 @media (max-aspect-ratio: 6/5) {
-  .overlay {
+  .overlay::before {
     background:
       linear-gradient(to bottom, #f3f3f596, #f3f3f56b 20%, transparent 36%),
       radial-gradient(ellipse 55% 36% at 8% 20%, #f3f3f571 48%, transparent 88%), var(--floor);
@@ -223,4 +230,62 @@ footer {
   .profiles a {
     min-height: 36px;
   }
+}
+
+canvas {
+  touch-action: manipulation;
+}
+canvas:focus-visible {
+  outline-offset: -4px;
+}
+.overlay::before,
+nav,
+main,
+footer {
+  transition: opacity 0.36s ease;
+}
+.pov-active .overlay::before {
+  opacity: 0;
+}
+.pov-active :is(main, footer) {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.36s ease, visibility 0s 0.36s;
+}
+.pov-active :is(main, footer) a {
+  pointer-events: none;
+}
+.pov-active nav:not(:hover, :focus-within) {
+  opacity: 0;
+}
+.pov-active nav:is(:hover, :focus-within) {
+  color: white;
+  text-shadow: 0 1px 3px var(--ink);
+  filter: drop-shadow(0 0 2px var(--ink));
+}
+.eyelids {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.eyelids::before,
+.eyelids::after {
+  content: '';
+  position: absolute;
+  left: -15%;
+  width: 130%;
+  height: 100%;
+  background: var(--ink);
+  filter: blur(1.1vh);
+}
+.eyelids::before {
+  bottom: 100%;
+  border-radius: 0 0 50% 50% / 0 0 14% 14%;
+  transform: translateY(calc(74% * var(--closure) - 4%));
+}
+.eyelids::after {
+  top: 100%;
+  border-radius: 50% 50% 0 0 / 11% 11% 0 0;
+  transform: translateY(calc(4% - 56% * var(--closure)));
 }

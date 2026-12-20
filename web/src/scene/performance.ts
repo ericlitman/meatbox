@@ -86,5 +86,24 @@ export function createPerformance(
     const dip = smooth(time - flicker, 0, 0.038) - smooth(time - flicker, 0.038, 0.14)
     dim(reduced ? 0 : 0.085 * dip)
   }
-  return { update, draw }
+  function startle(age: number) {
+    if (age >= 3.25) return
+    const { head, neck, torso } = worker
+    const ease = (start: number, end: number) => T.MathUtils.smoothstep(age, start, end)
+    const jolt = ease(0, 0.1) - ease(0.1, 0.38)
+    const glance = ease(0.1, 0.39) - 2 * ease(0.64, 0.99) + ease(1.25, 1.68)
+    const up = ease(1.33, 1.73) - ease(2.03, 2.44)
+    const shake = Math.sin((age - 2.32) * 18) * (ease(2.32, 2.51) - ease(2.66, 3.04))
+    const weight = ease(0, 0.16) - ease(2.74, 3.25)
+    torso.position.y += 0.034 * jolt
+    neck.rotation.y += 0.21 * glance
+    const target = new T.Euler(
+      -torso.rotation.x - neck.rotation.x - 0.19 * jolt - 0.21 * up + 0.06,
+      0.68 * glance + 0.123 * shake,
+      0.058 * glance - 0.062 * up,
+      'YXZ',
+    )
+    head.quaternion.slerp(new T.Quaternion().setFromEuler(target), weight)
+  }
+  return { update, draw, startle }
 }

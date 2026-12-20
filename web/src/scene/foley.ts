@@ -71,6 +71,52 @@ export function createFoley(context: AudioContext, room: AudioNode) {
     }
 
     switch (cue) {
+      case 'bulbFlicker':
+        knock(0, 0.15, 123, 118, 0.034)
+        rustle(0.01, 0.092, 3800, 0.058, 0.004, 1260)
+        click(0.047, 2350, 0.041)
+        break
+      case 'bulbPop':
+        rustle(0, 0.105, 4200, 0.39, 0.001, 820)
+        knock(0, 0.18, 510, 91, 0.19)
+        click(0.028, 2800, 0.13)
+        break
+      case 'bulbRestore':
+        click(0, 1940, 0.1)
+        knock(0.01, 0.54, 243, 240, 0.044)
+        rustle(0, 0.36, 890, 0.072, 0.067, 1720)
+        break
+      case 'deskButtonPress':
+        click(0, 3120, 0.21)
+        knock(0.006, 0.088, 375, 181, 0.09)
+        knock(0.14, 0.54, 641, 635, 0.037)
+        knock(0.25, 0.71, 492, 488, 0.025)
+        break
+      case 'ladderSet':
+      case 'ladderFold':
+      case 'ladderStep': {
+        const step = cue === 'ladderStep'
+        const ring = cue === 'ladderFold' ? 841 : 616
+        click(0, 1630, step ? 0.12 : 0.2)
+        knock(0.012, 0.24, 190, 78, 0.116)
+        knock(0.021, 0.43, ring, ring * 0.99, step ? 0.032 : 0.066)
+        if (!step) click(0.096, 2940, 0.14)
+        break
+      }
+      case 'bulbRemove':
+      case 'bulbInstall':
+        click(0, 3270, 0.145)
+        click(0.052, 1920, 0.119)
+        knock(0.024, 0.36, 1260, 1252, cue === 'bulbRemove' ? 0.028 : 0.049)
+        break
+      case 'povWhoosh':
+        rustle(0, 0.87, 211, 0.31, 0.59, 1220, 0.54)
+        rustle(0.19, 0.66, 640, 0.115, 0.37, 185)
+        break
+      case 'povStartle':
+        rustle(0, 0.41, 820, 0.29, 0.074, 2320, 1.17)
+        rustle(0.034, 0.39, 286, 0.27, 0.103, 715, 12)
+        break
       case 'janitorFootstep':
         rustle(0, 0.28, 735, 0.092, 0.05, 325)
         knock(0.081, 0.23, 124, 62, 0.071)

@@ -2,7 +2,7 @@ import * as T from 'three'
 import { arm, face } from './character'
 import { box, contact, curve, cylinder, joint, material, oval, sculpt } from './model'
 
-export type VisitorKind = 'janitor' | 'coolerWoman' | 'suitMan' | 'deliveryGuy'
+export type VisitorKind = 'janitor' | 'coolerWoman' | 'suitMan' | 'deliveryGuy' | 'repairGuy'
 const { sin } = Math
 const { smoothstep } = T.MathUtils
 const sole = material(0x191a1d)
@@ -11,6 +11,7 @@ const linen = material(0xe3e1d5)
 const hair = material(0x392b26)
 const skin = material(0xd2a48a)
 const wardrobe = {
+  repairGuy: [0x797453, 0x363732, 0.869, 0.113],
   janitor: [0x627582, 0x465661, 0.838, 0.16],
   coolerWoman: [0x949c89, 0x404047, 0.846, 0.089],
   suitMan: [0x283345, 0x242e3e, 0.916, 0.022],
@@ -68,6 +69,15 @@ function styleHead(head: T.Group, kind: VisitorKind) {
       oval(head, hair, [0, -0.01, -0.109], [0.137, 0.119, 0.099])
       oval(head, hair, [0, -0.071, -0.212], [0.096, 0.087, 0.079])
       oval(head, material(0x4f3831), [0, -0.063, -0.231], [0.087, 0.071, 0.065])
+    }
+    return
+  }
+  if (kind === 'repairGuy') {
+    const wool = material(0x543d32)
+    oval(head, wool, [0, 0.135, -0.015], [0.161, 0.117, 0.168])
+    cylinder(head, wool, [0, 0.11, -0.014], 0.166, 0.064).scale.z = 1.03
+    for (const side of [-1, 1]) {
+      oval(head, grey, [side * 0.141, 0.035, 0.046], [0.014, 0.056, 0.035])
     }
     return
   }
@@ -150,6 +160,18 @@ function uniform(torso: T.Group, kind: VisitorKind, fabric: T.Material) {
       [0.493, 0.017, 0.01, 0.213],
     ])
   }
+  if (kind === 'repairGuy') {
+    const hide = material(0x583f28)
+    for (const side of [-1, 1]) {
+      const pouch = joint(torso, 'pouch', [side * 0.176, 0, 0.061])
+      pouch.rotation.y = side * 1.04
+      box(pouch, hide, [0, 0, 0], [0.13, 0.142, 0.068], 0.013)
+      box(pouch, hide, [0, 0.037, 0.038], [0.131, 0.047, 0.015], 0.006)
+      oval(pouch, steel, [0, 0.032, 0.047], [0.008, 0.008, 0.005])
+      cylinder(pouch, steel, [0.035, 0.081, 0], 0.005, 0.066)
+      cylinder(pouch, material(0xb55b29), [0.035, 0.143, 0], 0.014, 0.082)
+    }
+  }
   return neck
 }
 
@@ -165,6 +187,10 @@ function leg(root: T.Group, side: number, pants: T.Material, kind: VisitorKind) 
   box(foot, sole, [0, -0.035, 0.042], [0.119, 0.026, 0.266], 0.012)
   if (slim) foot.scale.set(0.84, 0.88, 0.9)
   else cylinder(foot, leather, [0, 0.04, 0], 0.063, 0.076)
+  if (kind === 'repairGuy') {
+    box(foot, sole, [0, -0.03, 0.041], [0.14, 0.034, 0.278], 0.012)
+    cylinder(foot, leather, [0, 0.082, 0], 0.074, 0.091)
+  }
   const shadow = contact(root, [0, 0.002, 0], 0.31, 0.49, 0.75)
   const up = new T.Vector3(0, 1, 0)
   function align(bone: T.Mesh, a: T.Vector3, b: T.Vector3) {
@@ -173,14 +199,14 @@ function leg(root: T.Group, side: number, pants: T.Material, kind: VisitorKind) 
     bone.scale.y = axis.length()
     bone.quaternion.setFromUnitVectors(up, axis.normalize())
   }
-  return (hip: T.Vector3, reach: number, lift: number, length: number) => {
+  return (hip: T.Vector3, reach: number, lift: number, length: number, tread = 0) => {
     const top = hip.clone()
     top.x += side * 0.089
     top.y -= 0.035
-    foot.position.set(side * (slim ? 0.083 : 0.113), 0.05 + lift, reach)
+    foot.position.set(side * (slim ? 0.083 : 0.113), 0.05 + lift + tread, reach)
     foot.rotation.set(lift * 1.55, side * 0.09, 0)
     shadow.position.set(foot.position.x, 0.002, reach + 0.044)
-    shadow.material.opacity = 0.76 * Math.exp(-19 * lift)
+    shadow.material.opacity = 0.76 * Math.exp(-19 * (lift + tread))
     const ankle = foot.position.clone()
     ankle.y += 0.043
     const axis = top.clone().sub(ankle)
@@ -218,6 +244,9 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
     return { side, sleeve, step: leg(root, side, pants, kind) }
   })
   const pose = {
+    elevation: 0,
+    treads: [0, 0],
+    footing: [0, 0],
     stride: 0,
     swing: 0,
     stepLength: 0,
@@ -266,7 +295,8 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
     const { stride, swing, crouch, bend, turn, nod, twist } = pose
     const lift = Math.abs(swing)
     const breath = sin(time * 1.88)
-    pelvis.position.set(0.021 * swing, height - 0.262 * crouch + 0.026 * lift, -0.123 * crouch)
+    const hipHeight = height + pose.elevation - 0.262 * crouch + 0.026 * lift
+    pelvis.position.set(0.021 * swing, hipHeight, -0.123 * crouch)
     torso.rotation.set(
       hunch + bend + 0.009 * breath,
       twist + stride * 0.057,
@@ -282,16 +312,18 @@ export function createVisitorRig(scene: T.Scene, kind: VisitorKind) {
     for (const eye of [left, right]) {
       const age = (time + (eye === left ? 0.02 : 0)) % 3.79
       const blink = smoothstep(age, 0, 0.097) - smoothstep(age, 0.15, 0.33)
-      eye.lid.rotation.x = 0.16 + blink * 1.32
+      eye.lid.rotation.x = (kind === 'repairGuy' ? 0.35 : 0.16) + blink * 1.32
       eye.pupil.scale.z = 1 - blink * 0.4
       eye.pupil.position.x = turn * 0.011
     }
     for (const { side, step } of limbs) {
+      const leg = side > 0 ? 1 : 0
       step(
         pelvis.position,
-        side * stride * pose.stepLength,
+        side * stride * pose.stepLength + pose.footing[leg],
         Math.max(0, side * swing) * (kind === 'janitor' ? 0.044 : 0.077),
         (height - 0.096) / 2,
+        pose.treads[leg],
       )
       grip(side, new T.Vector3(), 0)
     }

@@ -11,9 +11,9 @@ const world = (obj: T.Object3D) => obj.getWorldPosition(new T.Vector3())
 
 export function createDelivery(rig: VisitorRig, desk: ReturnType<typeof createDesk>) {
   const { group, root, pose, grip } = rig
-  const { cart, handle, wheels, fresh, approved } = createCart(group)
-  const blank = ream(fresh, false)
-  const stamped = ream(desk.output.stack, true)
+  const { cart, handle, wheels, fresh, approved, stampCart } = createCart(group)
+  const { stack: blank } = ream(fresh, false)
+  const { stack: stamped, stamp } = ream(desk.output.stack, true)
   let pushing = 1
   let pulling = 0
   let holding = 0
@@ -144,6 +144,8 @@ export function createDelivery(rig: VisitorRig, desk: ReturnType<typeof createDe
   }
 
   function* perform() {
+    stampCart()
+    stamp()
     fresh.add(blank)
     desk.output.stack.add(stamped)
     for (const stack of [blank, stamped]) {

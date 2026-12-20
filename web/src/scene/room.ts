@@ -1,5 +1,6 @@
 import * as T from 'three'
-import { joint, material, mesh, texture, type Point } from './model'
+import { createFluorescent } from './fluorescent'
+import { box, joint, material, mesh, texture, type Point } from './model'
 
 export const backWall = -3.1
 const height = 2.9
@@ -105,6 +106,34 @@ function ceiling() {
   })
 }
 
+function exitDoor(room: T.Group) {
+  const door = joint(room, 'exit', [0, 0, 7.9])
+  const jamb = material(0x515953)
+  const steel = material(0x959b99, { metalness: 0.39 })
+  const enamel = material(0x798582)
+  const glass = material(0x394141, { roughness: 0.24 })
+  box(door, jamb, [0, 1.12, -0.034], [1.21, 2.24, 0.068])
+  box(door, enamel, [0, 1.08, -0.07], [1.04, 2.14, 0.024])
+  box(door, steel, [0, 0.144, -0.085], [0.99, 0.23, 0.009])
+  box(door, jamb, [0.26, 1.61, -0.087], [0.24, 0.68, 0.018])
+  box(door, glass, [0.26, 1.61, -0.098], [0.19, 0.63, 0.009])
+  box(door, steel, [0.41, 0.986, -0.095], [0.08, 0.29, 0.03])
+  box(door, steel, [0.35, 1, -0.14], [0.17, 0.028, 0.066], 0.009)
+  box(door, steel, [-0.31, 2.071, -0.132], [0.32, 0.09, 0.092])
+  const sign = texture(256, 96, (ctx) => {
+    ctx.fillStyle = '#e5e4d5'
+    ctx.fillRect(0, 0, 256, 96)
+    ctx.font = 'bold 80px Arial'
+    ctx.fillStyle = '#ad3727'
+    ctx.fillText('EXIT', 36, 78)
+  })
+  const face = new T.MeshBasicMaterial({ map: sign })
+  const placard = mesh(door, new T.PlaneGeometry(0.46, 0.17), face, [0, 2.43, -0.1])
+  placard.rotation.y = Math.PI
+  box(door, jamb, [0, 2.43, -0.048], [0.49, 0.2, 0.1])
+  box(door, jamb, [0.25, 0.05, -0.012], [13.5, 0.1, 0.024])
+}
+
 export function createRoom(scene: T.Scene) {
   const room = joint(scene, 'office')
   const wall = concrete(false)
@@ -142,6 +171,8 @@ export function createRoom(scene: T.Scene) {
   partition(-4.55, -10, 3.9, 0, 0x696d71)
   partition(7, 2.45, 11.1, -Math.PI / 2, 0xbabebe)
 
+  partition(0.25, 7.9, 13.5, Math.PI, 0xd0d5d1)
+  exitDoor(room)
   const floor = concrete(true)
   floor.repeat.set(7, 7)
   plane(
@@ -161,7 +192,8 @@ export function createRoom(scene: T.Scene) {
   plane(panels, [0.3, height, -0.15], 21.6, 21.6, Math.PI / 2)
 
   scene.fog = new T.FogExp2(0xb2bfca, 0.018)
-  scene.add(new T.HemisphereLight(0xe9f4ff, 0xc6c7c3, 1.47))
+  const sky = new T.HemisphereLight(0xe9f4ff, 0xc6c7c3, 1.47)
+  scene.add(sky)
   function overhead(at: Point, target: Point, power: number) {
     const lamp = new T.SpotLight(0xf3fbff, power, 8, 1.22, 0.82, 1.65)
     lamp.position.set(...at)
@@ -183,8 +215,13 @@ export function createRoom(scene: T.Scene) {
   const fill = new T.PointLight(0xf6fbff, 10, 7, 1.5)
   fill.position.set(-4.1, 2.15, -0.45)
   room.add(fill)
-  return function dim(amount: number) {
-    lamp.intensity = 6.2 * (1 - amount)
+  const fixture = createFluorescent(room)
+  function dim(amount: number) {
+    const power = fixture.draw(amount)
+    lamp.intensity = 6.2 * (1 - amount) * (0.46 + 0.54 * power)
+    sky.intensity = 0.85 + 0.62 * power
+    fill.intensity = 8.6 * power
     panels.emissiveIntensity = 1.85 * (1 - amount)
   }
+  return { dim, fixture }
 }
