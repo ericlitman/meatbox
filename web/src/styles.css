@@ -133,12 +133,27 @@ h1 {
 }
 .platforms {
   font-size: 0.9375rem;
-  margin-top: 16px;
+  margin-top: 8px;
   letter-spacing: 0;
+}
+.platforms a {
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.platforms a:hover {
+  color: var(--accent);
 }
 footer {
   justify-content: space-between;
   font-size: 0.875rem;
+}
+.credit {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
 }
 
 @media (max-aspect-ratio: 6/5) {
@@ -156,7 +171,7 @@ footer {
     margin-bottom: 12px;
   }
   .platforms {
-    margin-top: 8px;
+    margin-top: 4px;
   }
 }
 @media (max-width: 540px) {
@@ -209,7 +224,7 @@ footer {
     margin-bottom: 8px;
   }
   .platforms {
-    margin-top: 4px;
+    margin-top: 0;
   }
   .profiles a {
     min-height: 36px;
