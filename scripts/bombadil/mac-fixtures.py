@@ -133,6 +133,7 @@ def summarize(bombadil, out):
         *writable, "artifact", "unsupported", "legacy_static", "html_source", "comparison",
         "media_playback", "blind_study", "ask_back", "correction", "detach", "reattach",
         "artifact_read_only", "unsupported_read_only", "incomplete_disabled",
+        "window_raise", "window_close",
         *(kind + "_receipt" for kind in writable),
     ), False)
     actions = collections.Counter()
@@ -144,6 +145,7 @@ def summarize(bombadil, out):
     for path in paths:
         before = pending = None
         opened = detached = ""
+        raised = False
         edited = set()
         inspecting = reviewing = cancelled = editing = answered = False
         asking = question = first_sample = False
@@ -174,6 +176,14 @@ def summarize(bombadil, out):
                     actions[tag] += 1
                 if not before or meta.get("not_applied") is not None or state.get("actionError"):
                     pending = None
+                elif tag in ("RaiseWindow", "CloseWindow"):
+                    pending = None
+                    target = action[tag].get("path")
+                    source = before["semantic"]
+                    if (target and target == before["paths"].get("window")
+                            and before["title"] == "Meatbox" and source["detached"]
+                            and source["card"] == "artifact"):
+                        pending = (source, tag)
                 elif tag in ("Press", "TypeText", "SetValue"):
                     args = action[tag]
                     key = next((k for k, v in before["paths"].items() if v == args["path"]), None)
@@ -194,6 +204,13 @@ def summarize(bombadil, out):
                     continue
                 source, key = pending
                 origin = source["card"]
+                if key == "RaiseWindow" and card == "artifact" and after["raised"]:
+                    raised = True
+                    coverage["window_raise"] = True
+                if key == "CloseWindow" and raised and all(
+                        w.get("title") != "Meatbox" for w in state.get("windows") or []):
+                    coverage["window_close"] = True
+                    raised = False
                 if origin == "inbox" and key == card:
                     opened = card
                     if card in writable:

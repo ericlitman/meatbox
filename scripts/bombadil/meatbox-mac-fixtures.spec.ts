@@ -1,7 +1,7 @@
 import { always, extract, type JSON } from "@antithesishq/bombadil";
 import { actions, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
-  activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, tree,
+  activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, targets, tree,
   visibleWindows, type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
@@ -41,6 +41,8 @@ let inspected = false;
 let reviewed = false;
 let sampleA = false;
 let played = false;
+let raising = false;
+let closing = false;
 
 function observe(state: MacAppState) {
   const windows = visibleWindows(state);
@@ -112,19 +114,26 @@ function observe(state: MacAppState) {
   const literal = texts.some((t) => t.includes("<!-- BMB-LITERAL-HTML -->"));
   const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
   const detached = root?.title === "Meatbox" && !!button("Reattach");
+  const raised = detached && (root.main === true || root.focused === true);
+  if (closing && !(state.windows ?? []).some((w) => w.title === "Meatbox")) {
+    finished.add("artifact");
+  }
+  const raise = card === "artifact" && detached && !raising;
+  raising ||= raise;
+  closing ||= card === "artifact" && raised && !raise;
   const attached = !!button("Detach") && !windows.some((w) => w.title === "Meatbox");
   const sample = texts.includes("Proof A") ? "A" : texts.includes("Proof B") ? "B" : "";
   const playing = !!button("Pause");
   sampleA ||= card === "rank" && sample === "A";
   played ||= card === "rate" && playing;
   if ((receipt && (card !== "response" || corrected)) || (card === "clarify" && asked && attached)
-      || (card === "legacy" && table) || (card === "artifact" && image)
+      || (card === "legacy" && table)
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
-  const paths: Record<string, string> = {};
-  const add = (name: string, node?: AxNode) => {
-    if (node?.path && enabled(node)) paths[name] = node.path;
-  };
+  const { paths, offscreen, add } = targets(root);
+  const area = card === "inbox"
+    ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
+  if (card === "artifact" && detached) add("window", root);
   if (card === "inbox") {
     for (const [key, title] of Object.entries(rows)) {
       add(key, buttons.find((n) => matches(n, title)));
@@ -143,7 +152,6 @@ function observe(state: MacAppState) {
     add("result", picker);
     add("check", checked);
   }
-  add("scroll", nodes.find((n) => n.role === "AXScrollArea" && available(n)));
   const rendered = all.filter((n) => n.role === "AXWebArea").flatMap(tree).flatMap(nodeTexts);
   const content = all.flatMap(nodeTexts);
   const closingMenu = !!menu && selecting;
@@ -160,7 +168,7 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer,
+    answer, raised,
     approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
       .every((t) => facts.includes(t)),
     rechecked: facts.includes("/srv/synthetic/cache"),
@@ -168,9 +176,11 @@ function observe(state: MacAppState) {
   };
   return {
     moving: closingMenu || (card !== "unknown" && buttons.some((n) => n.help === "Open Meatbox")),
-    paths, semantic, modal, title: root?.title ?? "", role: root?.role ?? "",
+    paths, offscreen, semantic, modal, raise,
+    list: area?.path && area.frame
+      ? { path: area.path, height: area.frame.height, up: false } : null,
+    title: root?.title ?? "", role: root?.role ?? "",
     root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
-    disabled: buttons.filter((n) => n.enabled === false).map(label),
     open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
   };
 }
@@ -188,30 +198,39 @@ export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
 
 export const fixtureActions = actions((): ActionTemplate[] => {
-  const { paths: p, semantic: v, open } = controls.current;
+  const { paths: p, offscreen, semantic: v, open, raise, list } = controls.current;
   const wait = [{ Wait: {} }];
-  const choose = (name: string) => p[name] ? [press(p[name])] : wait;
-  const type = (text: string) => p.field ? [{ TypeText: { path: p.field, text } }] : wait;
+  const choose = (name: string) => p[name] ? [press(p[name])] :
+    offscreen[name] ? [scroll(offscreen[name])] : wait;
+  const type = (text: string) => p.field
+    ? [{ TypeText: { path: p.field, text } }] : choose("field");
   if (controls.current.moving) return wait;
   if (v.card === "inbox") {
     const cards = Object.keys(rows).filter((k) => p[k] && !v.finished.includes(k));
     if (cards.length) return cards.map((k) => press(p[k]));
-    if (p.scroll && v.finished.length < Object.keys(rows).length) {
-      return [scroll(p.scroll, -480), scroll(p.scroll, 480)];
-    }
+    const next = Object.keys(rows).find((k) => offscreen[k] && !v.finished.includes(k));
+    if (next) return choose(next);
+    if (list && Object.keys(rows).some((k) => !v.finished.includes(k))) return [scroll(list)];
     const explore = Object.keys(rows).filter((k) => p[k]);
     return explore.length ? explore.map((k) => press(p[k])) : wait;
   }
   if (v.card === "unsupported" || v.card === "inspect") return choose("Done");
   if (v.card === "confirm") return choose("Cancel");
   if (v.card === "menu") return choose(p.Pass ? "Pass" : "Ask back");
-  if (v.card === "question") return !v.value && p.field
-    ? [set(p.field, "When is print due?")] : choose("submit");
-  if (v.finished.includes(v.card)) return p.Inbox ? [press(p.Inbox), ...wait] : wait;
+  if (v.card === "question") {
+    if (v.value) return choose("submit");
+    return p.field ? [set(p.field, "When is print due?")] : choose("field");
+  }
+  if (v.finished.includes(v.card)) return choose("Inbox");
   switch (v.card) {
     case "cover": return choose("Inspect");
-    case "legacy":
-    case "artifact": return wait;
+    case "legacy": return wait;
+    case "artifact":
+      if (p.window) {
+        if (raise) return [{ RaiseWindow: { path: p.window } }];
+        return v.raised ? [{ CloseWindow: { path: p.window } }] : wait;
+      }
+      return v.image && v.attached ? choose("Detach") : wait;
     case "clarify":
       if (v.asked) return choose("Reattach");
       return choose(v.detached ? "More" : "Detach");
