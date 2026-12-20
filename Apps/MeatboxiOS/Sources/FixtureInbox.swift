@@ -133,7 +133,6 @@ struct SampleSessionState {
     var task: Task<Void, Never>?
     var loadId: UUID?
     var pendingStore: InboxStore?
-    var automaticEnrollment: Task<ServerAccount?, any Error>?
 }
 
 private struct PreparedSampleStore {
@@ -150,7 +149,7 @@ extension IOSAppCoordinator {
 
     var canOpenSampleInbox: Bool {
         accountId == nil && accounts.isEmpty && !joining && !starting
-            && demo == nil && !openingSample
+            && demo == nil && !openingSample && !enrollingAutomatically
     }
 
     func openSampleInbox() {
@@ -163,18 +162,11 @@ extension IOSAppCoordinator {
         sample.loadId = loadId
         openingSample = true
         error = nil
-        let inFlightEnrollment = sample.automaticEnrollment
-        inFlightEnrollment?.cancel()
         sample.task?.cancel()
-        sample.task = Task {
-            await loadSampleInbox(loadId: loadId, epoch: epoch,
-                                  inFlightEnrollment: inFlightEnrollment)
-        }
+        sample.task = Task { await loadSampleInbox(loadId: loadId, epoch: epoch) }
     }
 
-    private func loadSampleInbox(
-        loadId: UUID, epoch: UInt64, inFlightEnrollment: Task<ServerAccount?, any Error>?
-    ) async {
+    private func loadSampleInbox(loadId: UUID, epoch: UInt64) async {
         var candidate: InboxStore?
         var sessionRoot: URL?
         defer {
@@ -182,18 +174,6 @@ extension IOSAppCoordinator {
                 sample.loadId = nil
                 sample.task = nil
                 openingSample = false
-            }
-        }
-        if let inFlightEnrollment {
-            let result = await inFlightEnrollment.result
-            if case let .success(enrolled?) = result {
-                guard !Task.isCancelled, sample.loadId == loadId, epoch == accountEpoch,
-                      accounts.isEmpty, !joining, demo == nil else { return }
-                sample.loadId = nil
-                sample.task = nil
-                openingSample = false
-                try? await selectDiscovered(enrolled)
-                return
             }
         }
         guard !Task.isCancelled, sample.loadId == loadId, epoch == accountEpoch,

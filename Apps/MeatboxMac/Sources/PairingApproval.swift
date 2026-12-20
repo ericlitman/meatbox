@@ -318,44 +318,41 @@ struct RequestApproval: View {
     @State private var problem: PairingProblem?
     @State private var attempt: Task<Void, Never>?
 
-    private var showsBody: Bool {
-        #if os(iOS)
-            attempt != nil || !candidates.isEmpty || canEnterAddress || problem != nil
-        #else
-            true
-        #endif
-    }
-
     var body: some View {
-        if showsBody {
-            VStack(alignment: .leading, spacing: 8) {
-                if attempt != nil {
-                    if let code {
-                        Text("Match this code on a connected device.")
-                        Text(code).font(.title.monospaced())
-                    } else {
-                        ProgressView()
-                    }
-                    Button("Cancel", action: cancel)
+        let stack = VStack(alignment: .leading, spacing: 8) {
+            if attempt != nil {
+                if let code {
+                    Text("Match this code on a connected device.")
+                    Text(code).font(.title.monospaced())
                 } else {
-                    ForEach(candidates) { candidate in
-                        let url = candidate.account.endpoint.absoluteString
-                        if candidate.pinConflict {
-                            Text("Server key changed at \(url)")
-                        } else {
-                            Button("Request Approval · \(url)") { begin(candidate.account) }
-                        }
-                    }
-                    if canEnterAddress {
-                        Button("Request Approval") { begin(nil) }
-                    }
-                    if let problem {
-                        Text(problem.message)
+                    ProgressView()
+                }
+                Button("Cancel") { cancel() }
+            } else {
+                ForEach(candidates) { candidate in
+                    let url = candidate.account.endpoint.absoluteString
+                    if candidate.pinConflict {
+                        Text("Server key changed at \(url)")
+                    } else {
+                        Button("Request Approval · \(url)") { begin(candidate.account) }
                     }
                 }
+                if canEnterAddress {
+                    Button("Request Approval") { begin(nil) }
+                }
+                if let problem {
+                    Text(problem.message)
+                }
             }
-            .onDisappear { cancel() }
         }
+        .onDisappear { cancel() }
+        #if os(iOS)
+            if attempt != nil || !candidates.isEmpty || canEnterAddress || problem != nil {
+                stack
+            }
+        #else
+            stack
+        #endif
     }
 
     private var canEnterAddress: Bool {
@@ -369,7 +366,9 @@ struct RequestApproval: View {
         attempt = Task {
             defer {
                 if !Task.isCancelled {
-                    cancel()
+                    attempt = nil
+                    code = nil
+                    active?.wrappedValue = false
                 }
             }
             do {

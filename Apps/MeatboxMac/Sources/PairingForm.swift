@@ -15,9 +15,9 @@ struct PairingForm: View {
     let join: (PairingInvitation, PairingOffer, String) async throws -> Void
     let finish: () -> Void
     var openInbox: () -> Void = {}
+    var openingSample = false
     #if os(iOS)
         var openSampleInbox: (() -> Void)?
-        var openingSample = false
         var focusHeading: Binding<Bool>?
         @Environment(\.horizontalSizeClass) var horizontalSizeClass
         @Environment(\.verticalSizeClass) var verticalSizeClass
@@ -58,14 +58,6 @@ struct PairingForm: View {
             try PairingInvitation(input, server: destination, physicalPhone: true)
         #else
             try PairingInvitation(input, server: destination)
-        #endif
-    }
-
-    private var sampleLoading: Bool {
-        #if os(iOS)
-            openingSample
-        #else
-            false
         #endif
     }
 
@@ -213,21 +205,23 @@ extension PairingForm {
                 .submitLabel(.continue)
             #endif
                 .onSubmit {
-                    if !input.isEmpty, !sampleLoading {
+                    if !input.isEmpty, !openingSample {
                         proceed()
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    Button { proceed() } label: {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .font(.title2)
+                    #if os(iOS)
+                        PairingSubmitButton(title: actionTitle, empty: input.isEmpty) { proceed() }
+                            .disabled(attempt != nil || input.isEmpty || openingSample)
+                    #else
+                        Button(actionTitle, systemImage: "arrow.right.circle.fill") { proceed() }
+                            .labelStyle(.iconOnly).font(.title2)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
+                            .disabled(attempt != nil || input.isEmpty)
                             .frame(width: Appearance.target, height: Appearance.target)
                             .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(actionTitle)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
-                    .disabled(attempt != nil || input.isEmpty || sampleLoading)
+                    #endif
                 }
             if attempt != nil {
                 HStack { ProgressView("Checking link…"); Button("Cancel") { stop() } }
@@ -241,8 +235,8 @@ extension PairingForm {
             }
         }
         .controlSize(.large)
-        .disabled(sampleLoading)
         #if os(iOS)
+            .disabled(openingSample)
             .textInputAutocapitalization(.never)
         #endif
     }

@@ -12,8 +12,8 @@ struct IOSPairingSheet: View {
                     cancel: app.accountId == nil ? nil : { app.cancelPairing() },
                     verify: app.verify, join: app.join, finish: app.finishPairing,
                     openInbox: { app.pairing = false },
-                    openSampleInbox: app.canOpenSampleInbox ? { app.openSampleInbox() } : nil,
                     openingSample: app.openingSample,
+                    openSampleInbox: app.canOpenSampleInbox ? { app.openSampleInbox() } : nil,
                     focusHeading: $app.returnedFromSample)
             .toolbar {
                 if app.accountId == nil, !app.accounts.isEmpty, !app.joining {
@@ -66,6 +66,7 @@ private struct SampleCardButtonStyle: ButtonStyle {
 }
 
 struct SampleInboxCard: View {
+    let cover: UIImage
     let opening: Bool
     let action: () -> Void
     @Environment(\.palette) private var palette
@@ -103,7 +104,7 @@ struct SampleInboxCard: View {
         if opening {
             ProgressView()
                 .frame(width: 40, height: 52)
-        } else if let cover = SampleCoverArtwork.image {
+        } else {
             Image(uiImage: cover)
                 .resizable()
                 .scaledToFit()
@@ -114,9 +115,26 @@ struct SampleInboxCard: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.text.opacity(0.12), lineWidth: 0.5)
                 }
-        } else {
-            InboxTile(symbol: "tray", tint: .meatbox)
         }
+    }
+}
+
+struct PairingSubmitButton: View {
+    let title: String
+    let empty: Bool
+    let action: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.right.circle.fill")
+                .font(.title2)
+                .frame(width: Appearance.target, height: Appearance.target)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .buttonStyle(.plain)
+        .foregroundStyle(empty ? palette.metadata : Color.meatbox)
     }
 }
 
@@ -257,8 +275,8 @@ extension PairingForm {
     @ViewBuilder var iosSampleEntry: some View {
         let eligible = (openSampleInbox != nil || openingSample)
             && preview == nil && !connected && attempt == nil && !scanning && !requestingApproval
-        if eligible {
-            SampleInboxCard(opening: openingSample) {
+        if eligible, let cover = SampleCoverArtwork.image {
+            SampleInboxCard(cover: cover, opening: openingSample) {
                 openSampleInbox?()
             }
         }
@@ -298,39 +316,14 @@ extension IOSAppCoordinator {
     }
 
     func discover(_ endpoints: [URL]) async throws {
-        guard !Task.isCancelled, !joining, accounts.isEmpty, !pairing,
-              demo == nil, !openingSample else { return }
-        let epoch = accountEpoch
-        let servers = try await ServerDiscovery.discover(saved: accounts,
-                                                         additionalEndpoints: endpoints)
-        try Task.checkCancellation()
-        guard epoch == accountEpoch, !joining, accounts.isEmpty, !pairing,
-              demo == nil, !openingSample else { return }
-        discoveredServers = servers
-        guard sample.automaticEnrollment == nil else { return }
-        let device = UIDevice.current.name
-        let enrollment = enrollment
-        let task = Task { try await enrollment.automatic(servers, device: device) }
-        sample.automaticEnrollment = task
-        let owner: ServerAccount?
-        do {
-            owner = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        } catch {
-            if sample.automaticEnrollment == task {
-                sample.automaticEnrollment = nil
-            }
-            throw error
-        }
-        if sample.automaticEnrollment == task {
-            sample.automaticEnrollment = nil
-        }
-        try Task.checkCancellation()
-        guard let owner, epoch == accountEpoch, !joining, accounts.isEmpty, !pairing,
-              demo == nil, !openingSample else { return }
+        discoveredServers = try await ServerDiscovery.discover(saved: accounts,
+                                                               additionalEndpoints: endpoints)
+        guard !joining, accounts.isEmpty, !pairing, demo == nil, !openingSample,
+              !enrollingAutomatically else { return }
+        enrollingAutomatically = true
+        defer { enrollingAutomatically = false }
+        let owner = try await enrollment.automatic(discoveredServers, device: UIDevice.current.name)
+        guard let owner, !joining, accounts.isEmpty, !pairing, demo == nil else { return }
         try await selectDiscovered(owner)
     }
 }

@@ -50,6 +50,7 @@ extension IOSRequestReaderView {
                 DeviceCheckiOSView(request: request, session: session,
                                    store: store.engine.drafts, transport: transport,
                                    writable: editable, correcting: correcting,
+                                   allowLiveActivity: allowLiveActivity,
                                    submit: { try await settle($0, for: target,
                                                               correcting: replacing) })
             case .rank:

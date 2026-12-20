@@ -28,6 +28,7 @@ final class IOSAppCoordinator {
     @ObservationIgnored var sample = SampleSessionState()
     var foreground: Task<Void, Never>?
     private(set) var joining = false
+    var enrollingAutomatically = false
     private var queuedLink: URL?
     var accountEpoch: UInt64 = 0
     private var launchTap: NotificationEvent?

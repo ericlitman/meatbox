@@ -95,6 +95,13 @@ public actor AttachmentStore {
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws -> PlaybackLease {
         guard media.byteSize.value <= byteLimit else { throw InboxError.invalidMedia }
+        let blob = account.blob(media.digest)
+        let hit = try account.access {
+            try Self.cached(blob, media: media) ? PlaybackLease(blob) : nil
+        }
+        if let hit {
+            return hit
+        }
         let transport: HTTPInboxTransport
         switch source {
         case let .server(client):
@@ -104,13 +111,6 @@ public actor AttachmentStore {
                 .appending(component: String(media.digest.stringValue.suffix(64)))
             guard try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
             return PlaybackLease(url)
-        }
-        let blob = account.blob(media.digest)
-        let hit = try account.access {
-            try Self.cached(blob, media: media) ? PlaybackLease(blob) : nil
-        }
-        if let hit {
-            return hit
         }
         let key = TransferKey(account: account.key, digest: media.digest,
                               byteSize: media.byteSize.value)

@@ -39,7 +39,7 @@ struct CheckScreenshotPickerView: View {
                     selection = nil
                     message = nil
                 }.disabled(uploading || !writable)
-            } else if writable {
+            } else if writable, transport != nil {
                 PhotosPicker("Add screenshot", selection: $selection, matching: .images)
             }
             if let message {
