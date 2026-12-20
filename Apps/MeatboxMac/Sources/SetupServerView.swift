@@ -6,19 +6,23 @@ struct SetupServerView: View {
     @FocusState private var pairingFocused: Bool
     @FocusState private var addressFocused: Bool
     @Environment(\.palette) private var palette
-    @State private var input = ""
-    @State private var address = ""
     @State private var copied = false
     @FocusState private var focused: SetupServer.ID?
 
     private var link: Bool {
-        input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("meatbox:")
+        session.pairing.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().hasPrefix("meatbox:")
     }
 
     var body: some View {
         if session.step == .otherHost {
             VStack(alignment: .leading, spacing: 14) { otherHost }
                 .task { await session.loadHosts() }
+                .onAppear {
+                    if !session.address.isEmpty, session.pairing.isEmpty {
+                        pairingFocused = true
+                    }
+                }
         } else {
             launch
         }
@@ -143,6 +147,13 @@ struct SetupServerView: View {
                     hostIcon(mac: false)
                     name(server)
                     Spacer()
+                    if let account = server.account {
+                        Button("Use code") {
+                            session.useCode(account)
+                            pairingFocused = true
+                        }
+                        .buttonStyle(ReaderButton.quiet).disabled(session.busy)
+                    }
                     Button("Connect") { session.connect(server) }
                         .buttonStyle(ReaderButton(height: 32)).disabled(session.busy)
                 }.frame(minHeight: 50)
@@ -151,22 +162,28 @@ struct SetupServerView: View {
         ReaderDivider()
         Text("Connect to an existing server").font(Appearance.subject)
         VStack(spacing: 8) {
-            SecureField("Pairing link or short code", text: $input)
+            SecureField("Pairing link or short code", text: $session.pairing)
                 .focused($pairingFocused)
                 .setupField(icon: "link", focused: pairingFocused)
             if !link {
-                TextField("Server address", text: $address)
+                TextField("Server address", text: $session.address)
                     .focused($addressFocused)
                     .setupField(focused: addressFocused)
             }
         }
         HStack {
+            Button("Paste link or code", action: session.paste)
+                .buttonStyle(ReaderButton.quiet)
+                .disabled(session.busy || session.workspace.joining)
             Spacer()
-            Button(input.isEmpty ? "Request approval" : "Continue") {
-                session.inspect(input, address: address)
+            if session.busy {
+                ProgressView().controlSize(.small)
             }
-            .buttonStyle(ReaderButton(primary: true))
-            .disabled(session.busy || !link && address.isEmpty || SetupFixtures.enabled)
+            Button(session.pairing.isEmpty ? "Request approval" : "Continue",
+                   action: session.inspect)
+                .buttonStyle(ReaderButton(primary: true))
+                .disabled(session.busy || session.workspace.joining
+                    || !link && session.address.isEmpty || SetupFixtures.enabled)
         }
         ReaderDivider()
         Text("Install server on another host").font(Appearance.subject)

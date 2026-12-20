@@ -53,7 +53,9 @@ final class SetupSession {
     var linkedHosts: [LinkedHost]?
     var showingCode = false
     var code: String?
-    var approving = ""
+    var approving: ServerAccount?
+    var pairing = ""
+    var address = ""
     var problem: String?
     var query = ""
     var pinned = false
@@ -61,8 +63,6 @@ final class SetupSession {
     var intent = T3SetupIntent.connect
     private var operation: Task<Void, Never>?
     private var unsaved: ProjectSelection?
-    private var invitation: PairingInvitation?
-    var offer: PairingOffer?
     #if DEBUG
         var fixtures: [SetupServer]?
     #endif
@@ -127,6 +127,9 @@ final class SetupSession {
         unsaved = nil
         linkedHosts = nil
         intent = .connect
+        approving = nil
+        pairing = ""
+        address = ""
         query = ""
         pinned = false
         skipped = false
@@ -137,8 +140,6 @@ final class SetupSession {
         operation = nil
         problem = nil
         code = nil
-        invitation = nil
-        offer = nil
     }
 
     func back() {
@@ -233,13 +234,12 @@ extension SetupSession {
         } else {
             let matching = workspace.discoveredServers.filter { $0.account == account }
             if let owner = try await workspace.enrollment.automatic(
-                matching,
-                device: "Meatbox for Mac"
+                matching, device: "Meatbox for Mac"
             ) {
                 try Task.checkCancellation()
                 try await workspace.activate(owner, setupOwned: true)
             } else {
-                approving = account.name
+                approving = account
                 step = .deviceApproval
                 try await workspace
                     .requestApproval(account, setupOwned: true) { [weak self] value in
@@ -252,12 +252,14 @@ extension SetupSession {
         }
     }
 
-    func inspect(_ input: String, address: String) {
+    func inspect() {
+        let input = pairing
+        let serverAddress = address
         run { [self] in
             _ = await workspace.bootstrap?.result
             try Task.checkCancellation()
             if input.isEmpty {
-                guard let url = URL(string: address) else { throw PairingProblem.address }
+                guard let url = URL(string: serverAddress) else { throw PairingProblem.address }
                 let client = try HTTPInboxTransport(endpoint: url)
                 let account = try await client.verifyIdentity()
                 await client.stop()
@@ -266,28 +268,36 @@ extension SetupSession {
                     throw PairingProblem.changed
                 }
                 try await connect(account)
-                try await continueSetup(.connect)
             } else {
-                let link = try PairingInvitation(input, server: address)
-                let preview = try await link.inspect()
+                let link = try PairingInvitation(input, server: serverAddress)
+                let offer = try await link.inspect()
                 try Task.checkCancellation()
-                try workspace.verify(preview)
-                invitation = link
-                offer = preview
-                step = .deviceApproval
+                try await workspace.join(link, offer: offer, device: "Meatbox for Mac",
+                                         setupOwned: true)
+                workspace.finishPairing()
             }
+            pairing = ""
+            address = ""
+            try await continueSetup(.connect)
         }
     }
 
-    func join() {
-        guard let invitation, let offer else { return }
-        run { [self] in
-            try await workspace.join(invitation, offer: offer, device: "Meatbox for Mac",
-                                     setupOwned: true)
-            self.invitation = nil
-            self.offer = nil
-            workspace.finishPairing()
-            try await continueSetup(.connect)
+    func useCode(_ account: ServerAccount) {
+        if step == .deviceApproval {
+            back()
+        }
+        address = account.endpoint.absoluteString
+        pairing = ""
+        step = .otherHost
+    }
+
+    func paste() {
+        let value = (NSPasteboard.general.string(forType: .string) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        pairing = value
+        if value.lowercased().hasPrefix("meatbox:") || !address.isEmpty {
+            inspect()
         }
     }
 
