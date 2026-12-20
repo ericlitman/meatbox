@@ -18,30 +18,20 @@ struct IOSInboxView: View {
     @Environment(\.scenePhase) private var phase
     @State private var changed: RequestId?
     @State private var anchor: RequestId?
-    @State private var buffer = HitTargetStabilityBuffer()
+    @State private var buffer = HitTargetStabilityBuffer<InboxSnapshot?>(nil)
     @State private var scrolling = false
-    @State private var shown: InboxSnapshot?
+    @State private var moving = false
     @State private var returned: RequestId?
     @State private var refreshes = 0
 
     var body: some View {
         NavigationStack(path: $app.path) {
             inboxContent
-                .onChange(of: store.projection.rows, initial: true) {
-                    if appliesLive {
-                        applyLive()
-                    } else {
-                        buffer.update(contents(live, now: Date()).rows, holding: true)
-                    }
-                }
+                .onChange(of: store.projection.rows, initial: true) { receiveLive() }
                 .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
                     app.summaries.update(inputs, in: store)
                 }
-                .onChange(of: store.cache.unsupported) {
-                    if appliesLive {
-                        applyLive()
-                    }
-                }
+                .onChange(of: store.cache.unsupported) { receiveLive() }
                 .onChange(of: store.filter) { applyLive() }
                 .task(id: store.cache.cursor) { await app.synced(store) }
                 .task(id: store.projection.globalActionableCount) {
@@ -68,11 +58,7 @@ struct IOSInboxView: View {
                     guard let deadline else { return }
                     try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
                     guard !Task.isCancelled else { return }
-                    if scrolling {
-                        buffer.update(contents(live, now: Date()).rows, holding: true)
-                    } else {
-                        advance()
-                    }
+                    receiveLive()
                 }
                 .navigationDestination(for: RequestId.self) { id in
                     if let request = store.cache.requests[id], request.revision.state != .staged {
@@ -84,6 +70,7 @@ struct IOSInboxView: View {
                     }
                 }
         }
+        .onChange(of: phase) { moving = false }
         .task(id: phase == .active && !app.starting && app.notifications != nil) {
             guard phase == .active, !app.starting, !app.pairing, !app.joining,
                   let controller = app.notifications else { return }
@@ -97,12 +84,7 @@ struct IOSInboxView: View {
                 if showsMenus {
                     ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    let count = buffer.updateCount + envelopeUpdates
-                    if count > 0 {
-                        Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
-                            .disabled(scrolling)
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") {
                         app.confirmation = nil
                         app.settings = true
@@ -115,22 +97,14 @@ struct IOSInboxView: View {
                 default: false
                 }
             }
-            .onChange(of: scrolling, initial: true) { _, scrolling in
-                app.summaries.setHolding(scrolling)
-                if !scrolling {
-                    if buffer.rows.isEmpty {
-                        applyLive()
-                    } else {
-                        advance()
-                    }
-                }
+            .onChange(of: held, initial: true) { _, held in
+                app.summaries.setHolding(held)
+                buffer.holding = held
             }
             .refreshable {
                 await app.refresh()
                 refreshes += 1
-                if !scrolling {
-                    applyLive()
-                }
+                receiveLive()
             }
     }
 
@@ -145,8 +119,8 @@ struct IOSInboxView: View {
 }
 
 extension IOSInboxView {
-    private var appliesLive: Bool {
-        buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
+    private var held: Bool {
+        scrolling || moving
     }
 
     private var live: InboxSnapshot {
@@ -155,14 +129,12 @@ extension IOSInboxView {
 
     private func applyLive() {
         let snapshot = live
-        shown = snapshot
-        buffer.update(contents(snapshot, now: Date()).rows, holding: false)
+        buffer.show(contents(snapshot, now: Date()).rows, shown: snapshot)
     }
 
-    private func advance() {
-        guard let shown else { return }
-        buffer.update(contents(shown, now: Date()).rows, holding: false)
-        buffer.update(contents(live, now: Date()).rows, holding: true)
+    private func receiveLive() {
+        let snapshot = live
+        buffer.update(contents(snapshot, now: Date()).rows, shown: snapshot)
     }
 
     private func updateHistory(_ action: @escaping @MainActor () async throws -> Void) {
@@ -174,12 +146,6 @@ extension IOSInboxView {
                 app.error = error.localizedDescription
             }
         }
-    }
-
-    private var envelopeUpdates: Int {
-        let live = store.cache.unsupported
-        let seen = shown?.cache.unsupported ?? [:]
-        return Set(live.keys).union(seen.keys).filter { live[$0] != seen[$0] }.count
     }
 
     private func contents(
@@ -195,14 +161,14 @@ extension IOSInboxView {
     }
 
     private var deadline: Date? {
-        shown?.cache.nextInboxDeadline
+        buffer.shown?.cache.nextInboxDeadline
     }
 
     private var unsupported: [KeyedEnvelope] {
         let fixtures = app.unsupported.indices.map {
             KeyedEnvelope(id: "fixture:\($0)", envelope: app.unsupported[$0])
         }
-        let cached = (shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
+        let cached = (buffer.shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
             .map { KeyedEnvelope(id: $0.key, envelope: $0.value) }
         return (fixtures + cached).filter { store.filter.includes($0.envelope) }
     }
@@ -238,7 +204,7 @@ extension IOSInboxView {
 
     @ViewBuilder private var content: some View {
         let envelopes = unsupported
-        let recent = contents(shown ?? live, now: Date()).recent
+        let recent = contents(buffer.shown ?? live, now: Date()).recent
         let hasHistory = (recent?.totalCount ?? 0) > 0
         let canUndo = recent != nil && store.canUndoClearRecentHistory
         if buffer.rows.isEmpty, envelopes.isEmpty, !hasHistory, !canUndo {
@@ -303,7 +269,7 @@ extension IOSInboxView {
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
         let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
-            let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
+            let request = store.shownRequest(for: row, in: buffer.shown?.cache.requests ?? [:])
             let summary = app.summaries.text(for: row, request: request, in: store)
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
@@ -330,8 +296,10 @@ extension IOSInboxView {
             }
             .listStyle(.plain)
             .focusable(!buffer.visibleRows.isEmpty)
-            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                guard let next = buffer.neighbor(of: returned, down: press.key == .downArrow)
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: .all) { press in
+                moving = press.phase != .up
+                guard moving, let next = buffer.neighbor(of: returned,
+                                                         down: press.key == .downArrow)
                 else { return .ignored }
                 returned = next.id
                 proxy.scrollTo(next.id)
@@ -343,6 +311,7 @@ extension IOSInboxView {
                 open(row)
                 return .handled
             }
+            .onDisappear { moving = false }
             .onChange(of: anchor) {
                 if let anchor {
                     proxy.scrollTo(anchor)

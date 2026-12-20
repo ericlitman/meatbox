@@ -13,8 +13,10 @@ final class IOSAppCoordinator {
     private(set) var discoveredServers: [ServerCandidate] = []
     let sessions: AccountSessionManager
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
-        UNUserNotificationCenter.current()
-    ) { UIApplication.shared.registerForRemoteNotifications() }
+        UNUserNotificationCenter.current(),
+        register: { UIApplication.shared.registerForRemoteNotifications() },
+        received: { [weak self] in Task { await self?.refresh() } }
+    )
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
     private(set) var demo: InboxStore?
@@ -196,12 +198,13 @@ extension IOSAppCoordinator {
         pairing = true
     }
 
-    func refresh() async {
-        guard let inbox else { return }
+    @discardableResult func refresh() async -> Bool {
+        guard let inbox else { return false }
         do {
             try await inbox.refresh()
-        } catch { return }
+        } catch { return false }
         await synced(inbox)
+        return true
     }
 
     func select(_ account: InboxAccount) async throws {

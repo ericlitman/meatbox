@@ -4,9 +4,7 @@ import SwiftUI
 struct MacQueueView: View {
     @Bindable var store: InboxStore
     let surface: MacSurface
-    @State private var buffer = HitTargetStabilityBuffer()
-    @State private var shownRequests: [RequestId: DecisionRequest] = [:]
-    @State private var hovering = false
+    @State private var buffer = HitTargetStabilityBuffer<[RequestId: DecisionRequest]>([:])
     @State private var scrolling = false
     @State private var moving = false
     @FocusState private var searching: Bool
@@ -18,7 +16,7 @@ struct MacQueueView: View {
     }
 
     private var held: Bool {
-        hovering || scrolling || moving
+        scrolling || moving
     }
 
     private var contents: (rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?) {
@@ -105,18 +103,19 @@ struct MacQueueView: View {
                         moving = false
                     }
                 }
+                .onAppear {
+                    if surface.page == .inbox {
+                        Task { await surface.workspace.refresh() }
+                    }
+                }
                 .onDisappear { moving = false }
-                .onHover { hovering = $0 }
                 .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
                 .onChange(of: rows, initial: true) { _, next in
-                    syncBuffer(next, holding: !buffer.rows.isEmpty && held)
+                    buffer.update(next, shown: store.cache.requests)
                 }
                 .onChange(of: held, initial: true) { _, held in
                     summaries.setHolding(held)
-                    if !held {
-                        buffer.applyUpdates()
-                        shownRequests = store.cache.requests
-                    }
+                    buffer.holding = held
                 }
                 .onChange(of: buffer.visibleRows) { old, visible in
                     if visible.isEmpty {
@@ -141,10 +140,8 @@ struct MacQueueView: View {
                         surface.highlight = visible.first
                     }
                 }
-                .onChange(of: surface.workspace.manualRefreshes) {
-                    syncBuffer(rows, holding: false)
-                }
-                .onChange(of: store.filter) { syncBuffer(rows, holding: false) }
+                .onChange(of: surface.workspace.manualRefreshes) { showLive(rows) }
+                .onChange(of: store.filter) { showLive(rows) }
                 .overlay {
                     if buffer.rows.isEmpty, unsupported.isEmpty, !hasHistory, !canUndo {
                         InboxEmpty(store: store) {
@@ -193,7 +190,7 @@ extension MacQueueView {
         Task {
             do {
                 try await action()
-                syncBuffer(contents.rows, holding: false)
+                showLive(contents.rows)
             } catch {
                 surface.workspace.message = error.localizedDescription
             }
@@ -203,7 +200,7 @@ extension MacQueueView {
     private func entry(_ row: PendingDecisionSummary, showProject: Bool) -> some View {
         let selected = surface.highlight?.id == row.id
         let focused = (selected && navigating) || focusedRow == row.id
-        let request = store.shownRequest(for: row, in: shownRequests)
+        let request = store.shownRequest(for: row, in: buffer.shown)
         let summary = summaries.text(for: row, request: request, in: store)
         return Button { open(row) } label: {
             InboxRowContent(
@@ -219,11 +216,8 @@ extension MacQueueView {
         .listRowSeparator(.hidden)
     }
 
-    private func syncBuffer(_ next: [PendingDecisionSummary], holding: Bool) {
-        buffer.update(next, holding: holding)
-        if !holding {
-            shownRequests = store.cache.requests
-        }
+    private func showLive(_ next: [PendingDecisionSummary]) {
+        buffer.show(next, shown: store.cache.requests)
     }
 
     private var searchField: some View {
@@ -288,9 +282,9 @@ extension MacQueueView {
                 InboxFilterBar(store: store)
                     .padding(.horizontal, surface.attachedEar == 0 ? 10 : 0)
             }
-            if surface.stale || buffer.updateCount > 0 {
-                Button(surface.stale ? "Reload" : "\(buffer.updateCount) updates") {
-                    syncBuffer(contents.rows, holding: false)
+            if surface.stale {
+                Button("Reload") {
+                    showLive(contents.rows)
                     surface.stale = false
                 }
             }
