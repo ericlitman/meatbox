@@ -653,34 +653,23 @@ with_seed_helper() {
   check_survivors || die "Meatbox process or port 7420 listener remained after $1"
 }
 
-bootstrap_and_seed() {
+ensure_local_account() {
   defaults write "$APP_BUNDLE_ID" localServiceStopped -bool false
-
-  local has_account=0
   if [ -f "$HOME/.meatbox/active" ] && [ -d "$HOME/.meatbox/server" ] &&
     defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1; then
-    has_account=1
+    return
   fi
-
-  if [ "$has_account" -eq 0 ]; then
-    printf 'Bootstrapping disposable local Meatbox account...\n'
-    if [ -n "$GUI_WRAPPER" ]; then
-      "$GUI_WRAPPER" "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
-    else
-      "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
-    fi
-    BOOTSTRAP_PID=$!
-
-    wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
-    seed_requests
-
-    stop_pid "$BOOTSTRAP_PID"
-    BOOTSTRAP_PID=""
-    check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
+  printf 'Bootstrapping disposable local Meatbox account...\n'
+  if [ -n "$GUI_WRAPPER" ]; then
+    "$GUI_WRAPPER" "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
   else
-    printf 'Seeding synthetic requests into disposable local server...\n'
-    with_seed_helper seed_requests
+    "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
   fi
+  BOOTSTRAP_PID=$!
+  wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
+  stop_pid "$BOOTSTRAP_PID"
+  BOOTSTRAP_PID=""
+  check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
 }
 
 start_recovery_stub() {
@@ -955,11 +944,15 @@ from pathlib import Path
 path, bombadil, requested, clicks, wrapper, app = sys.argv[1:]
 trace = Path(path)
 metadata = trace.with_name("run-meta.json")
+first = subprocess.check_output([bombadil, "trace", "--json", "--state", "0", trace])
+snapshots = json.loads(first)["metadata"].get("snapshots") or []
+specs = {"surface": "healthy", "banner": "recovery", "fixture": "fixtures"}
+inferred = next((specs[s["name"]] for s in snapshots if s.get("name") in specs), None)
 if metadata.exists():
     meta = json.loads(metadata.read_bytes())
-    spec = meta["spec"]
-    if spec == "healthy" and trace.name == "meatbox-mac-recovery.bin":
-        spec = "recovery"
+    spec = inferred or meta["spec"]
+    if spec != meta["spec"] and (meta["spec"], spec) != ("healthy", "recovery"):
+        sys.exit("Trace specification conflicts with run-meta.json")
     web, menu, events = (meta[k] for k in (
         "enable_web_accessibility", "include_main_menu", "cgevent_clicks"))
     if not all(isinstance(flag, bool) for flag in (web, menu, events)):
@@ -967,25 +960,25 @@ if metadata.exists():
     if int(clicks) and not events:
         sys.exit("--cgevent-clicks conflicts with run-meta.json")
     inbox = meta.get("fixture_inbox") or ""
-    if meta.get("gui_wrapper"):
-        recorded = Path(meta["gui_wrapper"])
-        if wrapper and Path(wrapper).resolve() != recorded:
-            sys.exit("--gui-wrapper conflicts with run-meta.json")
-        if not recorded.is_file() or not os.access(recorded, os.X_OK):
+    if "gui_wrapper" in meta:
+        recorded = meta["gui_wrapper"]
+        if recorded is None and wrapper:
+            sys.exit("--gui-wrapper conflicts with run-meta.json, which recorded none")
+        if recorded is not None and (not wrapper or Path(wrapper).resolve() != Path(recorded)):
+            sys.exit(f"Pass --gui-wrapper {recorded} as recorded in run-meta.json")
+        if recorded is not None and not (Path(recorded).is_file()
+                                         and os.access(recorded, os.X_OK)):
             sys.exit(f"Recorded --gui-wrapper is not executable: {recorded}")
-        wrapper = str(recorded)
-    if meta.get("app"):
-        recorded = Path(meta["app"])
-        if app and Path(app).resolve() != recorded:
-            sys.exit("--app conflicts with run-meta.json")
-        if not recorded.exists():
+    if "app" in meta:
+        recorded = meta["app"]
+        if recorded is None and app:
+            sys.exit("--app conflicts with run-meta.json, which recorded none")
+        if recorded is not None and (not app or Path(app).resolve() != Path(recorded)):
+            sys.exit(f"Pass --app {recorded} as recorded in run-meta.json")
+        if recorded is not None and not Path(recorded).exists():
             sys.exit(f"Recorded --app does not exist: {recorded}")
-        app = str(recorded)
 else:
-    first = subprocess.check_output([bombadil, "trace", "--json", "--state", "0", trace])
-    snapshots = json.loads(first)["metadata"].get("snapshots") or []
-    specs = {"surface": "healthy", "banner": "recovery", "fixture": "fixtures"}
-    spec = next((specs[s["name"]] for s in snapshots if s.get("name") in specs), requested)
+    spec = inferred or requested
     web, menu, events = True, spec != "fixtures", bool(int(clicks))
     inbox = ""
 if spec not in ("fixtures", "healthy", "recovery"):
@@ -1081,8 +1074,8 @@ PY
 build_driver_cmd
 check_clean_host || die "host no longer clean after build"
 case "$SPEC" in
-  healthy) bootstrap_and_seed ;;
-  recovery) start_recovery_stub ;;
+  healthy) ensure_local_account; with_seed_helper seed_requests ;;
+  recovery) ensure_local_account; start_recovery_stub ;;
 esac
 
 if [ "$MODE" != fuzz ]; then

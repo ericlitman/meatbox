@@ -70,7 +70,11 @@ function observe(state: MacAppState) {
   else if (!reader && texts.includes("Inbox") && !button("Inbox")) card = "inbox";
 
   const receipt = headings.includes("Your answer") && texts.includes("Agent received");
-  const corrected = receipt && texts.some((t) => t.includes("Sunrise"));
+  const section = texts.slice(texts.indexOf("Your answer")).filter((t) => t !== "Your answer");
+  const end = section.findIndex((t) => headings.includes(t));
+  const facts = receipt ? section.slice(0, end < 0 ? undefined : end) : [];
+  const answer = facts[0] ?? "";
+  const corrected = answer === "Sunrise";
   const asked = headings.includes("Your question") && texts.includes("When is print due?");
   const correcting = !!button("Update answer");
   const submit = button(correcting ? "Update answer" : primary[card]);
@@ -85,15 +89,23 @@ function observe(state: MacAppState) {
   const ranked = texts.includes("1. Blind Study · Sample A");
   const rated = !!button("Clear")?.selected;
   const passed = picker?.value === "Pass";
+  const feedback = nodes.some((n) => n.role === "AXTextField" && matches(n, "Feedback") &&
+    typeof n.value === "string" && n.value.trim() !== "");
   const incomplete = !receipt && (
     (["choice", "legacy", "clarify"].includes(card) && !asked && !selected && !value) ||
-    (card === "cover" && texts.includes("Select an option or write a note")) ||
+    (card === "cover" && !value && !buttons.some((n) => n.value === "Your choice")) ||
     (card === "response" && (!value || (correcting && value === "Dawn"))) ||
     (card === "question" && !value) ||
     (card === "build_check" && (value !== "12.4" || !passed)) ||
     (card === "rank" && texts.includes("Favorite")) ||
     (card === "rate" && texts.includes("Unrated"))
   );
+  const alternatives: Record<string, string[]> = {
+    build_check: value ? ["Request changes", "Reject build", "Submit as later"] : [],
+    rank: feedback ? ["Stop early with feedback"] : [],
+  };
+  const anySubmitEnabled = buttons.some((n) => enabled(n) && submissions.has(label(n)) &&
+    !(alternatives[card] ?? []).includes(label(n)));
   const web = nodes.filter((n) => n.role === "AXWebArea");
   const table = web.some((n) => tree(n).some((c) => c.role === "AXTable")) &&
     texts.includes("250 gsm") && texts.includes("110 gsm");
@@ -138,7 +150,7 @@ function observe(state: MacAppState) {
   selecting = !!menu && !closingMenu;
   const semantic = {
     card, receipt, corrected, asked, correcting, selected, chosen, passed, ranked, rated,
-    incomplete, disabled: submit?.enabled === false, canSubmit: enabled(submit),
+    incomplete, disabled: submit?.enabled === false, canSubmit: enabled(submit), anySubmitEnabled,
     unsafe: ["artifact", "unsupported"].includes(card) && buttons.some((n) =>
       enabled(n) && (submissions.has(label(n)) || label(n).startsWith("Authorize"))),
     script: rendered.some((t) => t.includes("Script ran")), table, literal, image,
@@ -148,10 +160,10 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer: receipt ? texts.slice(texts.indexOf("Your answer"))
-      .find((t) => t !== "Your answer") ?? "" : "",
-    approved: receipt && texts.includes("Approved") && texts.includes("Open the index · Pass"),
-    rechecked: receipt && texts.includes("/srv/synthetic/cache"),
+    answer,
+    approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
+      .every((t) => facts.includes(t)),
+    rechecked: facts.includes("/srv/synthetic/cache"),
     value, finished: [...finished].sort(),
   };
   return {
@@ -170,7 +182,7 @@ const fixture = controls.map((view) => view.semantic).named("fixture");
 export const noInboxLoadError = always(() => !fixture.current.loadError);
 export const readOnlyNeverSubmits = always(() => !fixture.current.unsafe);
 export const incompleteCannotSubmit = always(() =>
-  !fixture.current.incomplete || !fixture.current.canSubmit);
+  !fixture.current.incomplete || !fixture.current.anySubmitEnabled);
 export const legacyScriptInactive = always(() => !fixture.current.script);
 export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);

@@ -166,7 +166,8 @@ def summarize(bombadil, out):
                     before = pending = None
                     continue
                 states += 1
-                windows = max(windows, sum(not w.get("minimized") for w in state["windows"]))
+                visible = sum(not w.get("minimized") for w in state.get("windows") or [])
+                windows = max(windows, visible)
                 action = meta.get("action")
                 tag = next(iter(action)) if isinstance(action, dict) else action
                 if tag:
