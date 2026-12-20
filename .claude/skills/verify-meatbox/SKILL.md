@@ -45,11 +45,12 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
   archival print table, literal HTML markup, image inspection, Play changing to Pause and both
   blind samples. `ask_back`, `correction`, `detach` and `reattach` cover the clarification, updated
   response and return from the titled review window.
+- `hover` requires an applied Hover on the collapsed Open Meatbox button followed by the
+  Open Inbox peek button. The pill must be visible and Preview on hover enabled. The test leaves
+  preferences alone. A peek already visible at launch cannot prove the transition.
 - `window_raise` and `window_close` require raising the detached field notes window, observing
   it as main or focused, then closing it and observing its disappearance. The borderless notch
-  panel has no window close button. Collapsed-notch `Hover` is omitted because `NotchPanel` sets
-  `ignoresMouseEvents = true` while collapsed, so `bombadil-macos` reports `com.apple.WindowManager`
-  occlusion before moving the pointer.
+  panel has no window close button.
 
 Match each applied action to the preceding `fixtureControls` paths and resulting `fixture`
 snapshot within the same trace. The fixture specification also rejects action errors, truncated

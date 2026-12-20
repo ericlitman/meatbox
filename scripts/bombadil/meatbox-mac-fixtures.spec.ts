@@ -1,4 +1,4 @@
-import { always, extract, type JSON } from "@antithesishq/bombadil";
+import { always, eventually, extract, next, now, type JSON } from "@antithesishq/bombadil";
 import { actions, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
   activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, targets, tree,
@@ -41,6 +41,7 @@ let inspected = false;
 let reviewed = false;
 let sampleA = false;
 let played = false;
+let hover: "settle" | "enter" | "wait" | "done" = "settle";
 let raising = false;
 let closing = false;
 
@@ -115,6 +116,10 @@ function observe(state: MacAppState) {
   const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
   const detached = root?.title === "Meatbox" && !!button("Reattach");
   const raised = detached && (root.main === true || root.focused === true);
+  const peek = buttons.find((n) => label(n).startsWith("Open Inbox, ") && available(n));
+  const hasMark = buttons.some((n) => n.help === "Open Meatbox");
+  const pill = card === "unknown" && !modal && !peek && buttons.find((n) =>
+    n.help === "Open Meatbox" && available(n));
   if (closing && !(state.windows ?? []).some((w) => w.title === "Meatbox")) {
     finished.add("artifact");
   }
@@ -131,6 +136,8 @@ function observe(state: MacAppState) {
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
   const { paths, offscreen, add } = targets(root);
+  if (pill) add("pill", pill);
+  add("peek", peek);
   const area = card === "inbox"
     ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
@@ -156,6 +163,15 @@ function observe(state: MacAppState) {
   const content = all.flatMap(nodeTexts);
   const closingMenu = !!menu && selecting;
   selecting = !!menu && !closingMenu;
+  const moving = closingMenu || (card !== "unknown" && hasMark);
+  const hoverOpened = !!peek && !hasMark;
+  if (hover === "wait" && hoverOpened) hover = "done";
+  const hoverStep = hover;
+  const hoverTrigger = !moving && !!paths.pill && hoverStep === "enter";
+  if (!moving && paths.pill) {
+    if (hover === "settle") hover = "enter";
+    else if (hover === "enter") hover = "wait";
+  }
   const semantic = {
     card, receipt, corrected, asked, correcting, selected, chosen, passed, ranked, rated,
     incomplete, disabled: submit?.enabled === false, canSubmit: enabled(submit), anySubmitEnabled,
@@ -168,15 +184,15 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer, raised,
+    answer, raised, peek: !!peek, hoverTrigger, hoverOpened,
     approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
       .every((t) => facts.includes(t)),
     rechecked: facts.includes("/srv/synthetic/cache"),
     value, finished: [...finished].sort(),
   };
   return {
-    moving: closingMenu || (card !== "unknown" && buttons.some((n) => n.help === "Open Meatbox")),
-    paths, offscreen, semantic, modal, raise,
+    moving,
+    paths, offscreen, semantic, modal, raise, hoverStep,
     list: area?.path && area.frame
       ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",
@@ -196,15 +212,24 @@ export const incompleteCannotSubmit = always(() =>
 export const legacyScriptInactive = always(() => !fixture.current.script);
 export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
+export const hoverOpensPeek = always(now(() => fixture.current.hoverTrigger).implies(
+  next(eventually(() => fixture.current.hoverOpened).within(5, "seconds")),
+));
 
 export const fixtureActions = actions((): ActionTemplate[] => {
-  const { paths: p, offscreen, semantic: v, open, raise, list } = controls.current;
+  const { paths: p, offscreen, semantic: v, open, raise, list, hoverStep } = controls.current;
   const wait = [{ Wait: {} }];
   const choose = (name: string) => p[name] ? [press(p[name])] :
     offscreen[name] ? [scroll(offscreen[name])] : wait;
   const type = (text: string) => p.field
     ? [{ TypeText: { path: p.field, text } }] : choose("field");
   if (controls.current.moving) return wait;
+  if (hoverStep === "wait") return wait;
+  if (p.peek) return choose("peek");
+  if (p.pill) {
+    if (hoverStep === "settle") return [{ Wait: { ms: 500 } }];
+    if (hoverStep === "enter") return [{ Hover: { path: p.pill } }];
+  }
   if (v.card === "inbox") {
     const cards = Object.keys(rows).filter((k) => p[k] && !v.finished.includes(k));
     if (cards.length) return cards.map((k) => press(p[k]));
