@@ -12,6 +12,20 @@ const fatalMarkers = [
   "Terminating app due to uncaught exception", "panicked at", "EXC_BAD_ACCESS", "EXC_CRASH",
   "SIGABRT", "SIGSEGV", "SIGTRAP", "SIGBUS", "0x8badf00d",
 ];
+const lifecycleDaemons = new Set([
+  "runningboardd", "SpringBoard", "ReportCrash", "assertiond", "backboardd",
+]);
+const daemonFatalPattern =
+  /\b(?:crash\w*|terminat\w*|jetsam|watchdog|0x8badf00d|abort\w*|killed|saved crash|formulating fatal)\b|\.ips\b|\b(?:with|by)\s+signal\b|\bsignal\s+\d+\b/i;
+
+function isFatalLog(entry: string): boolean {
+  if (fatalMarkers.some(m => entry.includes(m))) return true;
+  const match = /^\[[^\s\]]+\s+([^\s(\]]+)(?:\(\d+\))?\]\s*(.*)$/.exec(entry);
+  if (!match) return false;
+  const [, processName, message] = match;
+  if (!lifecycleDaemons.has(processName)) return false;
+  return processName === "ReportCrash" || daemonFatalPattern.test(message);
+}
 
 type Element = {
   type: string;
@@ -122,7 +136,7 @@ function observe(state: State) {
     noMatches: texts.includes("No matches"),
     receipt: receipt >= 0, shorter: receipt >= 0 && texts[receipt + 1] === answer,
   };
-  const fatalLogs = state.logErrors.filter(s => fatalMarkers.some(m => s.includes(m))).length;
+  const fatalLogs = state.logErrors.filter(isFatalLog).length;
   const controls = {
     targets, fatalLogs, nonfatalLogs: state.logErrors.length - fatalLogs,
     foreground: state.appState === "runningForeground", responsive: state.responsive === true,
