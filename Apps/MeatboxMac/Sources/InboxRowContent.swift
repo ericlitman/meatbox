@@ -50,26 +50,19 @@ struct InboxRowContent: View {
         layout {
             artwork.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                if size.isAccessibilitySize {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        title
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title.fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(macOS)
                         returnGlyph
-                    }
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        title.fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        trailing.fixedSize().layoutPriority(1)
-                    }
+                    #endif
                 }
+                metadata(summary: summary).foregroundStyle(palette.metadata)
                 if let summary {
                     Text(verbatim: summary)
                         .font(Appearance.effect).foregroundStyle(palette.detail)
                         .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .accessibilityLabel(Text(verbatim: summary))
-                }
-                if let metadata = metadata(summary: summary) {
-                    metadata.foregroundStyle(palette.metadata)
                 }
             }
             .font(Appearance.metadata)
@@ -97,14 +90,6 @@ struct InboxRowContent: View {
             .accessibilityHidden(true)
     }
 
-    private var trailing: some View {
-        HStack(spacing: 6) {
-            receivedText
-            returnGlyph
-        }
-        .monospacedDigit().foregroundStyle(palette.metadata)
-    }
-
     @ViewBuilder private var artwork: some View {
         if decision, let media = row.thumbnailMedia(in: request), let files {
             RowThumbnail(media: media, files: files, side: Appearance.inboxTile,
@@ -120,7 +105,7 @@ struct InboxRowContent: View {
         }
     }
 
-    private func metadata(summary: String?) -> Text? {
+    private func metadata(summary: String?) -> Text {
         var tokens: [Text] = []
         switch row.cue {
         case let .cap(cap):
@@ -148,11 +133,7 @@ struct InboxRowContent: View {
         case .thumbnail, nil: break
         }
         tokens += context
-        if size.isAccessibilitySize {
-            tokens.append(receivedText)
-        }
-        guard let first = tokens.first else { return nil }
-        return tokens.dropFirst().reduce(first) { Text("\($0)   \($1)") }.monospacedDigit()
+        return tokens.reduce(receivedText) { Text("\($0)   \($1)") }.monospacedDigit()
     }
 
     private var context: [Text] {
