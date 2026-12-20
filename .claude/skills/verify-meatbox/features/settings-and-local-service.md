@@ -4,7 +4,7 @@ Settings lets the user configure notch and shortcut preferences, inspect the con
 
 ## Sub-features
 
-- `settings-open` opens the `Settings` window cleanly from the app menu or shortcut.
+- `settings-open` opens the `Settings` window from the attached Inbox, app menu or shortcut.
 - `local-service-health` confirms `http://127.0.0.1:7420/health` responds with schema `1` and the expected endpoint while `MeatboxMac` is running.
 - `local-service-connection-details` expands `Advanced → Local Service → Connection details` and shows `Connected`, server name, schema, and endpoint.
 - `local-service-clean-teardown` terminates the foreground managed `meatbox serve --managed --exit-on-stdin-eof` helper when `MeatboxMac` quits, leaving zero orphaned processes and port `7420` free.
@@ -12,7 +12,7 @@ Settings lets the user configure notch and shortcut preferences, inspect the con
 ## How to get to it (user POV)
 
 - Press `Cmd+,` or choose `Meatbox → Settings…` in the main menu.
-- Open Inbox, click `More`, and choose `Settings`.
+- Click the `Settings` gear in the attached Inbox header.
 - Inside `Settings`, expand `Advanced → Local Service` and `Connection details`.
 
 ## Driving it with bombadil-mac.sh and meatbox
