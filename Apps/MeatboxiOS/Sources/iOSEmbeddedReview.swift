@@ -29,20 +29,21 @@ extension IOSRequestReaderView {
                 spec: spec,
                 selected: selection(spec),
                 writable: editable,
-                recheck: { deliver(.subset($0)) }
+                recheck: { answer in Task { await deliver(.subset(answer)) } }
             )
         default: study
         }
     }
 
-    private var delivery: (AnswerPayload) -> Void {
+    var delivery: @MainActor (AnswerPayload) async -> Void {
         let (replacing, target) = (correcting ? base : nil, request)
-        return { submit($0, for: target, correcting: replacing) }
+        return { await submit($0, for: target, correcting: replacing) }
     }
 
     @ViewBuilder private var study: some View {
         let (correcting, target, deliver) = (correcting, request, delivery)
         let replacing = correcting ? base : nil
+        let submit: (AnswerPayload) -> Void = { answer in Task { await deliver(answer) } }
         if let session = correction ?? session {
             switch request.interaction {
             case .buildCheck:
@@ -53,10 +54,10 @@ extension IOSRequestReaderView {
                                                               correcting: replacing) })
             case .rank:
                 BlindStudyView(request: request, store: files, session: session,
-                               writable: editable, correcting: correcting, submit: deliver)
+                               writable: editable, correcting: correcting, submit: submit)
             default:
                 MediaReviewView(request: request, store: files, session: session,
-                                writable: editable, correcting: correcting, submit: deliver)
+                                writable: editable, correcting: correcting, submit: submit)
             }
         } else {
             Label("Couldn’t open the saved draft.", systemImage: "exclamationmark.triangle")
@@ -65,13 +66,21 @@ extension IOSRequestReaderView {
 
     @ViewBuilder private var permission: some View {
         if let review = try? PermissionReviewModel(request) {
+            let id = request.identity.requestId
             PermissionReviewiOSView(
                 context: PermissionContext(review: review,
                                            account: store.engine.drafts.account.accountId,
                                            online: store.freshness == .live, revoked: false),
                 actions: InboxActionController(engine: store.engine),
                 refresh: { try await store.refresh() },
-                reload: { try await store.reload() }
+                reload: { try await store.reload() },
+                answered: {
+                    let earlier = store.projection
+                    try? await store.reload()
+                    advance(store.projection.destination(
+                        afterAnswering: id, correcting: false, from: earlier
+                    ))
+                }
             )
         } else if request.revision.state == .open {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
@@ -84,12 +93,6 @@ extension IOSRequestReaderView {
         })
     }
 
-    private func send(
-        _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
-    ) async throws {
-        try await store.perform { try await $0.submit(answer, for: target, correcting: base) }
-    }
-
     private func settle(
         _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
     ) async throws -> Bool {
@@ -100,13 +103,11 @@ extension IOSRequestReaderView {
 
     private func submit(
         _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
-    ) {
-        Task {
-            do {
-                try await send(answer, for: target, correcting: base)
-            } catch {
-                draft.report(error)
-            }
+    ) async {
+        do {
+            try await send(answer, for: target, correcting: base)
+        } catch {
+            draft.report(error)
         }
     }
 }

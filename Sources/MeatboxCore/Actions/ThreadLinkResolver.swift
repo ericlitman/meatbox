@@ -18,4 +18,17 @@ public struct ThreadLinkResolver: Sendable {
         portableCopyURL = hosted ?? url
         openCandidates = [native, hosted].compactMap(\.self)
     }
+
+    @MainActor
+    public func open(with opener: (URL, @escaping @Sendable (Bool) -> Void) -> Void) async -> Bool {
+        for url in openCandidates {
+            let accepted = await withCheckedContinuation { continuation in
+                opener(url) { continuation.resume(returning: $0) }
+            }
+            if accepted {
+                return true
+            }
+        }
+        return false
+    }
 }
