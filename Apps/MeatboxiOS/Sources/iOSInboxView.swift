@@ -191,7 +191,7 @@ extension IOSInboxView {
                                            unsynced: snapshot.unsynced)
         guard store.filter == InboxFilter() else { return (result.rows, nil) }
         let recent = InboxOrdering.recentAnswered(result, cache: snapshot.cache, now: now)
-        let rows = result[.toAnswer] + result[.waiting] + recent.visible + result[.reference]
+        let rows = result[.toAnswer] + recent.visible + result[.reference]
         return (rows, recent)
     }
 
@@ -276,7 +276,7 @@ extension IOSInboxView {
             InboxHeading(section: section, rows: rows)
             if section == .answered, let recent {
                 Spacer()
-                if !rows.isEmpty {
+                if rows.contains(where: { $0.settledIdentity != nil }) {
                     Button("Clear recent history") {
                         updateHistory { try await store.clearRecentHistory(rows) }
                     }

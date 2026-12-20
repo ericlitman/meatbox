@@ -25,8 +25,7 @@ struct MacQueueView: View {
         let projection = store.projection
         guard store.filter == InboxFilter() else { return (projection.rows, nil) }
         let recent = InboxOrdering.recentAnswered(projection, cache: store.cache)
-        let rows = projection[.toAnswer] + projection[.waiting] + recent.visible
-            + projection[.reference]
+        let rows = projection[.toAnswer] + recent.visible + projection[.reference]
         return (rows, recent)
     }
 
@@ -176,7 +175,7 @@ extension MacQueueView {
             InboxHeading(section: section, rows: items)
             if section == .answered, let recent {
                 Spacer()
-                if !items.isEmpty {
+                if items.contains(where: { $0.settledIdentity != nil }) {
                     Button("Clear recent history") {
                         updateHistory { try await store.clearRecentHistory(items) }
                     }

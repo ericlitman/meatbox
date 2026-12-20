@@ -8,7 +8,7 @@ Inbox displays pending decisions from the connected Meatbox server, supports liv
 - `inbox-search` filters visible rows by query text, displays `No matches` for unmatched queries, and restores rows when cleared.
 - `inbox-filters` opens the `Filters` menu and narrows or resets section and project scope.
 - `inbox-decision-card` opens a decision card, shows normalized choice labels without repeated effects, renders a concise summary lead with expandable `Background` and an HTML brief preview (`Design preview`, `Details` info menu, `Expand`/`Done`) or literal HTML source (`--html-source`), scrolls content, and returns to Inbox with `Escape` without submitting.
-- `inbox-submit` sends `Record cobalt` on the disposable card and reopens its receipt from Waiting before the agent acknowledges delivery or from Answered after acknowledgment.
+- `inbox-submit` sends `Record cobalt` on the disposable card and reopens its receipt from Answered (before or after acknowledgment).
 - `inbox-refresh` triggers a manual sync with `Cmd+R` without producing `"Couldn’t load inbox"` or `"Server update required"`.
 - `inbox-stale-server-404` shows `"Server update required"`, `"Update your Meatbox server, then try again. If it’s already current, check the server address."`, and `Try Again` (with zero `"Couldn’t load inbox"` or raw error text) when `POST /v1/identity` returns HTTP 404 for a previously paired loopback account, and repeats `POST /v1/identity` when `Try Again` is pressed while the app stays responsive.
 

@@ -55,8 +55,7 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         let count = rows.filter { $0.revision.state == .open && $0.identity.projectId != muted }
             .count
         try context.assert(original.globalActionableCount == .live(count))
-        try context.assert(original[.waiting].map(\.status) == [.reply])
-        try context.assert(original[.answered].map(\.status) == [.handled])
+        try context.assert(original[.answered].map(\.status) == [.reply, .handled])
         rows.swapAt(index, seed / rows.count % rows.count)
         try cache.reset(snapshot(rows), account: account)
         let reordered = InboxOrdering.project(cache, freshness: .live, now: now)
@@ -190,8 +189,8 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
     var cache = InboxCache()
     try cache.reset(snapshot(rows), account: rows[0].authority.recipientId)
     let sections = InboxSection.allCases
-    #expect(sections.map(\.rawValue) == ["To answer", "Waiting", "Answered", "Reference"])
-    let expected = [[rows[0]], [rows[1]], [rows[3]], [rows[2]]]
+    #expect(sections.map(\.rawValue) == ["To answer", "Answered", "Reference"])
+    let expected = [[rows[0]], [rows[3], rows[1]], [rows[2]]]
     for (section, requests) in zip(sections, expected) {
         var filter = InboxFilter()
         filter.section = section
