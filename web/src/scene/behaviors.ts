@@ -49,15 +49,15 @@ export function createBehaviors(
   const marks = createInkMarks(head, desk.desk)
   const trash = createTrashOverflow(scene, papers, ritual)
   const trip = createCoolerTrip(scene, worker, props, papers, ritual)
-  const visitors = createVisitors(scene, desk, trip.water)
   const paperAirplane = createAirplane(scene, papers, ritual)
+  const visitors = createVisitors(scene, desk, trip.water, paperAirplane)
   const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
   let active: Behavior | null = null
   let previous: Act | undefined
   let previousIdle: IdleAct | undefined
   let nextIdle = randFloat(6, 13)
-  let next = randFloat(14, 21)
+  let next = randFloat(11, 18)
   let stare = 0
   let twitch = 0
   let raised = 0
@@ -383,7 +383,7 @@ export function createBehaviors(
     active = kind
     switch (kind) {
       case 'paperAirplane':
-        yield* paperAirplane()
+        yield* paperAirplane.perform()
         break
       case 'stampConfession':
         yield* seated.confess()
@@ -423,7 +423,7 @@ export function createBehaviors(
     }
     yield compose()
     active = null
-    next = randFloat(15, 28)
+    next = randFloat(12, 22)
   }
 
   function compose() {
@@ -490,7 +490,7 @@ export function createBehaviors(
           : acts.find((act) => act === request.kind)
       return episode(request.kind, request.options)
     }
-    if (stackCount <= 1 && nextIdle <= 0) {
+    if (stackCount <= 2 && nextIdle <= 0) {
       const available = idleActs.filter(
         (act) => act !== previousIdle && (!visitor || !needsRoom(act)),
       )

@@ -1,7 +1,8 @@
 import * as T from 'three'
+import type { createAirplane } from './airplane'
 import { emitCue } from './cues'
 import { box, contact, curve, cylinder, joint, material, sculpt } from './model'
-import { beat, behind, turn, walk, type Stop } from './visitorMotion'
+import { beat, behind, hallway, turn, walk, type Stop } from './visitorMotion'
 import type { VisitorRig } from './visitorRig'
 import type { createWater } from './water'
 
@@ -61,7 +62,18 @@ function broom(group: T.Group) {
   return { stick, brush }
 }
 
-export function createJanitor(rig: VisitorRig, water: ReturnType<typeof createWater>) {
+type Debris = {
+  mesh: T.Mesh
+  shadow: T.Mesh
+  flat: boolean
+  collect(): void
+}
+
+export function createJanitor(
+  rig: VisitorRig,
+  water: ReturnType<typeof createWater>,
+  airplanes: ReturnType<typeof createAirplane>,
+) {
   const { pose, world, grip, root } = rig
   const { handle, pivot, shadow } = dustpan(rig.group)
   const { stick, brush } = broom(rig.group)
@@ -93,27 +105,51 @@ export function createJanitor(rig: VisitorRig, water: ReturnType<typeof createWa
   }
 
   function* perform() {
-    const pending = water.litter.slice().sort((a, b) => a.ball.position.x - b.ball.position.x)
+    const pending: Debris[] = [
+      ...water.litter.map((cup) => ({
+        mesh: cup.ball,
+        shadow: cup.shadow,
+        flat: false,
+        collect: () => water.collect(cup),
+      })),
+      ...airplanes.wreckage.map((craft) => ({
+        mesh: craft.plane,
+        shadow: craft.shadow,
+        flat: true,
+        collect: () => airplanes.collect(craft),
+      })),
+    ].sort((a, b) => a.mesh.position.x - b.mesh.position.x)
     let first = true
     let stop: Stop = [0, 0]
     do {
       const seed = pending.shift()
-      const center = seed?.ball.position.clone() ?? new T.Vector3(0.96, 0.04, -2.22)
+      const center = seed?.mesh.position.clone() ?? new T.Vector3(0.96, 0.04, -2.22)
       const cluster = [seed]
-      while (pending.length && pending[0].ball.position.x - center.x < 0.235)
+      while (
+        pending.length &&
+        pending[0].mesh.position.x - center.x < 0.235 &&
+        Math.abs(pending[0].mesh.position.z - center.z) < 0.35
+      ) {
         cluster.push(pending.shift())
-      const x = (center.x + (cluster.at(-1)?.ball.position.x ?? center.x)) / 2
-      cluster.sort((a, b) => (b?.ball.position.z ?? 0) - (a?.ball.position.z ?? 0))
-      const cups = cluster.map((c) => c?.ball.position.clone() ?? center)
-      const front = Math.max(...cups.map((p) => p.z))
-      const next: Stop = [x - 0.412, Math.min(-1.61, front + 0.41)]
-      if (first) yield* walk(rig, 'enter', [...behind, next], { enter: true })
-      else yield* walk(rig, 'reposition', [stop, next], { speed: 0.51 })
+      }
+      const x = (center.x + (cluster.at(-1)?.mesh.position.x ?? center.x)) / 2
+      cluster.sort((a, b) => (b?.mesh.position.z ?? 0) - (a?.mesh.position.z ?? 0))
+      const spots = cluster.map((item) => item?.mesh.position.clone() ?? center)
+      const front = Math.max(...spots.map((p) => p.z))
+      const onLeft = x < -1.2
+      const next: Stop = [x - 0.412, onLeft ? front + 0.41 : Math.min(-1.61, front + 0.41)]
+      if (first) {
+        yield* walk(rig, 'enter', [...(onLeft ? hallway : behind), next], { enter: true })
+      } else if (stop[0] < -1.2 && !onLeft) {
+        yield* walk(rig, 'reposition', [stop, [-2.52, -1.95], [-0.73, -1.89], next])
+      } else {
+        yield* walk(rig, 'reposition', [stop, next], { speed: 0.51 })
+      }
       first = false
       stop = next
       yield turn(rig, 1.97, 0.38)
       pan.set(x + 0.185, 0.083, front + 0.329)
-      bristles.copy(cups[0])
+      bristles.copy(spots[0])
       bristles.y = 0.097
       bristles.x -= 0.058
       bristles.z -= 0.088
@@ -124,8 +160,9 @@ export function createJanitor(rig: VisitorRig, water: ReturnType<typeof createWa
         pose.nod = 0.37 * t
       })
       emitCue('dustpanSet')
-      for (const [i, cup] of cluster.entries()) {
-        const start = cups[i]
+      for (const [i, item] of cluster.entries()) {
+        const start = spots[i]
+        const startYaw = item?.mesh.rotation.y ?? 0
         const from = bristles.clone()
         yield beat('readyBroom', 0.46, (t) => {
           bristles.lerpVectors(from, start, t)
@@ -139,18 +176,25 @@ export function createJanitor(rig: VisitorRig, water: ReturnType<typeof createWa
         yield beat('broomSweep', 0.74, (t) => {
           const travel = smoothstep(t, 0.055, 0.94)
           const at = start.clone().lerp(pan, travel)
-          at.y = 0.039 + 0.008 * Math.abs(sin(PI * travel * 3)) + 0.014 * travel
+          at.y = item?.flat
+            ? lerp(start.y, 0.044, travel)
+            : 0.039 + 0.008 * Math.abs(sin(PI * travel * 3)) + 0.014 * travel
           bristles.lerpVectors(start, brushEnd, Math.min(1, travel * 1.25))
           bristles.x -= 0.058 * (1 - travel)
           bristles.z -= 0.088 * (1 - travel)
           bristles.y = 0.002
           pose.twist = lerp(-0.105, 0.165, t)
-          if (!cup) return
-          cup.ball.position.copy(at)
-          cup.ball.rotation.x = travel * 6.3
-          cup.shadow.position.set(at.x, 0.003, at.z)
+          if (!item) return
+          item.mesh.position.copy(at)
+          if (item.flat) {
+            item.mesh.rotation.y = startYaw + travel * 0.55
+            item.mesh.scale.setScalar(1 - 0.58 * smoothstep(travel, 0.55, 1))
+          } else {
+            item.mesh.rotation.x = travel * 6.3
+          }
+          item.shadow.position.set(at.x, 0.003, at.z)
         })
-        if (cup) water.collect(cup)
+        item?.collect()
       }
       const glance = pending.length ? -0.29 : -1.22
       yield beat('inspect', seed ? 0.48 : 1.28, (t) => {
@@ -169,7 +213,8 @@ export function createJanitor(rig: VisitorRig, water: ReturnType<typeof createWa
         pose.nod = -0.06 * (1 - t)
       })
     } while (pending.length)
-    yield* walk(rig, 'exit', [stop, ...behind.slice().reverse()])
+    const exit = stop[0] < -1.2 ? hallway : behind
+    yield* walk(rig, 'exit', [stop, ...exit.slice().reverse()])
   }
   return { perform, draw }
 }

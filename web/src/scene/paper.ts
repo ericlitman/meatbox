@@ -13,7 +13,7 @@ const pitch = 0.0095
 export const pageY = desktop + 0.0012
 export const workZ = -0.017
 export const skew = -0.082
-export const overflowThreshold = 6
+export const overflowThreshold = 7
 
 export function form(serial: number) {
   return texture(608, 784, (ctx) => {
@@ -194,7 +194,7 @@ export function createPaperFeed(desk: T.Group) {
     if (schedule) next -= dt
     if (next < 1e-9) {
       if (stack.length + pending + Number(!!incoming) < 12) pending++
-      next = Math.random() < 0.22 ? T.MathUtils.randFloat(2.8, 6.2) : T.MathUtils.randFloat(11, 20)
+      next = Math.random() < 0.14 ? T.MathUtils.randFloat(4.5, 8.5) : T.MathUtils.randFloat(16, 25)
     }
     if (!incoming && pending && stack.length < 12 && !collecting) {
       pending--

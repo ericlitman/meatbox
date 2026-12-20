@@ -44,21 +44,39 @@ function foldedPaper(scene: T.Scene) {
   return { plane, shadow, crease, land }
 }
 
+type Craft = ReturnType<typeof foldedPaper>
+
 export function createAirplane(
   scene: T.Scene,
   papers: ReturnType<typeof createPaperFeed>,
   ritual: ReturnType<typeof createRitual>,
 ) {
-  const { plane, shadow, crease, land } = foldedPaper(scene)
   const { move } = ritual
+  const wreckage: Craft[] = []
+  const recycled: Craft[] = []
 
-  return function* paperAirplane() {
+  function collect(craft: Craft) {
+    const index = wreckage.indexOf(craft)
+    if (index < 0) return
+    wreckage.splice(index, 1)
+    craft.plane.visible = false
+    craft.plane.scale.setScalar(1)
+    craft.shadow.material.opacity = 0
+    recycled.push(craft)
+  }
+
+  function* perform() {
     if (!papers.state().queueCount) papers.spawnPapers(1)
     let sheet = papers.take('firstAvailable')
     while (!sheet) {
       yield move('awaitSheet', 0.08, {})
       sheet = papers.take('firstAvailable')
     }
+    const craft = recycled.pop() ?? foldedPaper(scene)
+    const { plane, shadow, crease, land } = craft
+    const driftX = T.MathUtils.randFloatSpread(0.28)
+    const driftZ = T.MathUtils.randFloatSpread(0.24)
+    const driftYaw = T.MathUtils.randFloatSpread(0.26)
     yield move(
       'grabSheet',
       0.75,
@@ -105,6 +123,7 @@ export function createAirplane(
     yield move('considerSheet', 0.63, {})
     sheet.dispose()
     shadow.material.opacity = 0
+    plane.scale.setScalar(1)
     plane.visible = true
     plane.position.set(0, 1.035, -0.01)
     plane.rotation.set(0.31, 0, 0)
@@ -178,20 +197,20 @@ export function createAirplane(
       (_, p) => {
         const travel = 1 - (1 - p) ** 1.6
         plane.position.set(
-          -0.696 - 1.54 * travel,
+          -0.696 - (1.54 - driftX) * travel,
           1.36 + 0.24 * Math.sin(p * 2.33),
-          -0.032 + 0.26 * travel - 1.24 * travel ** 2,
+          -0.032 + (0.26 + driftZ) * travel - 1.24 * travel ** 2,
         )
         plane.rotation.set(
           0.17 + 0.34 * Math.sin(Math.PI * p),
-          0.22 - 0.77 * travel,
+          0.22 - (0.77 - driftYaw) * travel,
           -0.2 + 0.34 * p,
           'YZX',
         )
       },
     )
     yield move('stall', 0.65, { nod: 0.24 }, 0, (_, p) => {
-      plane.position.x = -2.236 - 0.133 * p
+      plane.position.x = -2.236 + driftX - 0.133 * p
       plane.rotation.z = 0.14 + 1.13 * smoothstep(p, 0, 0.82)
       plane.rotation.x = 0.17 - 0.4 * p
       land()
@@ -201,13 +220,16 @@ export function createAirplane(
     })
     emitCue('paperFlop')
     yield move('crash', 0.39, { tilt: -0.097 }, 0, (t) => {
-      plane.position.x = -2.369 + 0.154 * t
+      plane.position.x = -2.369 + driftX + 0.154 * t
       plane.rotation.z = lerp(1.27, 0.154, t)
       plane.rotation.x = -0.23 * (1 - t)
       land()
     })
+    wreckage.push(craft)
     yield move('observeWreck', 0.66, {})
     emitCue('airplaneVerdict')
     yield move('defeat', 1.46, { right: restRight, turn: -0.105, look: -0.47, nod: 0.37, sigh: 1 })
   }
+
+  return { perform, wreckage, collect, count: () => wreckage.length }
 }

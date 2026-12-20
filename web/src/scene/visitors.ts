@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { createAirplane } from './airplane'
 import { createCoolerWoman, createSuitMan } from './coworkers'
 import { createDelivery } from './delivery'
 import type { createDesk } from './desk'
@@ -13,17 +14,19 @@ export function createVisitors(
   scene: T.Scene,
   desk: ReturnType<typeof createDesk>,
   water: ReturnType<typeof createWater>,
+  airplanes: ReturnType<typeof createAirplane>,
 ) {
   function create(kind: VisitorKind) {
     const rig = createVisitorRig(scene, kind)
     const make = {
-      janitor: () => createJanitor(rig, water),
+      janitor: () => createJanitor(rig, water, airplanes),
       coolerWoman: () => createCoolerWoman(rig, water),
       deliveryGuy: () => createDelivery(rig, desk),
       suitMan: () => createSuitMan(rig),
     }
     return { rig, act: make[kind](), kind }
   }
+  const hasDebris = () => water.count() > 0 || airplanes.count() > 0
   const cast = new Map<VisitorKind, ReturnType<typeof create>>()
   const requests: VisitorKind[] = []
   let bag: VisitorKind[] = []
@@ -35,7 +38,7 @@ export function createVisitors(
   let next = T.MathUtils.randFloat(12, 20)
 
   function choose(): VisitorKind {
-    if (!bag.length) bag = kinds.filter((k) => k !== 'janitor' || water.count() > 0)
+    if (!bag.length) bag = kinds.filter((k) => k !== 'janitor' || hasDebris())
     const available = bag.filter((k) => k !== previous)
     return available[T.MathUtils.randInt(0, available.length - 1)]
   }
@@ -68,7 +71,7 @@ export function createVisitors(
       if (!step) {
         current.rig.group.visible = false
         current = undefined
-        bag = bag.filter((k) => k !== previous && (k !== 'janitor' || water.count() > 0))
+        bag = bag.filter((k) => k !== previous && (k !== 'janitor' || hasDebris()))
       }
     }
   }
@@ -89,6 +92,7 @@ export function createVisitors(
       phase: step?.phase ?? 'idle',
       position: current?.rig.root.position.toArray() ?? null,
       cupsRemaining: water.count(),
+      airplanesRemaining: airplanes.count(),
     }),
   }
 }
