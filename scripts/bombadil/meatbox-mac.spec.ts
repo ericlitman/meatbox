@@ -17,7 +17,7 @@ const questions = {
   disposable: "Record the disposable Bombadil answer?",
 };
 const filters = [
-  "All sections", "To answer", "Waiting", "Answered", "Reference",
+  "All sections", "To answer", "Answered", "Reference",
   "All projects", "Local", "Clear filters",
 ];
 const image = "Bombadil evidence image with three blue bars";
@@ -122,7 +122,7 @@ function observe(state: MacAppState, previous: string) {
     let submittedSection = false;
     for (const n of nodes) {
       const texts = nodeTexts(n);
-      if (texts.includes("Waiting") || texts.includes("Answered")) submittedSection = true;
+      if (texts.includes("Answered")) submittedSection = true;
       if (texts.includes("To answer") || texts.includes("Reference")) submittedSection = false;
       if (!available(n) || !["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
       for (const [key, q] of Object.entries(questions)) {

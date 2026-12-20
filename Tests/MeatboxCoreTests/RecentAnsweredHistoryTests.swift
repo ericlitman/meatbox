@@ -5,9 +5,9 @@ import Testing
 @Test func deliverySections() {
     let cases: [(InboxSection, [InboxStatus])] = [
         (.toAnswer, [.open, .update, .conflict]),
-        (.waiting, [.reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
-                    .confirmation]),
-        (.answered, [.received, .retired, .cancelled, .expired, .replaced, .handled]),
+        (.answered, [.reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
+                     .confirmation, .received, .retired, .cancelled, .expired, .replaced,
+                     .handled]),
         (.reference, [.reference]),
     ]
     #expect(cases.map(\.0) == InboxSection.allCases)
@@ -174,6 +174,36 @@ private func checkHistoryScope(
         cache.pruneHistory(now: now)
         #expect(cache.hiddenAnswered == [identity] && cache.lastClearedAnswered == [identity])
     }
+}
+
+@Test func syncingAnswersStayAtTopOfRecentAnswered() throws {
+    let source = try mixedRequests()[1]
+    let old = try Timestamp("2026-07-01T10:00:00Z")
+    let settled = try Timestamp("2026-09-03T15:00:00Z")
+    let now = settled.date.addingTimeInterval(86400)
+    let syncing = try altered(source, field: "identity", key: "requestId", value: .string("sync"))
+        .updating(.open, updatedAt: old)
+    let submission = try #require(answered(syncing, .respond("Queued")).recordedAnswer?.submission)
+    let receipts = try (0 ..< 26).map { index in
+        try altered(source, field: "identity", key: "requestId", value: .string("r-\(index)"))
+            .updating(.cancelled, updatedAt: settled)
+    }
+    var cache = InboxCache()
+    try cache.reset(snapshot([syncing] + receipts), account: source.authority.recipientId)
+    cache.journal = [PendingSubmission(operation: .answer(submission))]
+    let projection = InboxOrdering.project(cache, freshness: .live, now: now)
+    let recent = InboxOrdering.recentAnswered(projection, cache: cache, now: now)
+    #expect(recent.visible.count == 26)
+    #expect(recent.visible.first?.id == syncing.identity.requestId)
+    #expect(recent.visible.first?.status == .pending)
+    #expect(recent.visible.first?.settledIdentity == nil)
+    #expect(recent.hiddenCount == 1)
+    cache.clearRecentHistory(recent.visible.compactMap(\.settledIdentity), now: now)
+    let cleared = InboxOrdering.recentAnswered(projection, cache: cache, now: now)
+    #expect(cleared.visible.map(\.id) == [syncing.identity.requestId])
+    cache.undoClearRecentHistory()
+    let restored = InboxOrdering.recentAnswered(projection, cache: cache, now: now)
+    #expect(restored.visible.map(\.id) == recent.visible.map(\.id))
 }
 
 @MainActor private func checkFilteredHistory(
