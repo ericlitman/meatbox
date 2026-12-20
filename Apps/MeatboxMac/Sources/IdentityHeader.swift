@@ -18,7 +18,13 @@ struct ConversationLink: View {
             let links = ThreadLinkResolver(url)
             let launch = {
                 guard prepare() else { return }
-                open(links.openCandidates[...], copyURL: links.portableCopyURL)
+                Task {
+                    if await links.open(with: { openURL($0, completion: $1) }) {
+                        opened()
+                    } else {
+                        unavailable(links.portableCopyURL)
+                    }
+                }
             }
             ViewThatFits(in: .horizontal) {
                 if !size.isAccessibilitySize {
@@ -61,35 +67,25 @@ struct ConversationLink: View {
         }
     }
 
-    private func open(_ candidates: ArraySlice<URL>, copyURL: URL) {
-        guard let next = candidates.first else {
-            #if os(macOS)
-                guard let window = window() else {
-                    NSSound.beep()
-                    return
-                }
-                let alert = NSAlert()
-                alert.messageText = "Couldn’t open the conversation"
-                alert.informativeText = "Copy the link to open the conversation manually."
-                alert.addButton(withTitle: "Copy link")
-                alert.addButton(withTitle: "Cancel")
-                alert.beginSheetModal(for: window) { response in
-                    if response == .alertFirstButtonReturn {
-                        copy(copyURL)
-                    }
-                }
-            #else
-                failed = copyURL
-            #endif
-            return
-        }
-        openURL(next) { accepted in
-            if accepted {
-                opened()
-            } else {
-                open(candidates.dropFirst(), copyURL: copyURL)
+    private func unavailable(_ copyURL: URL) {
+        #if os(macOS)
+            guard let window = window() else {
+                NSSound.beep()
+                return
             }
-        }
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t open the conversation"
+            alert.informativeText = "Copy the link to open the conversation manually."
+            alert.addButton(withTitle: "Copy link")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn {
+                    copy(copyURL)
+                }
+            }
+        #else
+            failed = copyURL
+        #endif
     }
 }
 
