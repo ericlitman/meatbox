@@ -8,6 +8,14 @@ description: "Verify the Meatbox macOS app and local service end to end using Bo
 Use `scripts/bombadil-mac.sh --fixtures` for isolated decision cards. Use `--disposable-account`
 on a disposable macOS test account for the real local service and recovery checks. Read [`features/README.md`](./features/README.md) before verifying an individual feature.
 
+For simulator checks, use the [iOS guide](./ios.md).
+
+Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
+with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`
+to exercise pointer hit-testing where a control has a clickable center. The driver may fall back
+to `AXPress`. Keep other windows clear of the target. The generators scroll toward controls
+outside the viewport before pressing them.
+
 ## Isolated fixture campaign
 
 Run the fixture doctor before driving the Mac app. Over SSH add
@@ -37,6 +45,11 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
   archival print table, literal HTML markup, image inspection, Play changing to Pause and both
   blind samples. `ask_back`, `correction`, `detach` and `reattach` cover the clarification, updated
   response and return from the titled review window.
+- `window_raise` and `window_close` require raising the detached field notes window, observing
+  it as main or focused, then closing it and observing its disappearance. The borderless notch
+  panel has no window close button. Collapsed-notch `Hover` is omitted because `NotchPanel` sets
+  `ignoresMouseEvents = true` while collapsed, so `bombadil-macos` reports `com.apple.WindowManager`
+  occlusion before moving the pointer.
 
 Match each applied action to the preceding `fixtureControls` paths and resulting `fixture`
 snapshot within the same trace. The fixture specification also rejects action errors, truncated
@@ -114,6 +127,8 @@ Add `--gui-wrapper <path-to-run-in-gui-session.sh>` when driving over SSH.
 
 All three specifications check the following properties.
 
+- `noActionErrors` rejects any driver action error.
+- `noTreeTruncation` rejects incomplete Accessibility trees, including depth truncation.
 - `staysRunning`: target process remains alive.
 - `staysResponsive`: Accessibility queries settle without timeout.
 - `noCrashes`: zero `.ips`, jetsam, or signal crash events.
@@ -122,6 +137,22 @@ All three specifications check the following properties.
 - `noFatalLogs`: zero `fatal` log entries, zero `os_log` `fault` entries, and zero messages containing `Fatal error:`, `Precondition failed:`, `Assertion failed:`, `EXC_BAD_ACCESS`, `EXC_CRASH`, `SIGABRT`, `SIGSEGV`, `SIGTRAP`, or `SIGBUS`. Diagnostics such as `AttributeGraph:` and `Thread Performance Checker:` warnings do not fail it.
 
 Healthy runs also fail on either spelling of “Couldn’t load inbox” or “Server update required” (`noInboxLoadError`). Recovery expects “Server update required” with the recovery sentence and an enabled `Try Again`. It rejects either spelling of “Couldn’t load inbox” and raw `serverUpdateRequired` (`noRawInboxLoadError`).
+
+Only healthy runs request the main menu. Each temporal check pairs a source state with one
+action and waits up to five seconds for the result. The reducer checks the applied action,
+target and later state in the same trace. Only Wait actions may intervene.
+
+- `searchFilters` and `searchResets` check a no-match query and restored rows. Exploration
+  uses TypeText and SetValue with generated text and boundary values.
+- `toAnswerIsolated`, `answeredIsolated`, `referenceIsolated` and `allSectionsRestored` check
+  section headings and filter scope. Reference can be empty.
+- `cobaltEnablesSend` requires selected Cobalt, no selected Amber and enabled Send.
+  `sendShowsReceipt` requires a Cobalt receipt. CLI readback also checks the seeded request ID.
+- `expandShowsBrief` and `doneReturnsToCard` check the HTML sheet and return to the reader.
+- `menuOpensInbox` and `menuOpensSettings` exercise File → Open Inbox and Meatbox → Settings….
+  `settingsRaised` and `settingsClosed` check the titled Settings window.
+- Recovery checks `retryKeepsBanner` after Try Again. The update banner must return on a
+  responsive app. The reducer also requires the matching identity POST.
 
 Inspect any trace or violation after a run:
 
@@ -138,8 +169,8 @@ Use the [feature map](./features/README.md) for individual checks and manual pai
 Save proof artifacts outside the repository (`--out <output-dir>` or the default unique `${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX` directory). A complete proof includes:
 
 - The exact command and exit status from `scripts/bombadil-mac.sh`.
-- `summary.txt` with nonzero states, zero violations and all eleven flags set to `yes`. Missing coverage, unreadable traces, a failed readback or a surviving process fails the campaign.
-- The numbered healthy traces and `meatbox-mac-recovery.bin`. Match each applied action to the preceding state's named snapshot (`surface` or `banner`) and the result on the action record. Never join steps across traces.
+- `summary.txt` with nonzero states, zero violations and all coverage flags set to `yes`. Missing coverage, unreadable traces, a failed readback or a surviving process fails the campaign.
+- The numbered healthy traces and `meatbox-mac-recovery.bin`. Match each applied action to the preceding state's named snapshot (`controls` and `surface`, or `retryControls` and `banner`) and the resulting state. Never join steps across traces.
 - `seed-ids.json`, the four `seed-<name>.json` receipts and `post-run-readback.json`. The disposable outcome must be answered with `cobalt`. The other three requests must still be open.
 - `recovery-stub.jsonl` with an unauthenticated identity POST during the retry step and no sync requests. The stub logs only the presence of Authorization.
 
@@ -178,7 +209,7 @@ For unattended nightly runs on a dedicated disposable macOS test host:
    Preserve the campaign exit status, and always run `scripts/bombadil-mac.sh --doctor` afterward (with the same `--gui-wrapper` if used) even if the campaign failed.
 3. Require all of the following for a pass:
    - Campaign exit `0` and post-run `--doctor` exit `0`.
-   - Valid `summary.txt` with non-zero `States`, `Violations: 0`, and all coverage flags `=yes` (`inbox`, `settings`, `search`, `filters`, `decision_card`, `html_brief`, `attachment`, `card_submission`, `answered_history`, `setup`, `error_recovery`).
+   - Valid `summary.txt` with non-zero `States`, `Violations: 0`, and every coverage flag set to `yes`.
 4. Treat any non-zero exit, missing coverage, teardown failure, or pre-trace failure (lock, preflight, build, or seeding) as a failure:
    - Inspect failing traces with `bombadil trace --json <trace>` when present.
    - Search Linear live before filing to avoid duplicates:
@@ -208,7 +239,7 @@ calibration. Replay and shrink restore the specification and driver flags from `
 If the original run passed `--gui-wrapper` or `--app`, pass the same flag again. Otherwise omit
 it; omitting `--app` rebuilds the app. The harness reads the specification from the trace's first
 state. Supply `--spec healthy`, `--spec recovery` or `--spec fixtures` for a trace without one.
-Use `--cgevent-clicks` for a campaign or older trace that needs real mouse clicks. Conflicting settings fail before launch. Healthy and recovery traces still require
+Use `--cgevent-clicks` for an older trace that used pointer clicks. Conflicting settings fail before launch. Healthy and recovery traces still require
 `--disposable-account` on a disposable test account.
 
 Fuzzing omits screenshots unless you pass `--screenshots`. Replay and shrink capture them when

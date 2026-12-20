@@ -14,7 +14,7 @@ final class NotchPanel: NSPanel {
     private var envelope: NotchLayout?
     private var shadowTarget: NotchLayout?
     private var inside = false
-    var hover: ((Bool) -> Void)?
+    var hover: (() -> Void)?
     var didSettle: (() -> Void)?
     var visiting = false {
         didSet { updatePointer() }
@@ -112,7 +112,7 @@ final class NotchPanel: NSPanel {
             if showing || layout.mode == .collapsed {
                 mark.frame = convertFromScreen(geometry.frame(for: .collapsed))
             }
-            mark.isHidden = false
+            mark.isHidden = layout.hideCollapsed
             if layout.mode != .collapsed {
                 host?.frame = convertFromScreen(layout.frame)
                 host?.isHidden = false
@@ -153,7 +153,7 @@ final class NotchPanel: NSPanel {
             normalize(layout.frame)
             dropOutgoing()
             host?.isHidden = target.content == 0
-            mark.isHidden = target.content == 1
+            mark.isHidden = layout.hideCollapsed || target.content == 1
             if layout.hidden {
                 orderOut(nil)
             } else if target.content == 0, layout.geometry.bridge == nil {
@@ -308,18 +308,20 @@ extension NotchPanel {
         bodyContains(convertPoint(fromScreen: point))
     }
 
-    func updatePointer() {
-        let over = bodyContainsScreenPoint(NSEvent.mouseLocation)
+    @discardableResult
+    func updatePointer(at point: CGPoint = NSEvent.mouseLocation) -> Bool {
+        let over = bodyContainsScreenPoint(point)
         let ignore = !visiting && !over && NSEvent.pressedMouseButtons == 0
         if ignoresMouseEvents != ignore {
             ignoresMouseEvents = ignore
         }
-        guard inside != over else { return }
+        guard inside != over else { return over }
         inside = over
         Task { [weak self] in
             guard let self, isVisible, inside == over else { return }
-            hover?(over)
+            hover?()
         }
+        return over
     }
 
     func bodyContains(_ point: CGPoint) -> Bool {

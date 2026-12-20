@@ -45,7 +45,7 @@ MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
 MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPush.entitlements
 ```
 
-The files request the development environment with `com.apple.developer.aps-environment`
+By default the files request the development environment with `com.apple.developer.aps-environment`
 on macOS and `aps-environment` on iOS. Check the signed entitlements after export. The
 provisioning profile and distribution method determine which environment the build can use.
 
@@ -112,6 +112,33 @@ helper copies its version from the app's built `Info.plist`.
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
 OAuth grant in a development token file. Keep unsigned builds free of provisioning profiles.
+
+## GitHub Actions distribution
+
+Set repository variables `APPLE_TEAM_ID` and `MEATBOX_BUNDLE_PREFIX` (for example,
+`com.example.meatbox`). Add the App Store Connect API key as repository secrets
+`ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY` (the complete PEM text).
+Base64-encode each certificate with its private key as a PKCS#12 file and each profile
+separately. Store passwords as plain secret values.
+
+| Workflow | Additional repository secrets |
+| --- | --- |
+| [Mac DMG](../.github/workflows/release.yml) | `MAC_DEVELOPER_ID_P12_BASE64`, `MAC_DEVELOPER_ID_P12_PASSWORD`, `MAC_PROVISIONING_PROFILE_BASE64` |
+| [TestFlight](../.github/workflows/testflight.yml) | `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD`, `IOS_APP_PROVISIONING_PROFILE_BASE64`, `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64` |
+
+Set `MAC_DMG_ENABLED` to `true` to require a signed, notarized and stapled universal
+`Meatbox.dmg` alongside the CLI archives on every release. Otherwise releases stay CLI-only.
+The workflow submits a ZIP of `Meatbox.app` for notarization, staples the ticket to the app
+and verifies the app signature. It then builds, signs, notarizes and staples `Meatbox.dmg`.
+Use a Developer ID Application certificate and a Developer ID profile for `.mac`.
+
+TestFlight uploads run independently on stable version tags. Use an Apple Distribution
+certificate and App Store Connect profiles for `.ios` and `.ios.widgets`. Enable production
+push on both apps and leave push off the widget.
+
+A tag such as `v1.2.3-beta.1` gives the Mac app version `1.2.3` and skips TestFlight.
+Manual runs use the workspace version in `Cargo.toml`. To upload a prerelease, run
+TestFlight manually and optionally set `marketing_version` to a value such as `1.2.3`.
 
 ## Archive and export
 
