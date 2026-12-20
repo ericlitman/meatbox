@@ -100,7 +100,6 @@ jobs:
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
         run: |
-          rm -rf dist pkg
           mkdir -p dist pkg
           install -m 0755 "target/${TARGET}/release/meatbox" pkg/meatbox
           COPYFILE_DISABLE=1 tar -czf "dist/meatbox-${PLATFORM}.tar.gz" -C pkg meatbox
@@ -115,13 +114,158 @@ jobs:
           path: dist/meatbox-${{ matrix.platform }}.tar.gz
           compression-level: 0
           if-no-files-found: error
-  publish:
+  mac-dmg:
     needs: build
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    env:
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      BUNDLE_PREFIX: ${{ vars.MEATBOX_BUNDLE_PREFIX }}
+    steps:
+      - id: gate
+        env:
+          MAC_DMG_ENABLED: ${{ vars.MAC_DMG_ENABLED }}
+        run: |
+          if [ "$MAC_DMG_ENABLED" = true ]; then
+            echo enabled=true >> "$GITHUB_OUTPUT"
+          else
+            echo enabled=false >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.gate.outputs.enabled == 'true'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          pattern: meatbox-darwin-*
+          path: artifacts
+      - name: Build universal helper
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          scripts/apple-signing.sh version >> "$GITHUB_ENV"
+          for arch in arm64 x64; do
+            dir="artifacts/meatbox-darwin-$arch"
+            tar -xzf "$dir/meatbox-darwin-$arch.tar.gz" -C "$dir" meatbox
+          done
+          mkdir -p target/release
+          lipo -create artifacts/meatbox-darwin-{arm64,x64}/meatbox -output target/release/meatbox
+          lipo target/release/meatbox -verify_arch arm64
+          lipo target/release/meatbox -verify_arch x86_64
+      - name: Install Developer ID certificate and profile
+        if: steps.gate.outputs.enabled == 'true'
+        id: profile
+        env:
+          P12: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          : "${APPLE_TEAM_ID:?}" "${BUNDLE_PREFIX:?}" "${P12:?}" "${P12_PASSWORD:?}" "${PROFILE:?}"
+          : "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY:?}"
+          umask 077
+          state="$RUNNER_TEMP/apple-signing"
+          scripts/apple-signing.sh setup-keychain "$state" P12 P12_PASSWORD "Developer ID Application"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$PROFILE" > "$state/mac.b64"
+          scripts/apple-signing.sh install-profile "$state" "$state/mac.b64" \
+            "$APPLE_TEAM_ID" "$BUNDLE_PREFIX.mac" production provisionprofile >> "$GITHUB_OUTPUT"
+      - name: Build and verify Meatbox.app
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          MAC_PROFILE_NAME: ${{ steps.profile.outputs.NAME }}
+          MAC_PROFILE_PATH: ${{ steps.profile.outputs.INSTALLED_PATH }}
+          APP_ID_PREFIX: ${{ steps.profile.outputs.APP_ID_PREFIX }}
+        run: |
+          xcodebuild build -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$MAC_PROFILE_NAME" ENABLE_HARDENED_RUNTIME=YES \
+            OTHER_CODE_SIGN_FLAGS="--timestamp" MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
+            MEATBOX_MAC_ENTITLEMENTS=MeatboxMac/MeatboxMacPush.entitlements \
+            MEATBOX_APNS_ENVIRONMENT=production MEATBOX_MAC_PROFILE_PATH="$MAC_PROFILE_PATH" \
+            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION"
+
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Meatbox.app"
+          helper="$app/Contents/Helpers/MeatboxHelper.app"
+          cli="$app/Contents/Helpers/meatbox"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          cmp "$MAC_PROFILE_PATH" "$app/Contents/embedded.provisionprofile"
+          cmp "$MAC_PROFILE_PATH" "$helper/Contents/embedded.provisionprofile"
+          for binary in "$app/Contents/MacOS/Meatbox" "$cli" "$helper/Contents/MacOS/meatbox"; do
+            lipo "$binary" -verify_arch arm64
+            lipo "$binary" -verify_arch x86_64
+            signature=$(codesign -dv --verbose=4 "$binary" 2>&1)
+            grep -F 'Authority=Developer ID Application:' <<< "$signature"
+            grep -E 'flags=.*runtime' <<< "$signature"
+            grep '^Timestamp=' <<< "$signature"
+          done
+          python3 - "$app" "$helper" "$cli" <<'PY'
+          import os, plistlib, subprocess, sys
+
+          def entitlements(path):
+              data = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", path])
+              return plistlib.loads(data) if data else {}
+
+          app, helper, cli = map(entitlements, sys.argv[1:])
+          prefix = os.environ["APP_ID_PREFIX"]
+          delivery = prefix + "com.meatbox.t3-delivery"
+          assert app["com.apple.application-identifier"] == prefix + os.environ["BUNDLE_PREFIX"] + ".mac"
+          assert app["com.apple.developer.aps-environment"] == "production"
+          assert app["keychain-access-groups"][0] == prefix + "com.meatbox.enrollment"
+          assert delivery in app["keychain-access-groups"]
+          assert helper["keychain-access-groups"] == [delivery]
+          assert "com.apple.developer.aps-environment" not in helper and "aps-environment" not in helper
+          assert "keychain-access-groups" not in cli
+          PY
+      - name: Package and notarize Meatbox.dmg
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          stage=$(mktemp -d)
+          ditto "$RUNNER_TEMP/DerivedData/Build/Products/Release/Meatbox.app" "$stage/Meatbox.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir dist
+          hdiutil create -volname Meatbox -srcfolder "$stage" -ov -format UDZO dist/Meatbox.dmg
+          codesign --sign "Developer ID Application" --timestamp dist/Meatbox.dmg
+          result="$RUNNER_TEMP/notary.json"
+          set -- --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+          if ! xcrun notarytool submit dist/Meatbox.dmg "$@" --wait --output-format json > "$result" ||
+            [ "$(jq -r .status "$result")" != Accepted ]; then
+            submission=$(jq -er .id "$result")
+            xcrun notarytool log "$submission" "$@"
+            exit 1
+          fi
+          xcrun stapler staple dist/Meatbox.dmg
+          xcrun stapler validate dist/Meatbox.dmg
+          spctl -a -t open --context context:primary-signature -v dist/Meatbox.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          name: meatbox-macos-dmg
+          path: dist/Meatbox.dmg
+          compression-level: 0
+          if-no-files-found: error
+      - name: Remove signing credentials
+        if: always() && steps.gate.outputs.enabled == 'true'
+        run: scripts/apple-signing.sh cleanup "$RUNNER_TEMP/apple-signing"
+  publish:
+    needs: [build, mac-dmg]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     outputs:
       tag: ${{ steps.publish.outputs.tag }}
+      mac_dmg_enabled: ${{ needs.mac-dmg.outputs.enabled }}
+    env:
+      MAC_DMG_ENABLED: ${{ needs.mac-dmg.outputs.enabled }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -130,12 +274,13 @@ jobs:
           merge-multiple: true
       - name: Verify archives and generate SHA256SUMS.txt
         run: |
-          expected=$(printf '%s\n' \
-            meatbox-darwin-arm64.tar.gz \
-            meatbox-darwin-x64.tar.gz \
-            meatbox-linux-arm64.tar.gz \
-            meatbox-linux-x64.tar.gz)
-          actual=$(cd dist && LC_ALL=C find . -maxdepth 1 -mindepth 1 -printf '%f\n' | sort)
+          set -- meatbox-darwin-arm64.tar.gz meatbox-darwin-x64.tar.gz \
+            meatbox-linux-arm64.tar.gz meatbox-linux-x64.tar.gz
+          if [ "$MAC_DMG_ENABLED" = true ]; then
+            set -- "$@" Meatbox.dmg
+          fi
+          expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
+          actual=$(cd dist && find . -maxdepth 1 -mindepth 1 -exec basename {} \; | LC_ALL=C sort)
           if [ "$actual" != "$expected" ]; then
             echo "unexpected dist contents:" >&2
             printf '%s\n' "$actual" >&2
@@ -143,12 +288,8 @@ jobs:
           fi
 
           verify_root=$(mktemp -d)
-          trap 'rm -rf "$verify_root"' EXIT
-          for archive in \
-            meatbox-darwin-arm64.tar.gz \
-            meatbox-darwin-x64.tar.gz \
-            meatbox-linux-arm64.tar.gz \
-            meatbox-linux-x64.tar.gz; do
+          for archive in dist/*.tar.gz; do
+            archive=${archive#dist/}
             members=$(tar -tzf "dist/$archive")
             if [ "$members" != "meatbox" ]; then
               echo "unexpected members in $archive: $members" >&2
@@ -165,11 +306,7 @@ jobs:
 
           (
             cd dist || exit 1
-            sha256sum \
-              meatbox-darwin-arm64.tar.gz \
-              meatbox-darwin-x64.tar.gz \
-              meatbox-linux-arm64.tar.gz \
-              meatbox-linux-x64.tar.gz > SHA256SUMS.txt
+            sha256sum "$@" > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
       - name: Publish release
@@ -231,6 +368,9 @@ jobs:
             exit 1
           fi
 
+          if [ "$MAC_DMG_ENABLED" = true ]; then
+            args+=(dist/Meatbox.dmg)
+          fi
           gh "${args[@]}" \
             dist/meatbox-darwin-arm64.tar.gz \
             dist/meatbox-darwin-x64.tar.gz \
@@ -268,7 +408,6 @@ jobs:
           archive="meatbox-${os}-${arch}.tar.gz"
 
           stage="$RUNNER_TEMP/verify-release"
-          rm -rf "$stage"
           mkdir -p "$stage/dl" "$stage/bin-https" "$stage/bin-gh" "$stage/no-curl"
 
           gh release download "$RELEASE_TAG" \
@@ -316,6 +455,19 @@ jobs:
               if proc.returncode != 0 or not proc.stdout.strip() or elapsed >= 2.0:
                   sys.exit(1)
           PY
+      - name: Verify published Meatbox.dmg
+        if: matrix.os == 'macos-15' && needs.publish.outputs.mac_dmg_enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          cd "$RUNNER_TEMP/verify-release/dl"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern Meatbox.dmg
+          grep -E '  Meatbox[.]dmg$' SHA256SUMS.txt > dmg.sha256
+          [ "$(wc -l < dmg.sha256)" -eq 1 ]
+          shasum -a 256 -c dmg.sha256
+          xcrun stapler validate Meatbox.dmg
+          spctl -a -t open --context context:primary-signature -v Meatbox.dmg
       - name: Verify installer rejects invalid checksums and archives
         run: |
           python3 - "$RUNNER_TEMP/verify-release/dl" "$GITHUB_REPOSITORY" <<'PY'

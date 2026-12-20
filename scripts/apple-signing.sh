@@ -1,0 +1,128 @@
+#!/bin/sh
+set -eu
+umask 077
+
+read_secret() {
+    if [ -f "$1" ]; then
+        cat "$1"
+    else
+        printenv "$1"
+    fi
+}
+
+case "$1" in
+version)
+    python3 - <<'PY'
+import os, re
+
+if os.environ["GITHUB_EVENT_NAME"] == "push":
+    tag = os.environ["GITHUB_REF_NAME"]
+    match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag)
+    if not match:
+        raise SystemExit("Expected vMAJOR.MINOR.PATCH with an optional prerelease suffix")
+    version = match[1]
+else:
+    version = os.getenv("INPUT_VERSION")
+    if not version:
+        import tomllib
+        with open("Cargo.toml", "rb") as cargo:
+            version = tomllib.load(cargo)["workspace"]["package"]["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit("Expected MAJOR.MINOR.PATCH")
+print(f"MARKETING_VERSION={version}")
+print(f"CURRENT_PROJECT_VERSION={os.environ['GITHUB_RUN_NUMBER']}")
+PY
+    ;;
+setup-keychain)
+    state=$2
+    mkdir -p "$state"
+    keychain="$state/signing.keychain-db"
+    password=$(openssl rand -hex 32)
+    read_secret "$3" > "$state/certificate.b64"
+    base64 -D -i "$state/certificate.b64" -o "$state/certificate.p12"
+    passphrase=$(read_secret "$4")
+    security list-keychains -d user > "$state/search-list"
+    printf '%s\n' "$keychain" > "$state/keychain"
+    security create-keychain -p "$password" "$keychain"
+    security set-keychain-settings "$keychain"
+    security unlock-keychain -p "$password" "$keychain"
+    security list-keychains -d user -s "$keychain"
+    security import "$state/certificate.p12" -k "$keychain" -P "$passphrase" -T /usr/bin/codesign
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+    identities=$(security find-identity -v -p codesigning "$keychain")
+    case "$identities" in
+        *"$5"*) ;;
+        *) echo "Missing signing identity: $5" >&2; exit 1 ;;
+    esac
+    ;;
+install-profile)
+    state=$2
+    mkdir -p "$state"
+    base64 -D -i "$3" -o "$state/profile"
+    security cms -D -i "$state/profile" -o "$state/profile.plist"
+    python3 - "$state" "$4" "$5" "$6" "$7" <<'PY'
+import datetime, plistlib, shutil, sys
+from pathlib import Path
+from uuid import UUID
+
+state, team, bundle, apns, extension = sys.argv[1:]
+state = Path(state)
+profile = plistlib.loads((state / "profile.plist").read_bytes())
+if team not in profile["TeamIdentifier"]:
+    raise SystemExit("Wrong provisioning team")
+if profile["ExpirationDate"] <= datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None):
+    raise SystemExit("Expired provisioning profile")
+prefix = profile["ApplicationIdentifierPrefix"][0] + "."
+entitlements = profile["Entitlements"]
+mac = extension == "provisionprofile"
+identifier = "com.apple.application-identifier" if mac else "application-identifier"
+push = "com.apple.developer.aps-environment" if mac else "aps-environment"
+if entitlements.get(identifier) != prefix + bundle:
+    raise SystemExit("Wrong provisioning app identifier")
+if apns != "none" and entitlements.get(push) != apns:
+    raise SystemExit("Wrong provisioning APNs environment")
+uuid = profile["UUID"]
+name = profile["Name"]
+if str(UUID(uuid)) != uuid.lower() or not name or name.splitlines() != [name]:
+    raise SystemExit("Invalid profile UUID or name")
+with (state / "installed").open("a") as paths:
+    for folder in ("MobileDevice", "Developer/Xcode/UserData"):
+        directory = Path.home() / "Library" / folder / "Provisioning Profiles"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{uuid}.{extension}"
+        print(path, file=paths, flush=True)
+        shutil.copyfile(state / "profile", path)
+print(f"UUID={uuid}")
+print(f"NAME={name}")
+print(f"APP_ID_PREFIX={prefix}")
+print(f"INSTALLED_PATH={path}")
+PY
+    ;;
+cleanup)
+    python3 - "$2" <<'PY'
+import os, shlex, subprocess, sys
+from pathlib import Path
+
+state = Path(sys.argv[1])
+if "RUNNER_TEMP" in os.environ:
+    (Path(os.environ["RUNNER_TEMP"]) / "AuthKey.p8").unlink(missing_ok=True)
+for file in ("certificate.b64", "certificate.p12", "profile", "profile.plist",
+             "app.b64", "widgets.b64", "mac.b64"):
+    (state / file).unlink(missing_ok=True)
+if (state / "installed").exists():
+    for path in (state / "installed").read_text().splitlines():
+        Path(path).unlink(missing_ok=True)
+if (state / "keychain").exists():
+    previous = shlex.split((state / "search-list").read_text())
+    subprocess.run(["security", "list-keychains", "-d", "user", "-s", *previous], check=True)
+    keychain = (state / "keychain").read_text().strip()
+    if Path(keychain).exists():
+        subprocess.run(["security", "delete-keychain", keychain], check=True)
+for file in ("installed", "keychain", "search-list"):
+    (state / file).unlink(missing_ok=True)
+if state.exists() and not any(state.iterdir()):
+    state.rmdir()
+PY
+    ;;
+*) exit 2 ;;
+esac
