@@ -16,10 +16,6 @@ public enum PushEnvironment: String, Codable, Sendable {
     }
 }
 
-public enum NotificationPreview: String, Codable, Sendable {
-    case generic, hidden
-}
-
 public enum NotificationPermission: Sendable {
     case undetermined, denied, authorized, provisional
 }
@@ -34,21 +30,18 @@ public struct PushRegistration: Encodable, Sendable {
     public let environment: PushEnvironment
     public let tokenHex: String
     public let pushEnabled: Bool
-    public let previewMode: NotificationPreview
     public let quietArtifactsMuted: Bool
     public let tokenRefreshed: Bool
 
     public init(
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
-        token: Data, previewMode: NotificationPreview = .generic,
-        quietArtifactsMuted: Bool = true, tokenRefreshed: Bool = false
+        token: Data, quietArtifactsMuted: Bool = true, tokenRefreshed: Bool = false
     ) {
         self.deviceId = deviceId
         self.platform = platform
         self.environment = environment
         tokenHex = token.map { String(format: "%02x", $0) }.joined()
         pushEnabled = true
-        self.previewMode = previewMode
         self.quietArtifactsMuted = quietArtifactsMuted
         self.tokenRefreshed = tokenRefreshed
     }
@@ -78,11 +71,9 @@ public struct ActiveReview: Sendable {
 }
 
 public struct NotificationState: Sendable {
-    public var enabled = false
     public var platform = PushPlatform.ios
     public var permission = NotificationPermission.undetermined
     public var registration = PushRegistrationState.disabled
-    public var previewMode = NotificationPreview.generic
     public var quietArtifactsMuted = true
     public var capability: PushStatus?
     public var review: ActiveReview?
@@ -125,12 +116,6 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
 }
 
 public extension NotificationState {
-    var delivering: Bool {
-        enabled && registration == .registered
-            && (permission == .authorized || permission == .provisional)
-            && serverSending && !canRetry
-    }
-
     private var serverSending: Bool {
         capability?.pushAvailable == true && capability?.providerStatus != .disabled
     }
@@ -139,7 +124,7 @@ public extension NotificationState {
         if registration == .removalPending {
             return true
         }
-        guard enabled, permission != .denied else { return false }
+        guard permission != .denied else { return false }
         if registration == .unavailable {
             return true
         }
@@ -150,17 +135,16 @@ public extension NotificationState {
             !capability.pushEnabled
     }
 
-    var statusText: String? {
-        if enabled, permission == .denied {
+    var statusText: String {
+        if permission == .denied {
             return platform == .ios ? "Blocked by iOS" : "Blocked by macOS"
         }
         if registration == .removalPending {
             return "Turning off…"
         }
-        guard enabled else { return nil }
         switch registration {
         case .missingEntitlement:
-            return "Preference saved. Alerts need the App Store or TestFlight build."
+            return "Alerts need the App Store or TestFlight build."
         case .unavailable: return "Couldn’t register"
         case .disabled, .registering, .removalPending: return "Connecting to notifications…"
         case .registered: break
@@ -181,34 +165,11 @@ public extension NotificationController {
         "notifications.\(account?.stringValue ?? "").\(device.stringValue)"
     }
 
-    static func preference(
-        account: AccountId?, device: DeviceId, defaults: UserDefaults = .standard
-    ) -> Bool {
-        defaults.object(forKey: key(account: account, device: device)) as? Bool ?? true
-    }
-
-    static func recordPairing(
-        account: AccountId, device: DeviceId, enabled: Bool, defaults: UserDefaults = .standard
-    ) {
-        defaults.set(enabled, forKey: key(account: account, device: device))
-        if !enabled {
-            PushRemovalRegistry(preferences: defaults, deviceId: device).insert(account)
-        }
-    }
-
     internal func accepts(_ event: NotificationEvent) -> Bool {
-        state.enabled && event.accountId == activeAccountId
-    }
-
-    var needsFirstVisit: Bool {
-        activeAccountId != nil && preferences.object(forKey: preferenceKey) == nil
+        event.accountId == activeAccountId
     }
 
     func visitInbox() async {
-        if needsFirstVisit || preferences.bool(forKey: preferenceKey + ".pending") {
-            await setEnabled(true)
-        } else {
-            await reconnect()
-        }
+        await reconnect()
     }
 }

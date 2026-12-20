@@ -65,6 +65,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_: UIScene) {
         coordinator?.monitorApprovals()
+        Task { await coordinator?.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }
 }

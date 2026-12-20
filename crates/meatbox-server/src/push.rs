@@ -317,6 +317,37 @@ fn queued(conn: &Connection, account: &str) -> Result<Vec<(String, String, i64)>
     Ok(queued)
 }
 
+fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
+    fn normalized(text: &str) -> Option<String> {
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!words.is_empty()).then_some(words)
+    }
+
+    fn clipped(text: String) -> String {
+        if text.chars().nth(160).is_none() {
+            return text;
+        }
+        let prefix: String = text.chars().take(159).collect();
+        format!("{}…", prefix.trim_end())
+    }
+
+    let project = normalized(&presentation.project_display).unwrap_or_else(|| "Meatbox".into());
+    let subject = normalized(&presentation.question)
+        .or_else(|| presentation.title.as_deref().and_then(normalized));
+    let detail = presentation
+        .lead
+        .as_deref()
+        .and_then(normalized)
+        .or_else(|| presentation.summary.as_deref().and_then(normalized));
+    let body = match (subject, detail) {
+        (Some(question), Some(lead)) if question != lead => format!("{question} {lead}"),
+        (Some(text), _) | (None, Some(text)) => text,
+        (None, None) if artifact => "New update ready".into(),
+        (None, None) => "New decision waiting".into(),
+    };
+    json!({"title": clipped(project), "body": clipped(body)})
+}
+
 fn job(
     conn: &Connection,
     account: &Account,
@@ -324,49 +355,48 @@ fn job(
     request_id: &str,
     seq: i64,
 ) -> Result<Option<Notification>> {
-    Ok(conn
-        .query_row(
-            "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,p.registered_at,
-             r.current_revision,r.updated_at,r.artifact,
-             (SELECT count(*) FROM actionable_requests WHERE account_id=?1),p.preview_mode,
-             (SELECT CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER)
-                FROM active_requests a WHERE a.request_id=?3)
-             FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
-             JOIN notifiable_requests r USING(account_id)
-             WHERE p.account_id=?1 AND p.credential_id=?2 AND r.request_id=?3
-             AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?4)
-             AND p.revoked_at IS NULL AND p.push_enabled AND p.token_hex IS NOT NULL
-             AND NOT (r.artifact AND p.quiet_artifacts_muted)
-             AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
-                AND a.credential_id=?2 AND a.request_id=?3 AND a.lease_expires_at>?4)",
-            params![account.account_id, credential_id, request_id, now()],
-            |r| {
-                let mut alert = json!({"title":"Meatbox"});
-                if r.get::<_, String>(9)? == "generic" {
-                    alert["body"] = json!(if r.get(7)? {
-                        "New update ready"
-                    } else {
-                        "New decision waiting"
-                    });
-                }
-                Ok(Notification {
-                    platform: r.get(0)?,
-                    environment: r.get(1)?,
-                    token_hex: r.get(2)?,
-                    rotated_at: r.get(3)?,
-                    registered_at: r.get(4)?,
-                    payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(8)?,
-                    "interruption-level":"active"},"accountId":account.account_id,
-                    "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
-                    "updatedAt":r.get::<_,String>(6)?}),
-                    request_id: request_id.to_owned(),
-                    expires_at: r.get(10)?,
-                    credential_id: credential_id.to_owned(),
-                    event_seq: seq,
-                })
-            },
-        )
-        .optional()?)
+    let mut statement = conn.prepare(
+        "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,p.registered_at,
+         r.current_revision,r.updated_at,r.artifact,
+         (SELECT count(*) FROM actionable_requests WHERE account_id=?1),
+         a.request_json->'$.presentation',
+         CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER)
+         FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
+         JOIN notifiable_requests r USING(account_id)
+         JOIN active_requests a USING(account_id,request_id,current_revision)
+         WHERE p.account_id=?1 AND p.credential_id=?2 AND r.request_id=?3
+         AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?4)
+         AND p.revoked_at IS NULL AND p.push_enabled AND p.token_hex IS NOT NULL
+         AND NOT (r.artifact AND p.quiet_artifacts_muted)
+         AND NOT EXISTS (SELECT 1 FROM push_active_reviews v WHERE v.account_id=?1
+            AND v.credential_id=?2 AND v.request_id=?3 AND v.lease_expires_at>?4)",
+    )?;
+    let mut rows = statement.query(params![
+        account.account_id,
+        credential_id,
+        request_id,
+        now()
+    ])?;
+    let Some(r) = rows.next()? else {
+        return Ok(None);
+    };
+    let presentation = serde_json::from_str(&r.get::<_, String>(9)?)?;
+    let alert = notification_copy(&presentation, r.get(7)?);
+    Ok(Some(Notification {
+        platform: r.get(0)?,
+        environment: r.get(1)?,
+        token_hex: r.get(2)?,
+        rotated_at: r.get(3)?,
+        registered_at: r.get(4)?,
+        payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(8)?,
+            "interruption-level":"active"},"accountId":account.account_id,
+            "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
+            "updatedAt":r.get::<_,String>(6)?}),
+        request_id: request_id.to_owned(),
+        expires_at: r.get(10)?,
+        credential_id: credential_id.to_owned(),
+        event_seq: seq,
+    }))
 }
 
 async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
@@ -473,5 +503,97 @@ pub(super) async fn dispatch(db: App) {
 impl Service {
     pub async fn dispatch_pending_pushes(&self) -> std::result::Result<(), ServiceError> {
         drain(&self.db).await.map_err(|error| error.1.into())
+    }
+}
+
+#[test]
+fn notification_copy_table() {
+    let exact = "🌲".repeat(160);
+    let long = "🌲".repeat(161);
+    let clipped = format!("{}…", "🌲".repeat(159));
+    let accents = "e\u{301}".repeat(79);
+    let escaped = "\"\\\u{1}";
+    let rows = [
+        (
+            json!({"projectDisplay":"  Field\u{a0} Notes ", "question":" Ship\n now? ",
+            "title":"Ignored","lead":" After\t review ","summary":"Later"}),
+            false,
+            "Field Notes",
+            "Ship now? After review",
+        ),
+        (
+            json!({"projectDisplay":" ", "question":"\t", "title":" Go? ",
+            "lead":"\n", "summary":" Today "}),
+            false,
+            "Meatbox",
+            "Go? Today",
+        ),
+        (
+            json!({"projectDisplay":"App", "question":"A B", "lead":" A\nB ", "summary":"C"}),
+            false,
+            "App",
+            "A B",
+        ),
+        (
+            json!({"projectDisplay":"App", "question":"é", "lead":"e\u{301}"}),
+            false,
+            "App",
+            "é e\u{301}",
+        ),
+        (
+            json!({"projectDisplay":"App", "question":"", "summary":"Only detail"}),
+            true,
+            "App",
+            "Only detail",
+        ),
+        (
+            json!({"projectDisplay":"", "question":""}),
+            false,
+            "Meatbox",
+            "New decision waiting",
+        ),
+        (
+            json!({"projectDisplay":"", "question":" "}),
+            true,
+            "Meatbox",
+            "New update ready",
+        ),
+        (
+            json!({"projectDisplay":exact, "question":exact}),
+            false,
+            &exact,
+            &exact,
+        ),
+        (
+            json!({"projectDisplay":long, "question":long}),
+            false,
+            &clipped,
+            &clipped,
+        ),
+        (
+            json!({"projectDisplay":"App", "question":accents, "lead":"xy"}),
+            false,
+            "App",
+            &format!("{accents}…"),
+        ),
+        (
+            json!({"projectDisplay":"App", "question":"Ship?", "lead":long}),
+            false,
+            "App",
+            &format!("Ship? {}…", "🌲".repeat(153)),
+        ),
+        (
+            json!({"projectDisplay":escaped, "question":escaped}),
+            false,
+            escaped,
+            escaped,
+        ),
+    ];
+    for (input, artifact, title, body) in rows {
+        let presentation = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            notification_copy(&presentation, artifact),
+            json!({"title":title,"body":body})
+        );
     }
 }

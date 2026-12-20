@@ -63,7 +63,6 @@ final class SetupSession {
     private var unsaved: ProjectSelection?
     private var invitation: PairingInvitation?
     var offer: PairingOffer?
-    var notifications = true
     #if DEBUG
         var fixtures: [SetupServer]?
     #endif
@@ -273,8 +272,6 @@ extension SetupSession {
                 let preview = try await link.inspect()
                 try Task.checkCancellation()
                 try workspace.verify(preview)
-                notifications = try NotificationController.preference(account: preview.accountId,
-                                                                      device: .installed())
                 invitation = link
                 offer = preview
                 step = .deviceApproval
@@ -286,10 +283,10 @@ extension SetupSession {
         guard let invitation, let offer else { return }
         run { [self] in
             try await workspace.join(invitation, offer: offer, device: "Meatbox for Mac",
-                                     notifications: notifications, setupOwned: true)
+                                     setupOwned: true)
             self.invitation = nil
             self.offer = nil
-            await workspace.finishPairing(notifications)
+            workspace.finishPairing()
             try await continueSetup(.connect)
         }
     }

@@ -128,13 +128,12 @@ extension IOSAppCoordinator {
     }
 
     func join(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String
     ) async throws {
         guard !joining, demo == nil else { throw CancellationError() }
         joining = true
         do {
-            try await exchange(invitation, offer: offer, device: device,
-                               notifications: notifications)
+            try await exchange(invitation, offer: offer, device: device)
             joining = false
         } catch {
             joining = false
@@ -144,7 +143,7 @@ extension IOSAppCoordinator {
     }
 
     private func exchange(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String
     ) async throws {
         pairing = true
         let epoch = accountEpoch
@@ -157,8 +156,6 @@ extension IOSAppCoordinator {
         do {
             try await enrollment.authorize(account, credentialId: paired.credentialId,
                                            token: paired.token)
-            try NotificationController.recordPairing(account: account.id, device: .installed(),
-                                                     enabled: notifications)
             await pushTransports.removeValue(forKey: account.id)?.stop()
             accountEpoch += 1
             cancelForeground()
@@ -171,17 +168,11 @@ extension IOSAppCoordinator {
         }
     }
 
-    func finishPairing(_ enabled: Bool) async {
+    func finishPairing() {
         guard let account = accounts.first, inbox != nil else { return }
-        joining = true
-        defer {
-            joining = false
-            openQueuedLink()
-        }
         confirmation = "Connected to \(account.name) · \(account.endpoint.serverHost)"
         Task { await refresh() }
-        await notifications?.paired(enabled: enabled,
-                                    foreground: UIApplication.shared.applicationState == .active)
+        openQueuedLink()
     }
 
     private func cancelForeground() {
@@ -253,7 +244,7 @@ extension IOSAppCoordinator {
             )
         }
         monitorApprovals()
-        if !joining, let notifications, !notifications.needsFirstVisit {
+        if let notifications {
             Task { await notifications.reconnect() }
         }
         if let notifications, let tap = launchTap {

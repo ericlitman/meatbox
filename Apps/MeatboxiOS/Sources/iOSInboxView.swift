@@ -88,7 +88,6 @@ struct IOSInboxView: View {
             guard phase == .active, !app.starting, !app.pairing, !app.joining,
                   let controller = app.notifications else { return }
             await controller.resumeReview()
-            await controller.visitInbox()
         }
     }
 
@@ -325,11 +324,6 @@ extension IOSInboxView {
                     } icon: {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }.listRowSeparator(.hidden)
-                }
-                if app.notifications?.needsFirstVisit == true {
-                    Text(
-                        "Decision notifications are on for this inbox."
-                    ).listRowSeparator(.hidden)
                 }
                 notices.listRowSeparator(.hidden)
                 content

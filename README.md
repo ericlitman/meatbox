@@ -79,7 +79,9 @@ review in a resizable window. **Reattach** returns it to the panel.
 The first launch opens **Connect your inbox**. Ask the owner for a
 [fresh device invitation](docs/self-hosting.md). Paste the link or type the short code
 and choose a server. Check the account and address before you choose **Connect**.
-Decision notifications start on unless you previously turned them off for this account.
+When you pair, Meatbox asks for notification permission if you haven’t decided yet.
+Alerts show the project, decision and a short summary. Change permissions or hide previews
+in **System Settings → Notifications → Meatbox**.
 Open **Settings → Advanced → Local Service → Connection details** to check local health.
 
 ## Run on an iPhone simulator

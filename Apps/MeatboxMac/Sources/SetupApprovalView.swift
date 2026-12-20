@@ -33,7 +33,6 @@ struct SetupApprovalView: View {
         } else if let offer = session.offer {
             Text("Connect to \(offer.accountDisplayName)?").font(Appearance.subject)
             Text(offer.publicUrl.serverAddress).foregroundStyle(palette.detail)
-            Toggle("Decision notifications", isOn: $session.notifications).toggleStyle(.checkbox)
             Button("Connect", action: session.join)
                 .buttonStyle(ReaderButton(primary: true)).disabled(session.busy)
         } else if let code = session.code {

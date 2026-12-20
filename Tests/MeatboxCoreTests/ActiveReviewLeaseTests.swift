@@ -12,7 +12,7 @@ import Testing
     defer { defaults.removePersistentDomain(forName: name) }
     let controller = try NotificationController(
         transport: server, center: NotificationFixture(), deviceId: DeviceId("test"),
-        platform: .macos, environment: .sandbox, preferences: defaults,
+        platform: .macos, environment: .sandbox, foreground: { true }, preferences: defaults,
         leaseRenewal: .milliseconds(40)
     )
     let left = UUID()
@@ -44,7 +44,7 @@ import Testing
     let server = PushFixture(snapshot([request]), account: request.authority.recipientId)
     let controller = try NotificationController(
         transport: server, center: NotificationFixture(), deviceId: DeviceId("test"),
-        platform: .ios, environment: .sandbox
+        platform: .ios, environment: .sandbox, foreground: { true }
     )
     await controller.setActiveReview(request.identity.requestId, surface: UUID())
     await controller.leaveAccount()
