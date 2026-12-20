@@ -7,7 +7,7 @@ private struct InboxSnapshot {
     let unsynced: Set<RequestId>
 }
 
-private struct KeyedEnvelope: Identifiable {
+struct KeyedEnvelope: Identifiable {
     let id: String
     let envelope: UnsupportedEnvelope
 }
@@ -16,9 +16,12 @@ struct IOSInboxView: View {
     @Bindable var app: IOSAppCoordinator
     @Bindable var store: InboxStore
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @AccessibilityFocusState var sampleLabelFocused: Bool
+    @AccessibilityFocusState private var settingsButtonFocused: Bool
     @State private var changed: RequestId?
     @State private var anchor: RequestId?
-    @State private var buffer = HitTargetStabilityBuffer()
+    @State var buffer = HitTargetStabilityBuffer()
     @State private var scrolling = false
     @State private var shown: InboxSnapshot?
     @State private var returned: RequestId?
@@ -107,6 +110,17 @@ struct IOSInboxView: View {
                         app.confirmation = nil
                         app.settings = true
                     }
+                    .accessibilityFocused($settingsButtonFocused)
+                }
+            }
+            .onAppear {
+                if app.interactiveDemo {
+                    sampleLabelFocused = true
+                }
+            }
+            .onChange(of: app.settings) { old, next in
+                if old, !next, app.interactiveDemo {
+                    settingsButtonFocused = true
                 }
             }
             .onScrollPhaseChange { _, phase in
@@ -198,7 +212,7 @@ extension IOSInboxView {
         shown?.cache.nextInboxDeadline
     }
 
-    private var unsupported: [KeyedEnvelope] {
+    var unsupported: [KeyedEnvelope] {
         let fixtures = app.unsupported.indices.map {
             KeyedEnvelope(id: "fixture:\($0)", envelope: app.unsupported[$0])
         }
@@ -245,6 +259,7 @@ extension IOSInboxView {
             InboxEmpty(store: store) {
                 Task { await app.refresh() }
             } repair: { app.repair() }
+                .modifier(SampleCentered(active: centersSample, width: sampleRowWidth))
                 .listRowSeparator(.hidden)
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
@@ -255,12 +270,20 @@ extension IOSInboxView {
                     entries(rows)
                     if section == .reference {
                         ForEach(envelopes) {
-                            UnsupportedRow(envelope: $0.envelope).listRowSeparator(.hidden)
+                            UnsupportedRow(envelope: $0.envelope)
+                                .modifier(SampleCentered(
+                                    active: centersSample, width: sampleRowWidth,
+                                    horizontalPadding: Appearance.rowInset
+                                ))
+                                .listRowSeparator(.hidden)
                         }
                     }
                 } header: {
                     heading(section, rows: rows, recent: recent)
                         .padding(.horizontal, Appearance.rowInset)
+                        .frame(maxWidth: centersSample ? sampleRowWidth : .infinity,
+                               alignment: .leading)
+                        .frame(maxWidth: .infinity)
                         .listRowInsets(EdgeInsets())
                 }
                 .listSectionSeparator(.hidden)
@@ -309,6 +332,7 @@ extension IOSInboxView {
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
                 summary: summary, showProject: showProject, selected: returned == row.id
             ) { open(row) }
+                .modifier(SampleCentered(active: centersSample, width: sampleRowWidth))
                 .id(row.id)
         }
     }
@@ -325,7 +349,11 @@ extension IOSInboxView {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }.listRowSeparator(.hidden)
                 }
-                notices.listRowSeparator(.hidden)
+                sampleListRow
+                notices
+                    .modifier(SampleCentered(active: centersSample, width: sampleRowWidth,
+                                             horizontalPadding: Appearance.rowInset))
+                    .listRowSeparator(.hidden)
                 content
             }
             .listStyle(.plain)
@@ -351,37 +379,18 @@ extension IOSInboxView {
         }
         .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if !buffer.rows.isEmpty || !unsupported.isEmpty {
-                    InboxFilterBar(store: store).padding(.horizontal, Appearance.inset)
-                }
-                if showsSyncBanner {
-                    SyncBanner(store: store) { Task { await app.refresh() } } repair: {
-                        app.repair()
-                    }
-                    .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                }
-            }
-            .background(.bar)
+            sampleTopInset
         }
         .navigationTitle("Meatbox")
         .navigationBarTitleDisplayMode(.large)
     }
 
-    private var showsSyncBanner: Bool {
+    var showsSyncBanner: Bool {
         (store.failure != nil || store.freshness == .stale)
             && (store.hasCache || !app.unsupported.isEmpty)
     }
 
     private var showsMenus: Bool {
         !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter()
-    }
-
-    private var pinnedChecks: [DecisionRequest] {
-        store.cache.requests.values.filter { request in
-            guard case .buildCheck = request.interaction else { return false }
-            return DeviceCheckActivityController.pinned(request)
-        }
-        .sorted { $0.identity.requestId.stringValue < $1.identity.requestId.stringValue }
     }
 }

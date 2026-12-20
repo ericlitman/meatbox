@@ -64,8 +64,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        coordinator?.monitorApprovals()
-        Task { await coordinator?.notifications?.reconnect() }
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        coordinator.monitorApprovals()
+        Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }
 }
@@ -76,6 +77,9 @@ private struct InboxRoot: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let palette = ReaderPalette(tokens: DesignTokens(
+            scheme == .dark ? .dark : .light, increasedContrast: contrast == .increased
+        ))
         Group {
             if !app.pairing, let store = app.inbox {
                 IOSInboxView(app: app, store: store)
@@ -88,19 +92,20 @@ private struct InboxRoot: View {
                 }
             }
         }
-        .environment(\.palette, ReaderPalette(tokens: DesignTokens(
-            scheme == .dark ? .dark : .light, increasedContrast: contrast == .increased
-        )))
-        .task(id: app.starting) {
-            if !app.starting {
+        .environment(\.palette, palette)
+        .task(id: app.shouldBrowse) {
+            if app.shouldBrowse {
                 await app.browse()
             }
         }
         .sheet(isPresented: $app.settings) {
-            NavigationStack { IOSSettingsView(app: app) }
+            IOSSettingsSheet(app: app)
+                .environment(\.palette, palette)
+                .tint(.meatbox)
         }
         .sheet(isPresented: Binding(get: {
             app.approval.request != nil && !app.settings && !app.pairing
+                && app.demo == nil && !app.openingSample
         }, set: { _ in })) { PairingPrompt(approval: app.approval) }
         .onChange(of: app.notifications?.route, initial: true) {
             Task { await app.followRoutes() }
@@ -117,5 +122,28 @@ private struct InboxRoot: View {
             Text(app.error ?? "")
         }
         .tint(.meatbox)
+    }
+}
+
+private struct IOSSettingsSheet: View {
+    let app: IOSAppCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if app.interactiveDemo {
+            if horizontalSizeClass == .regular {
+                NavigationStack { IOSSettingsView(app: app) }
+                    .presentationSizing(.form)
+            } else {
+                NavigationStack { IOSSettingsView(app: app) }
+                    .presentationDetents(
+                        dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large]
+                    )
+                    .presentationDragIndicator(.visible)
+            }
+        } else {
+            NavigationStack { IOSSettingsView(app: app) }
+        }
     }
 }
