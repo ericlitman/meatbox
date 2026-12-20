@@ -72,7 +72,7 @@ extension NotchPanelController {
             return point.x >= frame.minX && point.x < frame.maxX &&
                 point.y > frame.minY && point.y <= frame.maxY
         }
-        let showingMark = panel.isVisible && !hideCollapsed &&
+        let showingMark = panel.isVisible && panel.motion == nil && !hideCollapsed &&
             (surface.page == .collapsed || surface.detached)
         if showingMark, screens.count > 1, let display, panel.screen != display {
             position(underPointer: display)

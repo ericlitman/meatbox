@@ -138,8 +138,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.relinquishKey()
         panel.captureOutgoing(host)
         surface.navigate(.collapsed)
-        screen = nil
         position()
+        screen = nil
         if keyboard, let previous, NSApp.isActive, !previous.isActive {
             previous.activate()
         }
