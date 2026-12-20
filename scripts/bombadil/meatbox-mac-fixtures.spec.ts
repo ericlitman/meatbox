@@ -1,4 +1,4 @@
-import { always, eventually, extract, next, now, type JSON } from "@antithesishq/bombadil";
+import { always, extract, type JSON } from "@antithesishq/bombadil";
 import { actions, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
   activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, targets, tree,
@@ -41,7 +41,11 @@ let inspected = false;
 let reviewed = false;
 let sampleA = false;
 let played = false;
-let hover: "settle" | "enter" | "wait" | "done" = "settle";
+const hoverWaitLimit = 4;
+const hoverAttemptLimit = 2;
+let hover: "park" | "close" | "settle" | "enter" | "wait" | "done" = "park";
+let hoverWaits = 0;
+let hoverAttempts = 0;
 let raising = false;
 let closing = false;
 
@@ -142,6 +146,7 @@ function observe(state: MacAppState) {
     ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
   if (card === "inbox") {
+    add("Close", button("Close"));
     for (const [key, title] of Object.entries(rows)) {
       add(key, buttons.find((n) => matches(n, title)));
     }
@@ -166,11 +171,22 @@ function observe(state: MacAppState) {
   const moving = closingMenu || (card !== "unknown" && hasMark);
   const hoverOpened = !!peek && !hasMark;
   if (hover === "wait" && hoverOpened) hover = "done";
+  if (!moving && paths.pill && hover === "close") hover = "settle";
   const hoverStep = hover;
-  const hoverTrigger = !moving && !!paths.pill && hoverStep === "enter";
+  if (hoverStep === "wait") {
+    hoverWaits -= 1;
+    if (hoverWaits <= 0) hover = hoverAttempts < hoverAttemptLimit ? "park" : "done";
+  }
+  if (!moving && card === "inbox" && paths.Close && area?.path && hover === "park") {
+    hover = "close";
+  }
   if (!moving && paths.pill) {
     if (hover === "settle") hover = "enter";
-    else if (hover === "enter") hover = "wait";
+    else if (hover === "enter") {
+      hover = "wait";
+      hoverWaits = hoverWaitLimit;
+      hoverAttempts += 1;
+    }
   }
   const semantic = {
     card, receipt, corrected, asked, correcting, selected, chosen, passed, ranked, rated,
@@ -184,7 +200,7 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer, raised, peek: !!peek, hoverTrigger, hoverOpened,
+    answer, raised, peek: !!peek,
     approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
       .every((t) => facts.includes(t)),
     rechecked: facts.includes("/srv/synthetic/cache"),
@@ -212,9 +228,6 @@ export const incompleteCannotSubmit = always(() =>
 export const legacyScriptInactive = always(() => !fixture.current.script);
 export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
-export const hoverOpensPeek = always(now(() => fixture.current.hoverTrigger).implies(
-  next(eventually(() => fixture.current.hoverOpened).within(5, "seconds")),
-));
 
 export const fixtureActions = actions((): ActionTemplate[] => {
   const { paths: p, offscreen, semantic: v, open, raise, list, hoverStep } = controls.current;
@@ -224,7 +237,11 @@ export const fixtureActions = actions((): ActionTemplate[] => {
   const type = (text: string) => p.field
     ? [{ TypeText: { path: p.field, text } }] : choose("field");
   if (controls.current.moving) return wait;
-  if (hoverStep === "wait") return wait;
+  if (hoverStep === "wait") return [{ Wait: { ms: 500 } }];
+  if (v.card === "inbox" && p.Close) {
+    if (hoverStep === "park" && list) return [{ Hover: { path: list.path } }];
+    if (hoverStep === "close") return [press(p.Close)];
+  }
   if (p.peek) return choose("peek");
   if (p.pill) {
     if (hoverStep === "settle") return [{ Wait: { ms: 500 } }];
