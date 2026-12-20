@@ -25,37 +25,6 @@ extension ActionableCountDisplay {
     }
 }
 
-@MainActor
-final class StatusItemController {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-
-    init(coordinator: MacAppCoordinator) {
-        let menu = NSMenu()
-        for (title, action) in [
-            ("Open Inbox", #selector(MacAppCoordinator.openInbox)),
-            ("Settings…", #selector(MacAppCoordinator.settings)),
-        ] {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = coordinator
-        }
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Meatbox", action: #selector(NSApplication.terminate(_:)),
-                     keyEquivalent: "q")
-        item.menu = menu
-        let image = NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage
-        image?.size = NSSize(width: 16, height: 16)
-        image?.isTemplate = true
-        image?.accessibilityDescription = "Meatbox"
-        item.button?.image = image
-        item.button?.imagePosition = .imageLeading
-    }
-
-    func update(_ count: ActionableCountDisplay, showCount: Bool) {
-        item.button?.title = !showCount || count == .live(0) ? "" : " \(count.badge)"
-        item.button?.toolTip = count.description
-        item.button?.setAccessibilityLabel("Meatbox, \(count.description)")
-    }
-}
-
 @MainActor @Observable
 final class GlobalShortcutController {
     private var hotKey: EventHotKeyRef?
