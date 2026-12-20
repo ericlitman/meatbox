@@ -317,6 +317,8 @@ fn queued(conn: &Connection, account: &str) -> Result<Vec<(String, String, i64)>
     Ok(queued)
 }
 
+const ALERT_TEXT_LIMIT: usize = 160;
+
 fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
     fn normalized(text: &str) -> Option<String> {
         let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -324,10 +326,10 @@ fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) 
     }
 
     fn clipped(text: String) -> String {
-        if text.chars().nth(160).is_none() {
+        if text.chars().nth(ALERT_TEXT_LIMIT).is_none() {
             return text;
         }
-        let prefix: String = text.chars().take(159).collect();
+        let prefix: String = text.chars().take(ALERT_TEXT_LIMIT - 1).collect();
         format!("{}…", prefix.trim_end())
     }
 

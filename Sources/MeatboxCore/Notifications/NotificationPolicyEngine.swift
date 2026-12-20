@@ -76,6 +76,8 @@ public struct NotificationPolicyEngine: Sendable {
     }
 }
 
+private let alertTextLimit = 160
+
 extension Presentation {
     func notificationCopy(artifact: Bool) -> (title: String, body: String) {
         func normalized(_ text: String?) -> String? {
@@ -86,8 +88,8 @@ extension Presentation {
 
         func clipped(_ text: String) -> String {
             let scalars = text.unicodeScalars
-            guard scalars.count > 160 else { return text }
-            let prefix = scalars.prefix(159)
+            guard scalars.count > alertTextLimit else { return text }
+            let prefix = scalars.prefix(alertTextLimit - 1)
             return String(prefix.last == " " ? prefix.dropLast() : prefix) + "…"
         }
 

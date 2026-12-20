@@ -18,6 +18,8 @@ use std::{
 use support::*;
 use tokio::sync::Notify;
 
+const APNS_PAYLOAD_LIMIT: usize = 4096;
+
 #[derive(Default)]
 struct MockPushProvider {
     pause: Option<(Notify, Notify)>,
@@ -224,9 +226,8 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
     let provider = Arc::new(MockPushProvider::default());
     let inbox = provider.inbox().await;
     let owner = &inbox.owner;
-    owner
-        .register_with("Aa", json!({"previewMode":"hidden"}))
-        .await;
+    let legacy_hidden_preview = json!({"previewMode":"hidden"});
+    owner.register_with("Aa", legacy_hidden_preview).await;
     let rid = owner.create().await;
     assert_eq!(rid, owner.create().await);
     let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
@@ -258,7 +259,7 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         newest["aps"]["alert"],
         json!({"title":escaped,"body":escaped})
     );
-    assert!(serde_json::to_vec(&newest).unwrap().len() < 4096);
+    assert!(serde_json::to_vec(&newest).unwrap().len() < APNS_PAYLOAD_LIMIT);
     let (token, first) = pushes.pop().unwrap();
     assert_eq!(token, "aa");
     assert!(newest["eventSeq"].as_u64() > first["eventSeq"].as_u64());
