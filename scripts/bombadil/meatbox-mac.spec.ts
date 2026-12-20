@@ -1,12 +1,13 @@
-import { extract, type JSON } from "@antithesishq/bombadil";
-import { actions, weighted, type ActionTemplate } from "@antithesishq/bombadil/external";
+import { always, eventually, extract, next, now, type JSON } from "@antithesishq/bombadil";
+import { actions, string, weighted, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
   activeWindow, available, command, label, loadError, matches, nodeTexts, openInbox, press, scroll,
-  set, tree,
+  menuItem, set, targets, tree, visibleWindows,
   type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
-  staysRunning, staysResponsive, noCrashes, noHangs, noUnexpectedSystemAlerts, noFatalLogs,
+  noActionErrors, noTreeTruncation, staysRunning, staysResponsive, noCrashes, noHangs,
+  noUnexpectedSystemAlerts, noFatalLogs,
 } from "./meatbox-mac.ts";
 
 export const noInboxLoadError = loadError(/couldn['’]t load inbox|server update required/i);
@@ -17,10 +18,10 @@ const questions = {
   evidence: "Inspect the synthetic layout proof?",
   disposable: "Record the disposable Bombadil answer?",
 };
-const filters = [
-  "All sections", "To answer", "Answered", "Reference",
-  "All projects", "Local", "Clear filters",
-];
+const sections = {
+  to_answer: "To answer", answered: "Answered", reference: "Reference", all: "All sections",
+};
+const query = "zzmeatboxnomatch";
 const image = "Bombadil evidence image with three blue bars";
 const syncError = /couldn['’]t|server update required|offline|can’t reach|disconnected|try again/i;
 const answerError = /not sent|failed|error|read only|update answer|changed while sending/i;
@@ -34,24 +35,36 @@ function webPosition(web: AxNode, viewport: AxNode = web) {
   });
 }
 
-function observe(state: MacAppState, previous: string) {
+function observe(state: MacAppState) {
   const { root, modal } = activeWindow(state);
   const nodes = root ? tree(root) : [];
   const controls = nodes.filter(available);
-  const buttons = controls.filter((n) => n.role === "AXButton");
+  const buttons = nodes.filter((n) => n.role === "AXButton");
   const button = (text: string) => buttons.find((n) => label(n) === text);
   const texts = nodes.flatMap(nodeTexts);
   const visible = nodes.filter((n) => n.onScreen === true).flatMap(nodeTexts);
-  const paths: Record<string, string> = {};
-  const target = (key: string, node?: AxNode) => {
-    if (node?.path) paths[key] = node.path;
-  };
+  const { paths, offscreen, add: target } = targets(root);
   const view = {
     isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
-    screen: "unknown", paths, query: "", token: false, backgroundOpen: false, image: false,
-    cobalt: false, position: "", listFocused: false, seededSelection: false,
+    screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
+    image: false, cobalt: false, amber: false, position: "", listFocused: false,
+    seededSelection: false, rows: 0, headings: [] as string[], scope: "", noMatches: false,
+    settings: visibleWindows(state).some((w) => w.title === "Settings"), raised: false,
+    moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
     open: [] as ActionTemplate[],
   };
+  if (!modal) {
+    const inbox = menuItem(state, "File", "Open Inbox");
+    const settings = menuItem(state, "Meatbox", "Settings…");
+    target("file", inbox.bar);
+    target("app", settings.bar);
+    target("menu_inbox", inbox.entry);
+    target("menu_settings", settings.entry);
+    if (paths.menu_inbox || paths.menu_settings) {
+      view.screen = "menu";
+      return view;
+    }
+  }
   if (!root) {
     if (!modal) view.open = openInbox(state, nodes);
     return view;
@@ -60,8 +73,10 @@ function observe(state: MacAppState, previous: string) {
   const web = controls.find((n) => n.role === "AXWebArea" && n.onScreen === true &&
     webPosition(n).length > 0);
   if (web) {
-    const viewport = controls.filter((n) => n.role === "AXScrollArea" && tree(n).includes(web)).at(-1);
+    const viewport = controls.filter((n) =>
+      n.role === "AXScrollArea" && tree(n).includes(web)).at(-1);
     view.position = JSON.stringify(webPosition(web, viewport ?? web));
+    view.webHeight = (viewport ?? web).frame?.height ?? 0;
     target("web", viewport ?? web);
   }
   if (modal) {
@@ -74,11 +89,12 @@ function observe(state: MacAppState, previous: string) {
 
   const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
   if (menu) {
-    if (!["inbox", "filters"].includes(previous)) return view;
     const items = tree(menu).filter((n) => n.role === "AXMenuItem" && available(n));
     if (items.some((n) => label(n) === "All sections" || label(n) === "All projects")) {
       view.screen = "filters";
-      for (const item of items) if (filters.includes(label(item))) target(label(item), item);
+      for (const [key, title] of Object.entries(sections)) {
+        target(key, items.find((item) => label(item) === title && item.enabled === true));
+      }
     }
     return view;
   }
@@ -102,32 +118,38 @@ function observe(state: MacAppState, previous: string) {
   if (settings) {
     view.screen = "settings";
     target("setup", button("Continue setup"));
-    controls.forEach((n, i) => {
-      if (n.role === "AXDisclosureTriangle" || (n.role === "AXButton" && label(n) === "Refresh")
-        || (["AXCheckBox", "AXSwitch"].includes(n.role ?? "") && label(n) === "Preview on hover")) {
-        target("setting" + i, n);
-      }
-    });
+    target("window", root);
+    view.raised = root.main === true || root.focused === true;
   } else if (inbox) {
     view.screen = "inbox";
     target("filters", filter);
     target("settings", buttons.find((n) => label(n) === "Settings" || n.help === "Settings"));
-    target("clear", button("Clear filters"));
+    target("clear", button("Clear search and filters") ?? button("Clear filters")
+      ?? button("Clear search"));
+    const scope = filter?.help?.replace(/^Filters: /, "") ?? filter?.value;
+    view.scope = typeof scope === "string" ? scope.split(" · ")[0] : "";
+    view.noMatches = texts.includes("No matches");
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
     view.query = typeof search?.value === "string" ? search.value : "";
+    view.rows = nodes.filter((n) => n.role === "AXRow" &&
+      tree(n).some((child) => child.role === "AXButton")).length;
     let submittedSection = false;
     for (const n of nodes) {
-      const texts = nodeTexts(n);
-      if (texts.includes("Answered")) submittedSection = true;
-      if (texts.includes("To answer") || texts.includes("Reference")) submittedSection = false;
-      if (!available(n) || !["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
+      if (n.role === "AXHeading") {
+        const heading = Object.values(sections).find((name) => matches(n, name));
+        if (heading) {
+          view.headings.push(heading);
+          submittedSection = heading === "Answered";
+        }
+      }
+      if (!["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
       for (const [key, q] of Object.entries(questions)) {
         if (!matches(n, q)) continue;
         const history = key === "disposable" && (submittedSection ||
           /\bAnswered\b|Saved · Waiting for agent/.test(label(n)));
         const name = history ? "history" : key;
-        if (!paths[name]) target(name, n);
+        if (!paths[name] && !offscreen[name]) target(name, n);
         view.seededSelection ||= !!n.selected;
       }
     }
@@ -154,8 +176,9 @@ function observe(state: MacAppState, previous: string) {
           && !texts.some((t) => syncError.test(t) || answerError.test(t))
           && !state.actionError && !state.systemAlerts?.length) {
         target("cobalt", cobalt);
-        view.cobalt = cobalt.selected === true && !amber.selected;
-        if (!amber.selected) {
+        view.amber = amber.selected === true;
+        view.cobalt = cobalt.selected === true && !view.amber;
+        if (view.cobalt) {
           target("send", buttons.find((n) => label(n) === "Send" && n.enabled === true));
         }
       } else {
@@ -168,147 +191,249 @@ function observe(state: MacAppState, previous: string) {
       view.backgroundOpen = texts.some((t) => t.includes("BMB-BG-42"));
       view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
         nodeTexts(n).includes(image));
-      target("background", controls.find((n) =>
+      target("background", nodes.find((n) =>
         (n.role === "AXDisclosureTriangle" || n.role === "AXButton") && label(n) === "Background"));
       const preview = nodes.findIndex((n) => nodeTexts(n).includes("Design preview"));
       if (preview >= 0) {
         target("expand", nodes.slice(preview + 1).find((n) =>
-          available(n) && n.role === "AXButton" && label(n) === "Expand"));
+          n.role === "AXButton" && label(n) === "Expand"));
       }
     }
   } else if (!reader) {
     view.open = openInbox(state, nodes);
   }
-  target("scroll", controls.find((n) => n.role === "AXScrollArea"));
+  const area = controls.find((n) => n.role === "AXScrollArea");
+  target("scroll", area);
+  view.scrollHeight = area?.frame?.height ?? 0;
   return view;
 }
 
 type View = ReturnType<typeof observe>;
-let last: View | undefined;
-let known = "";
-let searched = false;
-let filtered = false;
+
+function facts(v: View, baseline: number) {
+  return {
+    baseline, screen: v.screen, empty: !v.query, searched: v.query === query, rows: v.rows,
+    noMatches: v.noMatches, scope: v.scope, headings: v.headings,
+    cobalt: v.cobalt, amber: v.amber, send: !!v.paths.send,
+    inlineWeb: v.inlineWeb, raised: v.raised, settings: v.settings,
+  };
+}
+
+type Facts = ReturnType<typeof facts>;
+const isolated = (s: Facts, name: string) => s.screen === "inbox" && s.scope === name &&
+  s.headings.every((h) => h === name) && (
+    (s.rows > 0 && s.headings.includes(name)) ||
+    (name === "Reference" && s.noMatches && s.rows === 0)
+  );
+const results = {
+  search: (s: Facts) => s.screen === "inbox" && s.searched && s.noMatches && s.rows === 0,
+  reset: (s: Facts) => s.screen === "inbox" && s.empty && s.rows > 0 &&
+    s.rows >= s.baseline && !s.noMatches,
+  to_answer: (s: Facts) => isolated(s, "To answer"),
+  answered: (s: Facts) => isolated(s, "Answered"),
+  reference: (s: Facts) => isolated(s, "Reference"),
+  all: (s: Facts) => s.screen === "inbox" && s.scope === "All" && s.rows > 0 &&
+    s.rows >= s.baseline && s.headings.includes("To answer"),
+  cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
+  send: (s: Facts) => s.screen === "receipt" && s.cobalt,
+  expand: (s: Facts) => s.screen === "sheet",
+  done: (s: Facts) => s.screen === "evidence",
+  menu_inbox: (s: Facts) => s.screen === "inbox",
+  menu_settings: (s: Facts) => s.screen === "settings",
+  window_raise: (s: Facts) => s.screen === "settings" && s.raised,
+  window_close: (s: Facts) => !s.settings,
+};
+type Phase = keyof typeof results;
+let pending: Phase | "" = "";
+const completed = new Set<Phase>();
+let previous: View | undefined;
+let hasAnswers = false;
+let baseline = 0;
 let background = false;
 let pictured = false;
-let sawInlineWeb = false;
+let inline = false;
 let scrolled = false;
-let expanded = false;
 let history = false;
 let returning = false;
 let setup = false;
-let selected = false;
 
-const surface = extract((raw: JSON) => {
-  const state = raw as MacAppState;
-  const view = observe(state, known);
-  const { screen } = view;
-  if (screen !== "unknown") known = screen;
-  const before = last;
-  last = view;
-  sawInlineWeb ||= view.inlineWeb;
-  if (!state.actionError && before) {
-    searched ||= before.screen === "inbox" && !!before.paths.field && !!view.query;
-    filtered ||= before.screen === "inbox" && screen === "filters";
-    if (screen === "evidence") {
-      background ||= before.screen === "evidence" && !before.token && view.token;
-      pictured ||= view.image;
-      expanded ||= before.screen === "sheet";
-    }
-    scrolled ||= screen === "sheet" && before.screen === screen && !!before.position &&
-      before.position !== view.position;
-    history ||= before.screen === "inbox" && !!before.paths.history && screen === "receipt" &&
-      view.cobalt;
-    returning ||= before.screen === "other" && screen === "chooser";
-    setup ||= returning && before.screen === "chooser" && screen === "inbox";
-  }
-  selected = screen === "disposable" && before?.screen === "disposable" &&
-    !!before.paths.cobalt && !state.actionError && (view.cobalt ||
-      (!!view.paths.send && (!before.paths.send || selected)));
-  return { ...view, selected, searched, filtered, background, pictured, sawInlineWeb, scrolled,
-    expanded, history, returning, setup };
-}).named("surface");
-
-const directed = actions((): ActionTemplate[] => {
-  const v = surface.current;
+function triggerFor(v: View): Phase | "" {
   const p = v.paths;
-  const choose = (path: string) => path ? [press(path)] : [{ Wait: {} }];
   switch (v.screen) {
+    case "menu": return p.menu_inbox ? "menu_inbox" : "menu_settings";
     case "inbox":
-      if (p.clear) return choose(p.clear);
-      if (!v.searched) return p.field ? [set(p.field, "disposable")] : choose(p.search);
-      if (p.disposable) return choose(p.disposable);
-      if (v.query && p.field) return [set(p.field, "")];
-      if (!v.history) {
-        if (p.history) return choose(p.history);
-        if (p.scroll) return [scroll(p.scroll, -900)];
+      if (v.query === query && p.clear) return "reset";
+      if (p.field && !v.query && v.rows && v.scope === "All" && !completed.has("search")) {
+        return "search";
       }
-      if (!v.filtered) return choose(p.filters);
-      if (!v.expanded) {
-        if (p.evidence) return choose(p.evidence);
-        if (p.scroll) return [scroll(p.scroll, 900)];
-      }
-      return choose(p.settings);
-    case "filters": return p["All sections"] ? choose(p["All sections"]) : ["Escape"];
-    case "settings": return choose(p.setup);
-    case "chooser": return choose(v.returning ? p.inbox : p.other);
-    case "other": return choose(p.back);
-    case "disposable": return choose(v.selected && p.send ? p.send : p.cobalt);
-    case "receipt": return choose(p.inbox);
-    case "evidence": {
-      if (v.expanded) return choose(p.inbox);
-      if (v.loading) return [{ Wait: {} }];
-      if (!v.background && !v.backgroundOpen && p.background) return choose(p.background);
-      const ready = v.sawInlineWeb && v.pictured && v.background;
-      if (ready && p.expand) return choose(p.expand);
-      return p.scroll ? [scroll(p.scroll, ready ? 480 : -480)] : [{ Wait: {} }];
-    }
+      break;
+    case "filters":
+      if (p.to_answer && !completed.has("to_answer")) return "to_answer";
+      if (p.answered && hasAnswers && !completed.has("answered")) return "answered";
+      if (p.reference && !completed.has("reference")) return "reference";
+      if (p.all) return "all";
+      break;
+    case "settings":
+      if (p.window && !completed.has("window_raise")) return "window_raise";
+      if (p.window && (!completed.has("window_close") || setup)) return "window_close";
+      break;
+    case "disposable":
+      if (v.amber) break;
+      if (p.cobalt && !v.cobalt) return "cobalt";
+      if (p.send && v.cobalt && completed.has("cobalt")) return "send";
+      break;
+    case "evidence":
+      if (!completed.has("done") && p.expand && inline && pictured && background) return "expand";
+      break;
     case "sheet":
-      return v.scrolled ? choose(p.done) : [scroll(p.web, -240)];
+      if (p.done && scrolled) return "done";
+      break;
+  }
+  return "";
+}
+
+const controls = extract((raw: JSON) => {
+  const view = observe(raw as MacAppState);
+  const { screen } = view;
+  if (!pending && screen === "inbox" && !view.query && view.scope === "All" && view.rows) {
+    baseline = view.rows;
+  }
+  const state = facts(view, baseline);
+  if (pending && results[pending](state)) {
+    completed.add(pending);
+    pending = "";
+  }
+  if (screen === "inbox") hasAnswers ||= view.headings.includes("Answered");
+  if (screen === "evidence") {
+    background ||= view.token;
+    pictured ||= view.image;
+    inline ||= view.inlineWeb;
+  }
+  if (screen === "sheet" && previous?.screen === screen && previous.position &&
+      view.position && previous.position !== view.position) scrolled = true;
+  history ||= screen === "receipt" && view.cobalt && previous?.screen === "inbox";
+  returning ||= screen === "chooser" && previous?.screen === "other";
+  setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
+  previous = view;
+  const moving = view.moving && screen !== "unknown" && screen !== "menu";
+  const trigger = pending || moving ? "" : triggerFor(view);
+  const waiting = !!pending || moving;
+  pending ||= trigger;
+  return { ...view, baseline, trigger, waiting, completed: [...completed],
+    background, pictured, inline, hasAnswers, history, returning, setup };
+}).named("controls").setStateKeyBehavior("excluded");
+const surface = controls.map((v) => ({
+  ...facts(v, v.baseline), trigger: v.trigger,
+})).named("surface");
+
+function transition(phase: Phase) {
+  return always(now(() => surface.current.trigger === phase).implies(
+    next(eventually(() => results[phase](surface.current)).within(5, "seconds")),
+  ));
+}
+
+export const searchFilters = transition("search");
+export const searchResets = transition("reset");
+export const toAnswerIsolated = transition("to_answer");
+export const answeredIsolated = transition("answered");
+export const referenceIsolated = transition("reference");
+export const allSectionsRestored = transition("all");
+export const cobaltEnablesSend = transition("cobalt");
+export const sendShowsReceipt = transition("send");
+export const expandShowsBrief = transition("expand");
+export const doneReturnsToCard = transition("done");
+export const menuOpensInbox = transition("menu_inbox");
+export const menuOpensSettings = transition("menu_settings");
+export const settingsRaised = transition("window_raise");
+export const settingsClosed = transition("window_close");
+
+const wait = { Wait: {} };
+const goals = actions((): ActionTemplate[] => {
+  const v = controls.current;
+  const p = v.paths;
+  if (v.waiting) return [wait];
+  switch (v.trigger) {
+    case "search": return [{ TypeText: { path: p.field, text: query } }];
+    case "reset": return [press(p.clear)];
+    case "window_raise": return [{ RaiseWindow: { path: p.window } }];
+    case "window_close": return [{ CloseWindow: { path: p.window } }];
+    case "": break;
+    default: return [press(p[v.trigger])];
+  }
+  const choose = (name: string) => p[name] ? [press(p[name])] :
+    v.offscreen[name] ? [scroll(v.offscreen[name])] : [wait];
+  const needs = (phase: Phase) => !v.completed.includes(phase);
+  switch (v.screen) {
+    case "inbox": {
+      if (v.query) return p.clear ? choose("clear") : p.field ? [set(p.field, "")] : [wait];
+      if (v.scope !== "All") return choose(needs("all") ? "filters" : "clear");
+      const names = [];
+      if (needs("search")) names.push("search");
+      if (needs("to_answer") || needs("reference") || (needs("answered") && v.hasAnswers)) {
+        names.push("filters");
+      }
+      if (needs("send")) names.push("disposable");
+      if (!v.history && !needs("send")) names.push("history");
+      if (needs("done")) names.push("evidence");
+      if (needs("menu_inbox")) names.push("file");
+      if (needs("menu_settings")) names.push("app");
+      if (!v.setup && !needs("window_close")) names.push("settings");
+      const options = names.filter((k) => p[k]).map((k) => press(p[k]));
+      const hidden = names.find((k) => v.offscreen[k]);
+      return hidden ? [...options, scroll(v.offscreen[hidden])] : options;
+    }
+    case "filters": return ["Escape"];
+    case "settings": return choose("setup");
+    case "chooser": return choose(v.returning ? "inbox" : "other");
+    case "other": return choose("back");
+    case "disposable":
+      if (v.amber || (v.cobalt && needs("cobalt"))) return choose("inbox");
+      return v.offscreen.cobalt ? choose("cobalt") : [wait];
+    case "receipt":
     case "walkthrough":
-    case "review": return choose(p.inbox);
-    default: return v.open.length ? v.open : [{ Wait: {} }];
+    case "review": return choose("inbox");
+    case "evidence":
+      if (!needs("done")) return choose("inbox");
+      if (v.loading) return [wait];
+      if (!v.background && !v.backgroundOpen && (p.background || v.offscreen.background)) {
+        return choose("background");
+      }
+      if (v.offscreen.expand && v.inline && v.pictured && v.background) return choose("expand");
+      return p.scroll && v.scrollHeight
+        ? [scroll({ path: p.scroll, height: v.scrollHeight, up: !v.pictured })] : [wait];
+    case "sheet":
+      return p.web && v.webHeight
+        ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
+    default:
+      if (p.file && needs("menu_inbox") && v.isTarget) return choose("file");
+      return v.open.length ? v.open : [wait];
   }
 });
 
 const explore = actions((): ActionTemplate[] => {
-  const v = surface.current;
+  const v = controls.current;
   const p = v.paths;
   const out: ActionTemplate[] = [];
-  const add = (...names: string[]) => {
-    for (const name of names) if (p[name]) out.push(press(p[name]));
-  };
-  switch (v.screen) {
-    case "inbox":
-      add("search", "filters", "settings", "clear", "evidence", "history", "walkthrough", "review");
-      if (p.field) {
-        for (const q of ["", "bars", "review", "zzzz-no-match"]) out.push(set(p.field, q));
-      }
-      if (v.isTarget && v.listFocused) {
-        for (const key of ["down", "up"]) out.push({ Key: { key } });
-        if (v.seededSelection) out.push({ Key: { key: "return" } });
-      }
-      if (v.isTarget) out.push(command("r"));
-      break;
-    case "filters": add(...filters); break;
-    case "settings": add(...Object.keys(p).filter((key) => key.startsWith("setting"))); break;
-    case "chooser": add("inbox", "other"); break;
-    case "other": add("inbox", "back"); break;
-    case "evidence": add("inbox", "expand", "background"); break;
-    case "disposable": add("inbox"); break;
-    case "sheet": add("done"); break;
-    case "walkthrough":
-    case "review":
-      if (v.isTarget) out.push("Escape");
-      else add("inbox");
-      break;
+  for (const key of ["search", "filters", "settings", "evidence", "walkthrough", "review"]) {
+    if (p[key]) out.push(press(p[key]));
   }
-  if (["other", "evidence", "receipt", "walkthrough", "review"].includes(v.screen) && p.scroll) {
-    out.push(scroll(p.scroll, -240), scroll(p.scroll, 240));
+  if (v.isTarget && v.listFocused) {
+    for (const key of ["down", "up"]) out.push({ Key: { key } });
+    if (v.seededSelection) out.push({ Key: { key: "return" } });
   }
-  if (["sheet", "evidence"].includes(v.screen) && p.web) {
-    out.push(scroll(p.web, -240), scroll(p.web, 240));
-  }
+  if (v.isTarget) out.push(command("r"));
   return out;
-}).when(() => surface.current.setup);
+});
+const queries = weighted([
+  [1, string({ Regexp: "[[:alpha:]]+" })],
+  [1, ""], [1, " "], [1, "bars"], [1, "disposable"], [1, "レビュー"],
+]).flatMap((text): ActionTemplate[] => {
+  const path = controls.current.paths.field;
+  return [{ SetValue: { path, value: text } }, { TypeText: { path, text } }];
+}).when(() => !!controls.current.paths.field);
+const exploration = weighted([[1, explore], [1, queries]]).when(() => {
+  const v = controls.current;
+  return !v.trigger && !v.waiting && v.screen === "inbox" && !v.query && v.scope === "All";
+});
 
-export const meatboxMacActions = weighted([[1, directed], [4, explore]]);
+export const meatboxMacActions = weighted([[4, goals], [1, exploration]]);

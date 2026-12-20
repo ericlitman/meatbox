@@ -22,6 +22,7 @@ PROPERTY=""
 TIME_LIMIT=""
 SCREENSHOTS=0
 CGEVENT=0
+SWARM=1
 WEB=1
 MENU=1
 FIXTURES_INBOX=""
@@ -56,7 +57,8 @@ Options:
   --property <name>     Property to shrink
   --time-limit <dur>    Optional shrink time limit
   --screenshots         Require Screen Recording (automatic if granted for replay/shrink)
-  --cgevent-clicks      Use CGEvent clicks for Press
+  --cgevent-clicks      Use CGEvent clicks where possible for Press
+  --no-swarm            Disable --swarm for fuzz campaigns
   --disposable-account  Required for healthy and recovery runs (writes the app's
                         per-user defaults, ~/.meatbox, and Application Support)
   --doctor              Run preflight checks only and exit
@@ -106,6 +108,7 @@ while [ $# -gt 0 ]; do
       ;;
     --screenshots) SCREENSHOTS=1; shift ;;
     --cgevent-clicks) CGEVENT=1; shift ;;
+    --no-swarm) SWARM=0; shift ;;
     --disposable-account)
       DISPOSABLE_ACCOUNT=1
       shift
@@ -733,9 +736,13 @@ runs = len(paths)
 total_states = total_steps = max_visible_windows = 0
 action_counts = collections.Counter()
 violation_counts = collections.Counter()
+sections = dict(to_answer="To answer", answered="Answered", reference="Reference", all="All")
 coverage = dict.fromkeys((
     "inbox", "settings", "search", "filters", "decision_card", "html_brief", "attachment",
-    "card_submission", "answered_history", "setup", "error_recovery",
+    "card_submission", "answered_history", "setup", "error_recovery", "retry_banner",
+    "type_text", "search_reset", "cobalt_enables_send", "send_receipt", "brief_expand",
+    "brief_done", "menu_inbox", "menu_settings", "window_raise", "window_close",
+    *("filter_" + key for key in sections),
 ), False)
 
 def readback_matches():
@@ -777,8 +784,9 @@ setup_steps = [
 
 for path in paths:
     is_recovery = path == recovery
-    before = None
-    background = opening_bg = inline_web = scrolled = expanding = expanded = selected = sent = returned = False
+    before = pending = None
+    menu = ""
+    background = inline_web = scrolled = expanded = selected = sent = returned = raised = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -802,6 +810,11 @@ for path in paths:
                           if s.get("name") == name), None)
             if not isinstance(after, dict):
                 sys.exit(f"Missing {name} snapshot in {path}")
+            controls = "retryControls" if is_recovery else "controls"
+            raw = next((s.get("value") for s in meta["snapshots"] if s.get("name") == controls), None)
+            if not isinstance(raw, dict):
+                sys.exit(f"Missing {controls} snapshot in {path}")
+            after = {**raw, **after}
             total_states += 1
             windows = sum(not w.get("minimized") for w in state["windows"])
             max_visible_windows = max(max_visible_windows, windows)
@@ -818,77 +831,122 @@ for path in paths:
             args = action[tag] if applied and isinstance(action, dict) else {}
             target = args.get("path")
             timestamp = meta["timestamp"] // 1000
+            if not applied:
+                pending = None
+                menu = ""
+                selected = raised = False
+            elif tag != "Wait":
+                pending = None
+                if is_recovery:
+                    if (tag == "Press" and before["attempt"] and before["ready"]
+                            and target and target == before["path"]):
+                        pending = previous_time
+                else:
+                    control = next((key for key, p in before["paths"].items() if p == target), None)
+                    if tag != "Press" or control != "send":
+                        selected = False
+                    if tag != "CloseWindow":
+                        raised = False
+                    if control:
+                        pending = before, tag, control, args
+                    if tag != "Press" or control not in ("menu_inbox", "menu_settings"):
+                        menu = ""
             if is_recovery:
-                if (applied and tag == "Press" and target and target == before["path"]
+                if (pending is not None and after["ready"] and after["responsive"]
                         and state.get("responsive") is True and state.get("running") is True
-                        and correlated(previous_time, timestamp, times)):
+                        and correlated(pending, timestamp, times)):
                     retry = True
+                    pending = None
             else:
                 screen = after["screen"]
                 coverage["inbox"] |= screen == "inbox"
                 coverage["settings"] |= screen == "settings"
                 coverage["attachment"] |= screen == "evidence" and after["image"]
-                if applied:
-                    source = before["screen"]
-                    control = next((name for name, p in before["paths"].items()
-                                    if p == target), None)
-                    pressed = control if tag == "Press" else None
+                inline_web |= screen == "evidence" and after["inlineWeb"]
+                if pending:
+                    origin, kind, control, params = pending
+                    source = origin["screen"]
+                    trigger = origin["trigger"]
+                    pressed = control if kind == "Press" else None
+                    if source == screen == "inbox" and control == "field":
+                        value = params.get("text") if kind == "TypeText" else params.get("value")
+                        if (value and after["query"] == value and origin["query"] != value
+                                and kind in ("TypeText", "SetValue")):
+                            coverage["type_text"] |= kind == "TypeText"
+                            coverage["search"] |= (trigger == "search" and kind == "TypeText"
+                                                   and value == "zzmeatboxnomatch"
+                                                   and after["noMatches"] and not after["rows"])
+                    if (trigger == "reset" and pressed == "clear" and source == screen == "inbox"
+                            and origin["query"] and not after["query"] and after["rows"] > 0
+                            and after["rows"] >= origin["baseline"] and not after["noMatches"]):
+                        coverage["search_reset"] = True
                     if source == "inbox":
-                        if (tag == "SetValue" and control == "field" and args["value"].strip()
-                                and screen == "inbox" and after["query"] == args["value"]):
-                            coverage["search"] = True
-                        if ((pressed == "filters" and screen == "filters")
-                                or (pressed == "clear" and screen == "inbox"
-                                    and "clear" not in after["paths"])):
-                            coverage["filters"] = True
+                        coverage["filters"] |= pressed == "filters" and screen == "filters"
                         if pressed in ("evidence", "walkthrough", "review", "disposable"):
                             coverage["decision_card"] |= screen == pressed
                         if returned and pressed == "history" and screen == "receipt":
                             coverage["answered_history"] |= after["cobalt"]
-                    if source == "filters" and pressed and screen == "inbox":
-                        coverage["filters"] = True
-                    if source == "evidence" and pressed == "background" and screen == source:
-                        if not before["token"] and after["token"]:
-                            background, opening_bg = True, False
-                        elif not before["token"] and not before.get("backgroundOpen"):
-                            opening_bg = True
+                    if (source == "filters" and screen == "inbox" and pressed == trigger
+                            and pressed in sections and after["scope"] == sections[pressed]):
+                        title = sections[pressed]
+                        headings = set(after["headings"])
+                        rows = after["rows"]
+                        if pressed == "all":
+                            result = rows >= origin["baseline"] and rows > 0 and "To answer" in headings
                         else:
-                            opening_bg = False
-                    if (tag == "Scroll" and control == "web" and source == screen
-                            and source in ("evidence", "sheet") and before["position"]
-                            and after["position"] and before["position"] != after["position"]):
+                            result = (rows > 0 and headings == {title}) or (
+                                pressed == "reference" and not rows and after["noMatches"]
+                                and headings <= {title})
+                        coverage["filter_" + pressed] |= result
+                    if pressed in ("file", "app") and screen == "menu":
+                        menu = pressed
+                    if source == "menu" and trigger == pressed:
+                        if pressed == "menu_inbox" and menu == "file" and screen == "inbox":
+                            coverage[pressed] = True
+                        if pressed == "menu_settings" and menu == "app" and screen == "settings":
+                            coverage[pressed] = True
+                    if source == "settings" and control == "window":
+                        if kind == "RaiseWindow" and trigger == "window_raise":
+                            raised = screen == "settings" and after["raised"]
+                            coverage[trigger] |= raised
+                        if (kind == "CloseWindow" and trigger == "window_close" and raised
+                                and not after["settings"]):
+                            coverage[trigger] = True
+                    if source == "evidence" and pressed == "background" and screen == source:
+                        background |= not origin["token"] and after["token"]
+                    if (kind == "Scroll" and control == "web" and source == screen == "sheet"
+                            and origin["position"] and after["position"]
+                            and origin["position"] != after["position"]):
                         scrolled = True
-                    if source == "evidence" and pressed == "expand":
-                        expanding = True
-                    if source == "sheet" and pressed == "done" and screen == "evidence":
+                    if (source == "evidence" and pressed == trigger == "expand"
+                            and screen == "sheet"):
+                        expanded = coverage["brief_expand"] = True
+                    if (source == "sheet" and pressed == trigger == "done"
+                            and screen == "evidence"):
+                        coverage["brief_done"] = True
                         coverage["html_brief"] |= background and inline_web and expanded and scrolled
-                        expanded = False
-                    if source == "disposable" and pressed == "cobalt":
-                        selected = screen == source and after["selected"]
-                    if source == "disposable" and pressed == "send" and selected:
-                        sent = before["selected"]
-                        coverage["card_submission"] |= sent
-                    if sent and screen == "inbox" and pressed in ("send", "inbox"):
+                    if (source == screen == "disposable" and pressed == trigger == "cobalt"
+                            and not origin["cobalt"] and not origin["amber"] and after["cobalt"]
+                            and not after["amber"] and "send" in after["paths"]):
+                        selected = coverage["cobalt_enables_send"] = True
+                    if (source == "disposable" and pressed == trigger == "send" and selected
+                            and origin["cobalt"] and not origin["amber"] and screen == "receipt"
+                            and after["cobalt"]):
+                        sent = coverage["card_submission"] = coverage["send_receipt"] = True
+                    if sent and source == "receipt" and pressed == "inbox" and screen == "inbox":
                         returned = True
-                    if tag == "Press":
+                    if kind == "Press" and screen != source and screen != "unknown":
                         step = (source, pressed, screen)
                         setup_step = setup_step + 1 if step == setup_steps[setup_step] else 0
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
-                opening_bg &= screen == "evidence"
-                if opening_bg and after.get("token") is True:
-                    opening_bg, background = False, True
-                expanding &= screen in ("sheet", "unknown")
-                if expanding and screen == "sheet":
-                    expanding, expanded = False, True
-                inline_web |= screen == "evidence" and after.get("inlineWeb") is True
-                if screen != "disposable":
-                    selected = False
+                        pending = None
             before, previous_time = after, timestamp
         if trace.wait() or before is None:
             sys.exit(f"Missing or unreadable Bombadil states in {path}")
     if is_recovery:
+        coverage["retry_banner"] = retry
         coverage["error_recovery"] = clean and retry
 
 try:
@@ -930,6 +988,7 @@ build_driver_cmd() {
 }
 
 run_bombadil() {
+  if [ "$1" = fuzz ] && [ "$SWARM" -eq 1 ]; then set -- "$@" --swarm; fi
   "$BOMBADIL_BIN" external "$@" -- "${DRIVER_CMD[@]}" &
   BOMBADIL_PID=$!
   BOMBADIL_RC=0
@@ -964,6 +1023,8 @@ if metadata.exists():
         sys.exit("Trace specification conflicts with run-meta.json")
     web, menu, events = (meta[k] for k in (
         "enable_web_accessibility", "include_main_menu", "cgevent_clicks"))
+    if spec == "recovery" and meta["spec"] == "healthy":
+        menu = meta.get("recovery_include_main_menu", menu)
     if not all(isinstance(flag, bool) for flag in (web, menu, events)):
         sys.exit("Invalid driver flags in run-meta.json")
     if int(clicks) and not events:
@@ -994,7 +1055,7 @@ if metadata.exists():
             sys.exit(f"Recorded --app does not exist: {recorded}")
 else:
     spec = inferred or requested
-    web, menu, events = True, spec != "fixtures", bool(int(clicks))
+    web, menu, events = True, spec == "healthy", bool(int(clicks))
     inbox = ""
 if spec not in ("fixtures", "healthy", "recovery"):
     sys.exit("Cannot infer specification, pass --spec healthy|recovery|fixtures")
@@ -1083,6 +1144,8 @@ meta = dict(spec=spec, enable_web_accessibility=web == "1", include_main_menu=me
             app=str(Path(app).resolve()) if app else None)
 if spec == "fixtures":
     meta["fixture_inbox"] = inbox
+elif spec == "healthy":
+    meta["recovery_include_main_menu"] = False
 print(json.dumps(meta))
 PY
 
@@ -1136,6 +1199,8 @@ if [ "$SURVIVOR_RC" -eq 0 ]; then
 fi
 if [ "$SURVIVOR_RC" -eq 0 ] && [ "$READBACK_RC" -eq 0 ]; then
   if start_recovery_stub; then
+    MENU=0
+    build_driver_cmd
     run_bombadil test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
       --output-path "$OUT_DIR/meatbox-mac-recovery.bin"
     RECOVERY_RC=$BOMBADIL_RC
