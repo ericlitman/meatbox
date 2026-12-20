@@ -32,9 +32,10 @@ public enum MacAnswerNavigation: Equatable, Sendable {
 
 public extension AnswerDestination {
     func navigation(
-        answered: RequestId, showing selection: RequestId?, sameInbox: Bool, detached: Bool
+        answered: RequestId, showing selection: RequestId?, sameInbox: Bool,
+        detached: Bool, focused: Bool
     ) -> MacAnswerNavigation? {
-        guard sameInbox, selection == answered else { return nil }
+        guard sameInbox, selection == answered, detached || focused else { return nil }
         switch self {
         case .receipt: return nil
         case let .request(next): return detached ? .detachedReview(next) : .attachedReview(next)

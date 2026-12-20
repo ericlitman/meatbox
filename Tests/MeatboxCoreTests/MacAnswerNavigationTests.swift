@@ -9,6 +9,7 @@ struct MacAnswerNavigationTests {
         let showing: String?
         let sameInbox: Bool
         let detached: Bool
+        let focused: Bool
         let expected: Navigation?
 
         init(
@@ -17,6 +18,7 @@ struct MacAnswerNavigationTests {
             showing: String? = "direction",
             sameInbox: Bool = true,
             detached: Bool = false,
+            focused: Bool = true,
             expected: Navigation?
         ) {
             self.name = name
@@ -24,6 +26,7 @@ struct MacAnswerNavigationTests {
             self.showing = showing
             self.sameInbox = sameInbox
             self.detached = detached
+            self.focused = focused
             self.expected = expected
         }
     }
@@ -69,6 +72,14 @@ struct MacAnswerNavigationTests {
              .inbox, showing: "reply", detached: true, expected: nil),
         Case("panel closed before commit", .inbox, showing: nil, expected: nil),
         Case("account switched before commit", .record, sameInbox: false, expected: nil),
+        Case("attached panel stays while another window has focus",
+             .record, focused: false, expected: nil),
+        Case("attached panel stays on the receipt while another window has focus",
+             .inbox, focused: false, expected: nil),
+        Case("detached window advances in place while another window has focus",
+             .record, detached: true, focused: false, expected: .detachedRecord),
+        Case("detached window returns to the inbox while another window has focus",
+             .inbox, detached: true, focused: false, expected: .detachedInbox),
     ]
 
     @Test(arguments: cases)
@@ -77,7 +88,7 @@ struct MacAnswerNavigationTests {
         let showing = try item.showing.map(RequestId.init)
         let actual = try item.destination.value().navigation(
             answered: answered, showing: showing, sameInbox: item.sameInbox,
-            detached: item.detached
+            detached: item.detached, focused: item.focused
         )
         #expect(try actual == item.expected?.value(), "\(item.name)")
     }
@@ -107,7 +118,9 @@ struct MacAnswerNavigationTests {
         let (earlier, later) = try projections(ids: ids, answering: answered)
         let id = try RequestId(answered)
         return later.destination(afterAnswering: id, correcting: correcting, from: earlier)
-            .navigation(answered: id, showing: id, sameInbox: true, detached: detached)
+            .navigation(
+                answered: id, showing: id, sameInbox: true, detached: detached, focused: true
+            )
     }
 
     private func projections(

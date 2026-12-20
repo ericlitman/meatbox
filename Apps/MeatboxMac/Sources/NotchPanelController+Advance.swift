@@ -1,12 +1,30 @@
+import AppKit
 import MeatboxCore
 
 extension NotchPanelController {
     func advance(_ destination: AnswerDestination, answered: RequestId, in store: InboxStore) {
+        advance(destination, answered: answered, in: store, focused: attachedInFocus)
+    }
+
+    private func advance(
+        _ destination: AnswerDestination, answered: RequestId, in store: InboxStore, focused: Bool
+    ) {
+        guard panel.attachedSheet == nil, hostingWindow?.attachedSheet == nil else {
+            if pendingVisit == nil {
+                pendingAdvance = { [weak self] in
+                    guard let self else { return }
+                    let unclaimed = focused && NSApp.keyWindow == nil
+                    advance(destination, answered: answered, in: store,
+                            focused: attachedInFocus || unclaimed)
+                }
+            }
+            return
+        }
         let workspace = surface.workspace
         let navigation = destination.navigation(
             answered: answered, showing: surface.selection,
             sameInbox: workspace.store === store && !workspace.switching,
-            detached: surface.detached
+            detached: surface.detached, focused: focused
         )
         switch navigation {
         case nil: return
