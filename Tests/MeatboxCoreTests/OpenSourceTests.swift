@@ -110,3 +110,37 @@ private struct ThreadLinkVectors: Decodable {
     #expect(InboxActionController.openSource(for: standalone) == nil)
     #expect(try InboxActionController.copyLink(for: standalone).scheme == "meatbox")
 }
+
+@MainActor
+@Test(arguments: [
+    ([true], true, ["t3code://threads/env/thread"]),
+    (
+        [false, true],
+        true,
+        ["t3code://threads/env/thread", "https://app.t3.codes/threads/env/thread"]
+    ),
+    (
+        [false, false],
+        false,
+        ["t3code://threads/env/thread", "https://app.t3.codes/threads/env/thread"]
+    ),
+])
+func opensThreadCandidatesWhenCompletionRunsOffMainThread(
+    outcomes: [Bool],
+    expectedResult: Bool,
+    expectedTried: [String]
+) async throws {
+    let links = try ThreadLinkResolver(#require(URL(string: "t3-thread://v2/env/thread")))
+    var tried: [String] = []
+    let opened = await links.open { url, done in
+        #expect(Thread.isMainThread)
+        let accepted = tried.count < outcomes.count ? outcomes[tried.count] : false
+        tried.append(url.absoluteString)
+        DispatchQueue.global().async {
+            #expect(!Thread.isMainThread)
+            done(accepted)
+        }
+    }
+    #expect(opened == expectedResult)
+    #expect(tried == expectedTried)
+}

@@ -35,7 +35,7 @@ struct IOSReaderDestination: View {
             } else if detail.status.editable || correcting.wrappedValue {
                 IOSRequestReaderView(store: store, request: request, files: app.attachments,
                                      transport: app.sessions.transport, correcting: correcting,
-                                     base: editing, retarget: retarget)
+                                     base: editing, retarget: retarget, advance: advance)
                     .id(editing == nil)
                     .id(seed)
             } else {
@@ -63,6 +63,16 @@ struct IOSReaderDestination: View {
         editing = store.cache.requests[request.identity.requestId]?.recordedAnswer?.eventId
         if restart {
             seed += 1
+        }
+    }
+
+    private func advance(_ destination: AnswerDestination) {
+        guard app.path.last == request.identity.requestId, app.inbox === store else { return }
+        changed = nil
+        switch destination {
+        case let .request(next): app.path = [next]
+        case .inbox: app.path = []
+        case .receipt: break
         }
     }
 }
