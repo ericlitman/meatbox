@@ -120,6 +120,11 @@ struct MacSettingsView: View {
             Section("Account") {
                 if workspace.current == nil || workspace.setup.inProgress {
                     Button("Continue setup") { owner.setup() }
+                } else {
+                    Button("Configure Server…") {
+                        workspace.setup.reset()
+                        owner.setup()
+                    }
                 }
                 if let current = workspace.current {
                     LabeledContent("Name", value: current.name)

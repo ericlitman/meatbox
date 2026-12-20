@@ -777,7 +777,10 @@ def correlated(start, end, times):
     return any(times[0] <= start < retry <= end and retry - times[0] < 15000
                for retry in times[1:])
 
-setup_steps = [("settings", "setup", "pairing"), ("pairing", "cancel", "inbox")]
+setup_steps = [
+    ("settings", "setup", "chooser"), ("chooser", "other", "other"),
+    ("other", "back", "chooser"), ("chooser", "inbox", "inbox"),
+]
 
 for path in paths:
     is_recovery = path == recovery

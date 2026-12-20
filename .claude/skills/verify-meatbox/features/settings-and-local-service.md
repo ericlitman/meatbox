@@ -33,7 +33,7 @@ Preconditions:
 - If `localServiceStopped` was previously set to `true` in `com.meatbox.mac` defaults, `MeatboxMac` will not auto-start the local service at launch. `scripts/bombadil-mac.sh` resets `localServiceStopped` to `false` on the disposable account before bootstrapping.
 - Before the first healthy run and after the last one, seeding and readback may use a temporary managed helper. Each healthy app launch owns its own helper. Only after readback releases port `7420` does the recovery stub take over.
 - In Settings the harness allows disclosure triangles, `Refresh`, `Preview on hover` and
-  `Add Account…`, then cancels the pairing sheet. It never adds an account or device. `Show at top of screen` persists a
-  collapsed-notch visibility preference. Check `Stop`, `Remove from This Mac…`,
+  `Configure Server…` (`Continue setup` before an account exists). It never adds an account
+  or device. `Show at top of screen` persists a collapsed-notch visibility preference. Check `Stop`, `Remove from This Mac…`,
   `Set up Tailscale HTTPS` and `Use HTTPS` by hand on the disposable account because they
   change the host. `Decision notifications` shows the current status.
