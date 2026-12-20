@@ -139,7 +139,9 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.captureOutgoing(host)
         surface.navigate(.collapsed)
         position()
-        screen = nil
+        if panel.motion == nil {
+            screen = nil
+        }
         if keyboard, let previous, NSApp.isActive, !previous.isActive {
             previous.activate()
         }
@@ -206,7 +208,12 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         let prior = layout?.mode ?? .collapsed
         layout = updated
         panel.didSettle = { [weak self] in
-            self?.surface.heavyAttachmentsReady = true
+            guard let self else { return }
+            surface.heavyAttachmentsReady = true
+            if !attachedOpen, screen != nil {
+                screen = nil
+                position()
+            }
         }
         panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
         if panel.motion == nil {
