@@ -7,29 +7,46 @@ purchase, or tell an agent what to fix. Your answer goes back to the thread that
 
 ## Run on Mac
 
+You need macOS 15 or later. Download
+[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.1.2/Meatbox.dmg), open
+it, drag **Meatbox** to Applications, and open it.
+
+Or install it with Homebrew.
+
+```sh
+brew install --cask ericlitman/tap/meatbox
+```
+
+The release build is signed, notarized, and universal for Apple Silicon and Intel Macs.
+
+If Meatbox finds no existing server on your Mac or network, it starts a local server on first
+launch. It installs the bundled agent skill and places the `meatbox` CLI at
+`~/.local/share/meatbox/bin/meatbox`. When `~/.local/bin` is on your `PATH`, Meatbox also links
+the binary into `~/.local/bin`. Homebrew also links `meatbox` on your `PATH`.
+
+The signed release app can register a LaunchAgent so the server keeps running in the background.
+
+Click the mark below your Mac's camera or menu bar to open your inbox. Choose **Detach** on a
+review to open it in a resizable window. Choose **Reattach** to return it to the notch.
+
+<details>
+<summary>Build from source instead</summary>
+
 You need macOS 15 or later and Xcode 16 or later. You do not need Rust. Run these commands from
 the repository root to download the prebuilt helper, build the Mac app, and launch it.
 
 ```sh
-sh scripts/install.sh --version v0.1.1 --install-dir target/release
+sh scripts/install.sh --version v0.1.2 --install-dir target/release
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 open DerivedData/Build/Products/Debug/Meatbox.app
 ```
 
-If your checkout changes the Rust code after `v0.1.1`, build the helper from source instead, as
-[Docs and development](#docs-and-development) describes.
+If your checkout changes the Rust code after `v0.1.2`, build the helper from source instead, as
+[Docs and development](#docs-and-development) describes. A local ad-hoc build runs the server only
+while Meatbox stays open.
 
-If Meatbox finds no existing server on your Mac or network, it starts a local server on first
-launch. It installs the bundled agent skill and places the `meatbox` CLI at
-`~/.local/share/meatbox/bin/meatbox`. When `~/.local/bin` is on your `PATH`, Meatbox also links
-the binary into `~/.local/bin`.
-
-The local ad-hoc build runs the server only while Meatbox stays open. A signed build can
-register a LaunchAgent so the server keeps running in the background.
-
-Click the mark below your Mac's camera or menu bar to open your inbox. Choose **Detach** on a
-review to open it in a resizable window. Choose **Reattach** to return it to the notch.
+</details>
 
 ## Send a decision
 
@@ -110,8 +127,8 @@ Install the prebuilt binary and bundled skill on another Mac or Linux host witho
 ```sh
 installer=$(mktemp) &&
   curl -fsSL -o "$installer" \
-    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.1/scripts/install.sh &&
-  sh "$installer" --version v0.1.1 &&
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.2/scripts/install.sh &&
+  sh "$installer" --version v0.1.2 &&
   "$HOME/.local/bin/meatbox" install &&
   rm "$installer"
 ```

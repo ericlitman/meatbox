@@ -161,6 +161,7 @@ public struct DecisionCardPresentation: Sendable {
         viewport: CGFloat, decisionEnd: CGFloat, previews: [CGRect],
         minimum: CGFloat, maximum: CGFloat, prioritize: Bool = false
     ) -> CGFloat {
+        guard viewport > 0 else { return maximum }
         let before = previews.filter { $0.minY < decisionEnd }
         guard !before.isEmpty else { return maximum }
         let reserved = decisionEnd - before.reduce(0) { $0 + $1.height }
