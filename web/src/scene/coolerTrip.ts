@@ -9,7 +9,7 @@ import { createWater } from './water'
 
 const { lerp, smoothstep } = T.MathUtils
 const { sin, cos, PI } = Math
-const path = new T.CatmullRomCurve3([
+const coolerPath = new T.CatmullRomCurve3([
   new T.Vector3(0, 0, -0.892),
   new T.Vector3(0.56, 0, -0.911),
   new T.Vector3(0.93, 0, -1.17),
@@ -24,6 +24,15 @@ export function createCoolerTrip(
   papers: ReturnType<typeof createPaperFeed>,
   ritual: ReturnType<typeof createRitual>,
 ) {
+  const frame = props.frame.position
+  const posterPath = new T.CatmullRomCurve3([
+    coolerPath.getPointAt(0),
+    new T.Vector3(-0.46, 0, -0.973),
+    new T.Vector3(-0.996, 0, -1.397),
+    new T.Vector3(-1.817, 0, -1.895),
+    new T.Vector3(frame.x - 0.235, 0, frame.z + 0.717),
+  ])
+  let path = coolerPath
   const { root, base, torso, head, leftLeg, rightLeg } = worker
   const { pose, move } = ritual
   const soles = [leftLeg, rightLeg].map((leg) => ({
@@ -58,6 +67,9 @@ export function createCoolerTrip(
     anger: 0,
     lift: 0,
     gaze: 0,
+    tremble: 0,
+    point: 0,
+    nod: 0,
   }
 
   function beat(
@@ -76,28 +88,36 @@ export function createCoolerTrip(
   }
 
   function* walk(back: boolean, angry = false) {
-    const steps = 6
-    const speed = angry ? 0.283 : back ? 0.54 : 0.439
+    const poster = path === posterPath
+    const steps = poster ? 8 : 6
+    const speed = angry ? 0.348 : back ? 0.54 : 0.439
     const start = back ? 1 : 0
     const heading = (t: number) => {
       const tangent = path.getTangentAt(t)
       const angle = Math.atan2(tangent.x, tangent.z)
+      if (poster) return angle + (back ? PI : 0)
       return (angle < 0 ? angle + 2 * PI : angle) - (back ? PI : 0)
     }
-    yield beat('pivot', 0.55, { yaw: heading(start), bend: angry ? 0.157 : 0.087 })
+    yield beat('pivot', 0.55, { yaw: heading(start), bend: angry ? 0.223 : 0.087 })
     for (let i = 0; i < steps; i++) {
-      yield move(back ? 'walkBack' : 'walkToCooler', speed, {}, 0, (_, p) => {
+      const phaseName = back ? 'walkBack' : poster ? 'walkToPoster' : 'walkToCooler'
+      yield move(phaseName, speed, {}, 0, (_, p) => {
         const fraction = (p + i) / steps
         body.walk = back ? 1 - fraction : fraction
         body.yaw = heading(body.walk)
         const phase = PI * (i + p)
         const envelope = Math.min(1, i + p, steps - i - p)
         body.stride = cos(phase) * envelope
-        body.swing = sin(phase) * (angry ? 1.34 : 1)
+        body.swing = sin(phase)
       })
       emitCue('footstep')
     }
-    yield beat('turn', 0.63, { yaw: back ? 0 : 2.115, stride: 0, swing: 0, bend: 0.071 })
+    yield beat('turn', 0.63, {
+      yaw: back ? 0 : poster ? -3.42 : 2.115,
+      stride: 0,
+      swing: 0,
+      bend: 0.071,
+    })
   }
 
   function* drink() {
@@ -111,7 +131,8 @@ export function createCoolerTrip(
     yield beat('lookDown', 0.84, { yaw: 1.39, turn: 0, gaze: 0 }, chest)
   }
 
-  function* perform(interrupt: boolean, interrupted: () => void): Generator<Step> {
+  function* depart(route: T.CatmullRomCurve3) {
+    path = route
     away = true
     location = tube
     emitCue('chairRoll')
@@ -131,6 +152,28 @@ export function createCoolerTrip(
     )
     yield beat('stand', 1.08, { stand: 1, bend: 0.093 })
     yield* walk(false)
+  }
+
+  function* visitPoster() {
+    yield* depart(posterPath)
+    yield beat('lookAtFrame', 0.61, { gaze: 1, bend: 0.027 })
+    yield beat('posterStare', 2.5, {})
+    yield beat('raiseFinger', 0.81, { point: 1, bend: 0.092, gaze: 0.33 })
+    emitCue('frameNudge')
+    yield move('straightenFrame', 0.29, {}, 0, (t) => {
+      props.frame.rotation.z = -0.006 * Math.sin(PI * t)
+    })
+    yield beat('lowerFinger', 0.7, { point: 0, gaze: 1, bend: 0.044 })
+    emitCue('posterReply')
+    yield beat('posterReply', 2.16, {})
+    yield beat('accept', 0.33, { nod: 1 })
+    yield beat('resign', 0.62, { nod: 0, gaze: 0, bend: 0.142 })
+    body.yaw += 2 * PI
+    yield* returnToDesk(false)
+  }
+
+  function* perform(interrupt: boolean, interrupted: () => void): Generator<Step> {
+    yield* depart(coolerPath)
     const arrival = papers.serial()
     const newPaper = () => papers.serial() !== arrival
     yield beat('reachDispenser', 0.99, { crouch: 0.93, bend: 0.824, reach: 1, turn: -0.21 })
@@ -179,12 +222,12 @@ export function createCoolerTrip(
           anger: 1,
           bend: -0.037,
           sip: 0,
-          lift: 1,
+          lift: 0.42,
           gaze: 0,
         },
         chest,
       )
-      yield beat('seethe', 0.24, { bend: 0.053 })
+      yield beat('seethe', 1.57, { bend: 0.058, lift: 1.48, tremble: 1 })
     }
     const drop: Point = [x + 0.057, angry ? 0.991 : 0.851, -1.862]
     emitCue('cupCrumple')
@@ -192,11 +235,23 @@ export function createCoolerTrip(
     if (body.fill > 0) water.spill(drop)
     body.fill = 0
     yield beat(angry ? 'splash' : 'resignation', 0.52, { lift: 0.7 })
+    if (angry) yield beat('glare', 0.86, { lift: 1.13, tremble: 0.63 })
     held = false
     water.release(drop)
-    yield beat('dropCup', 0.69, { reach: 0, lift: 0, crush: 0, turn: 0 })
+    yield beat('dropCup', 0.69, { reach: 0, lift: 0, crush: 0, turn: 0, tremble: 0 })
+    yield* returnToDesk(angry)
+  }
+
+  function* returnToDesk(angry: boolean) {
     yield* walk(true, angry)
-    yield beat('sit', angry ? 0.58 : 0.98, { stand: 0, anger: 0, bend: 0 })
+    yield beat('sit', angry ? 0.38 : 0.98, { stand: 0, anger: 0, bend: 0 })
+    if (angry) {
+      emitCue('chairCreak')
+      yield move('sitImpact', 0.31, {}, 0, (_, p) => {
+        pose.hunch = -0.049 * sin(PI * p)
+        pose.nod = 0.182 * sin(PI * p)
+      })
+    }
     emitCue('chairRoll')
     yield move(
       'rollIn',
@@ -220,8 +275,8 @@ export function createCoolerTrip(
       const leg = side > 0 ? leftLeg : rightLeg
       const step = stride * side
       const swing = Math.max(0, -side * body.swing)
-      leg.hip.rotation.x = hip - step * 0.204 - swing * 0.25
-      leg.knee.rotation.x = knee - side * stand * 0.157 + 0.516 * swing
+      leg.hip.rotation.x = hip - step * 0.204 - swing * (0.25 + 0.37 * body.anger)
+      leg.knee.rotation.x = knee - side * stand * 0.157 + (0.516 + 0.39 * body.anger) * swing
       const pitch = leg.hip.rotation.x + leg.knee.rotation.x
       leg.foot.rotation.x = -pitch
       const thigh = leg.knee.position.clone().applyQuaternion(leg.hip.quaternion)
@@ -236,7 +291,7 @@ export function createCoolerTrip(
     }
   }
 
-  function draw() {
+  function draw(time: number) {
     const cup = new T.Vector3(...location)
     for (const { shadow } of soles) shadow.visible = away
     if (!away) {
@@ -257,15 +312,28 @@ export function createCoolerTrip(
       shadow.position.y = 0.002
       shadow.rotation.set(-PI / 2, yaw, 0, 'YXZ')
     }
-    torso.rotation.set(lerp(torso.rotation.x, body.bend, stand), body.turn, stride * 0.041, 'YXZ')
-    head.rotation.x = lerp(head.rotation.x, 0.23 + crouch * 0.24 - sip * 0.355 - gaze * 0.49, stand)
-    head.rotation.y = lerp(head.rotation.y, -0.454 * anger + 0.68 * gaze, stand)
+    const tremor = body.tremble * sin(time * 51)
+    const poster = path === posterPath
+    torso.rotation.set(
+      lerp(torso.rotation.x, body.bend, stand),
+      body.turn,
+      stride * (0.041 - 0.026 * anger) + tremor * 0.017,
+      'YXZ',
+    )
+    head.rotation.x = lerp(
+      head.rotation.x,
+      0.23 + crouch * 0.24 - sip * 0.355 - gaze * 0.728 + body.nod * 0.184,
+      stand,
+    )
+    head.rotation.y = lerp(head.rotation.y, -0.31 * anger + (poster ? 0 : 0.68 * gaze), stand)
     head.rotation.z = lerp(head.rotation.z, -0.06, stand)
+    worker.mouth.scale.x *= 1 + 0.23 * anger
+    worker.mouth.scale.y *= 1 - 0.36 * anger
     for (const side of [-1, 1]) {
       const eye = side > 0 ? worker.left : worker.right
       const shoulder = side > 0 ? worker.leftShoulder : worker.rightShoulder
-      shoulder.position.y += body.lift * 0.041
-      eye.brow.rotation.z = side * anger * 0.56
+      shoulder.position.y += body.lift * 0.041 + tremor * 0.008
+      eye.brow.rotation.z = side * anger * 0.76
       eye.brow.position.set(side * 0.02 * anger, -0.009 * anger, 0.008 * anger)
       eye.pupil.position.x = lerp(eye.pupil.position.x, -0.011 * anger, stand)
       eye.pupil.position.y = lerp(eye.pupil.position.y, 0.009 * gaze, stand)
@@ -293,6 +361,7 @@ export function createCoolerTrip(
         new T.Vector3(side * 0.278, worker.pelvis.position.y + 0.206, 0.01 + 0.133 * swing),
       )
       const grip = left ? press : reach
+      const point = left ? 0 : body.point
       const goal = left
         ? new T.Vector3(x + 0.012, 0.81 + 0.28 * (1 - press), z + 0.293)
         : cup.clone().add(new T.Vector3(-0.057 - crush * 0.016, -0.008 - crush * 0.008, 0.039))
@@ -306,16 +375,33 @@ export function createCoolerTrip(
       const hand = new T.Quaternion().setFromEuler(angle)
       const hold = new T.Euler(left ? 0.13 : 0, left ? 2.46 : 1.83, left ? 0 : -1.41, 'YXZ')
       hand.slerp(new T.Quaternion().setFromEuler(hold), grip)
+      if (point) {
+        target.lerp(new T.Vector3(frame.x - 0.018, frame.y - 0.536, frame.z + 0.043), body.point)
+        elbow.lerp(new T.Vector3(frame.x + 0.044, 1.18, frame.z + 0.334), body.point)
+        hand.slerp(new T.Quaternion().setFromEuler(new T.Euler(-1.32, PI, PI, 'YXZ')), body.point)
+      }
       const arm = left ? worker.reachLeft : worker.reachRight
       arm(
-        [...target.toArray(), wrist[3], lerp(wrist[4], 0.31 + 0.47 * anger + 0.44 * crush, stand)],
+        [
+          ...target.toArray(),
+          wrist[3],
+          lerp(wrist[4], 0.31 + 0.47 * anger + 0.44 * crush + 0.62 * point, stand),
+        ],
         0,
         hand,
         elbow,
         stand,
       )
+      if (point) worker.point(body.point)
     }
   }
 
-  return { perform, draw, update: water.update, count: water.count, opacity: water.opacity }
+  return {
+    perform,
+    visitPoster,
+    draw,
+    update: water.update,
+    count: water.count,
+    opacity: water.opacity,
+  }
 }

@@ -18,6 +18,7 @@ function poster(scene: T.Scene) {
   print.minFilter = T.LinearMipmapNearestFilter
   mesh(frame, new T.PlaneGeometry(0.559, 0.786), material(0xffffff, { map: print }), [0, 0, 0.024])
   contact(frame, [0.006, -0.032, -0.026], 1.03, 1.33, 0.44).rotation.x = 0
+  return frame
 }
 
 function clock(scene: T.Scene) {
@@ -155,6 +156,5 @@ export function crumpledCup(angle: number) {
 }
 
 export function createProps(scene: T.Scene) {
-  poster(scene)
-  return { ...clock(scene), ...cooler(scene) }
+  return { frame: poster(scene), ...clock(scene), ...cooler(scene) }
 }

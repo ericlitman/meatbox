@@ -12,12 +12,14 @@ import { createProps } from './props'
 import { createRoom } from './room'
 
 type Soundscape = ReturnType<typeof createSoundscape>
-type CameraView = 'default' | 'drawer' | 'deskCloseup'
+type CameraView = 'default' | 'drawer' | 'deskCloseup' | 'faceCloseup'
 
 declare global {
   interface Window {
     __meatbox: {
       getAudioState: Soundscape['getState']
+      getSpeechLevel(): number
+      setSpeechLevel(level: number | null): void
       testCue: typeof emitCue
       getState(): {
         phase: string
@@ -67,6 +69,8 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   let frames = 0
   let remainder = 0
   let manual = false
+  let speechOverride: number | null = null
+  const getSpeechLevel = () => speechOverride ?? audio.getSpeechLevel()
 
   function simulate(seconds: number) {
     remainder += seconds
@@ -84,6 +88,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   function render() {
     ritual.draw()
     actor.draw(ritual.pose, frames * dt, ritual.phase(), motion.matches)
+    worker.speak(getSpeechLevel())
     director.draw(frames * dt)
     renderer.render(scene, camera)
   }
@@ -115,7 +120,10 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
     } else {
       camera.setViewOffset(width, height, -width * 0.129 * landscape, 0, width, height)
       camera.fov = 35
-      if (view === 'drawer') {
+      if (view === 'faceCloseup') {
+        camera.position.set(0.31, 1.285, 0.58)
+        camera.lookAt(0, 1.166, -0.31)
+      } else if (view === 'drawer') {
         camera.position.set(-1.53, 1.285, -1.25)
         camera.lookAt(-0.24, 0.749, -0.418)
       } else {
@@ -144,6 +152,11 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   motion.addEventListener('change', playback)
   window.__meatbox = {
     getAudioState: audio.getState,
+    getSpeechLevel,
+    setSpeechLevel(level) {
+      speechOverride = level === null ? null : T.MathUtils.clamp(level, 0, 1)
+      render()
+    },
     testCue: emitCue,
     getState: () => ({
       phase: ritual.phase(),

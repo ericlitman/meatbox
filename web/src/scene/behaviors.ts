@@ -1,4 +1,6 @@
 import * as T from 'three'
+import { createAirplane } from './airplane'
+import { createSeated } from './seated'
 import type { createCharacter } from './character'
 import { createCoolerTrip } from './coolerTrip'
 import { emitCue } from './cues'
@@ -17,10 +19,16 @@ const acts = [
   'foreheadDesk',
   'screamHands',
   'cooler',
+  'paperAirplane',
+  'stampConfession',
+  'chairSpin',
+  'posterStare',
 ] as const
+const idleActs = ['fingerDrum', 'clockWatch', 'ceilingStare', 'tieTug'] as const
+type IdleAct = (typeof idleActs)[number]
 type Act = (typeof acts)[number]
 export type Behavior =
-  Exclude<Act, 'cooler'> | 'waterCoolerCalm' | 'waterCoolerInterrupt' | 'trashOverflow'
+  IdleAct | Exclude<Act, 'cooler'> | 'waterCoolerCalm' | 'waterCoolerInterrupt' | 'trashOverflow'
 export type Options = { paperBurstCount?: number }
 const { randFloat, randInt, lerp, smoothstep } = T.MathUtils
 
@@ -39,9 +47,13 @@ export function createBehaviors(
   const marks = createInkMarks(head, desk.desk)
   const trash = createTrashOverflow(scene, papers, ritual)
   const trip = createCoolerTrip(scene, worker, props, papers, ritual)
+  const paperAirplane = createAirplane(scene, papers, ritual)
+  const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
   let active: Behavior | null = null
   let previous: Act | undefined
+  let previousIdle: IdleAct | undefined
+  let nextIdle = randFloat(6, 13)
   let next = randFloat(14, 21)
   let stare = 0
   let twitch = 0
@@ -332,13 +344,53 @@ export function createBehaviors(
     tie.rotation.z = pose.tilt * tug
     tie.position.x = 0.498 * tie.rotation.z
     const target = torso.localToWorld(new T.Vector3(-0.047, 0.42 + pose.tilt * 0.41, 0.29))
-    const wrist = new T.Vector3(restRight[0], restRight[1], restRight[2]).lerp(target, tug)
+    const wrist = new T.Vector3(pose.right[0], pose.right[1], pose.right[2]).lerp(target, tug)
     worker.reachRight([...wrist.toArray(), 0.22 + tug * 1.27, 0.88 * tug])
+  }
+
+  function* idleEpisode(kind: IdleAct) {
+    active = previousIdle = kind
+    switch (kind) {
+      case 'fingerDrum':
+        yield* seated.drum()
+        break
+      case 'clockWatch':
+        yield* seated.swivelChair(false)
+        break
+      case 'ceilingStare':
+        yield* seated.ceiling()
+        break
+      case 'tieTug':
+        yield move('loosenCollar', 0.59, { right: restRight, nod: -0.165 }, 0.05, (t) => {
+          tug = t
+        })
+        emitCue('sigh')
+        yield move('pullTie', 0.85, { tilt: -0.164, nod: -0.26, sigh: 1 })
+        yield move('releaseTie', 0.57, { tilt: 0, nod: 0.067 }, 0, (t) => {
+          tug = 1 - t
+        })
+    }
+    yield compose()
+    active = null
+    nextIdle = randFloat(9, 17)
+    next = Math.max(next, randFloat(1, 3))
   }
 
   function* episode(kind: Behavior, options?: Options): Generator<Step> {
     active = kind
     switch (kind) {
+      case 'paperAirplane':
+        yield* paperAirplane()
+        break
+      case 'stampConfession':
+        yield* seated.confess()
+        break
+      case 'chairSpin':
+        yield* seated.swivelChair(true)
+        break
+      case 'posterStare':
+        yield* trip.visitPoster()
+        break
       case 'trashOverflow':
         yield* trash.perform((weight) => {
           stare = weight
@@ -360,12 +412,19 @@ export function createBehaviors(
       case 'screamHands':
         yield* scream()
         break
-      default:
+      case 'waterCoolerCalm':
+      case 'waterCoolerInterrupt':
         yield* trip.perform(kind === 'waterCoolerInterrupt', () => {
           active = 'waterCoolerInterrupt'
         })
     }
-    yield move(
+    yield compose()
+    active = null
+    next = randFloat(15, 28)
+  }
+
+  function compose() {
+    return move(
       'compose',
       0.61,
       {
@@ -380,14 +439,15 @@ export function createBehaviors(
       },
       0.046,
     )
-    active = null
-    next = randFloat(15, 28)
   }
 
   function schedule(dt: number) {
     marks.update(dt)
     trip.update(dt)
-    if (!active) next -= dt
+    if (!active) {
+      next -= dt
+      nextIdle -= dt
+    }
     if (!ritual.idle()) return
     const request = requests[0]
     const { stackCount, queueCount } = papers.state()
@@ -403,11 +463,17 @@ export function createBehaviors(
       if (request.kind === 'foreheadDesk' && !papers.roomForBurst()) return
       if (request.kind === 'waterCoolerInterrupt' && papers.state().stackCount === 12) return
       requests.shift()
+      const idle = idleActs.find((act) => act === request.kind)
+      if (idle) return idleEpisode(idle)
       previous =
         request.kind === 'waterCoolerCalm' || request.kind === 'waterCoolerInterrupt'
           ? 'cooler'
-          : request.kind
+          : acts.find((act) => act === request.kind)
       return episode(request.kind, request.options)
+    }
+    if (!queueCount && nextIdle <= 0) {
+      const available = idleActs.filter((act) => act !== previousIdle)
+      return idleEpisode(available[randInt(0, available.length - 1)])
     }
     if (next > 0) return
     const choices = acts.filter(
@@ -428,7 +494,8 @@ export function createBehaviors(
     if (slump) drawCollapse()
     if (active === 'screamHands') drawScream(time)
     if (tug) drawTie()
-    trip.draw()
+    seated.draw()
+    trip.draw(time)
   }
   return {
     schedule,

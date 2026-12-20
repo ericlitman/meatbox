@@ -1,8 +1,17 @@
 import type { Behavior } from './behaviors'
 import type { Cue } from './cues'
-import { createFoley, whiteNoise } from './foley'
+import { createFoley } from './foley'
 
 const clips = [
+  'groan_1',
+  'groan_2',
+  'groan_clock',
+  'cooler_seethe',
+  'airplane_fly',
+  'chair_whee',
+  'poster_fair',
+  'stamp_buddy',
+  'stamp_reads',
   'pure_sigh',
   'sigh_another',
   'sigh_sure',
@@ -49,21 +58,6 @@ function concreteRoom(context: AudioContext, master: GainNode) {
   return room
 }
 
-function startAmbience(context: AudioContext, room: AudioNode) {
-  for (const frequency of [60, 120]) {
-    const hum = new OscillatorNode(context, { frequency })
-    hum.connect(new GainNode(context, { gain: frequency === 60 ? 0.009 : 0.005 })).connect(room)
-    hum.start()
-  }
-  const air = new AudioBufferSourceNode(context, { buffer: whiteNoise(context, 5), loop: true })
-  const vent = new BiquadFilterNode(context, { type: 'lowpass', frequency: 590 })
-  air
-    .connect(vent)
-    .connect(new GainNode(context, { gain: 0.11 }))
-    .connect(room)
-  air.start()
-}
-
 function muffle(context: AudioContext, source: AudioNode) {
   const palms = new BiquadFilterNode(context, { type: 'lowpass', frequency: 510, Q: 0.5 })
   const warmth = new BiquadFilterNode(context, {
@@ -86,12 +80,20 @@ export function createSoundscape() {
   foleyBus.connect(room)
   const foley = createFoley(context, foleyBus)
   const buffers = new Map<Clip, AudioBuffer>()
-  const cooler = cycle('cooler_come_on', 'cooler_just_stood', 'cooler_seconds')
+  const analyser = new AnalyserNode(context, { fftSize: 256, smoothingTimeConstant: 0.45 })
+  const samples = new Float32Array(analyser.fftSize)
+  let level = 0
+  let sampledAt = 0
+  const cooler = cycle('cooler_come_on', 'cooler_just_stood', 'cooler_seconds', 'cooler_seethe')
+  const sigh = cycle('pure_sigh', 'groan_1', 'sigh_another', 'groan_2', 'sigh_sure')
+  const clock = cycle('clock_319', 'groan_clock')
+  const confession = cycle('stamp_buddy', 'stamp_reads')
+  const poster = cycle('poster_fair', 'poster_morale')
   const trash = cycle('trash_nobody', 'trash_lost', 'trash_fine')
   const collapse = cycle('collapse_stop', 'collapse_why')
   const composure = cycle('composure_fine', 'composure_back')
   let muted = false
-  let ambienceStarted = false
+  let unlocked = false
   let suspendTimer: number | undefined
   let lastCue: Cue | null = null
   let lastVoice: Clip | null = null
@@ -132,26 +134,55 @@ export function createSoundscape() {
     const gain = quiet ? 0.52 : clip === 'scream_hands' ? 0.44 : 0.82
     const volume = new GainNode(context, { gain })
     signal.connect(volume).connect(clip === 'stare_proxy' ? master : room)
+    volume.connect(analyser)
     voice = { source, volume }
     source.onended = () => {
+      volume.disconnect()
       if (voice?.source === source) voice = undefined
     }
     source.start(start)
     lastVoice = clip
-    quietUntil = start + 7 + Math.random() * 5
+    quietUntil = start + (quiet ? 5.5 : 7 + Math.random() * 5)
     return true
+  }
+
+  function getSpeechLevel() {
+    if (!voice || muted || document.hidden || context.state !== 'running') {
+      level = 0
+      return level
+    }
+    analyser.getFloatTimeDomainData(samples)
+    let energy = 0
+    for (const sample of samples) energy += sample * sample
+    const rms = Math.sqrt(energy / samples.length)
+    const target = Math.min(1, Math.sqrt(Math.max(0, rms - 0.003) * 10))
+    const elapsed = context.currentTime - sampledAt
+    sampledAt = context.currentTime
+    level += (target - level) * (1 - Math.exp(-elapsed / (target > level ? 0.021 : 0.059)))
+    return level < 0.015 ? 0 : level
   }
 
   function play(cue: Cue, active: Behavior | null) {
     if (muted || document.hidden || context.state !== 'running') return
     lastCue = cue
-    if (cue === 'sigh') {
-      const roll = Math.random()
-      if (roll < 0.32 && say(Math.random() < 0.5 ? 'sigh_another' : 'sigh_sure', true)) return
-      if (roll < 0.75 && say('pure_sigh', true)) return
+    const canMurmur = !voice && context.currentTime >= quietUntil
+    if (cue === 'sigh' && canMurmur && Math.random() < 0.8) {
+      if (say(sigh(), true)) return
     }
-    foley(cue)
+    foley(cue, active)
     switch (cue) {
+      case 'airplaneVerdict':
+        say('airplane_fly')
+        break
+      case 'stampWhisper':
+        say(confession())
+        break
+      case 'chairWhee':
+        say('chair_whee')
+        break
+      case 'posterReply':
+        say(poster())
+        break
       case 'trashDeepSigh':
         say('pure_sigh')
         break
@@ -180,7 +211,10 @@ export function createSoundscape() {
         if (Math.random() < 0.45) say('poster_morale', true)
         break
       case 'clockSnapBack':
-        if (Math.random() < 0.3) say('clock_319', true, 0.4)
+      case 'clockWatch':
+        if (canMurmur && Math.random() < (cue === 'clockWatch' ? 0.72 : 0.3)) {
+          say(clock(), true, 0.4)
+        }
         break
     }
   }
@@ -192,7 +226,7 @@ export function createSoundscape() {
 
   function unlock() {
     if (muted || document.hidden) return
-    if (!ambienceStarted && navigator.userActivation && !navigator.userActivation.isActive) return
+    if (!unlocked && navigator.userActivation && !navigator.userActivation.isActive) return
     stopListening()
     void context.resume().catch(listen)
   }
@@ -205,10 +239,7 @@ export function createSoundscape() {
   function start() {
     if (context.state !== 'running' || muted || document.hidden) return
     stopListening()
-    if (!ambienceStarted) {
-      startAmbience(context, room)
-      ambienceStarted = true
-    }
+    unlocked = true
     fade(master.gain, 1, 0.25)
   }
 
@@ -222,7 +253,7 @@ export function createSoundscape() {
     } else if (context.state === 'running') {
       start()
     } else {
-      if (ambienceStarted || navigator.userActivation?.isActive) unlock()
+      if (unlocked || navigator.userActivation?.isActive) unlock()
       else listen()
     }
   }
@@ -233,6 +264,7 @@ export function createSoundscape() {
 
   return {
     play,
+    getSpeechLevel,
     toggle() {
       muted = !muted
       sync()

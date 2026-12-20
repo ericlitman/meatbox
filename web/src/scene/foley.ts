@@ -1,6 +1,7 @@
+import type { Behavior } from './behaviors'
 import type { Cue } from './cues'
 
-export function whiteNoise(context: AudioContext, seconds: number) {
+function whiteNoise(context: AudioContext, seconds: number) {
   const buffer = context.createBuffer(1, context.sampleRate * seconds, context.sampleRate)
   const samples = buffer.getChannelData(0)
   for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
@@ -11,9 +12,10 @@ export function createFoley(context: AudioContext, room: AudioNode) {
   const noise = whiteNoise(context, 3)
   const clock = new StereoPannerNode(context, { pan: 0.34 })
   clock.connect(room)
+  let stomping = false
   let stream: GainNode | undefined
 
-  return function play(cue: Cue) {
+  return function play(cue: Cue, active: Behavior | null) {
     const now = context.currentTime
     const pitch = 0.96 + Math.random() * 0.08
     let output = room
@@ -69,6 +71,23 @@ export function createFoley(context: AudioContext, room: AudioNode) {
     }
 
     switch (cue) {
+      case 'fingerTap':
+        knock(0, 0.104, 362, 207, 0.047)
+        click(0, 1470, 0.049)
+        break
+      case 'paperFold':
+        rustle(0, 0.27, 1400, 0.23, 0.085, 4700)
+        rustle(0.09, 0.16, 3500, 0.17, 0.035, 1750)
+        click(0.15, 2960, 0.066)
+        break
+      case 'paperWhoosh':
+        rustle(0, 0.57, 570, 0.32, 0.105, 2600)
+        rustle(0.12, 0.47, 3100, 0.09, 0.06, 650)
+        break
+      case 'frameNudge':
+        click(0, 1180, 0.095)
+        knock(0.03, 0.14, 280, 217, 0.034)
+        break
       case 'paperFeedStart':
         click(0, 1580, 0.12)
         roller(0.02, 0.48)
@@ -103,6 +122,11 @@ export function createFoley(context: AudioContext, room: AudioNode) {
         click(0.025, cue === 'inkPadOpen' ? 2840 : 1650, 0.19)
         break
       case 'stampInkPress':
+        if (active === 'stampConfession') {
+          click(0, 1650, 0.13)
+          click(0.1, 3270, 0.088)
+          break
+        }
         click(0, 2050, 0.24)
         rustle(0.012, 0.25, 970, 0.25, 0.042, 340)
         knock(0.06, 0.12, 226, 120, 0.065)
@@ -148,10 +172,15 @@ export function createFoley(context: AudioContext, room: AudioNode) {
         rustle(0.21, 0.39, 1050, 0.17, 0.09, 620, 18)
         break
       case 'chairRoll':
+        stomping = false
         rustle(0, 0.82, 210, 0.48, 0.38, 325)
         for (let i = 0; i < 9; i++) knock(i * 0.085, 0.09, 144, 79, 0.04)
         break
       case 'footstep':
+        if (stomping) {
+          knock(0, 0.28, 155, 53, 0.105)
+          click(0.012, 1360, 0.092)
+        }
         knock(0, 0.24, 123, 62, 0.13)
         rustle(0, 0.17, 410, 0.21)
         rustle(0.078, 0.14, 1440, 0.09)
@@ -171,6 +200,7 @@ export function createFoley(context: AudioContext, room: AudioNode) {
         }
         break
       case 'coolerAngry':
+        stomping = true
         stream?.gain.setTargetAtTime(0, now, 0.019)
         break
       case 'coolerGlug':

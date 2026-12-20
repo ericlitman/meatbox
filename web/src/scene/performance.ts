@@ -1,6 +1,6 @@
 import * as T from 'three'
 import type { createCharacter } from './character'
-import type { Pose } from './ritual'
+import { rimGrip, type Pose } from './ritual'
 
 export function createPerformance(
   worker: ReturnType<typeof createCharacter>,
@@ -25,10 +25,9 @@ export function createPerformance(
   }
 
   function draw(pose: Pose, time: number, phase: string, reduced: boolean) {
-    const { root, neck, torso, head, base, swivel, mouth } = worker
+    const { root, neck, torso, head, base, swivel } = worker
     const smooth = T.MathUtils.smoothstep
     const breath = Math.sin(time * 1.45 + 0.21 * Math.sin(time * 0.69))
-    const waiting = phase === 'idle' || phase === 'waiting'
     const age = time - glance
     const gaze = smooth(age, 0, 0.49) - smooth(age, 0.87, 1.38)
     const droop = smooth(age, 1, 1.41) - smooth(age, 1.41, 1.94)
@@ -63,8 +62,6 @@ export function createPerformance(
       -0.047 + pose.tilt + 0.017 * Math.sin(time * 1.37),
       'YXZ',
     )
-    mouth.scale.y = 1 + 0.75 * pose.sigh
-    mouth.position.y = -0.113 - pose.sigh * 0.004
     worker.leftShoulder.position.y = 0.493 + pose.hunch + 0.64 * rise
     worker.rightShoulder.position.y = 0.493 + pose.hunch + 0.61 * rise - pose.depth * 0.021
     const reading = phase === 'review'
@@ -74,15 +71,18 @@ export function createPerformance(
       const closed = smooth(age, 0, 0.11) - smooth(age, 0.175, 0.44)
       const tracking = reading ? pose.scan * 0.021 - 0.011 : pose.look * 0.014
       eye.pupil.position.x = tracking + direction * gaze * 0.012
-      eye.pupil.position.y = gaze * 0.012 - pose.nod * 0.034
+      eye.pupil.position.y = Math.min(0.014, gaze * 0.012 - pose.nod * 0.034)
       eye.pupil.scale.z = 1 - 0.35 * closed
       eye.lid.rotation.x = 0.126 + offset + 1.34 * closed + 0.09 * droop - 0.19 * gaze
       eye.brow.rotation.z = eye.brow.position.x = eye.brow.position.z = 0
       eye.brow.position.y = (offset ? 0.06 : -0.022) * pose.tilt + gaze * 0.005
     }
-    const tap = waiting ? 0.17 * Math.max(0, Math.sin(time * 8.2)) ** 4 : 0
-    worker.reachLeft(pose.left, tap)
-    worker.reachRight(pose.right)
+    worker.reachLeft(pose.left)
+    if (pose.palmUp) {
+      const pitch = 0.292 * rimGrip(pose.pad) * pose.palmUp
+      const grip = new T.Euler(pitch, pose.right[3], Math.PI * pose.palmUp, 'YXZ')
+      worker.reachRight(pose.right, 0, new T.Quaternion().setFromEuler(grip))
+    } else worker.reachRight(pose.right)
     const dip = smooth(time - flicker, 0, 0.038) - smooth(time - flicker, 0.038, 0.14)
     dim(reduced ? 0 : 0.085 * dip)
   }

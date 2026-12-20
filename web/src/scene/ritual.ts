@@ -7,7 +7,7 @@ import { pageY, skew, workZ, type Sheet, type createPaperFeed } from './paper'
 
 const mix = T.MathUtils.lerp
 const ease = (t: number) => T.MathUtils.smootherstep(t, 0, 1)
-const padHome: Point = [-0.295, 0.667, drawerZ + 0.117]
+const padHome: Point = [-0.295, 0.691, drawerZ + 0.117]
 const padClear: Point = [-0.322, desktop + 0.218, -0.525]
 const padRaised: Point = [-0.321, desktop + 0.187, -0.218]
 const padDesk: Point = [-0.321, desktop, -0.147]
@@ -27,21 +27,30 @@ export function onStamp([x, y, z]: Point, depth = 0): HandPose {
   ]
 }
 
-function onPad([x, y, z]: Point): HandPose {
-  return [x, y + 0.071, z - 0.043, 0, 0.37]
+export function rimGrip([, y, z]: Point) {
+  return z < -0.435 ? 0 : 1 - T.MathUtils.smoothstep(y, desktop + 0.025, desktop + 0.071)
+}
+
+function underPad(pad: Point): HandPose {
+  const [x, y, z] = pad
+  const rim = rimGrip(pad)
+  const drawer = z < -0.435 ? 1 - T.MathUtils.smoothstep(y, desktop + 0.041, padClear[1]) : 0
+  const yaw = (-Math.PI / 2) * drawer
+  const reach = mix(0.076, 0.167, rim) + 0.055 * drawer
+  return [x - reach * Math.sin(yaw), y - 0.029 + rim * 0.056, z - reach * Math.cos(yaw), yaw, 0.05]
 }
 
 function onDrawer(open: number): HandPose {
   return [-0.304, 0.721, drawerZ - drawerTravel * open - 0.149, 0, 0.58]
 }
 
-function onLid([x, y, z]: Point, angle: number, pitch: number): HandPose {
+function onLid([x, y, z]: Point, angle: number): HandPose {
   return [
     x,
-    y + padHeight + 0.037 - Math.sin(pitch) * 0.05 + Math.sin(angle + pitch) * 0.103,
-    z + 0.05 - Math.cos(angle + pitch) * 0.103,
+    y + padHeight + 0.042 + Math.sin(angle) * 0.103,
+    z - 0.056 - Math.cos(angle) * 0.103,
     0,
-    0.26,
+    0.18,
   ]
 }
 
@@ -71,7 +80,7 @@ function initialPose() {
     depth: 0,
     yaw: 0,
     pad: padHome,
-    padPitch: 0,
+    palmUp: 0,
     drawer: 0,
     lid: 0,
     chair: 0,
@@ -126,7 +135,7 @@ export function createRitual(
           'yaw',
           'drawer',
           'lid',
-          'padPitch',
+          'palmUp',
           'chair',
           'slide',
           'bend',
@@ -156,21 +165,14 @@ export function createRitual(
 
   function lid(open: boolean) {
     return move(open ? 'inkPadOpen' : 'inkPadClose', 0.64, { lid: open ? lidAngle : 0 }, 0, () => {
-      pose.right = onLid(pose.pad, pose.lid, pose.padPitch)
+      pose.right = onLid(pose.pad, pose.lid)
     })
   }
 
   function carryPad(to: Point, lift = 0) {
-    return move(
-      'carryInkPad',
-      0.59,
-      {
-        pad: to,
-        padPitch: 0,
-        right: onPad(to),
-      },
-      lift,
-    )
+    return move('carryInkPad', 0.59, { pad: to }, lift, () => {
+      pose.right = underPad(pose.pad)
+    })
   }
 
   function carryStamp(to: Point, yaw = 0) {
@@ -239,47 +241,44 @@ export function createRitual(
     yield move('reachDrawer', 0.34, { right: onDrawer(0) })
     emitCue('drawerOpen')
     yield drawer(1)
-    yield move('reachInkPad', 0.5, { right: onPad(pose.pad), lean: 0.065 }, 0.17)
-    yield carryPad(padClear)
-    const support: HandPose = [-0.23, padRaised[1] - 0.022, -0.282, -0.85, 0.26]
     yield move(
-      'carryInkPad',
-      0.64,
+      'reachInkPad',
+      0.56,
       {
-        pad: padRaised,
-        padPitch: 0.49,
-        right: onPad(padRaised),
-        left: support,
+        right: underPad(pose.pad),
+        palmUp: 1,
+        lean: 0.065,
       },
-      0.046,
+      0.17,
     )
+    yield carryPad(padClear)
+    yield carryPad(padRaised, 0.046)
+    yield carryPad(padDesk)
     yield move(
       'reachLid',
-      0.22,
-      { right: onLid(padRaised, 0, pose.padPitch), lean: 0.136, nod: 0.038 },
-      0.028,
+      0.44,
+      {
+        right: onLid(padDesk, 0),
+        palmUp: 0,
+        lean: 0.136,
+        nod: 0.038,
+      },
+      0.081,
     )
     yield lid(true)
     emitCue('inkPadOpen')
-    yield move('showInkPad', 0.46, { right: onPad(padRaised) }, 0.085)
-    yield move('carryInkPad', 0.59, {
-      pad: padDesk,
-      padPitch: 0,
-      right: onPad(padDesk),
-      left: [0.216, desktop + 0.025, -0.33, -0.28, 0],
-    })
-
     yield move('gripStamp', 0.58, { right: onStamp(stampHome), look: -0.23 }, 0.115)
     yield carryStamp([padDesk[0], desktop + padHeight, padDesk[2]])
     yield* press(false, sheet)
     yield carryStamp(stampHome)
-    yield move('reachLid', 0.55, { right: onLid(padDesk, lidAngle, 0), look: -0.36 }, 0.115)
+    yield move('reachLid', 0.55, { right: onLid(padDesk, lidAngle), look: -0.36 }, 0.115)
     yield lid(false)
     emitCue('inkPadClose')
-    yield move('gripPad', 0.2, { right: onPad(padDesk) }, 0.025)
+    yield move('gripPad', 0.44, { right: underPad(padDesk), palmUp: 1 }, 0.081)
+    yield carryPad(padRaised)
     yield carryPad(padClear, 0.049)
     yield carryPad(storedPad(1))
-    yield move('reachDrawer', 0.42, { right: onDrawer(1), lean: 0.014 }, 0.143)
+    yield move('reachDrawer', 0.42, { right: onDrawer(1), palmUp: 0, lean: 0.014 }, 0.143)
     emitCue('drawerClose')
     yield drawer(0)
     yield move('clearDrawer', 0.31, { right: [-0.33, 0.92, -0.59, 0.2, 0.17] })
@@ -390,7 +389,6 @@ export function createRitual(
   function draw() {
     desk.drawer.position.z = drawerZ - drawerTravel * pose.drawer
     desk.inkPad.position.set(...pose.pad)
-    desk.inkPad.rotation.x = pose.padPitch
     desk.lid.rotation.x = pose.lid
     desk.stampRoot.position.set(...pose.stamp)
     desk.stampRoot.rotation.set(0, pose.yaw, 0)

@@ -191,7 +191,7 @@ export function createPaperFeed(desk: T.Group) {
   let collecting = false
 
   function update(dt: number, schedule = true) {
-    if (schedule) next -= dt
+    if (schedule && !incoming && !stack.length && !collecting) next -= dt
     if (next < 1e-9) {
       if (!pending && !stack.length && !incoming) pending++
       next = T.MathUtils.randFloat(20, 34)
@@ -229,8 +229,8 @@ export function createPaperFeed(desk: T.Group) {
     scoop() {
       return stack.splice(1)
     },
-    take() {
-      if (incoming || pending) return
+    take(when: 'firstAvailable' | 'queueFinished' = 'queueFinished') {
+      if (incoming || (when === 'queueFinished' && pending)) return
       const top = stack.pop()
       collecting = !!top
       return top

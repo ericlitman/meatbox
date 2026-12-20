@@ -208,7 +208,7 @@ function face(neck: T.Group) {
     [0.019, 0.014, 0.014, 0.13],
     [0.04, 0, 0, 0.126],
   ])
-  oval(head, cheek, [0, -0.135, 0.133], [0.026, 0.005, 0.003])
+  const lip = oval(head, cheek, [0, -0.135, 0.133], [0.026, 0.005, 0.003])
   const mouth = joint(head, 'mouth', [0, -0.113, 0.137])
   curve(
     mouth,
@@ -221,10 +221,23 @@ function face(neck: T.Group) {
     ],
     0.004,
   )
+  const opening = oval(mouth, material(0x31191b), [0, 0, 0], [0.04, 0.019, 0.006])
+  const tongue = oval(mouth, material(0x9a5248), [0, 0, 0], [0.024, 0.005, 0.002])
+  function speak(level: number) {
+    mouth.scale.set(1 - level * 0.12, 1, 1)
+    mouth.position.y = -0.113 + 0.006 * level
+    opening.visible = tongue.visible = level > 0
+    opening.scale.y = 0.003 + 0.018 * level
+    opening.position.y = -level * 0.015
+    tongue.scale.y = 0.005 * level
+    tongue.position.set(0, -level * 0.026, 0.005)
+    lip.position.y = -0.13 - level * 0.017
+  }
   hairstyle(head)
   return {
     head,
     mouth,
+    speak,
     left,
     right,
     leftEye: left.eye,
@@ -333,7 +346,12 @@ function arm(torso: T.Group, side: number, name: string) {
     })
     thumb.rotation.x = curl * 0.51
   }
-  return { shoulder, elbow, hand, reach }
+  function point(amount: number) {
+    const { finger, tip } = fingers[3]
+    finger.rotation.x *= 1 - amount
+    tip.rotation.x *= 1 - amount
+  }
+  return { shoulder, elbow, hand, reach, point }
 }
 
 export type HandPose = [x: number, y: number, z: number, yaw: number, curl: number]
@@ -415,6 +433,7 @@ export function createCharacter(scene: T.Scene) {
     ...chair(scene),
     reachLeft: left.reach,
     reachRight: right.reach,
+    point: right.point,
     leftShoulder: left.shoulder,
     leftElbow: left.elbow,
     leftHand: left.hand,

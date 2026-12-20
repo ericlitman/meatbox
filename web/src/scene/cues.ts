@@ -1,4 +1,13 @@
 export type Cue =
+  | 'fingerTap'
+  | 'clockWatch'
+  | 'paperFold'
+  | 'paperWhoosh'
+  | 'airplaneVerdict'
+  | 'stampWhisper'
+  | 'chairWhee'
+  | 'posterReply'
+  | 'frameNudge'
   | 'paperFeedStart'
   | 'paperFlop'
   | 'paperSlide'

@@ -53,10 +53,14 @@ function createDrawer(parent: T.Group, steel: T.Material) {
   }
   box(drawer, steel, [0, 0, 0.45], [0.374, 0.08, 0.012])
   box(drawer, material(0x52585a), [-0.054, 0, -0.034], [0.15, 0.021, 0.038], 0.006)
-  box(drawer, material(0x4c5354), [-0.045, -0.023, 0.118], [0.23, 0.03, 0.156], 0.004)
+  box(drawer, material(0x4c5354), [-0.091, -0.011, 0.118], [0.086, 0.054, 0.12], 0.004)
   const inkPad = joint(parent, 'inkPad')
   const shell = material(0x232528)
   box(inkPad, shell, [0, 0.009, 0], [0.18, 0.018, 0.1], 0.005)
+  for (const side of [-1, 1]) {
+    box(inkPad, shell, [side * 0.0875, 0.02, 0], [0.005, 0.006, 0.1], 0.001)
+    box(inkPad, shell, [0, 0.02, side * 0.048], [0.17, 0.006, 0.004], 0.001)
+  }
   box(inkPad, material(ink), [0, 0.02, 0], [0.17, 0.006, 0.092], 0.002)
   const lid = joint(inkPad, 'lid', [0, padHeight, 0.05])
   box(lid, shell, [0, 0.004, -0.05], [0.18, 0.008, 0.1], 0.004)
