@@ -1,7 +1,8 @@
 import { extract, type JSON } from "@antithesishq/bombadil";
 import { actions, weighted, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
-  activeWindow, available, command, label, loadError, nodeTexts, openInbox, press, tree,
+  activeWindow, available, command, label, loadError, matches, nodeTexts, openInbox, press, scroll,
+  set, tree,
   type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
@@ -23,10 +24,6 @@ const filters = [
 const image = "Bombadil evidence image with three blue bars";
 const syncError = /couldn['’]t|server update required|offline|can’t reach|disconnected|try again/i;
 const answerError = /not sent|failed|error|read only|update answer|changed while sending/i;
-
-function matches(node: AxNode, text: string) {
-  return [node.title, node.description].some((s) => s === text || s?.startsWith(text + ", "));
-}
 
 function webPosition(web: AxNode, viewport: AxNode = web) {
   return tree(web).flatMap((node) => {
@@ -230,9 +227,6 @@ const surface = extract((raw: JSON) => {
   return { ...view, selected, searched, filtered, background, pictured, sawInlineWeb, scrolled,
     expanded, history, returning, setup };
 }).named("surface");
-
-const scroll = (path: string, deltaY: number) => ({ Scroll: { path, deltaY } });
-const set = (path: string, value: string) => ({ SetValue: { path, value } });
 
 const directed = actions((): ActionTemplate[] => {
   const v = surface.current;

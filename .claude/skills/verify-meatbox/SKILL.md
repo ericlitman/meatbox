@@ -5,9 +5,45 @@ description: "Verify the Meatbox macOS app and local service end to end using Bo
 
 # Verify Meatbox
 
-Drive the real `MeatboxMac` app and its embedded `meatbox` local service on a disposable macOS test account using `scripts/bombadil-mac.sh`. Read [`features/README.md`](./features/README.md) before verifying an individual feature.
+Use `scripts/bombadil-mac.sh --fixtures` for isolated decision cards. Use `--disposable-account`
+on a disposable macOS test account for the real local service and recovery checks. Read [`features/README.md`](./features/README.md) before verifying an individual feature.
 
-## Doctor
+## Isolated fixture campaign
+
+Run the fixture doctor before driving the Mac app. Over SSH add
+`--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` to each command.
+
+```sh
+scripts/bombadil-mac.sh --fixtures --doctor
+scripts/bombadil-mac.sh --fixtures --duration 2m --run-limit 60s --out <empty-dir>
+```
+
+The doctor checks the unlocked Aqua session, Bombadil version, Accessibility and absence of a
+running Meatbox GUI. Fixture mode omits the main menu. It launches `--demo-fixtures` with a
+temporary account. The harness skips account defaults, `~/.meatbox`, helper startup and port 7420
+checks. Keep `fixtures/inbox.json`, `fixtures/blobs/`, `run-meta.json`, the numbered
+`meatbox-mac-fixtures-*.bin` traces and `summary.txt` together. The app needs the recorded inbox
+path for replay. Each run starts with the same 12 synthetic requests.
+
+Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `yes`.
+
+- `choice`, `response`, `permission`, `subset`, `rank`, `rate`, `build_check` and each corresponding
+  `_receipt` flag require opening the reader and submitting an answer with a matching receipt.
+  Permission review cancels authorization before declining.
+- `artifact`, `unsupported`, `artifact_read_only` and `unsupported_read_only` cover the reference
+  image and the schema-2 sheet. `incomplete_disabled` covers the choice, response, build, ranking,
+  rating and Ask back forms. The clip requires a rating. An empty subset is valid.
+- `legacy_static`, `html_source`, `comparison`, `media_playback` and `blind_study` require the
+  archival print table, literal HTML markup, image inspection, Play changing to Pause and both
+  blind samples. `ask_back`, `correction`, `detach` and `reattach` cover the clarification, updated
+  response and return from the titled review window.
+
+Match each applied action to the preceding `fixtureControls` paths and resulting `fixture`
+snapshot within the same trace. The fixture specification also rejects action errors, truncated
+Accessibility trees, active archival scripts, rendered literal HTML and failed evidence loads.
+Use `--fixtures --doctor` again after the run.
+
+## Disposable account doctor
 
 Run the read-only preflight check before launching or driving the app:
 
@@ -38,21 +74,21 @@ Build both tools from these exact commits:
 
 If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `install-macapp-driver.sh` from `antithesishq/bombadil-drivers` (which signs the binary with a persistent local certificate so Accessibility approval survives rebuilds), then approve the installed binary in System Settings → Privacy & Security → Accessibility.
 
-## Launch and isolation
+## Disposable account launch and isolation
 
 `MeatboxMac` stores per-user state in `UserDefaults` under the bundle's `CFBundleIdentifier` (`com.meatbox.mac` for the default build), `~/.meatbox`, and `~/Library/Application Support/Meatbox`. Two GUI instances cannot run side by side under the same macOS user.
 
 - Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account.
 - Pass `--disposable-account` to `scripts/bombadil-mac.sh`. The script refuses to launch without it and refuses to start if `Meatbox`, `meatbox serve`, or any port `7420` listener is already active. It checks again after the build, before it launches anything.
 - One run at a time per macOS user: the script holds `${TMPDIR:-/tmp}/meatbox-bombadil-<uid>.lock` until it exits. If a killed run leaves the directory behind, remove it after confirming no run is active.
-- `--out` must not hold `meatbox-mac*.bin` traces from an earlier run.
+- Use a fresh empty `--out` directory for every campaign, replay and shrink. Omit it to allocate a unique temporary directory.
 - The script unsets `MEATBOX_STATE_DIR`, `MEATBOX_URL`, and `MEATBOX_TOKEN` at startup, so the app, its helper, and the seeding CLI share `~/.meatbox`.
 - Omit `--app` to build `cargo build --release -p meatbox-cli` (the build embeds `target/release/meatbox` before `target/debug/meatbox`) and an unsigned `MeatboxMac` (`CODE_SIGNING_ALLOWED=NO`, isolated temp `DerivedData`, no local signing overrides) and verify both `Contents/Helpers/meatbox` and `Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox` exist. Pass `--app <path>` to test a prebuilt `Meatbox.app`.
 - On first launch the app initializes the disposable server and CLI profile. Before seeding or reading back requests, the script checks that the CLI profile and the first saved Mac account share the managed account ID and `http://127.0.0.1:7420` endpoint.
 - The CLI reuses open synthetic requests in project `local` and creates missing ones. The chart, checklist and layout proof stay open. Only the disposable question accepts an automated answer. Each successful campaign adds one answered request to history.
 - The bootstrap app or seed helper stops before fuzzing. During healthy runs the app owns its foreground helper. After clean shutdown, the script starts the helper briefly for CLI readback and stops it before binding the recovery stub.
 
-## Drive
+## Drive the local service
 
 The driver enables web accessibility. `--duration` covers healthy fuzzing only. One separate 20-second stale-server test follows.
 
@@ -76,7 +112,7 @@ scripts/bombadil-mac.sh --disposable-account \
 
 Add `--gui-wrapper <path-to-run-in-gui-session.sh>` when driving over SSH.
 
-Both specifications check the following properties.
+All three specifications check the following properties.
 
 - `staysRunning`: target process remains alive.
 - `staysResponsive`: Accessibility queries settle without timeout.
@@ -97,7 +133,7 @@ bombadil trace --json <output-dir>/meatbox-mac-recovery.bin
 
 Use the [feature map](./features/README.md) for individual checks and manual pairing, permission and discovery proofs.
 
-## Evidence
+## Local service evidence
 
 Save proof artifacts outside the repository (`--out <output-dir>` or the default unique `${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX` directory). A complete proof includes:
 
@@ -121,7 +157,7 @@ Proof standards:
 - Removes only its temporary scratch directory (`WORK_TMP`) and its lock. Never deletes `<output-dir>`.
 - Between phases and after recovery, waits while the only remaining processes are orphaned `meatbox serve` helpers finishing their stdin-EOF shutdown. Any `Meatbox` process, any other `meatbox serve` process, or any port `7420` listener fails the run, and Bombadil's exit code takes precedence.
 
-To verify clean state manually after any verification run:
+To verify clean state manually after a disposable account run:
 
 ```sh
 lsof -w -nP -iTCP:7420 -sTCP:LISTEN
@@ -153,9 +189,39 @@ For unattended nightly runs on a dedicated disposable macOS test host:
 
    - Update a matching open issue, or create a new `MEAT` issue containing the tested SHA, failing stage, exact command, campaign and `--doctor` exit statuses, `summary.txt` or diagnostic output, and artifact paths.
 
+### Replay, shrink and screenshots
+
+Use a different empty output directory for each command. For example, from the repository root
+with `TRACE` set to a failing fixture trace and `OUT` set to a new directory prefix, run these
+commands on the same Mac.
+
+```sh
+scripts/bombadil-mac.sh --reproduce "$TRACE" --out "$OUT-replay"
+scripts/bombadil-mac.sh --shrink "$TRACE" --property noFatalLogs --out "$OUT-shrink"
+scripts/bombadil-mac.sh --reproduce "$TRACE" --screenshots --out "$OUT-images"
+bombadil trace --screenshots "$OUT-extracted" "$OUT-images/meatbox-mac-reproduce.bin"
+```
+
+Choose the property named in the violation. Omit `--property` for a single violated property.
+Only shrink accepts `--time-limit`, for example `--time-limit 10m`. A short limit can interrupt
+calibration. Replay and shrink restore the specification and driver flags from `run-meta.json`.
+If the original run passed `--gui-wrapper` or `--app`, pass the same flag again. Otherwise omit
+it; omitting `--app` rebuilds the app. The harness reads the specification from the trace's first
+state. Supply `--spec healthy`, `--spec recovery` or `--spec fixtures` for a trace without one.
+Use `--cgevent-clicks` for a campaign or older trace that needs real mouse clicks. Conflicting settings fail before launch. Healthy and recovery traces still require
+`--disposable-account` on a disposable test account.
+
+Fuzzing omits screenshots unless you pass `--screenshots`. Replay and shrink capture them when
+Screen Recording is granted, otherwise they warn and continue. Explicit `--screenshots` fails
+without permission. The harness extracts images into `screenshots/` whenever it writes
+`meatbox-mac-reproduce.bin` or `meatbox-mac-shrink.bin`, including on a violation. Check the exit
+status and keep the original trace.
+
 ## Helpers
 
 - [`scripts/bombadil-mac.sh`](../../../scripts/bombadil-mac.sh): Preflight doctor, optional unsigned build, disposable local account bootstrap and synthetic seeding, Bombadil campaign execution, survivor check, and trace coverage summary.
+- [Fixture specification](../../../scripts/bombadil/meatbox-mac-fixtures.spec.ts) drives the
+  [assembled inbox and trace summary](../../../scripts/bombadil/mac-fixtures.py).
 - [Healthy specification](../../../scripts/bombadil/meatbox-mac.spec.ts) drives seeded readers, Inbox controls and setup navigation. It allows `Send` only for the disposable cobalt answer.
 - [Recovery specification](../../../scripts/bombadil/meatbox-mac-recovery.spec.ts) presses `Try Again` against the stale-server stub. [Shared checks](../../../scripts/bombadil/meatbox-mac.ts) cover app health and active window selection.
 - [`features/README.md`](./features/README.md): Maintained feature map for Inbox and sync, Settings and local service, and Setup and discovery.

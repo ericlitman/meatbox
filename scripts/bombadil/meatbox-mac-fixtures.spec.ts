@@ -1,0 +1,239 @@
+import { always, extract, type JSON } from "@antithesishq/bombadil";
+import { actions, type ActionTemplate } from "@antithesishq/bombadil/external";
+import {
+  activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, tree,
+  visibleWindows, type AxNode, type MacAppState,
+} from "./meatbox-mac.ts";
+export {
+  staysRunning, staysResponsive, noCrashes, noHangs, noUnexpectedSystemAlerts, noFatalLogs,
+  noActionErrors, noTreeTruncation,
+} from "./meatbox-mac.ts";
+
+const questions: Record<string, string> = {
+  cover: "Which palette should we use for the cover?",
+  legacy: "Approve the archival proof?",
+  choice: "Check the literal HTML source?",
+  clarify: "Clarify the print deadline?",
+  response: "What should the caption say?",
+  artifact: "What changed in the field notes?",
+  permission: "Approve the eight takes?",
+  subset: "Which estimates should we recheck?",
+  rank: "Which variants do you prefer?",
+  rate: "Rate each clip independently.",
+  build_check: "Does the index open on the phone?",
+};
+const rows = {
+  ...questions, permission: "Recording", subset: "At most 88.10 GiB", rank: "Blind review",
+  rate: "Clips", unsupported: "署名",
+  artifact: "Field notes from the north coast after the first survey of all seven observation " +
+    "sites and the return trip through the harbor",
+};
+const primary: Record<string, string> = {
+  choice: "Send", legacy: "Send", cover: "Send", clarify: "Send", response: "Send",
+  question: "Send Question", permission: "Decline", subset: "Recheck selection",
+  rank: "Send ranking", rate: "Send ratings", build_check: "Approve build",
+};
+const submissions = new Set([...Object.values(primary), "Review & authorize", "Update answer",
+  "Request changes", "Reject build", "Submit as later", "Stop early with feedback"]);
+const finished = new Set<string>();
+let selecting = false;
+let inspected = false;
+let reviewed = false;
+let sampleA = false;
+let played = false;
+
+function observe(state: MacAppState) {
+  const windows = visibleWindows(state);
+  const all = windows.flatMap(tree);
+  const { root, modal } = activeWindow(state);
+  const nodes = root ? tree(root) : [];
+  const texts = nodes.flatMap(nodeTexts);
+  const buttons = nodes.filter((n) => n.role === "AXButton");
+  const button = (name: string) => buttons.find((n) => label(n) === name);
+  const enabled = (n?: AxNode) => !!n && n.enabled !== false;
+  const headings = nodes.filter((n) => n.role === "AXHeading").flatMap(nodeTexts);
+  const reader = Object.keys(questions).find((k) => headings.includes(questions[k]));
+  const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
+  let card = reader ?? "unknown";
+  if (modal) {
+    if (texts.includes("Upgrade to support schema version 2.")) card = "unsupported";
+    else if (button("Send Question")) card = "question";
+    else if (button("Cancel") && buttons.some((n) => label(n).startsWith("Authorize"))) {
+      card = "confirm";
+      reviewed = true;
+    } else if (button("Done") && nodes.some((n) =>
+      n.role === "AXImage" && nodeTexts(n).includes("Coastal Light"))) {
+      card = "inspect";
+      inspected = true;
+    } else card = "unknown";
+  } else if (menu) card = "menu";
+  else if (!reader && texts.includes("Inbox") && !button("Inbox")) card = "inbox";
+
+  const receipt = headings.includes("Your answer") && texts.includes("Agent received");
+  const section = texts.slice(texts.indexOf("Your answer")).filter((t) => t !== "Your answer");
+  const end = section.findIndex((t) => headings.includes(t));
+  const facts = receipt ? section.slice(0, end < 0 ? undefined : end) : [];
+  const answer = facts[0] ?? "";
+  const corrected = answer === "Sunrise";
+  const asked = headings.includes("Your question") && texts.includes("When is print due?");
+  const correcting = !!button("Update answer");
+  const submit = button(correcting ? "Update answer" : primary[card]);
+  const field = nodes.find((n) => n.role === "AXTextField" && (
+    n.placeholder === "Observed build" || n.placeholder === "Question" || matches(n, "Note")
+  ));
+  const value = typeof field?.value === "string" ? field.value.trim() : "";
+  const picker = nodes.find((n) => n.role === "AXPopUpButton");
+  const selected = !!button("Approve")?.selected || !!button("Reject")?.selected;
+  const checked = nodes.find((n) => n.role === "AXCheckBox");
+  const chosen = checked?.checked === true || Number(checked?.value) === 1;
+  const ranked = texts.includes("1. Blind Study · Sample A");
+  const rated = !!button("Clear")?.selected;
+  const passed = picker?.value === "Pass";
+  const feedback = nodes.some((n) => n.role === "AXTextField" && matches(n, "Feedback") &&
+    typeof n.value === "string" && n.value.trim() !== "");
+  const incomplete = !receipt && (
+    (["choice", "legacy", "clarify"].includes(card) && !asked && !selected && !value) ||
+    (card === "cover" && !value && !buttons.some((n) => n.value === "Your choice")) ||
+    (card === "response" && (!value || (correcting && value === "Dawn"))) ||
+    (card === "question" && !value) ||
+    (card === "build_check" && (value !== "12.4" || !passed)) ||
+    (card === "rank" && texts.includes("Favorite")) ||
+    (card === "rate" && texts.includes("Unrated"))
+  );
+  const alternatives: Record<string, string[]> = {
+    build_check: value ? ["Request changes", "Reject build", "Submit as later"] : [],
+    rank: feedback ? ["Stop early with feedback"] : [],
+  };
+  const anySubmitEnabled = buttons.some((n) => enabled(n) && submissions.has(label(n)) &&
+    !(alternatives[card] ?? []).includes(label(n)));
+  const web = nodes.filter((n) => n.role === "AXWebArea");
+  const table = web.some((n) => tree(n).some((c) => c.role === "AXTable")) &&
+    texts.includes("250 gsm") && texts.includes("110 gsm");
+  const literal = texts.some((t) => t.includes("<!-- BMB-LITERAL-HTML -->"));
+  const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
+  const detached = root?.title === "Meatbox" && !!button("Reattach");
+  const attached = !!button("Detach") && !windows.some((w) => w.title === "Meatbox");
+  const sample = texts.includes("Proof A") ? "A" : texts.includes("Proof B") ? "B" : "";
+  const playing = !!button("Pause");
+  sampleA ||= card === "rank" && sample === "A";
+  played ||= card === "rate" && playing;
+  if ((receipt && (card !== "response" || corrected)) || (card === "clarify" && asked && attached)
+      || (card === "legacy" && table) || (card === "artifact" && image)
+      || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
+
+  const paths: Record<string, string> = {};
+  const add = (name: string, node?: AxNode) => {
+    if (node?.path && enabled(node)) paths[name] = node.path;
+  };
+  if (card === "inbox") {
+    for (const [key, title] of Object.entries(rows)) {
+      add(key, buttons.find((n) => matches(n, title)));
+    }
+  } else if (menu) {
+    for (const item of tree(menu)) {
+      if (item.role === "AXMenuItem" && available(item)) add(label(item), item);
+    }
+  } else {
+    for (const name of ["Inbox", "Detach", "Reattach", "Done", "Cancel", "Inspect", "Approve",
+      "Review & authorize", "Play", "Clear", "Change answer", "Blind Study · Sample A",
+      "Blind Study · Sample B", "Pick Blind Study · Sample A"]) add(name, button(name));
+    add("More", nodes.find((n) => n.role === "AXMenuButton" && label(n) === "More"));
+    add("field", field);
+    add("submit", submit);
+    add("result", picker);
+    add("check", checked);
+  }
+  add("scroll", nodes.find((n) => n.role === "AXScrollArea" && available(n)));
+  const rendered = all.filter((n) => n.role === "AXWebArea").flatMap(tree).flatMap(nodeTexts);
+  const content = all.flatMap(nodeTexts);
+  const closingMenu = !!menu && selecting;
+  selecting = !!menu && !closingMenu;
+  const semantic = {
+    card, receipt, corrected, asked, correcting, selected, chosen, passed, ranked, rated,
+    incomplete, disabled: submit?.enabled === false, canSubmit: enabled(submit), anySubmitEnabled,
+    unsafe: ["artifact", "unsupported"].includes(card) && buttons.some((n) =>
+      enabled(n) && (submissions.has(label(n)) || label(n).startsWith("Authorize"))),
+    script: rendered.some((t) => t.includes("Script ran")), table, literal, image,
+    htmlRenderer: card === "choice" && web.length > 0,
+    loadError: content.some((t) => /couldn['’]t load inbox|server update required/i.test(t)),
+    evidenceError: content.some((t) =>
+      /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
+      /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
+    sample, playing, played, sampleA, reviewed, inspected, attached, detached,
+    answer,
+    approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
+      .every((t) => facts.includes(t)),
+    rechecked: facts.includes("/srv/synthetic/cache"),
+    value, finished: [...finished].sort(),
+  };
+  return {
+    moving: closingMenu || (card !== "unknown" && buttons.some((n) => n.help === "Open Meatbox")),
+    paths, semantic, modal, title: root?.title ?? "", role: root?.role ?? "",
+    root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
+    disabled: buttons.filter((n) => n.enabled === false).map(label),
+    open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
+  };
+}
+
+const controls = extract((raw: JSON) => observe(raw as MacAppState))
+  .named("fixtureControls").setStateKeyBehavior("excluded");
+const fixture = controls.map((view) => view.semantic).named("fixture");
+
+export const noInboxLoadError = always(() => !fixture.current.loadError);
+export const readOnlyNeverSubmits = always(() => !fixture.current.unsafe);
+export const incompleteCannotSubmit = always(() =>
+  !fixture.current.incomplete || !fixture.current.anySubmitEnabled);
+export const legacyScriptInactive = always(() => !fixture.current.script);
+export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
+export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
+
+export const fixtureActions = actions((): ActionTemplate[] => {
+  const { paths: p, semantic: v, open } = controls.current;
+  const wait = [{ Wait: {} }];
+  const choose = (name: string) => p[name] ? [press(p[name])] : wait;
+  const type = (text: string) => p.field ? [{ TypeText: { path: p.field, text } }] : wait;
+  if (controls.current.moving) return wait;
+  if (v.card === "inbox") {
+    const cards = Object.keys(rows).filter((k) => p[k] && !v.finished.includes(k));
+    if (cards.length) return cards.map((k) => press(p[k]));
+    if (p.scroll && v.finished.length < Object.keys(rows).length) {
+      return [scroll(p.scroll, -480), scroll(p.scroll, 480)];
+    }
+    const explore = Object.keys(rows).filter((k) => p[k]);
+    return explore.length ? explore.map((k) => press(p[k])) : wait;
+  }
+  if (v.card === "unsupported" || v.card === "inspect") return choose("Done");
+  if (v.card === "confirm") return choose("Cancel");
+  if (v.card === "menu") return choose(p.Pass ? "Pass" : "Ask back");
+  if (v.card === "question") return !v.value && p.field
+    ? [set(p.field, "When is print due?")] : choose("submit");
+  if (v.finished.includes(v.card)) return p.Inbox ? [press(p.Inbox), ...wait] : wait;
+  switch (v.card) {
+    case "cover": return choose("Inspect");
+    case "legacy":
+    case "artifact": return wait;
+    case "clarify":
+      if (v.asked) return choose("Reattach");
+      return choose(v.detached ? "More" : "Detach");
+    case "choice": return v.literal ? choose(v.selected ? "submit" : "Approve") : wait;
+    case "response":
+      if (v.receipt) return choose("Change answer");
+      if (!v.value || (v.correcting && v.value === "Dawn")) {
+        return type(v.correcting ? "Sunrise" : "Dawn");
+      }
+      return choose("submit");
+    case "permission": return choose(v.reviewed ? "submit" : "Review & authorize");
+    case "subset": return choose(v.chosen ? "submit" : "check");
+    case "rank":
+      if (!v.sampleA) return choose("Blind Study · Sample A");
+      if (v.sample !== "B") return choose("Blind Study · Sample B");
+      return choose(v.ranked ? "submit" : "Pick Blind Study · Sample A");
+    case "rate":
+      if (!v.played) return choose("Play");
+      return choose(v.rated ? "submit" : "Clear");
+    case "build_check":
+      if (!v.value) return type("12.4");
+      return choose(v.passed ? "submit" : "result");
+    default: return open.length ? open : wait;
+  }
+});

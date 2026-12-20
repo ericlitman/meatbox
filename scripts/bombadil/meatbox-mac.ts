@@ -52,6 +52,8 @@ type HangEvent = {
 };
 
 export type MacAppState = {
+  truncated?: boolean | null;
+  depthTruncated?: boolean | null;
   actionError?: string | null;
   alert?: {
     source?: string;
@@ -78,7 +80,7 @@ function asMacState(raw: JSON): MacAppState {
   return raw as unknown as MacAppState;
 }
 
-function visibleWindows(state: MacAppState): AxNode[] {
+export function visibleWindows(state: MacAppState): AxNode[] {
   return (state.windows ?? []).filter((win) => win.minimized !== true);
 }
 
@@ -144,6 +146,13 @@ const hasUnexpectedSystemAlert = extract((raw: JSON) => {
 const hasFatalLog = extract((raw: JSON) =>
   (asMacState(raw).logErrors ?? []).some((entry) => isFatalLogEntry(entry)),
 );
+const actionError = extract((raw: JSON) => asMacState(raw).actionError ?? null);
+const isTruncated = extract((raw: JSON) => {
+  const state = asMacState(raw);
+  return !!(state.truncated || state.depthTruncated);
+});
+export const noActionErrors = always(() => actionError.current === null);
+export const noTreeTruncation = always(() => !isTruncated.current);
 export const staysRunning = always(() => isRunning.current);
 export const staysResponsive = always(() => isResponsive.current);
 export const noCrashes = always(() => crashCount.current === 0);
@@ -200,6 +209,13 @@ export function label(node: AxNode): string {
 export function available(node: AxNode) {
   return !!node.path && node.enabled !== false && node.onScreen !== false;
 }
+
+export function matches(node: AxNode, text: string) {
+  return [node.title, node.description].some((s) => s === text || s?.startsWith(text + ", "));
+}
+
+export const scroll = (path: string, deltaY: number) => ({ Scroll: { path, deltaY } });
+export const set = (path: string, value: string) => ({ SetValue: { path, value } });
 
 export const press = (path: string) => ({ Press: { path } });
 export const command = (key: string) => ({ Key: { key, modifiers: ["command"] } });
