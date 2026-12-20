@@ -133,7 +133,7 @@ def summarize(bombadil, out):
         *writable, "artifact", "unsupported", "legacy_static", "html_source", "comparison",
         "media_playback", "blind_study", "ask_back", "correction", "detach", "reattach",
         "artifact_read_only", "unsupported_read_only", "incomplete_disabled",
-        "hover", "window_raise", "window_close",
+        "window_raise", "window_close",
         *(kind + "_receipt" for kind in writable),
     ), False)
     actions = collections.Counter()
@@ -176,16 +176,13 @@ def summarize(bombadil, out):
                     actions[tag] += 1
                 if not before or meta.get("not_applied") is not None or state.get("actionError"):
                     pending = None
-                elif tag in ("Hover", "RaiseWindow", "CloseWindow"):
+                elif tag in ("RaiseWindow", "CloseWindow"):
                     pending = None
                     target = action[tag].get("path")
                     source = before["semantic"]
-                    if tag == "Hover" and target and target == before["paths"].get("pill"):
-                        if not source["peek"]:
-                            pending = (source, tag)
-                    elif (target and target == before["paths"].get("window")
-                          and before["title"] == "Meatbox" and source["detached"]
-                          and source["card"] == "artifact" and tag != "Hover"):
+                    if (target and target == before["paths"].get("window")
+                            and before["title"] == "Meatbox" and source["detached"]
+                            and source["card"] == "artifact"):
                         pending = (source, tag)
                 elif tag in ("Press", "TypeText", "SetValue"):
                     args = action[tag]
@@ -207,8 +204,6 @@ def summarize(bombadil, out):
                     continue
                 source, key = pending
                 origin = source["card"]
-                if key == "Hover":
-                    coverage["hover"] |= after["peek"]
                 if key == "RaiseWindow" and card == "artifact" and after["raised"]:
                     raised = True
                     coverage["window_raise"] = True

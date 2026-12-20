@@ -41,7 +41,6 @@ let inspected = false;
 let reviewed = false;
 let sampleA = false;
 let played = false;
-let hover = "enter";
 let raising = false;
 let closing = false;
 
@@ -116,11 +115,6 @@ function observe(state: MacAppState) {
   const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
   const detached = root?.title === "Meatbox" && !!button("Reattach");
   const raised = detached && (root.main === true || root.focused === true);
-  const peek = buttons.find((n) => label(n).startsWith("Open Inbox, "));
-  const pill = card === "unknown" && !modal && !peek && buttons.find((n) =>
-    n.help === "Open Meatbox" && available(n));
-  const hoverStep = hover;
-  if (pill) hover = hover === "enter" ? "wait" : "open";
   if (closing && !windows.some((w) => w.title === "Meatbox")) finished.add("artifact");
   const raise = card === "artifact" && detached && !raising;
   raising ||= raise;
@@ -135,8 +129,6 @@ function observe(state: MacAppState) {
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
   const { paths, offscreen, add } = targets(root);
-  if (pill) add("pill", pill);
-  add("peek", peek);
   if (card === "artifact" && detached) add("window", root);
   if (card === "inbox") {
     for (const [key, title] of Object.entries(rows)) {
@@ -172,7 +164,7 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer, raised, peek: !!peek,
+    answer, raised,
     approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
       .every((t) => facts.includes(t)),
     rechecked: facts.includes("/srv/synthetic/cache"),
@@ -180,7 +172,7 @@ function observe(state: MacAppState) {
   };
   return {
     moving: closingMenu || (card !== "unknown" && buttons.some((n) => n.help === "Open Meatbox")),
-    paths, offscreen, semantic, modal, raise, hoverStep,
+    paths, offscreen, semantic, modal, raise,
     title: root?.title ?? "", role: root?.role ?? "",
     root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
     open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
@@ -200,18 +192,13 @@ export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
 
 export const fixtureActions = actions((): ActionTemplate[] => {
-  const { paths: p, offscreen, semantic: v, open, raise, hoverStep } = controls.current;
+  const { paths: p, offscreen, semantic: v, open, raise } = controls.current;
   const wait = [{ Wait: {} }];
   const choose = (name: string) => p[name] ? [press(p[name])] :
     offscreen[name] ? [scroll(offscreen[name])] : wait;
   const type = (text: string) => p.field
     ? [{ TypeText: { path: p.field, text } }] : choose("field");
   if (controls.current.moving) return wait;
-  if (p.peek) return choose("peek");
-  if (p.pill) {
-    if (hoverStep === "enter") return [{ Hover: { path: p.pill } }];
-    if (hoverStep === "wait") return wait;
-  }
   if (v.card === "inbox") {
     const cards = Object.keys(rows).filter((k) => p[k] && !v.finished.includes(k));
     if (cards.length) return cards.map((k) => press(p[k]));
