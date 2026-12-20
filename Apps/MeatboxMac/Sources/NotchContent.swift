@@ -140,20 +140,9 @@ struct NotchContent: View {
                     if let store = workspace.store {
                         InboxMenus(store: store)
                     }
-                    Menu {
-                        Button("Refresh", systemImage: "arrow.clockwise") {
-                            Task { await workspace.refreshManually() }
-                        }
-                        Button("Continue setup") { controller?.visit(.setup) }
-                        Button("Settings", systemImage: "gearshape") {
-                            workspace.coordinator?.settings()
-                        }
-                    } label: {
-                        icon("More", "ellipsis.circle")
-                    }
-                    .tint(ReaderPalette.attached.detail)
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                    .frame(width: Appearance.target, height: Appearance.target).help("More")
+                    Button { workspace.coordinator?.settings() } label: {
+                        icon("Settings", "gearshape")
+                    }.help("Settings")
                     Button { controller?.dismiss() } label: {
                         icon("Close", "xmark")
                     }.help("Close")

@@ -30,7 +30,6 @@ public extension DecisionRequest {
 
 public enum InboxSection: String, Sendable, CaseIterable {
     case toAnswer = "To answer"
-    case waiting = "Waiting"
     case answered = "Answered"
     case reference = "Reference"
 }
@@ -114,11 +113,13 @@ public enum InboxOrdering {
         _ projection: InboxProjection, cache: InboxCache, now: Date = Date()
     ) -> RecentAnsweredHistory {
         let all = projection[.answered]
+        let syncing = all.filter { $0.settledIdentity == nil }
         let hidden = cache.hiddenAnswered
-        let visible = all.filter { $0.historyDeadline > now }
+        let receipts = all.filter { $0.settledIdentity != nil && $0.historyDeadline > now }
             .sorted { precedes($0, $1, by: \.settledAt) }
             .prefix(recentAnsweredLimit)
             .filter { $0.settledIdentity.map(hidden.contains) != true }
+        let visible = syncing + receipts
         return RecentAnsweredHistory(visible: visible, totalCount: all.count,
                                      hiddenCount: all.count - visible.count)
     }

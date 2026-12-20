@@ -181,7 +181,7 @@ private func detail(
         now: request.revision.receivedAt.date
     )
     #expect(uncertain.status == .confirmation && uncertain.status.needsRefresh)
-    #expect(uncertain.status.section == .waiting && !uncertain.canChange)
+    #expect(uncertain.status.section == .answered && !uncertain.canChange)
 }
 
 @Test func subsetAndBuildReceiptsPreserveRecheckAndScreenshot() throws {

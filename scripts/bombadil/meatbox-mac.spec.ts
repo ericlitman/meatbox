@@ -17,7 +17,7 @@ const questions = {
   disposable: "Record the disposable Bombadil answer?",
 };
 const filters = [
-  "All sections", "To answer", "Waiting", "Answered", "Reference",
+  "All sections", "To answer", "Answered", "Reference",
   "All projects", "Local", "Clear filters",
 ];
 const image = "Bombadil evidence image with three blue bars";
@@ -77,15 +77,11 @@ function observe(state: MacAppState, previous: string) {
 
   const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
   if (menu) {
-    if (!["inbox", "filters", "more"].includes(previous)) return view;
+    if (!["inbox", "filters"].includes(previous)) return view;
     const items = tree(menu).filter((n) => n.role === "AXMenuItem" && available(n));
-    const settings = items.find((n) => label(n) === "Settings");
     if (items.some((n) => label(n) === "All sections" || label(n) === "All projects")) {
       view.screen = "filters";
       for (const item of items) if (filters.includes(label(item))) target(label(item), item);
-    } else if (settings) {
-      view.screen = "more";
-      target("settings", settings);
     }
     return view;
   }
@@ -118,9 +114,7 @@ function observe(state: MacAppState, previous: string) {
   } else if (inbox) {
     view.screen = "inbox";
     target("filters", filter);
-    target("more", controls.find((n) =>
-      ["AXMenuButton", "AXPopUpButton", "AXButton"].includes(n.role ?? "") &&
-      (label(n) === "More" || n.help === "More")));
+    target("settings", buttons.find((n) => label(n) === "Settings" || n.help === "Settings"));
     target("clear", button("Clear filters"));
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
@@ -128,7 +122,7 @@ function observe(state: MacAppState, previous: string) {
     let submittedSection = false;
     for (const n of nodes) {
       const texts = nodeTexts(n);
-      if (texts.includes("Waiting") || texts.includes("Answered")) submittedSection = true;
+      if (texts.includes("Answered")) submittedSection = true;
       if (texts.includes("To answer") || texts.includes("Reference")) submittedSection = false;
       if (!available(n) || !["AXRow", "AXCell", "AXButton"].includes(n.role ?? "")) continue;
       for (const [key, q] of Object.entries(questions)) {
@@ -259,9 +253,7 @@ const directed = actions((): ActionTemplate[] => {
         if (p.evidence) return choose(p.evidence);
         if (p.scroll) return [scroll(p.scroll, 900)];
       }
-      if (v.isTarget) return [command(",")];
-      return p.more ? choose(p.more) : ["Activate"];
-    case "more": return choose(p.settings);
+      return choose(p.settings);
     case "filters": return p["All sections"] ? choose(p["All sections"]) : ["Escape"];
     case "settings": return choose(p.setup);
     case "chooser": return choose(v.returning ? p.inbox : p.other);
@@ -293,7 +285,7 @@ const explore = actions((): ActionTemplate[] => {
   };
   switch (v.screen) {
     case "inbox":
-      add("search", "filters", "clear", "evidence", "history", "walkthrough", "review");
+      add("search", "filters", "settings", "clear", "evidence", "history", "walkthrough", "review");
       if (p.field) {
         for (const q of ["", "bars", "review", "zzzz-no-match"]) out.push(set(p.field, q));
       }
@@ -301,7 +293,7 @@ const explore = actions((): ActionTemplate[] => {
         for (const key of ["down", "up"]) out.push({ Key: { key } });
         if (v.seededSelection) out.push({ Key: { key: "return" } });
       }
-      if (v.isTarget) out.push(command("r"), command(","));
+      if (v.isTarget) out.push(command("r"));
       break;
     case "filters": add(...filters); break;
     case "settings": add(...Object.keys(p).filter((key) => key.startsWith("setting"))); break;

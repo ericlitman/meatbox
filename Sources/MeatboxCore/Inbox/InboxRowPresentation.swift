@@ -47,8 +47,8 @@ public enum InboxStatus: String, Codable, Sendable {
         case .open, .update, .conflict: .toAnswer
         case .reference: .reference
         case .reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
-             .confirmation: .waiting
-        case .received, .retired, .cancelled, .expired, .replaced, .handled: .answered
+             .confirmation, .received, .retired, .cancelled, .expired, .replaced, .handled:
+            .answered
         }
     }
 
@@ -227,7 +227,8 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         updated = revision.revision > 1 || request.clarifications.contains { $0.reply != nil }
         status = .resolve(request, cache: cache, now: now, pending: pending)
         settledAt = status == .expired ? expiresAt ?? updatedAt : updatedAt
-        if status.section != .answered {
+        let syncing: [InboxStatus] = [.pending, .question, .correction, .confirmation]
+        if status.section != .answered || syncing.contains(status) {
             settledIdentity = nil
         } else if let answer = request.recordedAnswer {
             settledIdentity = .answered(requestId: id, eventId: answer.eventId)
