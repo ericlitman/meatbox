@@ -113,7 +113,10 @@ struct MacEditor {
         })
     }
 
-    func perform(_ action: @escaping (InboxActionController) async throws -> Void) {
+    func perform(
+        _ action: @escaping (InboxActionController) async throws -> Void,
+        committed: @escaping () -> Void = {}
+    ) {
         guard ownsLease, !review.busy, supported else { return }
         review.busy = true
         review.problem = nil
@@ -123,7 +126,7 @@ struct MacEditor {
                 surface.workspace.coordinator?.updateAttention()
             }
             var failure: (any Error)?
-            do { try await store.perform(action) } catch { failure = error }
+            do { try await store.perform(action, committed: committed) } catch { failure = error }
             do { try surface.workspace.reloadReviews() } catch {
                 review.problem = error.localizedDescription
             }
@@ -184,8 +187,15 @@ struct MacEditor {
             review.problem = "This answer changed while sending. Review it and send again."
             return
         }
-        let base = correcting ? review.base : nil
-        perform { try await $0.submit(answer, for: target, correcting: base) }
+        let (base, earlier) = (correcting ? review.base : nil, store.projection)
+        perform { try await $0.submit(answer, for: target, correcting: base) } committed: {
+            surface.workspace.coordinator?.panel.advance(
+                store.projection.destination(
+                    afterAnswering: id, correcting: correcting, from: earlier
+                ),
+                answered: id, in: store
+            )
+        }
     }
 }
 
