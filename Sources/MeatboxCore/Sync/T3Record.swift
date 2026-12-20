@@ -67,6 +67,35 @@
     }
 
     public extension T3Integration {
+        static func revoke(owner: HTTPInboxTransport, file: URL) async throws -> Set<String> {
+            var record = try T3Record.load(file)
+            for (host, prior) in record.hosts where !prior.revoked {
+                _ = try await owner.t3(
+                    "credentials/" + prior.credential + "/revoke",
+                    method: "POST", body: .object([:])
+                )
+                let tasks = try await owner.t3("t3/installations/" + prior.installation + "/tasks")
+                guard case let .object(items) = tasks else { throw T3Error.invalidResponse }
+                record.hosts[host]?.tasks = try items.mapValues(taskFingerprints)
+                record.hosts[host]?.revoked = true
+                try record.save(file)
+            }
+            return Set(record.hosts.keys)
+        }
+
+        private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {
+            guard case var .object(fields) = task else { throw T3Error.invalidResponse }
+            if task["projectId"]?.string != nil {
+                return try [fingerprint(task)]
+            }
+            fields["projectIds"] = nil
+            return try Set(task.items("projectIds").map { project in
+                guard project.string != nil else { throw T3Error.invalidResponse }
+                fields["projectId"] = project
+                return try fingerprint(.object(fields))
+            })
+        }
+
         static func registered(in file: URL) throws -> Bool {
             try T3Record.load(file).registered
         }
