@@ -5,6 +5,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 SPEC_PATH="$REPO_ROOT/scripts/bombadil/meatbox-mac.spec.ts"
 RECOVERY_SPEC="$REPO_ROOT/scripts/bombadil/meatbox-mac-recovery.spec.ts"
+FIXTURE_SPEC="$SCRIPT_DIR/bombadil/meatbox-mac-fixtures.spec.ts"
+FIXTURE_TOOL="$SCRIPT_DIR/bombadil/mac-fixtures.py"
 WALKTHROUGH_MANIFEST="$REPO_ROOT/fixtures/synthetic/walkthrough/manifest.json"
 EXPECTED_BOMBADIL_VERSION="bombadil 0.9.0"
 LOCAL_ENDPOINT="http://127.0.0.1:7420"
@@ -12,6 +14,17 @@ LOCK_PATH="${TMPDIR:-/tmp}/meatbox-bombadil-$(id -u).lock"
 
 DISPOSABLE_ACCOUNT=0
 DOCTOR_ONLY=0
+SPEC=""
+EXPLICIT_SPEC=0
+MODE=fuzz
+TRACE=""
+PROPERTY=""
+TIME_LIMIT=""
+SCREENSHOTS=0
+CGEVENT=0
+WEB=1
+MENU=1
+FIXTURES_INBOX=""
 APP_ARG=""
 BOMBADIL_BIN="${BOMBADIL:-}"
 DRIVER_BIN="${BOMBADIL_MACOS_DRIVER:-}"
@@ -33,11 +46,18 @@ usage() {
   cat <<'EOF'
 Usage: scripts/bombadil-mac.sh [options]
 
-Run the Bombadil macOS fuzzing harness against MeatboxMac on a disposable macOS
-account using synthetic fixtures.
+Fuzz MeatboxMac or replay a trace in a fresh output directory.
 
 Options:
-  --disposable-account  Required acknowledgement to run fuzzing (writes the app's
+  --fixtures            Run the isolated demo inbox without a service or account
+  --reproduce <trace>   Replay one trace
+  --shrink <trace>      Minimize a violating trace
+  --spec <name>         healthy, recovery or fixtures for replay or shrink
+  --property <name>     Property to shrink
+  --time-limit <dur>    Optional shrink time limit
+  --screenshots         Require Screen Recording (automatic if granted for replay/shrink)
+  --cgevent-clicks      Use CGEvent clicks for Press
+  --disposable-account  Required for healthy and recovery runs (writes the app's
                         per-user defaults, ~/.meatbox, and Application Support)
   --doctor              Run preflight checks only and exit
   --app <path>          Path to Meatbox.app or Meatbox.app/Contents/MacOS/Meatbox
@@ -45,9 +65,9 @@ Options:
   --bombadil <path>     Path to bombadil CLI (default: $BOMBADIL or PATH)
   --driver <path>       Path to bombadil-macos driver (default: $BOMBADIL_MACOS_DRIVER or PATH)
   --gui-wrapper <path>  Optional GUI session wrapper (e.g. run-in-gui-session.sh)
-  --duration <dur>      Healthy fuzz duration (default: 2m)
+  --duration <dur>      Campaign duration (default: 2m)
   --run-limit <dur>     Per-run duration limit (default: 60s)
-  --out <dir>           Directory for traces and summary; must hold no earlier traces
+  --out <dir>           Empty directory for traces and summary
                         (default: unique temp dir)
   -h, --help            Show this help message
 EOF
@@ -60,6 +80,32 @@ die() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --fixtures)
+      [ -z "$SPEC" ] || die "choose one of --spec and --fixtures"
+      SPEC=fixtures
+      shift
+      ;;
+    --shrink|--reproduce)
+      [ $# -ge 2 ] && [ "$MODE" = fuzz ] || die "choose one replay or shrink trace"
+      MODE="${1#--}"
+      TRACE="$2"
+      shift 2
+      ;;
+    --spec|--property|--time-limit)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
+      case "$1" in
+        --spec)
+          [ -z "$SPEC" ] || die "choose one of --spec and --fixtures"
+          SPEC="$2"
+          EXPLICIT_SPEC=1
+          ;;
+        --property) PROPERTY="$2" ;;
+        --time-limit) TIME_LIMIT="$2" ;;
+      esac
+      shift 2
+      ;;
+    --screenshots) SCREENSHOTS=1; shift ;;
+    --cgevent-clicks) CGEVENT=1; shift ;;
     --disposable-account)
       DISPOSABLE_ACCOUNT=1
       shift
@@ -114,6 +160,13 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$MODE" != shrink ] && [ -n "$PROPERTY$TIME_LIMIT" ]; then
+  die "--property and --time-limit require --shrink"
+fi
+if [ "$MODE" = fuzz ] && [ "$EXPLICIT_SPEC" = 1 ]; then
+  die "--spec requires --reproduce or --shrink"
+fi
 
 unset MEATBOX_STATE_DIR MEATBOX_URL MEATBOX_TOKEN
 
@@ -200,6 +253,12 @@ PY
 
 check_clean_host() {
   local procs listeners
+  if [ "$SPEC" = fixtures ]; then
+    local status=0
+    pgrep -x Meatbox >/dev/null || status=$?
+    [ "$status" -eq 1 ]
+    return
+  fi
   procs="$(list_meatbox_processes)" || {
     printf 'process probe failed\n' >&2
     return 1
@@ -260,13 +319,19 @@ run_doctor() {
     return 1
   fi
 
-  if [ ! -f "$SPEC_PATH" ] || [ ! -f "$RECOVERY_SPEC" ] ||
+  if [ "$SPEC" = fixtures ]; then
+    if [ ! -f "$FIXTURE_SPEC" ] || [ ! -f "$FIXTURE_TOOL" ] ||
+      [ ! -f "$SCRIPT_DIR/bombadil/meatbox-mac.ts" ]; then
+      printf 'doctor: FAIL missing fixture specification or assembler\n' >&2
+      ok=0
+    fi
+  elif [ ! -f "$SPEC_PATH" ] || [ ! -f "$RECOVERY_SPEC" ] ||
     [ ! -f "$SCRIPT_DIR/bombadil/meatbox-mac.ts" ]; then
     printf 'doctor: FAIL missing healthy or recovery specification\n' >&2
     ok=0
   fi
 
-  if [ ! -f "$WALKTHROUGH_MANIFEST" ]; then
+  if [ "$SPEC" != fixtures ] && [ ! -f "$WALKTHROUGH_MANIFEST" ]; then
     printf 'doctor: FAIL missing walkthrough fixture: %s\n' "$WALKTHROUGH_MANIFEST" >&2
     ok=0
   fi
@@ -304,7 +369,16 @@ run_doctor() {
       check_cmd+=("$GUI_WRAPPER")
     fi
     check_cmd+=("$DRIVER_BIN" --check-access)
-    if "${check_cmd[@]}" >/dev/null 2>&1; then
+    local access
+    if access="$("${check_cmd[@]}")"; then
+      if [[ "$access" == *"Screen Recording access granted"* ]]; then
+        if [ "$MODE" != fuzz ]; then SCREENSHOTS=1; fi
+      elif [ "$SCREENSHOTS" -eq 1 ]; then
+        printf 'doctor: FAIL --screenshots requires Screen Recording access\n' >&2
+        ok=0
+      elif [ "$MODE" != fuzz ]; then
+        printf 'Screen Recording unavailable, continuing without screenshots\n' >&2
+      fi
       printf 'doctor: OK bombadil-macos accessibility (%s)\n' "$DRIVER_BIN"
     else
       printf 'doctor: FAIL bombadil-macos --check-access failed (grant Accessibility permission)\n' >&2
@@ -315,7 +389,14 @@ run_doctor() {
     ok=0
   fi
 
-  if check_clean_host; then
+  if [ "$SPEC" = fixtures ]; then
+    if check_clean_host; then
+      printf 'doctor: OK no Meatbox GUI process\n'
+    else
+      printf 'doctor: FAIL Meatbox GUI process running or probe failed\n' >&2
+      ok=0
+    fi
+  elif check_clean_host; then
     printf 'doctor: OK no Meatbox or meatbox serve process and port 7420 is free\n'
   else
     printf 'doctor: FAIL Meatbox process, port 7420 listener, or probe failure\n' >&2
@@ -402,6 +483,10 @@ PY
 }
 
 check_survivors() {
+  if [ "$SPEC" = fixtures ]; then
+    check_clean_host
+    return
+  fi
   local procs deadline=$((SECONDS + 6))
   while [ "$SECONDS" -lt "$deadline" ] &&
     procs="$(list_meatbox_processes)" && [ -n "$procs" ] &&
@@ -424,8 +509,10 @@ resolve_or_build_app() {
     fi
   else
     local derived="$WORK_TMP/DerivedData"
-    printf 'Building meatbox-cli...\n'
-    (cd -- "$REPO_ROOT" && cargo build --release -p meatbox-cli)
+    if [ "$SPEC" != fixtures ]; then
+      printf 'Building meatbox-cli...\n'
+      (cd -- "$REPO_ROOT" && cargo build --release -p meatbox-cli)
+    fi
     printf 'Building unsigned MeatboxMac...\n'
     (
       cd -- "$REPO_ROOT" && xcodebuild \
@@ -452,6 +539,7 @@ resolve_or_build_app() {
   SERVICE_BIN="$APP_BUNDLE/Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox"
 
   [ -x "$APP_EXEC" ] || die "missing Meatbox executable: $APP_EXEC"
+  if [ "$SPEC" = fixtures ]; then return; fi
   [ -x "$HELPER_BIN" ] || die "missing embedded helper binary: $HELPER_BIN"
   [ -x "$SERVICE_BIN" ] || die "missing embedded service binary: $SERVICE_BIN"
   APP_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
@@ -829,21 +917,99 @@ if violation_counts or not all(coverage.values()):
 PY
 }
 
+build_driver_cmd() {
+  DRIVER_CMD=()
+  if [ -n "$GUI_WRAPPER" ]; then DRIVER_CMD+=("$GUI_WRAPPER"); fi
+  DRIVER_CMD+=("$DRIVER_BIN")
+  if [ "$SCREENSHOTS" -eq 0 ]; then DRIVER_CMD+=(--no-screenshots); fi
+  if [ "$MENU" -eq 1 ]; then DRIVER_CMD+=(--include-main-menu); fi
+  if [ "$WEB" -eq 1 ]; then DRIVER_CMD+=(--enable-web-accessibility); fi
+  if [ "$CGEVENT" -eq 1 ]; then DRIVER_CMD+=(--cgevent-clicks); fi
+  DRIVER_CMD+=(-- "$APP_EXEC")
+  if [ "$SPEC" = fixtures ]; then DRIVER_CMD+=(--demo-fixtures "$FIXTURES_INBOX"); fi
+}
+
+run_bombadil() {
+  "$BOMBADIL_BIN" external "$@" -- "${DRIVER_CMD[@]}" &
+  BOMBADIL_PID=$!
+  BOMBADIL_RC=0
+  wait "$BOMBADIL_PID" || BOMBADIL_RC=$?
+  BOMBADIL_PID=""
+}
+
+if [ "$MODE" != fuzz ]; then
+  [ -f "$TRACE" ] || die "missing input trace: $TRACE"
+  resolve_binaries
+  settings="$(python3 - "$TRACE" "$BOMBADIL_BIN" "$SPEC" "$CGEVENT" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+path, bombadil, requested, clicks = sys.argv[1:]
+trace = Path(path)
+metadata = trace.with_name("run-meta.json")
+if metadata.exists():
+    meta = json.loads(metadata.read_bytes())
+    spec = meta["spec"]
+    if spec == "healthy" and trace.name == "meatbox-mac-recovery.bin":
+        spec = "recovery"
+    web, menu, events = (meta[k] for k in (
+        "enable_web_accessibility", "include_main_menu", "cgevent_clicks"))
+    if not all(isinstance(flag, bool) for flag in (web, menu, events)):
+        sys.exit("Invalid driver flags in run-meta.json")
+    if int(clicks) and not events:
+        sys.exit("--cgevent-clicks conflicts with run-meta.json")
+    inbox = meta.get("fixture_inbox") or ""
+else:
+    first = subprocess.check_output([bombadil, "trace", "--json", "--state", "0", trace])
+    snapshots = json.loads(first)["metadata"].get("snapshots") or []
+    specs = {"surface": "healthy", "banner": "recovery", "fixture": "fixtures"}
+    spec = next((specs[s["name"]] for s in snapshots if s.get("name") in specs), requested)
+    web, menu, events = True, spec != "fixtures", bool(int(clicks))
+    inbox = ""
+if spec not in ("fixtures", "healthy", "recovery"):
+    sys.exit("Cannot infer specification, pass --spec healthy|recovery|fixtures")
+if requested and requested != spec:
+    sys.exit("Requested specification conflicts with trace")
+if spec == "fixtures" and metadata.exists() and not inbox:
+    sys.exit("Missing fixture inbox in run-meta.json")
+if spec == "fixtures" and menu:
+    sys.exit("Fixture traces must omit the main menu")
+print(spec, int(web), int(menu), int(events), inbox)
+PY
+)" || die "cannot resolve trace settings"
+  read -r SPEC WEB MENU CGEVENT FIXTURES_INBOX <<< "$settings"
+else
+  SPEC="${SPEC:-healthy}"
+  if [ "$SPEC" = fixtures ]; then MENU=0; fi
+fi
+
 if [ "$DOCTOR_ONLY" -eq 1 ]; then
   run_doctor
   exit $?
 fi
 
-if [ "$DISPOSABLE_ACCOUNT" -ne 1 ]; then
+if [ "$SPEC" != fixtures ] && [ "$DISPOSABLE_ACCOUNT" -ne 1 ]; then
   die "refusing to run without --disposable-account (MeatboxMac writes per-user defaults, ~/.meatbox, and Application Support)"
 fi
 
 if [ -n "$OUT_DIR" ]; then
   mkdir -p "$OUT_DIR"
   OUT_DIR="$(cd -- "$OUT_DIR" && pwd -P)"
-  if compgen -G "$OUT_DIR/meatbox-mac*.bin" >/dev/null; then
-    die "--out already holds Bombadil traces; pass an empty directory: $OUT_DIR"
-  fi
+  python3 - "$OUT_DIR" "$TRACE" "$MODE" <<'PY'
+import sys
+from pathlib import Path
+
+out, trace, mode = sys.argv[1:]
+directory = Path(out)
+target = directory / f"meatbox-mac-{mode}.bin"
+if trace and (target.resolve() == Path(trace).resolve() or
+              (target.exists() and target.samefile(trace))):
+    sys.exit("Output trace aliases input trace")
+if any(directory.iterdir()):
+    sys.exit("--out must be empty: " + out)
+PY
 fi
 
 trap cleanup EXIT
@@ -861,32 +1027,74 @@ fi
 
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/meatbox-bombadil-work.XXXXXX")"
 
+printf 'Trace output directory: %s\n' "$OUT_DIR"
 resolve_or_build_app
-check_clean_host || die "Meatbox process or port 7420 listener appeared before bootstrap"
-bootstrap_and_seed
-
-DRIVER_CMD=()
-if [ -n "$GUI_WRAPPER" ]; then
-  DRIVER_CMD+=("$GUI_WRAPPER")
+FUZZ_TRACE="$OUT_DIR/meatbox-mac.bin"
+if [ "$SPEC" = fixtures ]; then
+  SPEC_PATH="$FIXTURE_SPEC"
+  FUZZ_TRACE="$OUT_DIR/meatbox-mac-fixtures.bin"
+  if [ -z "$FIXTURES_INBOX" ]; then
+    python3 "$FIXTURE_TOOL" assemble --repo "$REPO_ROOT" --out "$OUT_DIR/fixtures"
+    FIXTURES_INBOX="$OUT_DIR/fixtures/inbox.json"
+  fi
+  [ -f "$FIXTURES_INBOX" ] || die "missing recorded fixture inbox: $FIXTURES_INBOX"
+elif [ "$SPEC" = recovery ]; then
+  SPEC_PATH="$RECOVERY_SPEC"
 fi
-DRIVER_CMD+=("$DRIVER_BIN" --no-screenshots --include-main-menu --enable-web-accessibility
-  -- "$APP_EXEC")
 
-printf 'Starting Bombadil macOS fuzz campaign (%s healthy, %s per run)...\n' "$DURATION" "$RUN_LIMIT"
-"$BOMBADIL_BIN" external fuzz \
-  --specification "$SPEC_PATH" \
-  --parallelism 1 \
-  --time-limit-fuzz "$DURATION" \
-  --time-limit-run "$RUN_LIMIT" \
-  --output-path "$OUT_DIR/meatbox-mac.bin" \
-  -- "${DRIVER_CMD[@]}" &
-BOMBADIL_PID=$!
-BOMBADIL_RC=0
-wait "$BOMBADIL_PID" || BOMBADIL_RC=$?
-BOMBADIL_PID=""
+python3 - "$SPEC" "$WEB" "$MENU" "$CGEVENT" "$FIXTURES_INBOX" >"$OUT_DIR/run-meta.json" <<'PY'
+import json
+import sys
 
+spec, web, menu, events, inbox = sys.argv[1:]
+meta = dict(spec=spec, enable_web_accessibility=web == "1", include_main_menu=menu == "1",
+            cgevent_clicks=events == "1")
+if spec == "fixtures":
+    meta["fixture_inbox"] = inbox
+print(json.dumps(meta))
+PY
+
+build_driver_cmd
+check_clean_host || die "host no longer clean after build"
+case "$SPEC" in
+  healthy) bootstrap_and_seed ;;
+  recovery) start_recovery_stub ;;
+esac
+
+if [ "$MODE" != fuzz ]; then
+  NEW_TRACE="$OUT_DIR/meatbox-mac-$MODE.bin"
+  if [ "$MODE" = reproduce ]; then
+    run_bombadil test --specification "$SPEC_PATH" --reproduce "$TRACE" --output-path "$NEW_TRACE"
+  else
+    shrink=(shrink --specification "$SPEC_PATH" --trace "$TRACE" --output-path "$NEW_TRACE")
+    if [ -n "$PROPERTY" ]; then shrink+=(--property "$PROPERTY"); fi
+    if [ -n "$TIME_LIMIT" ]; then shrink+=(--time-limit "$TIME_LIMIT"); fi
+    run_bombadil "${shrink[@]}"
+  fi
+  stop_pid "$STUB_PID"
+  STUB_PID=""
+  if [ -f "$NEW_TRACE" ]; then
+    "$BOMBADIL_BIN" trace --screenshots "$OUT_DIR/screenshots" "$NEW_TRACE" ||
+      printf 'Screenshot extraction failed for %s\n' "$NEW_TRACE" >&2
+  fi
+  if ! check_survivors && [ "$BOMBADIL_RC" -eq 0 ]; then die "host not clean after $MODE"; fi
+  exit "$BOMBADIL_RC"
+fi
+
+printf 'Starting Bombadil macOS campaign (%s %s, %s per run)...\n' "$DURATION" "$SPEC" "$RUN_LIMIT"
+run_bombadil fuzz --specification "$SPEC_PATH" --parallelism 1 \
+  --time-limit-fuzz "$DURATION" --time-limit-run "$RUN_LIMIT" --output-path "$FUZZ_TRACE"
+
+FUZZ_RC=$BOMBADIL_RC
 SURVIVOR_RC=0
 check_survivors || SURVIVOR_RC=1
+if [ "$SPEC" = fixtures ]; then
+  SUMMARY_RC=0
+  python3 "$FIXTURE_TOOL" summarize --bombadil "$BOMBADIL_BIN" --out "$OUT_DIR" || SUMMARY_RC=$?
+  if [ "$BOMBADIL_RC" -ne 0 ]; then exit "$BOMBADIL_RC"; fi
+  if [ "$SURVIVOR_RC" -ne 0 ]; then die "Meatbox still running or probe failed"; fi
+  exit "$SUMMARY_RC"
+fi
 
 READBACK_RC=0
 RECOVERY_RC=0
@@ -896,11 +1104,9 @@ if [ "$SURVIVOR_RC" -eq 0 ]; then
 fi
 if [ "$SURVIVOR_RC" -eq 0 ] && [ "$READBACK_RC" -eq 0 ]; then
   if start_recovery_stub; then
-    "$BOMBADIL_BIN" external test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
-      --output-path "$OUT_DIR/meatbox-mac-recovery.bin" -- "${DRIVER_CMD[@]}" &
-    BOMBADIL_PID=$!
-    wait "$BOMBADIL_PID" || RECOVERY_RC=$?
-    BOMBADIL_PID=""
+    run_bombadil test --specification "$RECOVERY_SPEC" --time-limit "$RECOVERY_LIMIT" \
+      --output-path "$OUT_DIR/meatbox-mac-recovery.bin"
+    RECOVERY_RC=$BOMBADIL_RC
   else
     RECOVERY_RC=1
   fi
@@ -912,8 +1118,8 @@ fi
 SUMMARY_RC=0
 summarize_traces || SUMMARY_RC=1
 
-if [ "$BOMBADIL_RC" -ne 0 ]; then
-  exit "$BOMBADIL_RC"
+if [ "$FUZZ_RC" -ne 0 ]; then
+  exit "$FUZZ_RC"
 fi
 if [ "$RECOVERY_RC" -ne 0 ]; then
   exit "$RECOVERY_RC"
