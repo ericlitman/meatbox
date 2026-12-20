@@ -48,7 +48,7 @@ function observe(state: MacAppState) {
     isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
     screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
-    listFocused: false, setupOffered: false,
+    listFocused: false,
     seededSelection: false, rows: [] as string[], headings: [] as string[], scope: "",
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
@@ -101,8 +101,7 @@ function observe(state: MacAppState) {
     return view;
   }
 
-  const chooser = texts.includes("Set up Meatbox") || texts.includes("Choose your Meatbox server");
-  const other = texts.includes("Server on another host") || texts.includes("Servers found");
+  const pairing = texts.includes("Connect your inbox");
   const readers = Object.entries(questions).filter(([, q]) =>
     nodes.some((n) => ["AXStaticText", "AXHeading"].includes(n.role ?? "") &&
       nodeTexts(n).includes(q)),
@@ -116,12 +115,10 @@ function observe(state: MacAppState) {
   const inbox = !!filter || (!!search && texts.includes("Inbox") && !button("Inbox"));
   const settings = root.title === "Settings";
   const reader = button("Inbox") && readers.length > 0;
-  if ([settings, chooser, other, inbox, reader].filter(Boolean).length > 1) return view;
+  if ([settings, pairing, inbox, reader].filter(Boolean).length > 1) return view;
   if (settings) {
     view.screen = "settings";
-    const resume = button("Continue setup");
-    view.setupOffered = !!resume;
-    target("setup", resume);
+    target("setup", button("Add Account…"));
     target("window", root);
     view.raised = root.main === true || root.focused === true;
   } else if (inbox) {
@@ -165,11 +162,9 @@ function observe(state: MacAppState) {
     }
     view.listFocused = !search?.focused && controls.some((n) =>
       n.focused && ["AXList", "AXOutline", "AXTable"].includes(n.role ?? ""));
-  } else if (chooser || other) {
-    view.screen = chooser ? "chooser" : "other";
-    target("inbox", button("Inbox"));
-    if (chooser) target("other", button("Use server on another host…"));
-    if (other) target("back", buttons.find((n) => label(n) === "Back" || n.help === "Back"));
+  } else if (pairing) {
+    view.screen = "pairing";
+    target("cancel", button("Cancel"));
   } else if (reader && readers.length === 1) {
     target("inbox", button("Inbox"));
     view.screen = readers[0][0];
@@ -273,7 +268,6 @@ let pictured = false;
 let inline = false;
 let scrolled = false;
 let history = false;
-let returning = false;
 let setup = false;
 
 function triggerFor(v: View): Phase | "" {
@@ -345,16 +339,14 @@ const controls = extract((raw: JSON) => {
   history ||= completed.has("send") && screen === "receipt" && view.cobalt &&
     previous?.screen === "inbox";
   if (screen === "menu" && previous?.screen !== "menu") menuOrigin = previous?.screen ?? "";
-  returning ||= screen === "chooser" && previous?.screen === "other";
-  setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
-  setup ||= screen === "settings" && !view.setupOffered;
+  setup ||= screen === "inbox" && previous?.screen === "pairing";
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
   const trigger = pending || moving ? "" : triggerFor(view);
   const waiting = !!pending || moving;
   pending ||= trigger;
   return { ...view, baseline, baselineHeadings, trigger, waiting, completed: [...completed],
-    background, pictured, inline, hasAnswers, history, returning, setup };
+    background, pictured, inline, hasAnswers, history, setup };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
   ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send")), trigger: v.trigger,
@@ -423,8 +415,7 @@ const goals = actions((): ActionTemplate[] => {
     }
     case "filters": return ["Escape"];
     case "settings": return choose("setup");
-    case "chooser": return choose(v.returning ? "inbox" : "other");
-    case "other": return choose("back");
+    case "pairing": return choose("cancel");
     case "disposable":
       if (v.amber) return choose("inbox");
       if (v.cobalt) return choose(needs("cobalt") ? "cobalt" : "send");
@@ -468,8 +459,7 @@ const explore = actions((): ActionTemplate[] => {
       break;
     case "filters": add(...Object.keys(sections)); break;
     case "settings": add("setup"); break;
-    case "chooser": add("inbox", "other"); break;
-    case "other": add("inbox", "back"); break;
+    case "pairing": add("cancel"); break;
     case "evidence": add("inbox", "background"); break;
     case "disposable":
       if (!v.cobalt || v.completed.includes("send")) add("inbox");
