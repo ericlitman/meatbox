@@ -33,10 +33,11 @@ final class MacNotificationController: NotificationController {
     init(
         client: AppleNotificationCenter, transport: any PushInboxTransport, deviceId: DeviceId,
         foreground: @escaping @MainActor () -> Bool,
-        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?,
+        pushRemoved: @escaping @MainActor (AccountId) -> Void
     ) {
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .macos, environment: Self.environment,
-                   foreground: foreground, transportFor: transportFor)
+                   foreground: foreground, transportFor: transportFor, pushRemoved: pushRemoved)
     }
 }

@@ -31,13 +31,15 @@ struct PushRemovalRegistry {
 
     @MainActor
     func retry(
-        excluding own: AccountId?, transportFor: (AccountId) -> (any PushInboxTransport)?
+        excluding own: AccountId?, transportFor: (AccountId) -> (any PushInboxTransport)?,
+        removed: (AccountId) -> Void
     ) async {
         for account in accounts where account != own {
             guard let transport = transportFor(account) else { continue }
             try? await transport.setActiveReview(nil, ttlSeconds: 120)
             if await (try? transport.deletePush(deviceId: deviceId)) != nil {
                 remove(account)
+                removed(account)
             }
         }
     }

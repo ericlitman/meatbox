@@ -30,13 +30,14 @@ final class IOSNotificationController: NotificationController {
 
     init?(
         client: AppleNotificationCenter, transport: any PushInboxTransport, deviceId: DeviceId,
-        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?,
+        pushRemoved: @escaping @MainActor (AccountId) -> Void
     ) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .ios, environment: Self.environment,
                    foreground: { UIApplication.shared.applicationState == .active },
-                   transportFor: transportFor)
+                   transportFor: transportFor, pushRemoved: pushRemoved)
         let backgroundEvents = [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.protectedDataWillBecomeUnavailableNotification,

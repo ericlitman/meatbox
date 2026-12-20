@@ -189,16 +189,25 @@
     public final class AccountSessionManager {
         public private(set) var inbox: InboxStore?
         public private(set) var transport: HTTPInboxTransport?
+        public private(set) var retired: [ServerAccount]
         private let root: URL
         private let credentials: any CredentialStore
+        private let preferences: UserDefaults
 
-        public init(root: URL, credentials: any CredentialStore) {
+        public init(
+            root: URL, credentials: any CredentialStore, preferences: UserDefaults = .standard
+        ) {
             self.root = root
             self.credentials = credentials
+            self.preferences = preferences
+            retired = preferences.data(forKey: "retiredAccounts").flatMap {
+                try? JSONDecoder().decode([ServerAccount].self, from: $0)
+            } ?? []
         }
 
         public func activate(_ id: AccountId, endpoint: URL, key: String) async throws {
             try close()
+            try keepRetired(retired.filter { $0.id != id })
             let account = AccountDirectory(root: root, accountId: id)
             let client = try HTTPInboxTransport(endpoint: endpoint, account: account,
                                                 publicKeyEd25519: key, credentials: credentials)
@@ -238,6 +247,22 @@
                 Task { await transport.stop() }
             }
             transport = nil
+        }
+
+        public func retire(_ account: ServerAccount, device: DeviceId) throws {
+            PushRemovalRegistry(preferences: preferences, deviceId: device).insert(account.id)
+            try keepRetired(retired.filter { $0.id != account.id } + [account])
+        }
+
+        public func forget(_ id: AccountId) throws {
+            guard retired.contains(where: { $0.id == id }) else { return }
+            try revoke(id)
+            try keepRetired(retired.filter { $0.id != id })
+        }
+
+        private func keepRetired(_ accounts: [ServerAccount]) throws {
+            try preferences.set(JSONEncoder().encode(accounts), forKey: "retiredAccounts")
+            retired = accounts
         }
 
         public func revoke(_ id: AccountId) throws {
