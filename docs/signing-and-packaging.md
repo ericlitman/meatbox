@@ -128,6 +128,8 @@ separately. Store passwords as plain secret values.
 
 Set `MAC_DMG_ENABLED` to `true` to require a signed, notarized and stapled universal
 `Meatbox.dmg` alongside the CLI archives on every release. Otherwise releases stay CLI-only.
+The workflow submits a ZIP of `Meatbox.app` for notarization, staples the ticket to the app
+and verifies the app signature. It then builds, signs, notarizes and staples `Meatbox.dmg`.
 Use a Developer ID Application certificate and a Developer ID profile for `.mac`.
 
 TestFlight uploads run independently on stable version tags. Use an Apple Distribution
