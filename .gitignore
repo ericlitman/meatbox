@@ -9,3 +9,6 @@ DerivedData/
 /target
 Apps/Config/LocalSigning.xcconfig
 .tear-failures/
+
+/web/node_modules/
+/web/dist/
