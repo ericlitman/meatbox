@@ -34,7 +34,9 @@ final class IOSNotificationController: NotificationController {
     ) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         super.init(transport: transport, center: client, deviceId: deviceId,
-                   platform: .ios, environment: Self.environment, transportFor: transportFor)
+                   platform: .ios, environment: Self.environment,
+                   foreground: { UIApplication.shared.applicationState == .active },
+                   transportFor: transportFor)
         let backgroundEvents = [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.protectedDataWillBecomeUnavailableNotification,

@@ -27,7 +27,7 @@ public extension NotificationController {
         )
         center.remove(changes.remove)
         if let count = changes.badge {
-            await center.setBadge(state.enabled ? count : 0)
+            await center.setBadge(count)
         }
     }
 
@@ -50,7 +50,7 @@ public extension NotificationController {
         guard activeAccountId == account,
               let alert = policy.alert(for: event, activeAccountId: account,
                                        cache: cache, state: state) else { return false }
-        if alert.title == title, alert.body ?? "" == body {
+        if alert.title == title, alert.body == body {
             return true
         }
         await center.present(alert)

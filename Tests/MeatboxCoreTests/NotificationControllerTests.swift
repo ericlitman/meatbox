@@ -21,34 +21,34 @@ struct ControllerHarness {
         removals = try PushRemovalRegistry(preferences: defaults, deviceId: DeviceId("test"))
         controller = try NotificationController(
             transport: server, center: center, deviceId: DeviceId("test"),
-            platform: .ios, environment: .sandbox, preferences: defaults
+            platform: .ios, environment: .sandbox, foreground: { [center] in center.foreground },
+            preferences: defaults
         )
     }
 
-    func enable() async {
-        await controller.setEnabled(true)
+    func register() async {
+        await controller.reconnect()
         await controller.didRegister(Data([1]))
     }
 }
 
 private func liveState() -> NotificationState {
     var state = NotificationState()
-    state.enabled = true
     state.permission = .authorized
     return state
 }
 
-@Test @MainActor func registrationInFlightCannotEraseOptOut() async throws {
+@Test @MainActor func registrationInFlightCannotEraseAccountRemoval() async throws {
     let harness = try ControllerHarness()
     let controller = harness.controller
-    await controller.setEnabled(true)
+    await controller.reconnect()
     await harness.server.holdRegistrations()
     await harness.server.failDeletes(true)
     let registering = Task { await controller.didRegister(Data([1])) }
     while await harness.server.tokens.isEmpty {
         await Task.yield()
     }
-    let removing = Task { await controller.setEnabled(false) }
+    let removing = Task { await controller.disconnect() }
     while controller.state.registration != .removalPending {
         await Task.yield()
     }
@@ -66,11 +66,11 @@ private func liveState() -> NotificationState {
 @Test @MainActor func offlineDisconnectRetriesServerRemoval() async throws {
     let harness = try ControllerHarness()
     let controller = harness.controller
-    await harness.enable()
+    await harness.register()
     await harness.server.failDeletes(true)
     await controller.disconnect()
     #expect(controller.state.registration == .removalPending)
-    #expect(!controller.state.enabled)
+    #expect(controller.activeAccountId == nil)
     await harness.server.failDeletes(false)
     await controller.reconnect()
     #expect(await harness.server.deletes == 2)
@@ -117,11 +117,11 @@ private func liveState() -> NotificationState {
     let other = try altered(request, field: "identity", key: "requestId",
                             value: .string("elsewhere"))
     let harness = try ControllerHarness([request, other.updating(.answered)], cursor: 3)
-    await harness.enable()
+    await harness.register()
     harness.center.events = ["stale": NotificationEvent(request: other, eventSeq: 2)]
     let event = NotificationEvent(request: request, eventSeq: 3)
-    #expect(await harness.controller.foregroundPush(event, title: "Meatbox",
-                                                    body: "New decision waiting"))
+    #expect(await harness.controller.foregroundPush(event, title: "Atelier",
+                                                    body: "What would you change?"))
     #expect(harness.center.events.isEmpty)
     #expect(harness.center.badge == 1)
 }
@@ -151,21 +151,20 @@ private func liveState() -> NotificationState {
     ))
 }
 
-@Test @MainActor func hiddenPreviewReplacesGenericRemoteAlert() async throws {
+@Test @MainActor func currentDecisionReplacesGenericRemoteAlert() async throws {
     let harness = try ControllerHarness(cursor: 2)
     let controller = harness.controller
-    await harness.enable()
-    await controller.setPreview(.hidden)
-    let hidden = NotificationEvent(request: harness.request, eventSeq: 1)
-    #expect(await !controller.foregroundPush(hidden, title: "Meatbox",
+    await harness.register()
+    let event = NotificationEvent(request: harness.request, eventSeq: 1)
+    #expect(await !controller.foregroundPush(event, title: "Meatbox",
                                              body: "New decision waiting"))
-    #expect(harness.center.alerts.map(\.body) == [nil])
-    await controller.setPreview(.generic)
+    #expect(harness.center.alerts.map(\.title) == ["Atelier"])
+    #expect(harness.center.alerts.map(\.body) == ["What would you change?"])
     let replied = try harness.request.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
     await harness.server.update(snapshot([replied], cursor: 2))
-    let generic = NotificationEvent(request: replied, eventSeq: 2)
-    #expect(await controller.foregroundPush(generic, title: "Meatbox",
-                                            body: "New decision waiting"))
+    let updated = NotificationEvent(request: replied, eventSeq: 2)
+    #expect(await controller.foregroundPush(updated, title: "Atelier",
+                                            body: "What would you change?"))
     #expect(harness.center.alerts.count == 1)
 }
 
@@ -181,7 +180,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
 
 @Test @MainActor func foregroundSyncClearsAlertsClosedElsewhere() async throws {
     let harness = try ControllerHarness()
-    await harness.enable()
+    await harness.register()
     harness.center.events = ["open": NotificationEvent(request: harness.request, eventSeq: 1)]
     let answered = harness.request.updating(.answered)
     try await harness.controller.foregroundSync(change(answered, seq: 2),
@@ -192,7 +191,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
 
 @Test @MainActor func stagedDeltaInPageAlertsOnce() async throws {
     let harness = try ControllerHarness()
-    await harness.enable()
+    await harness.register()
     let open = harness.request
     let page = try cache([open], cursor: 3)
     await harness.controller.foregroundSync(change(open.updating(.staged), seq: 2), cache: page)
@@ -202,7 +201,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
 
 @Test @MainActor func routeOnlyUpdateDoesNotAlertAgain() async throws {
     let harness = try ControllerHarness()
-    await harness.enable()
+    await harness.register()
     let open = harness.request
     try await harness.controller.foregroundSync(
         change(open, seq: 1),
@@ -258,7 +257,8 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(policy.alert(for: event, activeAccountId: account, cache: current, state: state) == nil)
     state.quietArtifactsMuted = false
     let alert = policy.alert(for: event, activeAccountId: account, cache: current, state: state)
-    #expect(alert?.body == "New update ready")
+    #expect(alert?.title == "Fieldwork")
+    #expect(alert?.body == "What changed in the field notes?")
     let server = PushFixture(snapshot([artifact]), account: account)
     let route = await NotificationRouteResolver.resolve(event, transport: server,
                                                         activeAccountId: { account })
@@ -271,17 +271,16 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
 
 @Test @MainActor func onlyAFreshTokenRefreshesTheRegistration() async throws {
     let harness = try ControllerHarness()
-    await harness.enable()
-    await harness.controller.setPreview(.hidden)
+    await harness.register()
     await harness.controller.setQuietArtifactsMuted(false)
     let sent = await harness.server.registrations
-    #expect(sent.map(\.tokenRefreshed) == [true, false, false])
-    #expect(sent.map(\.quietArtifactsMuted) == [true, true, false])
+    #expect(sent.map(\.tokenRefreshed) == [true, false])
+    #expect(sent.map(\.quietArtifactsMuted) == [true, false])
 }
 
 @Test @MainActor func offlineDisconnectRetriesAfterAccountSwitch() async throws {
     let harness = try ControllerHarness()
-    await harness.enable()
+    await harness.register()
     await harness.server.failDeletes(true)
     await harness.controller.disconnect()
     await harness.server.failDeletes(false)
@@ -290,7 +289,8 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     let second = try PushFixture(snapshot([]), account: AccountId("second"))
     let switched = try NotificationController(
         transport: second, center: harness.center, deviceId: DeviceId("test"),
-        platform: .ios, environment: .sandbox, preferences: harness.defaults,
+        platform: .ios, environment: .sandbox, foreground: { true },
+        preferences: harness.defaults,
         transportFor: { $0 == first ? firstServer : nil }
     )
     await switched.reconnect()
@@ -299,20 +299,15 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(harness.removals.accounts.isEmpty)
 }
 
-@Test @MainActor func restorationWaitsForTheFirstInboxVisit() async throws {
+@Test @MainActor func restorationPromptsOnceInForeground() async throws {
     let harness = try ControllerHarness()
     let controller = harness.controller
     harness.center.determined = false
-    #expect(controller.state.enabled)
-    #expect(controller.needsFirstVisit)
     await controller.reconnect()
-    #expect(harness.center.prompts == 0)
-    #expect(harness.center.registrations == 0)
-    await controller.visitInbox()
+    #expect(harness.center.prompts == 1)
     await controller.visitInbox()
     #expect(harness.center.prompts == 1)
     #expect(harness.center.registrations == 1)
-    #expect(!controller.needsFirstVisit)
     await controller.didRegister(Data([7]))
     await controller.didRegister(Data([7]))
     #expect(await harness.server.tokens == ["07"])
@@ -322,49 +317,61 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(await harness.server.tokens == ["07"])
 }
 
-@Test @MainActor func removalPreservesBothDeliberateChoices() async throws {
-    for choice in [false, true] {
+@Test @MainActor func pairingPromptsOnceAndRepairingKeepsOSPermission() async throws {
+    for allowed in [false, true] {
         let harness = try ControllerHarness()
-        let controller = harness.controller
-        let account = harness.request.authority.recipientId
         let device = try DeviceId("test")
         harness.center.determined = false
-        await controller.paired(enabled: choice, foreground: true)
-        #expect(harness.center.prompts == (choice ? 1 : 0))
-        await controller.disconnect()
-        let saved = NotificationController.preference(account: account, device: device,
-                                                      defaults: harness.defaults)
-        #expect(saved == choice)
+        harness.center.allowed = allowed
+        let unpaired = NotificationController(
+            transport: PushFixture(snapshot([]), account: nil), center: harness.center,
+            deviceId: device, platform: .ios, environment: .sandbox,
+            foreground: { true }, preferences: harness.defaults
+        )
+        await unpaired.reconnect()
+        #expect(harness.center.prompts == 0)
+        await harness.controller.reconnect()
+        #expect(harness.center.prompts == 1)
+        await harness.controller.disconnect()
+        #expect(harness.removals.accounts.isEmpty)
         let restored = NotificationController(
             transport: harness.server, center: harness.center, deviceId: device,
-            platform: .ios, environment: .sandbox, preferences: harness.defaults
+            platform: .ios, environment: .sandbox, foreground: { true },
+            preferences: harness.defaults
         )
-        #expect(restored.state.enabled == choice)
-        await restored.visitInbox()
-        #expect(harness.center.prompts == (choice ? 1 : 0))
+        await restored.reconnect()
+        #expect(harness.center.prompts == 1)
+        #expect(restored.state.permission == (allowed ? .authorized : .denied))
+        #expect(harness.center.registrations == (allowed ? 2 : 0))
     }
 }
 
-@Test @MainActor func deniedPairStaysEnabledAndRepairsWithoutAnotherPrompt() async throws {
+@Test @MainActor func deniedPairRepairsWithoutAnotherPrompt() async throws {
     let harness = try ControllerHarness()
     harness.center.determined = false
     harness.center.allowed = false
-    await harness.controller.paired(enabled: true, foreground: true)
-    #expect(harness.controller.state.enabled)
+    await harness.controller.reconnect()
+    await harness.controller.reconnect()
     #expect(harness.controller.state.statusText == "Blocked by iOS")
+    #expect(harness.center.prompts == 1)
     #expect(harness.center.registrations == 0)
     harness.center.allowed = true
     await harness.controller.reconnect()
     #expect(harness.center.prompts == 1)
     #expect(harness.center.registrations == 1)
+    await harness.controller.didRegister(Data([7]))
+    #expect(await harness.server.tokens == ["07"])
 }
 
-@Test @MainActor func backgroundPairDefersPromptUntilVisit() async throws {
+@Test @MainActor func backgroundPairDefersPromptUntilForeground() async throws {
     let harness = try ControllerHarness()
     harness.center.determined = false
-    await harness.controller.paired(enabled: true, foreground: false)
+    harness.center.foreground = false
     await harness.controller.reconnect()
-    #expect(harness.center.prompts == 0)
     await harness.controller.visitInbox()
+    #expect(harness.center.prompts == 0)
+    #expect(harness.center.registrations == 0)
+    harness.center.foreground = true
+    await harness.controller.reconnect()
     #expect(harness.center.prompts == 1)
 }

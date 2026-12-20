@@ -2,8 +2,8 @@ import Foundation
 
 public struct NotificationAlert: Equatable, Sendable {
     public let event: NotificationEvent
-    public let title = "Meatbox"
-    public let body: String?
+    public let title: String
+    public let body: String
 }
 
 public struct NotificationPolicyEngine: Sendable {
@@ -32,9 +32,9 @@ public struct NotificationPolicyEngine: Sendable {
               request.revision.revision == event.revision,
               request.revision.updatedAt == event.updatedAt,
               let cursor = cache.cursor, cursor >= event.eventSeq,
-              state.enabled, state.registration != .removalPending,
+              state.registration != .removalPending,
               state.permission == .authorized || state.permission == .provisional,
-              let body = Self.genericCopy(for: request, state: state),
+              Self.eligible(request, state: state),
               !cache.muted.contains(request.identity.projectId),
               (cache.snoozed[event.requestId] ?? .distantPast) <= now,
               (request.revision.expiresAt?.date ?? .distantFuture) > now,
@@ -44,18 +44,17 @@ public struct NotificationPolicyEngine: Sendable {
             return nil
         }
         guard observe(event) else { return nil }
-        return NotificationAlert(event: event, body: state.previewMode == .generic ? body : nil)
+        let copy = request.presentation
+            .notificationCopy(artifact: request.revision.state == .reference)
+        return NotificationAlert(event: event, title: copy.title, body: copy.body)
     }
 
-    private static func genericCopy(
-        for request: DecisionRequest, state: NotificationState
-    ) -> String? {
+    private static func eligible(_ request: DecisionRequest, state: NotificationState) -> Bool {
         switch (request.revision.state, InteractionKind(request.interaction)) {
-        case (.reference, .artifact): state.quietArtifactsMuted ? nil : "New update ready"
-        case (.open, .artifact): nil
-        case (.open, _): ContractCompatibility.checkWriteSupport(request)
-            .isEmpty ? "New decision waiting" : nil
-        default: nil
+        case (.reference, .artifact): !state.quietArtifactsMuted
+        case (.open, .artifact): false
+        case (.open, _): ContractCompatibility.checkWriteSupport(request).isEmpty
+        default: false
         }
     }
 
@@ -74,5 +73,36 @@ public struct NotificationPolicyEngine: Sendable {
             }
             return active[event.requestId] == event.revision ? nil : key
         })
+    }
+}
+
+private let alertTextLimit = 160
+
+extension Presentation {
+    func notificationCopy(artifact: Bool) -> (title: String, body: String) {
+        func normalized(_ text: String?) -> String? {
+            let words = text?.unicodeScalars.split(whereSeparator: { $0.properties.isWhitespace })
+            guard let words, !words.isEmpty else { return nil }
+            return words.map(String.init).joined(separator: " ")
+        }
+
+        func clipped(_ text: String) -> String {
+            let scalars = text.unicodeScalars
+            guard scalars.count > alertTextLimit else { return text }
+            let prefix = scalars.prefix(alertTextLimit - 1)
+            return String(prefix.last == " " ? prefix.dropLast() : prefix) + "…"
+        }
+
+        let project = normalized(projectDisplay) ?? "Meatbox"
+        let subject = normalized(question) ?? normalized(title)
+        let detail = normalized(lead) ?? normalized(summary)
+        var body = subject ?? ""
+        if let detail, !body.utf8.elementsEqual(detail.utf8) {
+            body = body.isEmpty ? detail : body + " " + detail
+        }
+        if body.isEmpty {
+            body = artifact ? "New update ready" : "New decision waiting"
+        }
+        return (clipped(project), clipped(body))
     }
 }

@@ -182,7 +182,7 @@ extension MacWorkspace {
     }
 
     func join(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool,
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String,
         setupOwned: Bool = false
     ) async throws {
         guard !preview, !joining, !switching, setup.step != .installing else {
@@ -192,7 +192,7 @@ extension MacWorkspace {
         defer { joining = false }
         do {
             try await exchange(invitation, offer: offer, device: device,
-                               notifications: notifications, setupOwned: setupOwned)
+                               setupOwned: setupOwned)
         } catch {
             coordinator?.openQueuedLinks()
             throw error
@@ -200,7 +200,7 @@ extension MacWorkspace {
     }
 
     private func exchange(
-        _ invitation: PairingInvitation, offer: PairingOffer, device: String, notifications: Bool,
+        _ invitation: PairingInvitation, offer: PairingOffer, device: String,
         setupOwned: Bool
     ) async throws {
         try verify(offer)
@@ -211,8 +211,6 @@ extension MacWorkspace {
         do {
             try await enrollment.authorize(saved, credentialId: pair.credentialId,
                                            token: pair.token)
-            try NotificationController.recordPairing(account: saved.id, device: .installed(),
-                                                     enabled: notifications)
             await pushTransports.removeValue(forKey: saved.id)?.stop()
             try save([saved] + accounts.filter { $0.id != saved.id })
             try await activate(saved, setupOwned: setupOwned)
@@ -222,14 +220,11 @@ extension MacWorkspace {
         }
     }
 
-    func finishPairing(_ enabled: Bool) async {
-        guard let current, let store else { return }
+    func finishPairing() {
+        guard let current, store != nil else { return }
         confirmation = "Connected to \(current.name)"
         Task { await refresh() }
-        joining = true
-        await notifications?.paired(enabled: enabled, foreground: coordinator?.panel.active == true)
-        joining = false
-        if self.store === store, coordinator?.panel.surface.page == .pairing {
+        if coordinator?.panel.surface.page == .pairing {
             coordinator?.openInbox()
         }
         coordinator?.openQueuedLinks()
@@ -282,6 +277,9 @@ extension MacWorkspace {
             try alerts.map { client in
                 try MacNotificationController(
                     client: client, transport: transport, deviceId: .installed(),
+                    foreground: { [weak self] in
+                        NSApp.isActive || self?.coordinator?.panel.active == true
+                    },
                     transportFor: { [weak self] in self?.pushTransport(for: $0) }
                 )
             }
@@ -289,8 +287,8 @@ extension MacWorkspace {
         monitorApprovals()
         if !joining {
             coordinator?.openQueuedLinks()
-            Task { [notifications] in await notifications?.reconnect() }
         }
+        Task { [notifications] in await notifications?.reconnect() }
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {

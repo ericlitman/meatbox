@@ -12,15 +12,13 @@ struct PairingForm: View {
     async throws -> Void
     let cancel: (() -> Void)?
     let verify: (PairingOffer) async throws -> Void
-    let join: (PairingInvitation, PairingOffer, String, Bool) async throws -> Void
-    let finish: (Bool) async -> Void
+    let join: (PairingInvitation, PairingOffer, String) async throws -> Void
+    let finish: () -> Void
     var openInbox: () -> Void = {}
-    var delivering: () -> Bool = { false }
     @State private var input = ""
     @State private var address = ""
     @State private var changing = false
     @State private var help = false
-    @State private var notifications = true
     @State private var attempt: Task<Void, Never>?
     @State private var problem: PairingProblem?
     @State private var inspected: PairingInvitation?
@@ -262,9 +260,6 @@ extension PairingForm {
                     .accessibilityHidden(true)
                 Text("Connected to \(offer.accountDisplayName)").font(Appearance.question)
                 Text(offer.publicUrl.serverHost).foregroundStyle(palette.detail)
-                Text(!notifications ? "Decision notifications off" :
-                    delivering() ? "Decision notifications on" : "Notification preference saved")
-                    .font(.footnote).foregroundStyle(palette.detail)
             }
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -272,19 +267,6 @@ extension PairingForm {
             Text("Connect to \(offer.accountDisplayName)?").font(Appearance.question)
                 .fixedSize(horizontal: false, vertical: true)
             details(offer).tint(palette.detail)
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Decision notifications", isOn: $notifications)
-                #if os(macOS)
-                    .toggleStyle(.checkbox)
-                #else
-                    .toggleStyle(.switch)
-                #endif
-                    .tint(Color.meatbox)
-                    .disabled(attempt != nil)
-                    .pairingGroup()
-                Text("When a decision needs you, this device can alert you.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
-            }
         }
     }
 
@@ -366,22 +348,19 @@ extension PairingForm {
             }
             do {
                 if let preview, let invitation = inspected {
-                    try await join(invitation, preview, device, notifications)
+                    try await join(invitation, preview, device)
                     input = ""
                     inspected = nil
                     connected = true
                     #if os(iOS)
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     #endif
-                    await finish(notifications)
+                    finish()
                 } else {
                     let invitation = try parse()
                     let offer = try await invitation.inspect()
                     try await verify(offer)
                     try Task.checkCancellation()
-                    notifications = try NotificationController.preference(
-                        account: offer.accountId, device: .installed()
-                    )
                     inspected = invitation
                     preview = offer
                 }

@@ -102,7 +102,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     public func present(_ alert: NotificationAlert) async {
         let content = UNMutableNotificationContent()
         content.title = alert.title
-        content.body = alert.body ?? ""
+        content.body = alert.body
         content.interruptionLevel = .active
         guard let data = try? JSONEncoder().encode(alert.event),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

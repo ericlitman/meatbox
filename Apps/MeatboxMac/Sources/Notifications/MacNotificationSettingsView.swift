@@ -1,3 +1,4 @@
+import AppKit
 import MeatboxCore
 import SwiftUI
 
@@ -5,32 +6,19 @@ struct MacNotificationSettingsView: View {
     let controller: MacNotificationController
 
     var body: some View {
-        Section {
-            Toggle("Decision notifications", isOn: Binding(
-                get: { controller.state.enabled },
-                set: { enabled in Task { await controller.setEnabled(enabled) } }
-            )).tint(Color.meatbox)
-            if controller.state.enabled {
-                Picker("Preview", selection: Binding(
-                    get: { controller.state.previewMode },
-                    set: { mode in Task { await controller.setPreview(mode) } }
-                )) {
-                    Text("New decision waiting").tag(NotificationPreview.generic)
-                    Text("App name only").tag(NotificationPreview.hidden)
-                }
+        Section("Notifications") {
+            LabeledContent("Decision notifications", value: controller.state.statusText)
+            if controller.state.canRetry {
+                Button("Retry") { Task { await controller.retry() } }
             }
-        } header: {
-            Text("Notifications")
-        } footer: {
-            HStack {
-                Text(controller.state.statusText ?? "Off")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if controller.state.canRetry {
-                    Button("Retry") { Task { await controller.retry() } }
+            if controller.state.permission == .denied {
+                Button("Open System Settings") {
+                    let pane = "com.apple.Notifications-Settings.extension"
+                    let id = Bundle.main.bundleIdentifier ?? ""
+                    if let url = URL(string: "x-apple.systempreferences:\(pane)?id=\(id)") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
-            }
-            if controller.state.enabled, controller.state.permission == .denied {
-                Text("System Settings → Notifications → Meatbox → Allow notifications")
             }
         }
     }

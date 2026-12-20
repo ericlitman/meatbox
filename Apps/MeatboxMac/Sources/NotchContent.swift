@@ -83,9 +83,6 @@ struct NotchContent: View {
                 if let confirmation = workspace.confirmation, store.freshness == .live {
                     Label(confirmation, systemImage: "checkmark.circle")
                 }
-                if workspace.notifications?.needsFirstVisit == true {
-                    Text("Decision notifications are on for this inbox.")
-                }
                 MacQueueView(store: store, surface: surface)
                     .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
 

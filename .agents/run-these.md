@@ -32,9 +32,11 @@ Check `Meatbox.app/Contents/Helpers/meatbox --help` in the Mac products director
 On Mac, open Settings → Advanced → Local Service → Connection details. On the simulator,
 pair with a fresh owner device link for the local server, then open Settings → Account →
 Connection details. Check the server name, schema, endpoint and Connected. Stop the server,
-refresh each view and check for Unavailable. Confirm external links wait for Continue,
-publisher offers cannot connect and a saved notification opt-out survives re-pairing.
-Use signed devices for the OS prompt and delivery checks.
+refresh each view and check for Unavailable. Confirm external links wait for Continue
+and publisher offers cannot connect. On signed devices, verify an unpaired launch stays
+silent and foreground pairing prompts once. Deny permission, return to the app and check
+the blocked status. Allow alerts in system settings and return to the app. Send a request
+and check the project, question and summary with previews visible.
 
 ## Review and merge
 

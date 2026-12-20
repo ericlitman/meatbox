@@ -15,11 +15,9 @@ struct MacPairingView: View {
                         try await workspace.requestApproval(account, display: display)
                     },
                     cancel: nil,
-                    verify: workspace.verify, join: { link, offer, device, enabled in
-                        try await workspace.join(link, offer: offer, device: device,
-                                                 notifications: enabled)
-                    }, finish: workspace.finishPairing,
-                    delivering: { workspace.notifications?.state.delivering == true })
+                    verify: workspace.verify, join: { link, offer, device in
+                        try await workspace.join(link, offer: offer, device: device)
+                    }, finish: workspace.finishPairing)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 surface.measurePairing(height)
             }
