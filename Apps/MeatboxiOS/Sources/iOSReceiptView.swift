@@ -34,8 +34,10 @@ struct IOSReaderDestination: View {
                     }
             } else if detail.status.editable || correcting.wrappedValue {
                 IOSRequestReaderView(store: store, request: request, files: app.attachments,
-                                     transport: app.sessions.transport, correcting: correcting,
-                                     base: editing, retarget: retarget, advance: advance)
+                                     transport: app.sessions.transport,
+                                     allowLiveActivity: !app.interactiveDemo,
+                                     correcting: correcting, base: editing,
+                                     retarget: retarget, advance: advance)
                     .id(editing == nil)
                     .id(seed)
             } else {

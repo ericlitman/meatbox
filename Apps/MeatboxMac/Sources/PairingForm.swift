@@ -15,19 +15,28 @@ struct PairingForm: View {
     let join: (PairingInvitation, PairingOffer, String) async throws -> Void
     let finish: () -> Void
     var openInbox: () -> Void = {}
+    var openingSample = false
+    #if os(iOS)
+        var openSampleInbox: (() -> Void)?
+        var focusHeading: Binding<Bool>?
+        @Environment(\.horizontalSizeClass) var horizontalSizeClass
+        @Environment(\.verticalSizeClass) var verticalSizeClass
+        @Environment(\.dynamicTypeSize) var dynamicTypeSize
+        @AccessibilityFocusState var headingFocused: Bool
+        @State var scanning = false
+        @State var noCamera = false
+        @State var requestingApproval = false
+        @State var viewportSize: CGSize = .zero
+    #endif
     @State private var input = ""
     @State private var address = ""
     @State private var changing = false
     @State private var help = false
-    @State private var attempt: Task<Void, Never>?
+    @State var attempt: Task<Void, Never>?
     @State private var problem: PairingProblem?
     @State private var inspected: PairingInvitation?
-    @State private var preview: PairingOffer?
-    @State private var connected = false
-    #if os(iOS)
-        @State private var scanning = false
-        @State private var noCamera = false
-    #endif
+    @State var preview: PairingOffer?
+    @State var connected = false
 
     private var isLink: Bool {
         input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("meatbox:")
@@ -56,53 +65,31 @@ struct PairingForm: View {
         Group {
             #if os(iOS)
                 ScrollView {
-                    if connected {
-                        content.containerRelativeFrame(.vertical)
-                    } else {
-                        content
-                    }
+                    iosScrollContent
                 }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
                 .scrollDismissesKeyboard(.interactively)
-                .navigationTitle(preview == nil ? "Connect your inbox" : "")
-                .navigationBarTitleDisplayMode(preview == nil ? .large : .inline)
-                .toolbar {
-                    if preview != nil, !connected {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Back", systemImage: "chevron.left", action: back)
-                                .tint(.primary)
-                                .disabled(attempt != nil)
-                        }
-                    } else if let cancel, preview == nil {
-                        ToolbarItem(placement: .cancellationAction) { Button(
-                            "Cancel",
-                            action: cancel
-                        ) }
-                    }
-                }
+                .navigationTitle(preview == nil && !isRegularEntry ? "Connect your inbox" : "")
+                .navigationBarTitleDisplayMode(
+                    preview == nil && !isRegularEntry ? .large : .inline
+                )
+                .toolbar { iosToolbar }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if connected {
                         Button(action: openInbox) {
-                            Text("Open Inbox").frame(maxWidth: .infinity)
+                            Text("Open Meatbox").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(ReaderButton(primary: true))
+                        .frame(maxWidth: Appearance.measure)
+                        .frame(maxWidth: .infinity)
                         .padding(Appearance.inset).background(.bar)
-                    } else {
-                        VStack(spacing: 12) {
-                            if preview == nil {
-                                Button { stop(); scanning = true } label: {
-                                    Label("Scan QR code", systemImage: "qrcode.viewfinder")
-                                        .frame(maxWidth: .infinity)
-                                }.buttonStyle(ReaderButton(primary: true))
-                                paste.buttonStyle(.bordered).controlSize(.large)
-                                    .buttonBorderShape(.roundedRectangle(radius: 10))
-                            } else {
-                                actions
-                            }
-                        }.padding(Appearance.inset).background(.bar)
+                    } else if showsBottomBar {
+                        iosBottomBar
                     }
                 }
+                .onChange(of: viewportSize.width > 0, initial: true) { restoreHeadingFocus() }
             #else
-                content
+                content()
             #endif
         }
         .onChange(of: link, initial: true) {
@@ -127,12 +114,12 @@ struct PairingForm: View {
 }
 
 extension PairingForm {
-    private var content: some View {
+    func content(regularEntry: Bool = false, inlineActions: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if let preview {
                 confirmation(preview)
             } else {
-                entry
+                entry(regularEntry: regularEntry, inlineActions: inlineActions)
             }
             if let problem {
                 Label(problem.message, systemImage: "exclamationmark.triangle")
@@ -148,7 +135,7 @@ extension PairingForm {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var paste: some View {
+    var paste: some View {
         Button {
             #if os(iOS)
                 replace(UIPasteboard.general.string ?? "", inspect: true)
@@ -162,10 +149,14 @@ extension PairingForm {
         }
     }
 
-    @ViewBuilder private var entry: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder private func entry(regularEntry: Bool, inlineActions: Bool) -> some View {
+        VStack(alignment: .leading, spacing: regularEntry ? 24 : 8) {
             #if os(macOS)
                 Text("Connect your inbox").font(Appearance.question)
+            #else
+                if regularEntry {
+                    iosRegularHeading
+                }
             #endif
             Text("Use the link or code from your Meatbox server.").font(Appearance.body)
                 .foregroundStyle(palette.detail).lineSpacing(Appearance.leading)
@@ -177,6 +168,32 @@ extension PairingForm {
         #else
             paste.buttonStyle(ReaderButton(primary: true))
         #endif
+        credentialsFields
+        if !isLink, attempt == nil, server == nil || !servers.isEmpty {
+            #if os(iOS)
+                RequestApproval(candidates: servers, address: address, request: requestApproval,
+                                active: $requestingApproval)
+                    .disabled(openingSample)
+            #else
+                RequestApproval(candidates: servers, address: address, request: requestApproval)
+            #endif
+        }
+        #if os(iOS)
+            if inlineActions {
+                iosInlineActions(regularEntry: regularEntry)
+            }
+        #endif
+        DisclosureGroup("Where do I find this?", isExpanded: $help) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("On a connected device, open Settings and choose Add Device.")
+            }.padding(.top, 8)
+        }.tint(palette.detail).foregroundStyle(palette.detail)
+        #if os(iOS)
+            iosSampleEntry
+        #endif
+    }
+
+    private var credentialsFields: some View {
         VStack(alignment: .leading, spacing: 8) {
             SecureField("Link or code", text: Binding(get: { input }, set: { replace($0) }),
                         prompt: Text("Link or code").foregroundColor(palette.metadata))
@@ -188,18 +205,23 @@ extension PairingForm {
                 .submitLabel(.continue)
             #endif
                 .onSubmit {
-                    if !input.isEmpty {
+                    if !input.isEmpty, !openingSample {
                         proceed()
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    Button(actionTitle, systemImage: "arrow.right.circle.fill") { proceed() }
-                        .labelStyle(.iconOnly).font(.title2)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
-                        .disabled(attempt != nil || input.isEmpty)
-                        .frame(width: Appearance.target, height: Appearance.target)
-                        .contentShape(Rectangle())
+                    #if os(iOS)
+                        PairingSubmitButton(title: actionTitle, empty: input.isEmpty) { proceed() }
+                            .disabled(attempt != nil || input.isEmpty || openingSample)
+                    #else
+                        Button(actionTitle, systemImage: "arrow.right.circle.fill") { proceed() }
+                            .labelStyle(.iconOnly).font(.title2)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
+                            .disabled(attempt != nil || input.isEmpty)
+                            .frame(width: Appearance.target, height: Appearance.target)
+                            .contentShape(Rectangle())
+                    #endif
                 }
             if attempt != nil {
                 HStack { ProgressView("Checking link…"); Button("Cancel") { stop() } }
@@ -214,16 +236,9 @@ extension PairingForm {
         }
         .controlSize(.large)
         #if os(iOS)
+            .disabled(openingSample)
             .textInputAutocapitalization(.never)
         #endif
-        if !isLink, attempt == nil, server == nil || !servers.isEmpty {
-            RequestApproval(candidates: servers, address: address, request: requestApproval)
-        }
-        DisclosureGroup("Where do I find this?", isExpanded: $help) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("On a connected device, open Settings and choose Add Device.")
-            }.padding(.top, 8)
-        }.tint(palette.detail).foregroundStyle(palette.detail)
     }
 
     @ViewBuilder private var serverField: some View {
@@ -283,12 +298,12 @@ extension PairingForm {
         return "Continue"
     }
 
-    private func back() {
+    func back() {
         stop()
         preview = nil
     }
 
-    private var actions: some View {
+    var actions: some View {
         HStack {
             #if os(macOS)
                 Button("Back", action: back)
@@ -311,7 +326,7 @@ extension PairingForm {
 }
 
 extension PairingForm {
-    private func stop() {
+    func stop() {
         attempt?.cancel()
         attempt = nil
         inspected = nil
@@ -324,7 +339,7 @@ extension PairingForm {
         }
     }
 
-    private func replace(_ text: String, inspect: Bool = false) {
+    func replace(_ text: String, inspect: Bool = false) {
         stop()
         preview = nil
         connected = false

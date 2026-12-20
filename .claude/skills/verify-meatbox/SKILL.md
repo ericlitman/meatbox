@@ -45,11 +45,12 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
   archival print table, literal HTML markup, image inspection, Play changing to Pause and both
   blind samples. `ask_back`, `correction`, `detach` and `reattach` cover the clarification, updated
   response and return from the titled review window.
+- `hover` requires an applied Hover on the collapsed Open Meatbox button followed by the
+  Open Inbox peek button. The pill must be visible and Preview on hover enabled. The test leaves
+  preferences alone. A peek already visible at launch cannot prove the transition.
 - `window_raise` and `window_close` require raising the detached field notes window, observing
   it as main or focused, then closing it and observing its disappearance. The borderless notch
-  panel has no window close button. Collapsed-notch `Hover` is omitted because `NotchPanel` sets
-  `ignoresMouseEvents = true` while collapsed, so `bombadil-macos` reports `com.apple.WindowManager`
-  occlusion before moving the pointer.
+  panel has no window close button.
 
 Match each applied action to the preceding `fixtureControls` paths and resulting `fixture`
 snapshot within the same trace. The fixture specification also rejects action errors, truncated
@@ -91,7 +92,7 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 `MeatboxMac` stores per-user state in `UserDefaults` under the bundle's `CFBundleIdentifier` (`com.meatbox.mac` for the default build), `~/.meatbox`, and `~/Library/Application Support/Meatbox`. Two GUI instances cannot run side by side under the same macOS user.
 
-- Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account.
+- Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account or any host whose `~/.meatbox` holds a real publisher profile. Build release `meatbox-cli` and unsigned `MeatboxMac` on `<build-host>`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `<test-host>`, and pass `--app <path/to/Meatbox.app>` and `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` under `caffeinate -u -i -d -s` so the display stays unlocked during the run.
 - Pass `--disposable-account` to `scripts/bombadil-mac.sh`. The script refuses to launch without it and refuses to start if `Meatbox`, `meatbox serve`, or any port `7420` listener is already active. It checks again after the build, before it launches anything.
 - One run at a time per macOS user: the script holds `${TMPDIR:-/tmp}/meatbox-bombadil-<uid>.lock` until it exits. If a killed run leaves the directory behind, remove it after confirming no run is active.
 - Use a fresh empty `--out` directory for every campaign, replay and shrink. Omit it to allocate a unique temporary directory.
