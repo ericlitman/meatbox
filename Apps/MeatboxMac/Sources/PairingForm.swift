@@ -77,7 +77,7 @@ struct PairingForm: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if connected {
                         Button(action: openInbox) {
-                            Text("Open Inbox").frame(maxWidth: .infinity)
+                            Text("Open Meatbox").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(ReaderButton(primary: true))
                         .frame(maxWidth: Appearance.measure)

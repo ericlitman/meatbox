@@ -225,6 +225,7 @@ jobs:
           assert app["com.apple.developer.aps-environment"] == "production"
           assert app["keychain-access-groups"][0] == prefix + "com.meatbox.enrollment"
           assert delivery in app["keychain-access-groups"]
+          assert helper["com.apple.application-identifier"] == app["com.apple.application-identifier"]
           assert helper["keychain-access-groups"] == [delivery]
           assert "com.apple.developer.aps-environment" not in helper and "aps-environment" not in helper
           assert "keychain-access-groups" not in cli

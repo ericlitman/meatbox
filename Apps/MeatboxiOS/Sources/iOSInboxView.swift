@@ -381,7 +381,7 @@ extension IOSInboxView {
         .safeAreaInset(edge: .top, spacing: 0) {
             sampleTopInset
         }
-        .navigationTitle("Inbox")
+        .navigationTitle("Meatbox")
         .navigationBarTitleDisplayMode(.large)
     }
 

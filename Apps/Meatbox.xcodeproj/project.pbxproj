@@ -418,7 +418,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\"\n";
+			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\" && /bin/sh \"$SRCROOT/MeatboxMac/check-bundle-identity.sh\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
 		};
 	};
 	rootObject = B00000000000000000000001;
