@@ -78,7 +78,7 @@ function observe(state: State) {
   const alert = state.alert != null || visible.some(n => n.type === "Alert");
   const targets: Record<string, Record<string, string | number>> = {};
   function target(key: string, n?: Element) {
-    if (!n || n.isEnabled !== "1" || n.isHittable !== "1" || alert) return;
+    if (!n || n.isEnabled !== "1" || n.isHittable === "0" || alert) return;
     const type = n.type;
     for (const attr of ["name", "label"] as const) {
       const value = n[attr];

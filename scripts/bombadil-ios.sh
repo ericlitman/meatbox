@@ -213,7 +213,7 @@ def run(a, cleanup):
                a.wda_url, campaign, stage, a.fixtures, a.driver, "--bundle-id", a.bundle_id,
                "--wda-url", a.wda_url, "--simulator-udid", a.udid, "--source-format", "xml",
                "--exclude-attributes",
-               "accessible,nativeAccessibilityElement,nativeFrame,minValue,maxValue",
+               "accessible,hittable,nativeAccessibilityElement,nativeFrame,minValue,maxValue",
                "--no-simulator-hid"]
     if a.mjpeg_url:
         command.extend(["--mjpeg-url", a.mjpeg_url])
