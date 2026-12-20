@@ -18,11 +18,18 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
     ) {
         coordinator.alerts.failed(error)
     }
+
+    func application(
+        _: UIApplication, didReceiveRemoteNotification _: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        await coordinator.refresh() ? .newData : .failed
+    }
 }
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private var launchURL: URL?
+    private var polling: Task<Void, Never>?
 
     private var coordinator: IOSAppCoordinator? {
         (UIApplication.shared.delegate as? MeatboxiOSApp)?.coordinator
@@ -61,13 +68,26 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillResignActive(_: UIScene) {
         coordinator?.approval.stop()
+        polling?.cancel()
     }
 
     func sceneDidBecomeActive(_: UIScene) {
+        polling?.cancel()
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshIgnoringCancellation()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
         guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
         coordinator.monitorApprovals()
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
+    }
+
+    private func refreshIgnoringCancellation() async {
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        _ = await Task { await coordinator.refresh() }.value
     }
 }
 

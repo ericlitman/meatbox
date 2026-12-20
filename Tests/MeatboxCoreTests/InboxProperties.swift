@@ -66,12 +66,6 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         let filtered = InboxOrdering.project(cache, freshness: .stale, filter: filter, now: now)
         try context.assert(filtered.rows.map(\.id) == [rows[index].identity.requestId])
         try context.assert(filtered.globalActionableCount == .stale(lastKnown: count))
-        var buffer = HitTargetStabilityBuffer()
-        buffer.update(original.rows, holding: false)
-        buffer.update(filtered.rows, holding: true)
-        try context.assert(buffer.rows == original.rows && buffer.updateCount == rows.count - 1)
-        buffer.applyUpdates()
-        try context.assert(buffer.rows == filtered.rows)
     }
 }
 

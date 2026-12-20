@@ -128,7 +128,10 @@ public actor SyncEngine {
     }
 
     func confirm(_ pending: PendingSubmission, request: DecisionRequest) async throws {
-        guard pending.isPermission, freshness == .live, !syncing
+        while syncing {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        guard pending.isPermission, freshness == .live
         else { throw InboxError.invalidAction("live confirmation") }
         syncing = true
         defer { release() }

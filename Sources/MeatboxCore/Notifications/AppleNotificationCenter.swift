@@ -16,14 +16,19 @@ public protocol NotificationCenterClient: AnyObject {
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
+    private let received: @MainActor () -> Void
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
     private var generation = 0
     private var registering: Int?
 
-    public init(_ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void) {
+    public init(
+        _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void,
+        received: @escaping @MainActor () -> Void
+    ) {
         self.center = center
         startRegistration = register
+        self.received = received
         super.init()
         center.delegate = self
     }
@@ -119,6 +124,10 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 }
 
 extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
+    private func receivedPush() {
+        received()
+    }
+
     public nonisolated func userNotificationCenter(
         _: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
@@ -126,6 +135,7 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
         guard let event = NotificationEvent(userInfo: content.userInfo) else { return [] }
         guard await controller?.accepts(event) == true else { return [] }
         if notification.request.trigger is UNPushNotificationTrigger {
+            await receivedPush()
             let (title, body) = (content.title, content.body)
             guard await controller?.foregroundPush(event, title: title, body: body) == true
             else { return [] }
