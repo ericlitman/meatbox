@@ -262,6 +262,16 @@
             value["url"] == .string(url) && value["command"] == nil
         }
 
+        private static func adoptable(
+            _ current: JSONValue, as server: JSONValue, url: String?
+        ) -> Bool {
+            if current == .null || current == server && server["headers"] == nil {
+                return true
+            }
+            guard let url, ours(current, url) else { return false }
+            return server == .null || server["headers"]?["Authorization"]?.string != nil
+        }
+
         private func change(
             _ host: String,
             _ project: String,
@@ -276,15 +286,8 @@
                 return
             }
             let actual = try Self.fingerprint(current)
-            let adoptMatch = current == server && server["headers"] == nil
-            let adoptURL = url.map {
-                Self.ours(current, $0)
-                    && (server == .null || server["headers"]?["Authorization"]?.string != nil)
-            } ?? false
-            guard prior == actual || (prior == nil && (current == .null || adoptMatch || adoptURL))
-            else {
-                throw T3Error.foreignEntry
-            }
+            guard prior == actual || prior == nil && Self.adoptable(current, as: server, url: url)
+            else { throw T3Error.foreignEntry }
             if current == server {
                 if prior == nil {
                     record.hosts[host]?.entries[project] = actual
