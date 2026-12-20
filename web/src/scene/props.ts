@@ -128,20 +128,7 @@ function cooler(scene: T.Scene) {
   contact(unit, [0, 0.002, 0], 1.14, 0.94, 0.59)
   contact(unit, [0, 0.004, 0], 0.66, 0.64, 0.74)
   contact(unit, [0, 0.55, -0.337], 1, 2.2, 0.54).rotation.x = 0
-  const waste = joint(unit, 'discardedCups')
-  const starters = [
-    [-0.38, 0.38, 1],
-    [-0.17, 0.57, 2.6],
-    [0.18, 0.36, 0.6],
-    [0.37, 0.24, 2],
-    [0.27, 0.75, 4.6],
-  ]
-  for (const [x, z, angle] of starters) {
-    const cup = crumpledCup(angle)
-    mesh(waste, cup, ivory, [x, 0.039, z]).rotation.y = angle
-    contact(waste, [x, 0.003, z], 0.21, 0.16, 0.8)
-  }
-  return { unit, waste, starterCount: starters.length, coldTap: taps[1] }
+  return { unit, coldTap: taps[1] }
 }
 
 export function crumpledCup(angle: number) {

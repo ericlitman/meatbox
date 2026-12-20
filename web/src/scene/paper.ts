@@ -15,7 +15,7 @@ export const workZ = -0.017
 export const skew = -0.082
 export const overflowThreshold = 6
 
-function form(serial: number) {
+export function form(serial: number) {
   return texture(608, 784, (ctx) => {
     ctx.fillStyle = '#faf8f2'
     ctx.fillRect(0, 0, 608, 784)

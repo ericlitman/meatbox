@@ -1,4 +1,6 @@
 import * as T from 'three'
+import { createVisitors } from './visitors'
+import type { VisitorKind } from './visitorRig'
 import { createAirplane } from './airplane'
 import { createSeated } from './seated'
 import type { createCharacter } from './character'
@@ -47,6 +49,7 @@ export function createBehaviors(
   const marks = createInkMarks(head, desk.desk)
   const trash = createTrashOverflow(scene, papers, ritual)
   const trip = createCoolerTrip(scene, worker, props, papers, ritual)
+  const visitors = createVisitors(scene, desk, trip.water)
   const paperAirplane = createAirplane(scene, papers, ritual)
   const seated = createSeated(worker, ritual)
   const requests: { kind: Behavior; options?: Options }[] = []
@@ -441,7 +444,23 @@ export function createBehaviors(
     )
   }
 
-  function schedule(dt: number) {
+  function needsRoom(kind: Behavior | Act | null) {
+    return (
+      kind === 'cooler' ||
+      kind === 'waterCoolerCalm' ||
+      kind === 'waterCoolerInterrupt' ||
+      kind === 'trashOverflow' ||
+      kind === 'chairSpin' ||
+      kind === 'clockWatch' ||
+      kind === 'posterStare'
+    )
+  }
+
+  function schedule(dt: number, reduced: boolean) {
+    const request = requests[0]
+    const reserved = request && needsRoom(request.kind)
+    visitors.update(dt, needsRoom(active), reduced || reserved)
+    const visitor = visitors.active()
     marks.update(dt)
     trip.update(dt)
     if (!active) {
@@ -449,9 +468,9 @@ export function createBehaviors(
       nextIdle -= dt
     }
     if (!ritual.idle()) return
-    const request = requests[0]
     const { stackCount, queueCount } = papers.state()
-    if (stackCount >= overflowThreshold) {
+    if (visitor === 'deliveryGuy' || (visitor && reserved)) return
+    if (stackCount >= overflowThreshold && !visitor) {
       if (request?.kind === 'trashOverflow') requests.shift()
       return episode('trashOverflow')
     }
@@ -472,13 +491,16 @@ export function createBehaviors(
       return episode(request.kind, request.options)
     }
     if (stackCount <= 1 && nextIdle <= 0) {
-      const available = idleActs.filter((act) => act !== previousIdle)
+      const available = idleActs.filter(
+        (act) => act !== previousIdle && (!visitor || !needsRoom(act)),
+      )
       return idleEpisode(available[randInt(0, available.length - 1)])
     }
     if (next > 0) return
     const choices = acts.filter(
       (act) =>
         act !== previous &&
+        (!visitor || !needsRoom(act)) &&
         (act !== 'foreheadDesk' || papers.roomForBurst()) &&
         (act !== 'cooler' || papers.state().stackCount < 12),
     )
@@ -495,7 +517,8 @@ export function createBehaviors(
     if (active === 'screamHands') drawScream(time)
     if (tug) drawTie()
     seated.draw()
-    trip.draw(time)
+    if (visitors.active() !== 'coolerWoman') trip.draw(time)
+    visitors.draw(time)
   }
   return {
     schedule,
@@ -504,6 +527,10 @@ export function createBehaviors(
     triggerBehavior(kind: Behavior, options?: Options) {
       requests.push({ kind, options })
     },
+    triggerVisitor(kind: VisitorKind) {
+      visitors.triggerVisitor(kind, needsRoom(active))
+    },
+    getVisitorState: visitors.getVisitorState,
     getTrashState: trash.state,
     getCupCount: trip.count,
     getPuddleOpacity: trip.opacity,

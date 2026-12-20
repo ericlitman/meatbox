@@ -8,7 +8,7 @@ export function randomVerdict() {
   return verdicts[T.MathUtils.randInt(0, verdicts.length - 1)]
 }
 
-function impression(word: string) {
+export function impression(word: string) {
   return texture(512, 192, (ctx) => {
     ctx.strokeStyle = ctx.fillStyle = ink
     ctx.lineWidth = 19

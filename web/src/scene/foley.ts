@@ -71,6 +71,48 @@ export function createFoley(context: AudioContext, room: AudioNode) {
     }
 
     switch (cue) {
+      case 'janitorFootstep':
+        rustle(0, 0.28, 735, 0.092, 0.05, 325)
+        knock(0.081, 0.23, 124, 62, 0.071)
+        break
+      case 'womanFootstep':
+        click(0, 1220, 0.051)
+        knock(0.015, 0.17, 175, 91, 0.051)
+        rustle(0.08, 0.123, 645, 0.075)
+        break
+      case 'suitFootstep':
+        knock(0, 0.18, 181, 85, 0.08)
+        click(0, 1720, 0.088)
+        click(0.068, 872, 0.046)
+        break
+      case 'cartRoll':
+        rustle(0, 0.52, 264, 0.214, 0.168, 391, 1.83)
+        for (let i = 0; i < 5; i++) knock(i * 0.074, 0.09, 143, 83, 0.026)
+        click(0.2, 1390, 0.032)
+        break
+      case 'broomSweep':
+        rustle(0, 0.67, 1060, 0.164, 0.263, 4130)
+        rustle(0.12, 0.54, 3820, 0.072, 0.182, 1240)
+        rustle(0.4, 0.17, 720, 0.103)
+        break
+      case 'dustpanSet':
+      case 'dustpanClose':
+        click(0, 1810, 0.11)
+        knock(0.015, 0.27, 432, 389, 0.046)
+        knock(0.032, 0.18, 225, cue === 'dustpanSet' ? 89 : 166, 0.068)
+        break
+      case 'deskBayOpen':
+      case 'deskBayClose':
+        rustle(0, 0.65, 416, 0.25, 0.264, 815)
+        click(0.56, 1340, 0.14)
+        knock(0.58, 0.25, 164, cue === 'deskBayOpen' ? 124 : 83, 0.096)
+        break
+      case 'paperReamLoad':
+      case 'paperStackDrop':
+        rustle(0, 0.24, 642, 0.34)
+        rustle(0.02, 0.39, 2610, 0.116, 0.059, 830)
+        knock(0.008, 0.22, 156, cue === 'paperReamLoad' ? 81 : 107, 0.125)
+        break
       case 'fingerTap':
         knock(0, 0.104, 362, 207, 0.047)
         click(0, 1470, 0.049)

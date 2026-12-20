@@ -32,6 +32,8 @@ declare global {
       }
       triggerBehavior(kind: Behavior, options?: Options): void
       getTrashState: ReturnType<typeof createBehaviors>['getTrashState']
+      triggerVisitor: ReturnType<typeof createBehaviors>['triggerVisitor']
+      getVisitorState: ReturnType<typeof createBehaviors>['getVisitorState']
       getCupCount(): number
       getForeheadMarkOpacity(): number
       getPuddleOpacity(): number
@@ -80,7 +82,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       frames++
       clock.update(dt)
       papers.update(dt, director.active() !== 'foreheadDesk')
-      ritual.update(dt, director.schedule(dt))
+      ritual.update(dt, director.schedule(dt, motion.matches))
       actor.update(frames * dt, ritual.phase())
     }
   }
@@ -166,6 +168,8 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       ...clock.state(),
     }),
     triggerBehavior: director.triggerBehavior,
+    triggerVisitor: director.triggerVisitor,
+    getVisitorState: director.getVisitorState,
     getTrashState: director.getTrashState,
     getCupCount: director.getCupCount,
     getPuddleOpacity: director.getPuddleOpacity,

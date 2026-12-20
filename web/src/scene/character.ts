@@ -180,7 +180,7 @@ function eye(head: T.Group, side: number, name: string) {
   return { eye, lid, pupil, brow }
 }
 
-function face(neck: T.Group) {
+export function face(neck: T.Group, style = hairstyle) {
   const head = joint(neck, 'head', [0, 0.196, 0.059])
   head.rotation.set(0.19, -0.084, -0.047)
   sculpt(head, skin, [
@@ -233,7 +233,7 @@ function face(neck: T.Group) {
     tongue.position.set(0, -level * 0.026, 0.005)
     lip.position.y = -0.13 - level * 0.017
   }
-  hairstyle(head)
+  style(head)
   return {
     head,
     mouth,
@@ -267,18 +267,32 @@ function leg(pelvis: T.Group, side: number, name: string) {
   return { hip, knee, foot }
 }
 
-function arm(torso: T.Group, side: number, name: string) {
+export function arm(
+  torso: T.Group,
+  side: number,
+  name: string,
+  fabric = shirt,
+  cuff = seams,
+  long = false,
+) {
   const shoulder = joint(torso, name + 'Shoulder', [side * 0.168, 0.493, 0.129])
   const upper = joint(shoulder, 'upperArm')
   const elbow = joint(shoulder, name + 'Elbow')
   const forearm = joint(elbow, 'forearm')
   const hand = joint(elbow, name + 'Hand')
-  oval(shoulder, shirt, [0, 0, 0], [0.077, 0.079, 0.09])
-  limb(upper, skin, [0, 1, 0], 0.054, 0.041)
-  limb(upper, shirt, [0, 0.71, 0], 0.078, 0.063)
-  limb(upper, seams, [0, 0.75, 0], 0.074, 0.062)
-  oval(elbow, skin, [0, 0, 0], [0.042, 0.04, 0.042])
-  limb(forearm, skin, [0, 1, 0], 0.04, 0.024)
+  oval(shoulder, fabric, [0, 0, 0], [0.077, 0.079, 0.09])
+  if (long) {
+    limb(upper, fabric, [0, 1, 0], 0.077, 0.059)
+    oval(elbow, fabric, [0, 0, 0], [0.061, 0.061, 0.061])
+    limb(forearm, fabric, [0, 0.94, 0], 0.059, 0.041)
+    limb(forearm, cuff, [0, 1, 0], 0.054, 0.038)
+  } else {
+    limb(upper, skin, [0, 1, 0], 0.054, 0.041)
+    limb(upper, fabric, [0, 0.71, 0], 0.078, 0.063)
+    limb(upper, cuff, [0, 0.75, 0], 0.074, 0.062)
+    oval(elbow, skin, [0, 0, 0], [0.042, 0.04, 0.042])
+    limb(forearm, skin, [0, 1, 0], 0.04, 0.024)
+  }
   oval(hand, skin, [0, 0, 0], [0.032, 0.024, 0.031])
   oval(hand, skin, [0, 0.001, 0.027], [0.049, 0.022, 0.043])
   const fingers: { finger: T.Group; tip: T.Group }[] = []

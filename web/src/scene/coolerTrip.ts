@@ -41,8 +41,8 @@ export function createCoolerTrip(
   }))
   const water = createWater(scene, props)
   const { x, z } = props.unit.position
-  const tube: Point = [x + 0.274, 0.489, z + 0.07]
-  const tap: Point = [x + 0.076, 0.544, z + 0.218]
+  const tube = water.tube.toArray()
+  const tap = water.tap.toArray()
   const out: Point = [x + 0.097, 0.562, z + 0.449]
   const chest: Point = [0.941, 1.114, -1.829]
   let held = false
@@ -401,6 +401,7 @@ export function createCoolerTrip(
     visitPoster,
     draw,
     update: water.update,
+    water,
     count: water.count,
     opacity: water.opacity,
   }

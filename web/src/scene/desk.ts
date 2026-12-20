@@ -36,7 +36,8 @@ function createStamp(parent: T.Group) {
   function press(depth: number) {
     plunger.position.y = 0.123 - depth * compression
     flipCarriage.rotation.x = Math.PI * T.MathUtils.smoothstep(depth, 0.1, 0.79)
-    flipCarriage.position.y = 0.061 - 0.027 * depth - 0.018 * T.MathUtils.smoothstep(depth, 0.72, 1)
+    flipCarriage.position.y =
+      0.061 - 0.027 * depth - 0.018 * T.MathUtils.smoothstep(depth, 0.72, 1)
     stampShadow.position.x = stampRoot.position.x
     stampShadow.position.z = stampRoot.position.z
     stampShadow.material.opacity = 0.6 * Math.exp(-24 * (stampRoot.position.y - desktop))
@@ -110,6 +111,22 @@ function createTop(parent: T.Group) {
   ).rotation.x = -Math.PI / 2
 }
 
+function serviceBay(parent: T.Group, steel: T.Material, trim: T.Material, x: number) {
+  const tray = joint(parent, x > 0 ? 'feeder' : 'output', [x, 0.497, -0.403])
+  box(tray, steel, [0, 0.026, 0], [0.378, 0.184, 0.02], 0.005)
+  box(tray, trim, [0, 0.06, -0.023], [0.149, 0.027, 0.032], 0.005)
+  box(tray, steel, [0, -0.055, 0.235], [0.369, 0.016, 0.464])
+  for (const side of [-1, 1]) {
+    box(tray, trim, [side * 0.181, -0.025, 0.234], [0.012, 0.067, 0.459])
+  }
+  const stack = joint(tray, 'paperStack', [0, -0.047, 0.222])
+  const handle = joint(tray, 'pull', [0, 0.061, -0.042])
+  function slide(open: number) {
+    tray.position.z = -0.403 - 0.438 * open
+  }
+  return { stack, handle, slide }
+}
+
 export function createDesk(scene: T.Scene) {
   const desk = joint(scene, 'desk')
   const enamel = texture(512, 512, (ctx) => {
@@ -149,5 +166,7 @@ export function createDesk(scene: T.Scene) {
   box(desk, trim, [-0.69, 0.716, 0], [0.47, 0.03, 0.804])
   contact(desk, [0, 0.001, 0], 3.5, 2.1, 0.67)
   createTop(desk)
-  return { desk, ...createDrawer(desk, steel), ...createStamp(desk) }
+  const feeder = serviceBay(desk, steel, trim, 0.685)
+  const output = serviceBay(desk, steel, trim, -0.685)
+  return { desk, feeder, output, ...createDrawer(desk, steel), ...createStamp(desk) }
 }

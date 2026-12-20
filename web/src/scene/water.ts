@@ -6,7 +6,7 @@ import { crumpledCup, type createProps } from './props'
 const { smoothstep, randFloat } = T.MathUtils
 
 export function createWater(scene: T.Scene, props: ReturnType<typeof createProps>) {
-  const { unit, starterCount: starters, coldTap } = props
+  const { unit, coldTap } = props
   const paper = material(0xfffefa, { side: T.DoubleSide })
   const water = material(0x47ade5, {
     transparent: true,
@@ -97,7 +97,32 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     return { ball, shadow }
   }
 
-  const litter: ReturnType<typeof createBall>[] = []
+  const starters = [
+    [-0.38, 0.38, 1],
+    [-0.17, 0.57, 2.6],
+    [0.18, 0.36, 0.6],
+    [0.37, 0.24, 2],
+    [0.27, 0.75, 4.6],
+  ]
+  const ivory = material(0xdadcd9)
+  const litter = starters.map(([dx, dz, angle]) => {
+    const x = unit.position.x + dx
+    const z = unit.position.z + dz
+    const ball = mesh(scene, crumpledCup(angle), ivory, [x, 0.039, z])
+    ball.rotation.y = angle
+    return { ball, shadow: contact(scene, [x, 0.003, z], 0.21, 0.16, 0.8) }
+  })
+  const collected: typeof litter = []
+
+  function collect(cup: (typeof litter)[number]) {
+    const index = litter.indexOf(cup)
+    if (index < 0) return
+    litter.splice(index, 1)
+    cup.ball.visible = false
+    cup.shadow.material.opacity = 0
+    collected.push(cup)
+  }
+
   let current = createBall()
   let retired: ReturnType<typeof createBall> | undefined
   let retiring = 0
@@ -159,10 +184,10 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
       flight = Infinity
       landed = false
       litter.push(current)
-      current = retired ?? createBall()
+      current = retired ?? collected.pop() ?? createBall()
       current.ball.visible = false
       current.ball.scale.setScalar(1)
-      retired = starters + litter.length > 45 ? litter.shift() : undefined
+      retired = litter.length > 45 ? litter.shift() : undefined
       retiring = 0
     }
   }
@@ -199,9 +224,13 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
   return {
     update,
     draw,
+    litter,
+    collect,
+    tube: new T.Vector3(unit.position.x + 0.274, 0.489, unit.position.z + 0.07),
+    tap: new T.Vector3(unit.position.x + 0.076, 0.544, unit.position.z + 0.218),
     spill,
     release,
-    count: () => Math.min(45, starters + litter.length + Number(landed)),
+    count: () => Math.min(45, litter.length + Number(landed)),
     opacity: () => wet.opacity,
   }
 }
