@@ -133,7 +133,7 @@ extension SetupSession {
             try await workspace.activate(account, setupOwned: true)
             remote = nil
             try proposal.finish()
-            try await edit()
+            try await continueSetup(.connect)
         }
     }
 }

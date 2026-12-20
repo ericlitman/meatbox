@@ -3,18 +3,21 @@
     import Foundation
 
     @MainActor public final class T3Integration {
-        public enum Publisher {
-            case ready(HostProviders.Runner)
-            case unavailable(InstallationOutcome)
-        }
-
         public private(set) var publishers: [String: Publisher] = [:]
         public private(set) var outcomes: [String: InstallationOutcome] = [:]
-        public private(set) var names: [String: String] = [:]
         let owner: HTTPInboxTransport
         let client: T3MCPClient
         let file: URL
         private var record: T3Record
+        private var publisherScopes: [String: PublisherScope] = [:]
+        public var names: [String: String] {
+            record.labels ?? [:]
+        }
+
+        public var projectRule: T3Selection {
+            record.projectRule ?? .all(excluding: [])
+        }
+
         public private(set) var pending: Set<String> = []
 
         public init(owner: HTTPInboxTransport, client: T3MCPClient, file: URL) throws {
@@ -31,7 +34,7 @@
         public func inventory(keeping edits: ProjectSelection?) async throws -> ProjectSelection {
             let server = client.server
             let items = try await Self.scanProjects(client)
-            let rule = edits?.rule ?? record.projectRule ?? .all(excluding: [])
+            let rule = edits?.rule ?? projectRule
             let known = (record.projects.knownIDs ?? []).union(edits?.knownIDs ?? [])
             return try ProjectSelection(inventory: items, local: server.environmentId,
                                         home: server.home, rule: rule, knownIDs: known,
@@ -47,8 +50,7 @@
         }
 
         private func sync(
-            _ selections: [String: T3Selection],
-            setup: ProjectSelection?
+            _ selections: [String: T3Selection], setup: ProjectSelection?
         ) async throws {
             let capabilities = try await client.call("orchestrator_capabilities")
             guard capabilities["runtimeMode"] == .string("full-access")
@@ -57,10 +59,11 @@
             let endpoint = try await owner.sessionInfo().publicUrl
             pending = Set(record.hosts.keys).subtracting(hosts.keys)
             outcomes = Dictionary(uniqueKeysWithValues: pending.map { ($0, .offline) })
+            publisherScopes.removeAll()
             publishers = outcomes.mapValues { .unavailable($0) }
-            names = hosts.mapValues { $0["label"]?.string ?? "" }
-            record.labels = hosts.compactMapValues { $0["label"]?.string }
-            names[client.server.environmentId] = "This Mac"
+            let offline = names.filter { pending.contains($0.key) }
+            record.labels = hosts.mapValues { $0["label"]?.string ?? "" }
+                .merging(offline) { current, _ in current }
             if let setup {
                 record.projectRule = setup.rule
                 record.projects.knownIDs = setup.knownIDs.union(record.projects.knownIDs ?? [])
@@ -106,7 +109,7 @@
                 pending.insert(host)
                 outcomes[host] = try InstallationOutcome(failure: error)
             }
-            guard endpoint.scheme == "https" else { return }
+            guard endpoint.scheme == "https", let scope = publisherScopes[host] else { return }
             do {
                 let result = local ? localCapabilities : try await client.call(
                     "orchestrator_capabilities", ["environmentId": .string(host)]
@@ -114,7 +117,7 @@
                 let providers = try HostProviders(result)
                 if providers.needsPublisher {
                     publishers[host] = providers.runner
-                        .map(Publisher.ready) ?? .unavailable(.restricted)
+                        .map { .ready($0, scope) } ?? .unavailable(.restricted)
                 }
             } catch {
                 try Task.checkCancellation()
@@ -148,6 +151,11 @@
             let selection = record.projectRule?.instances(items, host: host) ?? selection
             record.selections[host] = selection
             let mapped = try await syncProjects(items, host: host, selection: selection)
+            let all = selection.isUnrestricted && projectRule.isUnrestricted
+            if all || !mapped.isEmpty {
+                publisherScopes[host] = PublisherScope(allowAllProjects: all,
+                                                       projectIds: all ? [] : Set(mapped.values))
+            }
             let scope = try JSONValue.object([
                 "environmentId": .string(host),
                 "projects": JSONValue(encoding: mapped),
@@ -305,12 +313,6 @@
 
         var needsCleanup: Bool {
             record.hosts.values.contains(where: \.revoked)
-        }
-
-        static func installed(in folder: URL) throws -> Bool {
-            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "json" }
-                .contains { try T3Record.load($0).registered }
         }
 
         private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {

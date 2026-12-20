@@ -1,6 +1,16 @@
 import MeatboxCore
 import SwiftUI
 
+enum SetupStep: String {
+    case launch = "Meatbox"
+    case otherHost = "Server on another host"
+    case deviceApproval = "Device approval"
+    case t3Approval = "Connect T3 Code"
+    case projects = "Projects"
+    case installing = "Installing"
+    case complete = "Setup"
+}
+
 private struct SetupField: ViewModifier {
     let icon: String?
     let focused: Bool
@@ -147,10 +157,7 @@ struct SetupView<Handle: View>: View {
     }
 
     private var paused: Bool {
-        session.selection.scope == .selected && session.selection.count == 0
-            && [.failed, .restricted, .awaitingAuthorization].allSatisfy {
-                session.outcomes[$0] == nil
-            }
+        session.outcomes.isEmpty
     }
 
     private var completion: some View {
@@ -172,7 +179,8 @@ struct SetupView<Handle: View>: View {
                     .font(Appearance.metadata).foregroundStyle(palette.received)
                 Text("Meatbox is ready").font(Appearance.question)
             }
-            Text(session.selection.summary).foregroundStyle(palette.detail)
+            Text(session.workspace.t3Integration.projectRule.label)
+                .foregroundStyle(palette.detail)
             VStack(spacing: 6) {
                 ForEach(InstallationOutcome.allCases, id: \.self) { status in
                     if let hosts = session.outcomes[status] {
@@ -189,7 +197,7 @@ struct SetupView<Handle: View>: View {
                 }
             }
             HStack {
-                Button("Edit projects", action: session.editProjects)
+                Button("Edit projects") { session.begin(.editProjects) }
                     .buttonStyle(ReaderButton.quiet)
                 Spacer()
                 Button("Add Device") { session.showingCode = true }

@@ -210,6 +210,13 @@ impl Database {
         )? {
             tx.execute_batch(include_str!("../migrations/0008_remote_enrollment.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=9)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0009_publisher_grants.sql"))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;

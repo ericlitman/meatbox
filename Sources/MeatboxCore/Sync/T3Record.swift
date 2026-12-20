@@ -67,6 +67,16 @@
     }
 
     public extension T3Integration {
+        static func registered(in file: URL) throws -> Bool {
+            try T3Record.load(file).registered
+        }
+
+        static func installed(in folder: URL) throws -> Bool {
+            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .contains { try T3Record.load($0).registered }
+        }
+
         nonisolated static func pairingHost(
             _ environment: String,
             available: Set<String>,

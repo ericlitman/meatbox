@@ -363,3 +363,105 @@ async fn publisher_state_tracks_cli_enrollment_for_one_environment() {
     }
     assert_eq!(state().await.2["publisher"], "absent");
 }
+
+#[tokio::test]
+async fn owner_grants_are_single_use_environment_bound_and_never_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(
+        dir.path().into(),
+        "https://inbox.example".into(),
+        true,
+        Webhooks::PublicOnly,
+    )
+    .await
+    .unwrap();
+    let router = service.router();
+    let owner = service.bootstrap_token.as_deref();
+    let project = post(
+        router.clone(),
+        "/v1/projects",
+        owner,
+        json!({"slug":"demo"}),
+    )
+    .await
+    .1;
+    let project = &project["projectId"];
+    let db = rusqlite::Connection::open(dir.path().join("meatbox.sqlite3")).unwrap();
+    let mint = |token, body| post(router.clone(), "/v1/pair/grants", token, body);
+    let exchange = |body| post(router.clone(), "/v1/pair/grants/exchange", None, body);
+    for (all, ids) in [
+        (false, json!([])),
+        (true, json!([project])),
+        (false, json!([project, project])),
+    ] {
+        let body = json!({"environmentId":"test","allowAllProjects":all,"approvedProjectIds":ids});
+        assert_eq!(mint(owner, body).await.0, 400);
+    }
+    for (n, host, all, ids) in [
+        (1, "explicit", false, json!([project])),
+        (2, "all", true, json!([])),
+        (3, "expired", true, json!([])),
+    ] {
+        let scope = json!({"environmentId":host,"allowAllProjects":all,"approvedProjectIds":ids});
+        assert_eq!(mint(None, scope.clone()).await.0, 401);
+        let (status, grant) = mint(owner, scope.clone()).await;
+        assert_eq!(status, 201);
+        assert_eq!(
+            db.query_row(
+                "SELECT expires_at-created_at FROM publisher_grants WHERE environment_id=?",
+                [host],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            300
+        );
+        let path = format!("{PATH}?publisherEnvironmentId={host}");
+        let state = || send(router.clone(), request("GET", &path, owner), Value::Null);
+        let before = state().await.2;
+        assert_eq!(before["requests"], json!([]));
+        assert_eq!(before["publisher"], "absent");
+        let credential = format!("cred_{}", B64.encode([n; 16]));
+        let token = format!("mbx_publisher_{credential}.{}", B64.encode([n; 32]));
+        let mut body = json!({"grant":grant["grant"],"environmentId":"wrong",
+            "proposedCredentialId":credential,"proposedTokenHash":hex::encode(Sha256::digest(&token))});
+        assert_eq!(exchange(body.clone()).await.0, 403);
+        body["environmentId"] = json!(host);
+        if host == "expired" {
+            db.execute(
+                "UPDATE publisher_grants SET expires_at=0 WHERE environment_id=?",
+                [host],
+            )
+            .unwrap();
+            assert_eq!(exchange(body).await.0, 410);
+            continue;
+        }
+        let mut wrong_secret = body.clone();
+        wrong_secret["grant"] = json!(format!("{}x", grant["grant"].as_str().unwrap()));
+        assert_eq!(exchange(wrong_secret).await.0, 403);
+        assert_eq!(
+            exchange(body.clone()).await,
+            (200, json!({"status":"completed"}))
+        );
+        assert_eq!(exchange(body).await.0, 403);
+        assert_eq!(state().await.2["publisher"], "enrolled");
+        let session = send(
+            router.clone(),
+            request("GET", "/v1/session", Some(&token)),
+            Value::Null,
+        )
+        .await
+        .2;
+        assert_eq!(session["credentialId"], credential);
+        assert_eq!(session["credentialKind"], "publisher");
+        assert_eq!(session["allowedOperations"], json!(["publish"]));
+        assert_eq!(session["allowAllProjects"], all);
+        assert_eq!(session["allowedProjectIds"], ids);
+        assert!(session["workflowEnvironmentId"].is_null());
+        assert_eq!(
+            post(router.clone(), "/v1/pair/grants", Some(&token), scope)
+                .await
+                .0,
+            403
+        );
+    }
+}

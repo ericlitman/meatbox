@@ -2,16 +2,6 @@ import AppKit
 import MeatboxCore
 import Observation
 
-enum SetupStep: String {
-    case launch = "Meatbox"
-    case otherHost = "Server on another host"
-    case deviceApproval = "Device approval"
-    case t3Approval = "Connect T3 Code"
-    case projects = "Projects"
-    case installing = "Installing"
-    case complete = "Setup"
-}
-
 struct LinkedHost: Identifiable {
     enum System: String {
         case mac = "macOS"
@@ -68,7 +58,7 @@ final class SetupSession {
     var query = ""
     var pinned = false
     var skipped = false
-    var returnToHost = false
+    var intent = T3SetupIntent.connect
     private var operation: Task<Void, Never>?
     private var unsaved: ProjectSelection?
     private var invitation: PairingInvitation?
@@ -137,7 +127,7 @@ final class SetupSession {
         selection = ProjectSelection()
         unsaved = nil
         linkedHosts = nil
-        returnToHost = false
+        intent = .connect
         query = ""
         pinned = false
         skipped = false
@@ -155,7 +145,8 @@ final class SetupSession {
     func back() {
         guard step != .installing else { return }
         cancel()
-        step = step == .deviceApproval || step == .t3Approval && returnToHost ? .otherHost : .launch
+        let choosingHost = step == .t3Approval && intent == .chooseServerHost
+        step = step == .deviceApproval || choosingHost ? .otherHost : .launch
     }
 
     func lock() {
@@ -179,7 +170,7 @@ final class SetupSession {
             } catch {
                 guard !Task.isCancelled else { return }
                 if step == .installing {
-                    step = .projects
+                    step = intent == .editProjects ? .projects : .t3Approval
                 }
                 code = nil
                 handle(error)
@@ -208,6 +199,7 @@ final class SetupSession {
 extension SetupSession {
     func connect(_ server: SetupServer) {
         guard !busy else { return }
+        intent = .connect
         selected = server.id
         if SetupFixtures.enabled {
             step = .t3Approval
@@ -228,7 +220,7 @@ extension SetupSession {
             } else {
                 try await workspace.installLocal()
             }
-            try await edit()
+            try await continueSetup(.connect)
         }
     }
 
@@ -275,7 +267,7 @@ extension SetupSession {
                     throw PairingProblem.changed
                 }
                 try await connect(account)
-                try await edit()
+                try await continueSetup(.connect)
             } else {
                 let link = try PairingInvitation(input, server: address)
                 let preview = try await link.inspect()
@@ -298,20 +290,29 @@ extension SetupSession {
             self.invitation = nil
             self.offer = nil
             await workspace.finishPairing(notifications)
-            try await edit()
+            try await continueSetup(.connect)
         }
     }
 
-    func editProjects() {
+    func begin(_ intent: T3SetupIntent) {
         if workspace.preview {
-            step = .projects
+            step = intent == .editProjects ? .projects : .t3Approval
             return
         }
-        run { [self] in try await edit() }
+        run { [self] in try await continueSetup(intent) }
     }
 
-    func edit() async throws {
+    func continueSetup(_ intent: T3SetupIntent) async throws {
         try Task.checkCancellation()
+        self.intent = intent
+        let destination = try workspace.t3Integration.destination(
+            for: intent, account: workspace.current?.id, root: workspace.root
+        )
+        if destination == .hosts {
+            linkedHosts = try await workspace.t3Integration.linkedHosts()
+            step = .otherHost
+            return
+        }
         guard let owner = workspace.transport, let current = workspace.current else {
             throw PairingProblem.unreachable
         }
@@ -321,12 +322,16 @@ extension SetupSession {
         let edits = verified == current ? unsaved : nil
         verified = current
         selected = servers.first { $0.account == current }?.id
-        returnToHost = false
         step = .t3Approval
-        selection = try await workspace.t3Integration.projects(owner: owner, root: workspace.root,
-                                                               keeping: edits)
-        unsaved = nil
-        step = .projects
+        if destination == .picker {
+            selection = try await workspace.t3Integration.projects(
+                owner: owner, root: workspace.root, keeping: edits
+            )
+            unsaved = nil
+            step = .projects
+        } else {
+            try await install(destination == .installAll ? ProjectSelection() : nil)
+        }
     }
 
     func openOtherHost() {
@@ -345,17 +350,16 @@ extension SetupSession {
 
     func authorize(copyCode: Bool) {
         if SetupFixtures.enabled {
-            step = returnToHost ? .otherHost : .projects
+            switch intent {
+            case .chooseServerHost: step = .otherHost
+            case .editProjects: step = .projects
+            case .connect: step = .complete
+            }
             return
         }
         run { [self] in
             try await workspace.t3Integration.authorize(copyCode: copyCode)
-            if returnToHost {
-                linkedHosts = try await workspace.t3Integration.linkedHosts()
-                step = .otherHost
-            } else {
-                try await edit()
-            }
+            try await continueSetup(intent)
         }
     }
 
@@ -366,19 +370,24 @@ extension SetupSession {
             return
         }
         let frozen = selection
+        run { [self] in try await install(frozen) }
+    }
+
+    private func install(_ selection: ProjectSelection?) async throws {
         step = .installing
-        run { [self] in
-            guard let owner = workspace.transport, verified == workspace.current else {
-                throw PairingProblem.changed
-            }
-            do {
-                outcomes = try await workspace.t3Integration.install(frozen, owner: owner,
-                                                                     root: workspace.root)
-            } catch T3Error.reconnect {
-                unsaved = frozen
-                throw T3Error.reconnect
-            }
-            step = .complete
+        guard let owner = workspace.transport, verified == workspace.current else {
+            throw PairingProblem.changed
         }
+        do {
+            outcomes = try await workspace.t3Integration.install(
+                selection, owner: owner, root: workspace.root
+            )
+        } catch T3Error.reconnect {
+            if intent == .editProjects {
+                unsaved = selection
+            }
+            throw T3Error.reconnect
+        }
+        step = .complete
     }
 }

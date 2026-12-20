@@ -34,6 +34,13 @@ pub(super) fn hash(value: &str) -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
+pub(super) fn valid_environment(env: &str) -> bool {
+    !env.is_empty()
+        && env
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 async fn create(
     State(db): State<App>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -43,11 +50,7 @@ async fn create(
     let purpose = input.purpose.as_deref().unwrap_or("owner_device");
     match (purpose, input.environment_id.as_deref()) {
         ("owner_device", None) => (),
-        ("publisher" | "workflow_publisher", Some(env))
-            if !env.is_empty()
-                && env
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) => {}
+        ("publisher" | "workflow_publisher", Some(env)) if valid_environment(env) => {}
         _ => return Err(INVALID),
     }
     let purpose = purpose.to_string();
@@ -158,11 +161,11 @@ fn publisher_state(
             AND purpose='publisher' AND status IN ('pending','approved') AND expires_at>?3
         ) THEN 'pending' WHEN EXISTS (
             SELECT 1 FROM credentials c
-            JOIN credential_project_grants g USING(account_id,credential_id)
+            LEFT JOIN credential_project_grants g USING(account_id,credential_id)
             WHERE c.account_id=?1 AND c.kind='publisher' AND c.label='T3 ' || ?2
             AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?3)
             AND c.workflow_environment_id IS NULL AND c.allowed_operations_json='["publish"]'
-            AND NOT c.allow_all_projects
+            AND (c.allow_all_projects OR g.project_id IS NOT NULL)
         ) THEN 'enrolled' ELSE 'absent' END"#,
         params![account.account_id, environment, at],
         |row| row.get(0),

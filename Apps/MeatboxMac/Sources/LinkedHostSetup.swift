@@ -7,40 +7,43 @@ extension MacT3Integration {
     ) async throws {
         stopPublisherObservers()
         hostNames = integration.names
+        outcomes = integration.outcomes
+        projectRule = integration.projectRule
         let account = try await owner.verifyIdentity()
         guard account.endpoint.scheme == "https" else { return }
         let migrationSeq = try await owner.sessionInfo().migrationSeq ?? 0
         for (host, publisher) in integration.publishers {
-            let command = LinkedHostSetup.publisherCommand(
-                url: account.endpoint.absoluteString, accountId: account.id.stringValue,
-                key: account.key, environment: host
-            )
+            func command(_ grant: String?) -> String {
+                LinkedHostSetup.publisherCommand(
+                    url: account.endpoint.absoluteString, accountId: account.id.stringValue,
+                    key: account.key, environment: host, grant: grant
+                )
+            }
             let runner: HostProviders.Runner
+            let scope: PublisherScope
             switch publisher {
             case let .unavailable(reason):
-                publisherStatus[host] = "Publisher setup · \(reason.rawValue)"
-                manualCommands[host] = command
+                publisherStatus[host] = .unavailable(reason)
+                manualCommands[host] = command(nil)
                 continue
-            case let .ready(selected):
+            case let .ready(selected, projects):
                 runner = selected
+                scope = projects
             }
             let purpose = LinkedHostSetup.publisherPurpose(for: account, migrationSeq: migrationSeq)
             let setup = LinkedHostSetup(host: host, purpose: purpose, client: client)
             do {
-                let rollout = try await setup.startPublisher(command, runner: runner, owner: owner)
-                switch rollout {
-                case .outdatedServer:
-                    publisherStatus[host] = "Publisher setup · update the Meatbox server"
-                case .enrolled:
-                    publisherStatus[host] = "Publisher enrolled"
-                case .running:
-                    publisherStatus[host] = "Publisher setup · compare the code in T3 Code"
-                    observePublisher(host, purpose: purpose, command: command, owner: owner)
+                let status = try await setup.startPublisher(
+                    scope: scope, command: { command($0) }, runner: runner, owner: owner
+                )
+                publisherStatus[host] = status
+                if status == .running {
+                    observePublisher(host, purpose: purpose, command: command(nil), owner: owner)
                 }
             } catch {
                 try Task.checkCancellation()
-                publisherStatus[host] = "Publisher setup unavailable"
-                manualCommands[host] = command
+                publisherStatus[host] = .unavailable(.failed)
+                manualCommands[host] = command(nil)
             }
         }
     }
@@ -53,6 +56,7 @@ extension MacT3Integration {
         publisherStatus.removeAll()
         manualCommands.removeAll()
         hostNames.removeAll()
+        outcomes.removeAll()
     }
 
     private func observePublisher(
@@ -65,10 +69,10 @@ extension MacT3Integration {
                     try await setup.waitForPublisher(owner: owner)
                 }
                 try Task.checkCancellation()
-                publisherStatus[host] = "Publisher enrolled"
+                publisherStatus[host] = .enrolled
             } catch {
                 guard !Task.isCancelled else { return }
-                publisherStatus[host] = "Publisher setup incomplete"
+                publisherStatus[host] = .incomplete
                 manualCommands[host] = command
             }
             publisherObservers[host] = nil
