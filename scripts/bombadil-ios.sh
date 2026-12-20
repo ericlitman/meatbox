@@ -33,7 +33,7 @@ def output(*args):
 
 
 def get(url):
-    return json.loads(output("curl", "-fsS", url))
+    return json.loads(output("curl", "-fsS", "--connect-timeout", "5", "--max-time", "10", url))
 
 
 def idle(url, campaign=None):
@@ -43,7 +43,8 @@ def idle(url, campaign=None):
         session = base + "/session/" + quote(status["sessionId"], safe="")
         app = get(session + "/wda/activeAppInfo")["value"]
         if app["processArguments"]["env"].get("MEATBOX_BOMBADIL") == campaign:
-            output("curl", "-fsS", "-X", "DELETE", session)
+            output("curl", "-fsS", "--connect-timeout", "5", "--max-time", "10", "-X", "DELETE",
+                   session)
             status = get(base + "/status")
     require("sessionId" in status and status["sessionId"] is None
             and status["value"]["ready"] is True, f"WDA is busy or not ready at {url}")
@@ -228,9 +229,10 @@ def run(a, cleanup):
                 process.wait()
 
 
-def result(phase, before, after, live):
+def result(phase, before, after, live, baseline):
     inbox = after["screen"] == "inbox"
-    restored = inbox and not after["query"] and after["hasRows"]
+    listed = inbox and not after["query"] and after["rows"] > 0
+    restored = listed and after["rows"] >= baseline
     card = after["screen"] == "card" and bool(after["active"])
     proof = after["active"] == "Keep this proof identifier?"
     return {
@@ -240,10 +242,11 @@ def result(phase, before, after, live):
                   and (after["noMatches"] if live else after["proofOnly"]),
         "reset": before["query"] and restored,
         "filters": after["screen"] == "filters",
-        "select": inbox and after["scope"] == "To answer",
+        "select": inbox and after["scope"] == "To answer" and not after["otherSections"]
+                  and after["rows"] > 0,
         "clear": before["scope"] == "To answer" and restored and not after["scope"],
         "settings": after["settings"],
-        "done": before["settings"] and restored,
+        "done": before["settings"] and listed,
         "open": card and (live or proof),
         "actions": after["screen"] == "actions",
         "ask": after["asking"],
@@ -278,6 +281,7 @@ def summarize(a):
     covered = set()
     for path in paths:
         before = pending = targets = None
+        baseline = 0
         seen = set()
         try:
             command = [a.bombadil, "trace", "--json", path]
@@ -295,8 +299,11 @@ def summarize(a):
                     fatal += controls["fatalLogs"]
                     nonfatal += controls["nonfatalLogs"]
                     violations.update(v["name"] for v in meta.get("violations") or [])
-                    if after["screen"] == "inbox" and after["hasRows"]:
+                    if after["screen"] == "inbox" and after["rows"]:
                         seen.add("inbox")
+                    if not baseline and after["screen"] == "inbox" and not after["query"] \
+                            and not after["scope"]:
+                        baseline = after["rows"]
                     action = meta.get("action")
                     if action:
                         tag, = action
@@ -306,7 +313,7 @@ def summarize(a):
                             pending = None
                         elif tag != "Wait":
                             pending = applied(action, before, targets, a.live)
-                        if pending and result(*pending, after, a.live):
+                        if pending and result(*pending, after, a.live, baseline):
                             seen.add(pending[0])
                             pending = None
                     before, targets = after, controls["targets"]

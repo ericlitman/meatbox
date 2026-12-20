@@ -12,11 +12,13 @@ const fatalMarkers = [
   "Terminating app due to uncaught exception", "panicked at", "EXC_BAD_ACCESS", "EXC_CRASH",
   "SIGABRT", "SIGSEGV", "SIGTRAP", "SIGBUS", "0x8badf00d",
 ];
+const loadErrorPattern =
+  /^(?:Offline|You’re offline|Can’t reach (?:your )?server|This device was disconnected|Server update required|Couldn’t load inbox)(?: · |$)/;
 const lifecycleDaemons = new Set([
   "runningboardd", "SpringBoard", "ReportCrash", "assertiond", "backboardd",
 ]);
 const daemonFatalPattern =
-  /\b(?:crash\w*|terminat\w*|jetsam|watchdog|0x8badf00d|abort\w*|killed|saved crash|formulating fatal)\b|\.ips\b|\b(?:with|by)\s+signal\b|\bsignal\s+\d+\b/i;
+  /\b(?:crash\w*|terminat\w*|jetsam\s+(?:kill\w*|event|exit)|watchdog|0x8badf00d|abort\w*|killed|saved crash|formulating fatal)\b|\.ips\b|\b(?:with|by)\s+signal\b|\bsignal\s+\d+\b/i;
 
 function isFatalLog(entry: string): boolean {
   if (fatalMarkers.some(m => entry.includes(m))) return true;
@@ -38,7 +40,6 @@ type Element = {
   isEnabled: string;
   isHittable: string;
   isVisible: string;
-  rect?: { x: number; y: number; width: number; height: number };
   children?: Element[];
 };
 
@@ -67,7 +68,12 @@ function observe(state: State) {
   const texts = visible.filter(n => n.type === "StaticText").map(n => n.label);
   const field = visible.find(n => n.type === "SearchField");
   const search = field?.value === field?.placeholderValue ? "" : field?.value ?? "";
-  const rows = buttons.filter(n => n.label?.includes("Choose from "));
+  const rows = visible.filter(n => n.type === "Cell").flatMap(flatten).filter(n =>
+    n.type === "Button" && n.isVisible === "1" &&
+    !!n.children?.some(c => c.type === "StaticText"));
+  const headers = visible.filter(n => n.type === "StaticText" && n.traits?.includes("Header"));
+  const sections = headers.map(n => n.label);
+  const otherSections = sections.includes("Answered") || sections.includes("Reference");
   const proof = rows.find(n => n.label?.startsWith(question + ","));
   const searching = !!field && (field.isFocused === "1" || !!button("close") ||
     !!button("Cancel") || visible.some(n => n.type === "Keyboard"));
@@ -80,8 +86,7 @@ function observe(state: State) {
       (n.placeholderValue === "Question" || n.value === "Question"));
   const back = button("BackButton") ?? button("Inbox");
   const reader = !!back && !!button("Request actions");
-  const header = visible.find(n => n.type === "StaticText" && n.traits?.includes("Header"));
-  const active = reader ? header?.label ?? "" : "";
+  const active = reader ? headers[0]?.label ?? "" : "";
   const receipt = texts.indexOf("Your answer");
   const choice = button(answer);
   const selected = choice?.value === "1" || !!choice?.traits?.split(", ").includes("Selected");
@@ -100,10 +105,6 @@ function observe(state: State) {
         targets[key] = { type, [attr]: value };
         return;
       }
-    }
-    if (n.rect && n.rect.width > 0 && n.rect.height > 0) {
-      const { x, y, width, height } = n.rect;
-      targets[key] = { x: x + width / 2, y: y + height / 2 };
     }
   }
 
@@ -132,7 +133,8 @@ function observe(state: State) {
   }
   const facts = {
     screen, query: search, scope, settings, asking, active, selected, sendEnabled,
-    searching, hasRows: rows.length > 0, proofOnly: !!proof && texts.includes("To answer, 1"),
+    searching, rows: rows.length, otherSections,
+    proofOnly: !!proof && rows.length === 1 && sections.includes("To answer, 1") && !otherSections,
     noMatches: texts.includes("No matches"),
     receipt: receipt >= 0, shorter: receipt >= 0 && texts[receipt + 1] === answer,
   };
@@ -142,20 +144,24 @@ function observe(state: State) {
     foreground: state.appState === "runningForeground", responsive: state.responsive === true,
     crashes: state.crashes.length, hangs: state.hangs.length, alert,
     error: state.actionError != null,
+    loadError: texts.some(t => !!t && loadErrorPattern.test(t)),
   };
   return { facts, controls };
 }
 
 type Facts = ReturnType<typeof observe>["facts"];
-const inbox = (s: Facts) => s.screen === "inbox" && !s.query && s.hasRows;
+let baseline = 0;
+const inbox = (s: Facts) => s.screen === "inbox" && !s.query && s.rows > 0;
+const restored = (s: Facts) => inbox(s) && s.rows >= baseline;
 const card = (s: Facts) => s.screen === "card" && !!s.active && (!fixture || s.active === question);
 const results = {
   focus: (s: Facts) => s.searching,
   search: (s: Facts) => s.query === query && (fixture ? s.proofOnly : s.noMatches),
-  reset: inbox,
+  reset: restored,
   filters: (s: Facts) => s.screen === "filters",
-  select: (s: Facts) => s.screen === "inbox" && s.scope === "To answer",
-  clear: (s: Facts) => inbox(s) && !s.scope,
+  select: (s: Facts) =>
+    s.screen === "inbox" && s.scope === "To answer" && !s.otherSections && s.rows > 0,
+  clear: (s: Facts) => restored(s) && !s.scope,
   settings: (s: Facts) => s.settings,
   done: inbox,
   open: card,
@@ -177,6 +183,9 @@ const controls = extract((raw: JSON) => observe(raw as State).controls)
 
 const surface = extract((raw: JSON) => {
   const { facts, controls: { targets } } = observe(raw as State);
+  if (!baseline && facts.screen === "inbox" && !facts.query && !facts.scope) {
+    baseline = facts.rows;
+  }
   if (pending && results[route[step]](facts)) {
     step++;
     pending = false;
@@ -194,6 +203,7 @@ export const noHangs = always(() => controls.current.hangs === 0);
 export const noActionErrors = always(() => !controls.current.error);
 export const noUnexpectedAlerts = always(() => !controls.current.alert);
 export const noFatalLogs = always(() => controls.current.fatalLogs === 0);
+export const noInboxLoadError = always(() => !controls.current.loadError);
 
 function transition(phase: Phase) {
   return always(now(() => surface.current.phase === phase && surface.current.trigger)
