@@ -364,7 +364,7 @@ extension IOSInboxView {
             }
             .background(.bar)
         }
-        .navigationTitle("Inbox")
+        .navigationTitle("Meatbox")
         .navigationBarTitleDisplayMode(.large)
     }
 
