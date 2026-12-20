@@ -14,7 +14,8 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private var pendingVisit: MacSurface.Page?
     private var layout: NotchLayout?
     private(set) var hideCollapsed = true
-    var hoverExpanded = false
+    private(set) var hoverEnabled = false
+    var hover = NotchHover()
     private var outline: NSWindow?
     private var dragging = false
     private var cancelled = false
@@ -44,6 +45,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         surface.visiting && (surface.detached ? detached?.isKeyWindow == true : panel.isKeyWindow)
     }
 
+    var attachedOpen: Bool {
+        !surface.detached && surface.page != .collapsed
+    }
+
     func displayChanged() {
         if let detached, let display = detached.screen ?? NSScreen.working {
             detached.fit(on: display)
@@ -60,7 +65,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func outsideClick() {
-        guard panel.visiting || surface.page == .peek, panel.attachedSheet == nil,
+        guard attachedOpen, panel.attachedSheet == nil,
               NSApp.modalWindow == nil,
               !dragging, !surface.workspace.joining else { return }
         dismiss()
@@ -133,8 +138,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         panel.relinquishKey()
         panel.captureOutgoing(host)
         surface.navigate(.collapsed)
-        screen = nil
         position()
+        if panel.motion == nil {
+            screen = nil
+        }
         if keyboard, let previous, NSApp.isActive, !previous.isActive {
             previous.activate()
         }
@@ -156,17 +163,21 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         position()
     }
 
-    func setHideCollapsed(_ hidden: Bool) {
-        hideCollapsed = hidden
-        if hidden, surface.page == .peek {
+    func setAttention(hideCollapsed: Bool, hoverEnabled: Bool) {
+        self.hideCollapsed = hideCollapsed
+        self.hoverEnabled = hoverEnabled
+        if hideCollapsed && surface.page == .peek || !hoverEnabled && hover.isOpen {
             dismiss()
-        } else {
-            position()
+            return
         }
+        if !hoverEnabled {
+            cancelHover()
+        }
+        position()
     }
 
-    func position() {
-        guard let target = display() else {
+    func position(underPointer: NSScreen? = nil) {
+        guard let target = display(underPointer: underPointer) else {
             cancelHover()
             layout = nil
             panel.orderOut(nil)
@@ -184,11 +195,10 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                                   frame: targetFrame(for: next, geometry: geometry),
                                   hideCollapsed: hideCollapsed, displayID: target.displayID,
                                   reduced: reduced)
-        if updated.hidden {
-            cancelHover()
-            guard panel.isVisible else { return }
-        }
         let visible = panel.isVisible
+        if updated.hidden, !visible {
+            return
+        }
         if visible, updated == layout, !panel.awaitingCrossfade {
             if panel.motion == nil {
                 surface.heavyAttachmentsReady = true
@@ -198,7 +208,12 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         let prior = layout?.mode ?? .collapsed
         layout = updated
         panel.didSettle = { [weak self] in
-            self?.surface.heavyAttachmentsReady = true
+            guard let self else { return }
+            surface.heavyAttachmentsReady = true
+            if !attachedOpen, screen != nil {
+                screen = nil
+                position()
+            }
         }
         panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
         if panel.motion == nil {
