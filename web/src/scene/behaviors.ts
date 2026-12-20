@@ -471,7 +471,7 @@ export function createBehaviors(
           : acts.find((act) => act === request.kind)
       return episode(request.kind, request.options)
     }
-    if (!queueCount && nextIdle <= 0) {
+    if (stackCount <= 1 && nextIdle <= 0) {
       const available = idleActs.filter((act) => act !== previousIdle)
       return idleEpisode(available[randInt(0, available.length - 1)])
     }

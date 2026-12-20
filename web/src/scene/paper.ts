@@ -191,10 +191,10 @@ export function createPaperFeed(desk: T.Group) {
   let collecting = false
 
   function update(dt: number, schedule = true) {
-    if (schedule && !incoming && !stack.length && !collecting) next -= dt
+    if (schedule) next -= dt
     if (next < 1e-9) {
-      if (!pending && !stack.length && !incoming) pending++
-      next = T.MathUtils.randFloat(20, 34)
+      if (stack.length + pending + Number(!!incoming) < 12) pending++
+      next = Math.random() < 0.22 ? T.MathUtils.randFloat(2.8, 6.2) : T.MathUtils.randFloat(11, 20)
     }
     if (!incoming && pending && stack.length < 12 && !collecting) {
       pending--

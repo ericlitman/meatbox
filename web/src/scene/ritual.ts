@@ -15,6 +15,7 @@ export const restLeft: HandPose = [0.232, desktop + 0.025, -0.151, -0.27, 0]
 export const restRight: HandPose = [-0.395, desktop + 0.025, -0.205, 0.22, 0]
 const drawerTravel = 0.246
 const lidAngle = Math.PI + 0.127
+const stampGagScale = 1 / 1.1
 
 export function onStamp([x, y, z]: Point, depth = 0): HandPose {
   const yaw = T.MathUtils.lerp(-1.12, 0.18, T.MathUtils.smoothstep(x, stampHome[0], -0.37))
@@ -156,7 +157,7 @@ export function createRitual(
   }
 
   function drawer(open: 0 | 1) {
-    return move(open ? 'drawerOpen' : 'drawerClose', 0.56, {
+    return move(open ? 'drawerOpen' : 'drawerClose', 0.56 * stampGagScale, {
       drawer: open,
       right: onDrawer(open),
       pad: storedPad(open),
@@ -164,35 +165,41 @@ export function createRitual(
   }
 
   function lid(open: boolean) {
-    return move(open ? 'inkPadOpen' : 'inkPadClose', 0.64, { lid: open ? lidAngle : 0 }, 0, () => {
-      pose.right = onLid(pose.pad, pose.lid)
-    })
+    return move(
+      open ? 'inkPadOpen' : 'inkPadClose',
+      0.64 * stampGagScale,
+      { lid: open ? lidAngle : 0 },
+      0,
+      () => {
+        pose.right = onLid(pose.pad, pose.lid)
+      },
+    )
   }
 
   function carryPad(to: Point, lift = 0) {
-    return move('carryInkPad', 0.59, { pad: to }, lift, () => {
+    return move('carryInkPad', 0.59 * stampGagScale, { pad: to }, lift, () => {
       pose.right = underPad(pose.pad)
     })
   }
 
   function carryStamp(to: Point, yaw = 0) {
-    return move('carryStamp', 0.65, { stamp: to, yaw }, 0.103, () => {
+    return move('carryStamp', 0.65 * stampGagScale, { stamp: to, yaw }, 0.103, () => {
       pose.right = onStamp(pose.stamp)
     })
   }
 
   function* press(onPaper: boolean, sheet: Sheet) {
     const phase = onPaper ? 'stampPaperThud' : 'stampInkPress'
-    yield move('poise', onPaper ? 0.45 : 0.19, { nod: -0.036 })
-    yield move(phase, onPaper ? 0.19 : 0.32, {
+    yield move('poise', (onPaper ? 0.45 : 0.19) * stampGagScale, { nod: -0.036 })
+    yield move(phase, (onPaper ? 0.19 : 0.32) * stampGagScale, {
       depth: 1,
       right: onStamp(pose.stamp, 1),
       nod: 0.075,
     })
     if (onPaper) sheet.imprint()
     emitCue(phase)
-    yield move(phase, 0.19, {})
-    yield move('springBack', 0.23, { depth: 0, right: onStamp(pose.stamp), nod: 0 })
+    yield move(phase, 0.19 * stampGagScale, {})
+    yield move('springBack', 0.23 * stampGagScale, { depth: 0, right: onStamp(pose.stamp), nod: 0 })
   }
 
   function* process(sheet: Sheet) {
@@ -224,7 +231,7 @@ export function createRitual(
     emitCue('chairCreak')
     yield move(
       'chairBack',
-      0.74,
+      0.74 * stampGagScale,
       {
         chair: 1,
         lean: 0.02,
@@ -238,12 +245,12 @@ export function createRitual(
       },
       0.155,
     )
-    yield move('reachDrawer', 0.34, { right: onDrawer(0) })
+    yield move('reachDrawer', 0.34 * stampGagScale, { right: onDrawer(0) })
     emitCue('drawerOpen')
     yield drawer(1)
     yield move(
       'reachInkPad',
-      0.56,
+      0.56 * stampGagScale,
       {
         right: underPad(pose.pad),
         palmUp: 1,
@@ -256,7 +263,7 @@ export function createRitual(
     yield carryPad(padDesk)
     yield move(
       'reachLid',
-      0.44,
+      0.44 * stampGagScale,
       {
         right: onLid(padDesk, 0),
         palmUp: 0,
@@ -267,25 +274,25 @@ export function createRitual(
     )
     yield lid(true)
     emitCue('inkPadOpen')
-    yield move('gripStamp', 0.58, { right: onStamp(stampHome), look: -0.23 }, 0.115)
+    yield move('gripStamp', 0.58 * stampGagScale, { right: onStamp(stampHome), look: -0.23 }, 0.115)
     yield carryStamp([padDesk[0], desktop + padHeight, padDesk[2]])
     yield* press(false, sheet)
     yield carryStamp(stampHome)
-    yield move('reachLid', 0.55, { right: onLid(padDesk, lidAngle), look: -0.36 }, 0.115)
+    yield move('reachLid', 0.55 * stampGagScale, { right: onLid(padDesk, lidAngle), look: -0.36 }, 0.115)
     yield lid(false)
     emitCue('inkPadClose')
-    yield move('gripPad', 0.44, { right: underPad(padDesk), palmUp: 1 }, 0.081)
+    yield move('gripPad', 0.44 * stampGagScale, { right: underPad(padDesk), palmUp: 1 }, 0.081)
     yield carryPad(padRaised)
     yield carryPad(padClear, 0.049)
     yield carryPad(storedPad(1))
-    yield move('reachDrawer', 0.42, { right: onDrawer(1), palmUp: 0, lean: 0.014 }, 0.143)
+    yield move('reachDrawer', 0.42 * stampGagScale, { right: onDrawer(1), palmUp: 0, lean: 0.014 }, 0.143)
     emitCue('drawerClose')
     yield drawer(0)
-    yield move('clearDrawer', 0.31, { right: [-0.33, 0.92, -0.59, 0.2, 0.17] })
+    yield move('clearDrawer', 0.31 * stampGagScale, { right: [-0.33, 0.92, -0.59, 0.2, 0.17] })
     emitCue('chairCreak')
     yield move(
       'chairForward',
-      0.72,
+      0.72 * stampGagScale,
       {
         chair: 0,
         turn: 0,
