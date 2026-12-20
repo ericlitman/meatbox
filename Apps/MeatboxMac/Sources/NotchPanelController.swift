@@ -76,6 +76,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
         if let detached {
             NSApp.activate()
             detached.makeKeyAndOrderFront(nil)
+            Task { await surface.workspace.refresh() }
         } else {
             visit(surface.destination)
         }
