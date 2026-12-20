@@ -8,7 +8,7 @@ purchase, or tell an agent what to fix. Your answer goes back to the thread that
 ## Run on Mac
 
 You need macOS 15 or later. Download
-[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/latest/download/Meatbox.dmg), open
+[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.1.2/Meatbox.dmg), open
 it, drag **Meatbox** to Applications, and open it.
 
 Or install it with Homebrew.
@@ -83,8 +83,7 @@ T3 Code agents call Meatbox's HTTP MCP tools directly. Read the
 
 ## Pair an iPhone
 
-Install Meatbox on your iPhone from [TestFlight](https://testflight.apple.com/join/sPZmghw7). If
-you prefer to build the iPhone app for your own Apple team, follow
+Build and install the iPhone app for your Apple team with
 [Signing and packaging](docs/signing-and-packaging.md).
 
 Your iPhone needs an HTTPS address it can reach. If you use Tailscale, connect both devices to
