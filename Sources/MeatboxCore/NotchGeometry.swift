@@ -112,7 +112,7 @@ public struct NotchGeometry: Equatable, Sendable {
         let width = neck?.width ?? 0
         let size = switch body {
         case .collapsed:
-            CGSize(width: neck == nil ? 68 : width + 12, height: neck == nil ? 24 : 20)
+            CGSize(width: neck == nil ? 68 : width + 12, height: 28)
         case let .peek(style):
             CGSize(
                 width: neck == nil ? 396 : max(width + 48, 416),

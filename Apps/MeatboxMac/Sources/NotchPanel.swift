@@ -108,7 +108,8 @@ final class NotchPanel: NSPanel {
                                      replacingShadow: replacing)
         motion = transition
         withoutActions {
-            prepareEnvelope(transition, reset: showing || changed)
+            let mode: EnvelopeFit = showing || changed ? .reset : .grow
+            applyEnvelope(from: transition.bounds, to: layout, mode: mode)
             if showing || layout.mode == .collapsed {
                 mark.frame = convertFromScreen(geometry.frame(for: .collapsed))
             }
@@ -148,6 +149,9 @@ final class NotchPanel: NSPanel {
         let target = transition.target
         let completion = didSettle
         withoutActions {
+            if layout.mode == .collapsed, !layout.hidden {
+                applyEnvelope(from: layout.frame, to: layout, mode: .fit)
+            }
             installShadow(layout)
             render(target, transition: transition)
             normalize(layout.frame)
@@ -156,8 +160,11 @@ final class NotchPanel: NSPanel {
             mark.isHidden = layout.hideCollapsed || target.content == 1
             if layout.hidden {
                 orderOut(nil)
-            } else if target.content == 0, layout.geometry.bridge == nil {
-                hideDecoration()
+            } else {
+                if target.content == 0, layout.geometry.bridge == nil {
+                    hideDecoration()
+                }
+                updatePointer()
             }
         }
         completion?()
@@ -258,24 +265,26 @@ extension NotchPanel {
         body.sizeOutgoing(to: convertFromScreen(transition.bounds).size)
     }
 
-    private func prepareEnvelope(_ transition: NotchMotion, reset: Bool) {
-        let layout = transition.layout
-        let geometry = layout.geometry
-        let needed = geometry.envelope(from: transition.bounds, to: layout.frame)
-        let panelFrame = reset ? needed.panel : frame.union(needed.panel)
-        let outer = reset ? needed.decoration : decoration.frame.union(needed.decoration)
-        if reset || frame != panelFrame {
+    private enum EnvelopeFit {
+        case grow, reset, fit
+    }
+
+    private func applyEnvelope(from start: CGRect, to layout: NotchLayout, mode: EnvelopeFit) {
+        let needed = layout.geometry.envelope(from: start, to: layout.frame)
+        let panelFrame = mode == .grow ? frame.union(needed.panel) : needed.panel
+        let outer = mode == .grow ? decoration.frame.union(needed.decoration) : needed.decoration
+        if mode == .reset || frame != panelFrame {
             setFrame(panelFrame, display: false)
             body.frame = contentView?.bounds ?? .zero
             body.maskLayer.frame = body.bounds
         }
-        if reset || decoration.frame != outer {
+        if mode == .reset || decoration.frame != outer {
             decoration.setFrame(outer, display: false)
             if let shadowTarget {
                 shadow.frame = decoration.convertFromScreen(shadowTarget.frame)
             }
         }
-        bridge.frame = geometry.bridge.map { decoration.convertFromScreen($0) } ?? .zero
+        bridge.frame = layout.geometry.bridge.map { decoration.convertFromScreen($0) } ?? .zero
         envelope = layout
     }
 
@@ -311,7 +320,10 @@ extension NotchPanel {
     @discardableResult
     func updatePointer(at point: CGPoint = NSEvent.mouseLocation) -> Bool {
         let over = bodyContainsScreenPoint(point)
-        let ignore = !visiting && !over && NSEvent.pressedMouseButtons == 0
+        let settledCollapsedPointerOutside = motion == nil && isVisible && !mark.isHidden &&
+            envelope?.mode == .collapsed && frame == envelope?.frame && !frame.contains(point)
+        let ignore = !visiting && !settledCollapsedPointerOutside && !over &&
+            NSEvent.pressedMouseButtons == 0
         if ignoresMouseEvents != ignore {
             ignoresMouseEvents = ignore
         }
