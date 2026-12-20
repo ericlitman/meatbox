@@ -653,23 +653,34 @@ with_seed_helper() {
   check_survivors || die "Meatbox process or port 7420 listener remained after $1"
 }
 
-ensure_local_account() {
+bootstrap_and_seed() {
   defaults write "$APP_BUNDLE_ID" localServiceStopped -bool false
+
+  local has_account=0
   if [ -f "$HOME/.meatbox/active" ] && [ -d "$HOME/.meatbox/server" ] &&
     defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1; then
-    return
+    has_account=1
   fi
-  printf 'Bootstrapping disposable local Meatbox account...\n'
-  if [ -n "$GUI_WRAPPER" ]; then
-    "$GUI_WRAPPER" "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
-  else
-    "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+
+  if [ "$has_account" -eq 0 ]; then
+    printf 'Bootstrapping disposable local Meatbox account...\n'
+    if [ -n "$GUI_WRAPPER" ]; then
+      "$GUI_WRAPPER" "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+    else
+      "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+    fi
+    BOOTSTRAP_PID=$!
+
+    wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
+    if [ "$SPEC" = healthy ]; then seed_requests; fi
+
+    stop_pid "$BOOTSTRAP_PID"
+    BOOTSTRAP_PID=""
+    check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
+  elif [ "$SPEC" = healthy ]; then
+    printf 'Seeding synthetic requests into disposable local server...\n'
+    with_seed_helper seed_requests
   fi
-  BOOTSTRAP_PID=$!
-  wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
-  stop_pid "$BOOTSTRAP_PID"
-  BOOTSTRAP_PID=""
-  check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
 }
 
 start_recovery_stub() {
@@ -931,9 +942,7 @@ if [ "$MODE" != fuzz ]; then
   resolve_binaries
   {
     read -r SPEC WEB MENU CGEVENT &&
-      IFS= read -r -d '' FIXTURES_INBOX &&
-      IFS= read -r -d '' GUI_WRAPPER &&
-      IFS= read -r -d '' APP_ARG
+      IFS= read -r FIXTURES_INBOX
   } < <(python3 - "$TRACE" "$BOMBADIL_BIN" "$SPEC" "$CGEVENT" "$GUI_WRAPPER" "$APP_ARG" <<'PY'
 import json
 import os
@@ -960,8 +969,12 @@ if metadata.exists():
     if int(clicks) and not events:
         sys.exit("--cgevent-clicks conflicts with run-meta.json")
     inbox = meta.get("fixture_inbox") or ""
+    if not isinstance(inbox, str) or any(c in inbox for c in "\0\n\r"):
+        sys.exit("Invalid fixture inbox in run-meta.json")
     if "gui_wrapper" in meta:
         recorded = meta["gui_wrapper"]
+        if recorded is not None and not isinstance(recorded, str):
+            sys.exit("Invalid --gui-wrapper in run-meta.json")
         if recorded is None and wrapper:
             sys.exit("--gui-wrapper conflicts with run-meta.json, which recorded none")
         if recorded is not None and (not wrapper or Path(wrapper).resolve() != Path(recorded)):
@@ -971,6 +984,8 @@ if metadata.exists():
             sys.exit(f"Recorded --gui-wrapper is not executable: {recorded}")
     if "app" in meta:
         recorded = meta["app"]
+        if recorded is not None and not isinstance(recorded, str):
+            sys.exit("Invalid --app in run-meta.json")
         if recorded is None and app:
             sys.exit("--app conflicts with run-meta.json, which recorded none")
         if recorded is not None and (not app or Path(app).resolve() != Path(recorded)):
@@ -990,7 +1005,7 @@ if spec == "fixtures" and metadata.exists() and not inbox:
 if spec == "fixtures" and menu:
     sys.exit("Fixture traces must omit the main menu")
 print(spec, int(web), int(menu), int(events))
-print(inbox, wrapper, app, sep="\0", end="\0")
+print(inbox)
 PY
 ) || die "cannot resolve trace settings"
 else
@@ -1074,8 +1089,8 @@ PY
 build_driver_cmd
 check_clean_host || die "host no longer clean after build"
 case "$SPEC" in
-  healthy) ensure_local_account; with_seed_helper seed_requests ;;
-  recovery) ensure_local_account; start_recovery_stub ;;
+  healthy) bootstrap_and_seed ;;
+  recovery) bootstrap_and_seed; start_recovery_stub ;;
 esac
 
 if [ "$MODE" != fuzz ]; then

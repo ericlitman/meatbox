@@ -127,7 +127,7 @@ def assemble(repo, out):
 
 def summarize(bombadil, out):
     writable = ("choice", "response", "permission", "subset", "rank", "rate", "build_check")
-    incomplete = {"choice", "response", "build_check", "rank", "rate", "question"}
+    incomplete = {"choice", "response", "build_check", "rank", "rate", "question", "cover"}
     disabled = set()
     coverage = dict.fromkeys((
         *writable, "artifact", "unsupported", "legacy_static", "html_source", "comparison",
@@ -256,8 +256,10 @@ def summarize(bombadil, out):
                         "response": answered,
                         "permission": cancelled and answer == "Declined",
                         "subset": source["chosen"] and after["rechecked"],
-                        "rank": source["ranked"] and "Sample A →" in answer,
-                        "rate": source["rated"] and answer.endswith("· Clear"),
+                        "rank": source["ranked"] and answer == (
+                            "Set 1 · Blind Study · Set 1 · Sample A"
+                            " → Blind Study · Set 1 · Sample B"),
+                        "rate": source["rated"] and answer == "Blind Study · Sample A · Clear",
                         "build_check": (source["passed"] and (card, "12.4") in edited
                                         and after["approved"]),
                     }[card]
