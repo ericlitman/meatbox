@@ -11,8 +11,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private var previous: NSRunningApplication?
     private var detached: DetachedReviewWindow?
     var hoverTask: Task<Void, Never>?
-    private(set) var pendingVisit: MacSurface.Page?
-    var pendingAdvance: (() -> Void)?
+    private var pendingVisit: MacSurface.Page?
     private var layout: NotchLayout?
     private(set) var hideCollapsed = true
     private(set) var hoverEnabled = false
@@ -82,7 +81,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func visit(_ page: MacSurface.Page) {
-        pendingAdvance = nil
         guard panel.attachedSheet == nil, detached?.attachedSheet == nil else {
             pendingVisit = page
             return
@@ -153,7 +151,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     func reset() {
         cancelHover()
         pendingVisit = nil
-        pendingAdvance = nil
         endDrag()
         if surface.detached {
             returnHost()
@@ -376,12 +373,7 @@ extension NotchPanelController {
     func windowDidEndSheet(_: Notification) {
         Task {
             visibilityChanged()
-            let advance = pendingAdvance
-            pendingAdvance = nil
-            guard let page = pendingVisit else {
-                advance?()
-                return
-            }
+            guard let page = pendingVisit else { return }
             pendingVisit = nil
             visit(page)
         }

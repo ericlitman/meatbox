@@ -24,7 +24,8 @@ public extension InboxProjection {
 }
 
 public enum MacAnswerNavigation: Equatable, Sendable {
-    case review(RequestId)
+    case attachedReview(RequestId)
+    case detachedReview(RequestId)
     case attachedInbox
     case detachedInbox
 }
@@ -36,7 +37,7 @@ public extension AnswerDestination {
         guard sameInbox, selection == answered else { return nil }
         switch self {
         case .receipt: return nil
-        case let .request(next): return .review(next)
+        case let .request(next): return detached ? .detachedReview(next) : .attachedReview(next)
         case .inbox: return detached ? .detachedInbox : .attachedInbox
         }
     }

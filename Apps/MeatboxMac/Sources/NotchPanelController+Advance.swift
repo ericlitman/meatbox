@@ -2,14 +2,6 @@ import MeatboxCore
 
 extension NotchPanelController {
     func advance(_ destination: AnswerDestination, answered: RequestId, in store: InboxStore) {
-        guard panel.attachedSheet == nil, hostingWindow?.attachedSheet == nil else {
-            if pendingVisit == nil {
-                pendingAdvance = { [weak self] in
-                    self?.advance(destination, answered: answered, in: store)
-                }
-            }
-            return
-        }
         let workspace = surface.workspace
         let navigation = destination.navigation(
             answered: answered, showing: surface.selection,
@@ -18,18 +10,25 @@ extension NotchPanelController {
         )
         switch navigation {
         case nil: return
-        case let .review(next)?:
+        case let .attachedReview(next)?:
             visit(.review(next))
-            if surface.selection == next {
-                surface.highlight = store.projection.rows.first { $0.id == next }
-            }
+            highlight(next, in: store)
+        case let .detachedReview(next)?:
+            show(.review(next))
+            highlight(next, in: store)
         case .attachedInbox?: visit(.inbox)
-        case .detachedInbox?: showDetachedInbox()
+        case .detachedInbox?: show(.inbox)
         }
     }
 
-    private func showDetachedInbox() {
+    private func show(_ page: MacSurface.Page) {
         guard surface.save() else { return }
-        surface.navigate(.inbox)
+        surface.navigate(page)
+        visibilityChanged()
+    }
+
+    private func highlight(_ next: RequestId, in store: InboxStore) {
+        guard surface.selection == next else { return }
+        surface.highlight = store.projection.rows.first { $0.id == next }
     }
 }

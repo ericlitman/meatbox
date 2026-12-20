@@ -41,11 +41,12 @@ struct MacAnswerNavigationTests {
     }
 
     enum Navigation: Sendable {
-        case record, attachedInbox, detachedInbox
+        case attachedRecord, detachedRecord, attachedInbox, detachedInbox
 
         func value() throws -> MacAnswerNavigation {
             switch self {
-            case .record: try .review(RequestId("record"))
+            case .attachedRecord: try .attachedReview(RequestId("record"))
+            case .detachedRecord: try .detachedReview(RequestId("record"))
             case .attachedInbox: .attachedInbox
             case .detachedInbox: .detachedInbox
             }
@@ -54,9 +55,9 @@ struct MacAnswerNavigationTests {
 
     static let cases: [Case] = [
         Case("attached panel opens the next open request",
-             .record, expected: .record),
+             .record, expected: .attachedRecord),
         Case("detached window opens the next open request",
-             .record, detached: true, expected: .record),
+             .record, detached: true, expected: .detachedRecord),
         Case("attached panel returns to the inbox after the last open request",
              .inbox, expected: .attachedInbox),
         Case("detached window shows the inbox after the last open request",
@@ -84,7 +85,8 @@ struct MacAnswerNavigationTests {
     @Test(arguments: [false, true])
     func answeringAdvancesToNextOpenRequest(detached: Bool) throws {
         let navigation = try answering("direction", detached: detached)
-        #expect(try navigation == .review(RequestId("record")))
+        let next = try RequestId("record")
+        #expect(navigation == (detached ? .detachedReview(next) : .attachedReview(next)))
     }
 
     @Test(arguments: [false, true])
