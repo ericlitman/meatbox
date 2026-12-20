@@ -36,9 +36,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: xcodebuild -version && swift --version
       - run: swift test
+      - run: cargo build -p meatbox-cli
       - run: >-
           xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac
-          -destination 'platform=macOS' build
+          -destination 'platform=macOS' -derivedDataPath DerivedData build
+      - run: >-
+          test -x
+          DerivedData/Build/Products/Debug/Meatbox.app/Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox
       - run: >-
           xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS
           -destination 'generic/platform=iOS Simulator' build
