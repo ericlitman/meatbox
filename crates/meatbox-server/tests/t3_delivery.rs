@@ -432,6 +432,29 @@ impl Fixture {
             .await["event"]
             .clone()
     }
+    async fn owner_view(&self, rid: &str) -> [Option<Value>; 3] {
+        let find = |items: Value, id: &str, state: &str| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|v| v.pointer(id) == Some(&json!(rid)))
+                .map(|v| v.pointer(state).unwrap().clone())
+        };
+        let changes = self.api("GET", "/v1/sync?cursor=0", "").await["changes"].take();
+        let snapshot = self.api("GET", "/v1/sync/snapshot", "").await["requests"].take();
+        let search = self.api("GET", "/v1/search?q=Test", "").await["requests"].take();
+        [
+            find(
+                changes,
+                "/request/identity/requestId",
+                "/request/revision/state",
+            ),
+            find(snapshot, "/identity/requestId", "/revision/state"),
+            find(search, "/requestId", "/state"),
+        ]
+    }
     async fn ack(&self, eid: &str) {
         let ack = self.rpc("ack", json!({"eventId":eid})).await;
         assert_eq!(ack["delivery"], "acknowledged", "{ack}");
@@ -1976,6 +1999,22 @@ async fn mcp_cancel_staged_request_stays_private() {
     );
     let detail = f.rpc("get", json!({"requestId":rid})).await;
     assert_eq!(detail["request"]["revision"]["state"], "cancelled");
+    assert_eq!(f.owner_view(rid).await, [None, None, None]);
+
+    let published = f.bind(false).await;
+    f.rpc(
+        "cancel",
+        json!({"requestId":published,"baseRevision":1,"reason":"No longer needed"}),
+    )
+    .await;
+    assert_eq!(
+        f.owner_view(&published).await,
+        [
+            Some(json!("cancelled")),
+            Some(json!("cancelled")),
+            Some(json!("cancelled"))
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2084,6 +2123,39 @@ async fn mcp_cancel_supersedes_only_owned_requests() {
     let second_detail = f.rpc("get", json!({"requestId":second})).await;
     assert_eq!(second_detail["request"]["revision"]["state"], "open");
     assert!(second_detail["outcome"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_rejects_replacement_cycles() {
+    let f = Fixture::new(LOCAL).await;
+    let a = f.bind(false).await;
+    let b = f.ask("second").await["requestId"].clone();
+    let c = f.ask("third").await["requestId"].clone();
+    let supersede = |rid: Value, replacement: Value| {
+        f.rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"Replaced",
+                "replacementRequestId":replacement}),
+        )
+    };
+
+    let first = supersede(json!(a), b.clone()).await;
+    assert_eq!(first["outcome"]["kind"], "superseded", "{first}");
+    let reverse = supersede(b.clone(), json!(a)).await;
+    assert_eq!(reverse["code"], "invalid_request", "{reverse}");
+    let unchanged = f.rpc("get", json!({"requestId":b})).await;
+    assert_eq!(unchanged["request"]["revision"]["state"], "open");
+    assert!(unchanged["replacementRequestId"].is_null());
+
+    let second = supersede(b.clone(), c.clone()).await;
+    assert_eq!(second["outcome"]["kind"], "superseded", "{second}");
+    let closing = supersede(c.clone(), json!(a)).await;
+    assert_eq!(closing["code"], "invalid_request", "{closing}");
+    let tail = f.rpc("get", json!({"requestId":c})).await;
+    assert_eq!(tail["request"]["revision"]["state"], "open");
+    assert!(tail["replacementRequestId"].is_null());
+    let middle = f.rpc("get", json!({"requestId":b})).await;
+    assert_eq!(middle["replacementRequestId"], c);
 }
 
 #[tokio::test(flavor = "multi_thread")]

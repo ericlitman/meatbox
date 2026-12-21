@@ -29,10 +29,11 @@ Use the Meatbox HTTP MCP tools first. Pass the current `context` with `environme
 and `t3_thread_list { "limit": 1 }`. Verify the thread matches this conversation before use.
 Call `context` to resolve the project. Pass the checked manifest to `ask` with a stable
 `idempotencyKey`. Use `cancel` with the original `context`, `requestId`, `baseRevision` and
-a nonblank `reason` to close a staged, open or reference request, passing either an owned
-`replacementRequestId` to supersede it or `handledElsewhere: true` when decided outside
-Meatbox (never both). Fetch the latest revision with `get` on `stale_revision`. For inline
-evidence, permissions, `revise` or `cancel`, see [HTTP MCP](references/formats.md#http-mcp).
+a nonblank `reason` to close a staged, open, `waitingForReply` or reference request. It
+records `cancelled` by default. Optionally pass an owned `replacementRequestId` to record
+`superseded`, or `handledElsewhere: true` when decided outside Meatbox, but not both. Fetch
+the latest revision with `get` on `stale_revision`. For inline evidence, permissions,
+`revise` or `cancel`, see [HTTP MCP](references/formats.md#http-mcp).
 
 For a staged request, choose the delivery path for this thread. Always pass the same
 `context`, `requestId` and `revision` to `connect_return_route`.

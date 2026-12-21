@@ -295,12 +295,13 @@ fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest
 }
 
 pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
-    conn.execute(
+    let published: bool = conn.query_row(
         "INSERT INTO request_revisions(request_id,revision,request_json,published)
             VALUES (?,?,?,?)
             ON CONFLICT(request_id,revision) DO UPDATE SET
             request_json=excluded.request_json,
-            published=request_revisions.published OR excluded.published",
+            published=request_revisions.published OR excluded.published
+            RETURNING published",
         params![
             r.identity.request_id.as_str(),
             r.revision.revision,
@@ -310,6 +311,7 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
                 RequestState::Open | RequestState::Reference
             )
         ],
+        |row| row.get(0),
     )?;
     if !notifies(r) {
         conn.execute(
@@ -325,12 +327,18 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             rid
         ],
     )?;
-    index(conn, r)?;
-    sync::log(
-        conn,
-        r.authority.recipient_id.as_str(),
-        json!({"request":r}),
-    )
+    conn.execute("DELETE FROM requests_fts WHERE request_id=?", [rid])?;
+    if published || r.revision.state == RequestState::Staged {
+        index(conn, r)?;
+    }
+    if published {
+        sync::log(
+            conn,
+            r.authority.recipient_id.as_str(),
+            json!({"request":r}),
+        )?;
+    }
+    Ok(())
 }
 
 fn words(value: &Value, out: &mut Vec<String>) {
@@ -364,7 +372,6 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
         outcome.push(clarification.question.text.clone());
         outcome.extend(clarification.reply.as_ref().map(|reply| reply.text.clone()));
     }
-    conn.execute("DELETE FROM requests_fts WHERE request_id=?", [rid])?;
     conn.execute(
         "INSERT INTO requests_fts VALUES (?,?,?,?,?,?,?,?)",
         params![
@@ -936,7 +943,7 @@ pub(super) fn cancel_request(
     r.cancel(&command.request, clock()?)
         .map_err(Error::validation)?;
     if let Some(replacement) = &command.replacement_request_id {
-        if replacement.as_str() == rid
+        if replacement_reaches(conn, replacement.as_str(), rid)?
             || load(conn, account, caller, replacement.as_str())?
                 .identity
                 .project_id
@@ -957,6 +964,16 @@ pub(super) fn cancel_request(
     events::retire(conn, rid, None)?;
     save(conn, &r)?;
     Ok(json!({"request":r,"outcome":r.outcome}))
+}
+
+fn replacement_reaches(conn: &Connection, replacement: &str, rid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "WITH RECURSIVE chain(id) AS (SELECT ?1 UNION SELECT replacement_request_id
+            FROM requests JOIN chain ON request_id=id WHERE replacement_request_id IS NOT NULL)
+            SELECT count(*)>0 FROM chain WHERE id=?2",
+        params![replacement, rid],
+        |row| row.get(0),
+    )?)
 }
 
 async fn answer(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
