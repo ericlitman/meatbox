@@ -153,43 +153,85 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(monitor)
         }
     }
+}
 
+extension MacAppCoordinator {
     func application(_: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme == "meatbox" {
-            if !restored {
-                links.append(url)
-            } else if url.host == "pair" {
-                guard !workspace.preview else { continue }
-                if workspace.joining {
-                    links.append(url)
-                    continue
-                }
-                workspace.pairingLink = url.absoluteString
-                panel.visit(.pairing)
-            } else if let account = workspace.current {
-                if let id = try? InboxActionController.resolve(url, account: account.id) {
-                    routing += 1
-                    let generation = routing
-                    if workspace.store?.cache.requests[id] != nil {
-                        open(id)
-                        Task { await workspace.refresh() }
-                    } else {
-                        Task {
-                            await workspace.refresh()
-                            guard routing == generation, workspace.current?.id == account.id
-                            else { return }
-                            open(id)
-                        }
-                    }
-                } else if workspace.accounts.contains(where: {
-                    (try? InboxActionController.resolve(url, account: $0.id)) != nil
-                }) {
-                    links.append(url)
-                }
-            } else {
-                links.append(url)
-            }
+        for url in urls where url.scheme?.lowercased() == "meatbox" || isRequestWebLink(url) {
+            handleDeepLink(url)
         }
+    }
+
+    func application(
+        _: NSApplication, continue userActivity: NSUserActivity,
+        restorationHandler _: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+              let url = userActivity.webpageURL, isRequestWebLink(url) else { return false }
+        handleDeepLink(url)
+        return true
+    }
+
+    private func isRequestWebLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host()?.lowercased() == "meatbox.app"
+            && ["/request", "/request/"].contains(url.path(percentEncoded: true))
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        let pairing = url.scheme?.lowercased() == "meatbox" && url.host()?.lowercased() == "pair"
+        if !restored || workspace.joining || workspace.switching {
+            links.append(url)
+            return
+        }
+        routing += 1
+        if pairing {
+            guard !workspace.preview else { return }
+            workspace.pairingLink = url.absoluteString
+            panel.visit(.pairing)
+            NSApp.activate()
+            return
+        }
+        guard let target = try? InboxActionController.parseRequestLink(url) else {
+            return unavailableLink()
+        }
+        openRequest(target, generation: routing)
+    }
+
+    private func openRequest(_ target: RequestDeepLink, generation: Int) {
+        let account = target.accountId
+        let id = target.requestId
+        if workspace.current?.id == account {
+            let request = workspace.store?.cache.requests[id]
+            if request?.authority.recipientId == account, request?.revision.state != .staged {
+                open(id, expectedAccount: account, activateApp: true)
+                Task { await workspace.refresh() }
+                return
+            }
+        } else if !workspace.accounts.contains(where: { $0.id == account }) {
+            return unavailableLink("This link is for an account that isn’t paired on this Mac.")
+        }
+        Task {
+            guard routing == generation else { return }
+            if workspace.current?.id == account {
+                await workspace.refresh()
+            } else {
+                await workspace.switchAccount(account)
+            }
+            guard routing == generation else { return }
+            guard workspace.current?.id == account else {
+                if workspace.message == nil, !panel.surface.retrySave {
+                    unavailableLink()
+                }
+                return
+            }
+            open(id, expectedAccount: account, activateApp: true)
+        }
+    }
+
+    private func unavailableLink(_ message: String = "This link is unavailable.") {
+        workspace.message = message
+        openInbox()
+        NSApp.activate()
     }
 
     func openQueuedLinks() {
@@ -203,8 +245,21 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         panel.visit(.inbox)
     }
 
-    private func open(_ id: RequestId) {
-        guard workspace.store?.cache.requests[id] != nil else {
+    private func open(
+        _ id: RequestId, expectedAccount: AccountId? = nil, activateApp: Bool = false
+    ) {
+        defer {
+            if activateApp {
+                NSApp.activate()
+            }
+        }
+        let current = workspace.current?.id
+        guard let store = workspace.store,
+              expectedAccount == nil || current == expectedAccount,
+              let request = store.cache.requests[id],
+              expectedAccount == nil || request.authority.recipientId == expectedAccount,
+              request.revision.state != .staged
+        else {
             workspace.message = "Request unavailable."
             openInbox()
             return

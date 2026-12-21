@@ -123,6 +123,29 @@ public struct DecisionActionPresenter: Sendable {
     }
 }
 
+public struct RequestDeepLink: Equatable, Hashable, Sendable {
+    public let accountId: AccountId
+    public let requestId: RequestId
+
+    init(pairs raw: String) throws {
+        let pairs = raw.split(separator: "&", omittingEmptySubsequences: false)
+        guard pairs.count == 2 else { throw URLError(.badURL) }
+        var fields: [Substring: String] = [:]
+        for pair in pairs {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let value = parts[1].removingPercentEncoding else {
+                throw URLError(.badURL)
+            }
+            fields[parts[0]] = value
+        }
+        guard let account = fields["account"], let id = fields["id"],
+              let accountId = try? AccountId(account), let requestId = try? RequestId(id)
+        else { throw URLError(.badURL) }
+        self.accountId = accountId
+        self.requestId = requestId
+    }
+}
+
 public struct InboxActionController: Sendable {
     private let engine: SyncEngine
 
@@ -249,25 +272,48 @@ public struct InboxActionController: Sendable {
         try await engine.mute(project, muted: muted)
     }
 
-    public static func copyLink(for request: DecisionRequest) throws -> URL {
-        var parts = URLComponents()
-        parts.scheme = "meatbox"
-        parts.host = "request"
-        parts.queryItems = [
-            URLQueryItem(name: "account", value: request.authority.recipientId.stringValue),
-            URLQueryItem(name: "id", value: request.identity.requestId.stringValue),
-        ]
-        guard let url = parts.url else { throw URLError(.badURL) }
+    private static func requestLink(_ request: DecisionRequest, prefix: String) throws -> URL {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._*"))
+        guard let account = request.authority.recipientId.stringValue
+            .addingPercentEncoding(withAllowedCharacters: allowed),
+            let id = request.identity.requestId.stringValue
+            .addingPercentEncoding(withAllowedCharacters: allowed),
+            let url = URL(string: "\(prefix)account=\(account)&id=\(id)")
+        else { throw URLError(.badURL) }
         return url
     }
 
+    public static func cardLink(for request: DecisionRequest) throws -> URL {
+        try requestLink(request, prefix: "meatbox://request?")
+    }
+
+    public static func copyLink(for request: DecisionRequest) throws -> URL {
+        try requestLink(request, prefix: "https://meatbox.app/request#")
+    }
+
+    public static func parseRequestLink(_ url: URL) throws -> RequestDeepLink {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil, parts.port == nil
+        else { throw URLError(.badURL) }
+        let query = parts.percentEncodedQuery
+        let fragment = parts.percentEncodedFragment
+        switch (parts.scheme?.lowercased(), parts.host?.lowercased(), parts.percentEncodedPath) {
+        case ("meatbox", "request", ""), ("meatbox", "request", "/"):
+            guard fragment == nil else { throw URLError(.badURL) }
+        case ("https", "meatbox.app", "/request"), ("https", "meatbox.app", "/request/"):
+            guard query == nil || fragment == nil else { throw URLError(.badURL) }
+        default:
+            throw URLError(.badURL)
+        }
+        guard let raw = fragment ?? query else { throw URLError(.badURL) }
+        return try RequestDeepLink(pairs: raw)
+    }
+
     public static func resolve(_ url: URL, account: AccountId) throws -> RequestId {
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        guard url.scheme == "meatbox", url.host() == "request", query?.count == 2,
-              query?.first(where: { $0.name == "account" })?.value == account.stringValue,
-              let id = query?.first(where: { $0.name == "id" })?.value
-        else { throw InboxError.wrongAccount }
-        return try RequestId(id)
+        guard let link = try? parseRequestLink(url), link.accountId == account else {
+            throw InboxError.wrongAccount
+        }
+        return link.requestId
     }
 
     public static func openSource(for request: DecisionRequest) -> URL? {

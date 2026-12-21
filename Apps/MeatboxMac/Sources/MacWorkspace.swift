@@ -190,11 +190,12 @@ extension MacWorkspace {
             throw CancellationError()
         }
         joining = true
-        defer { joining = false }
         do {
             try await exchange(invitation, offer: offer, device: device,
                                setupOwned: setupOwned)
+            joining = false
         } catch {
+            joining = false
             coordinator?.openQueuedLinks()
             throw error
         }
@@ -245,7 +246,12 @@ extension MacWorkspace {
         requested = account
         guard !switching else { return }
         switching = true
-        defer { switching = false }
+        defer {
+            switching = false
+            if !joining {
+                coordinator?.openQueuedLinks()
+            }
+        }
         while let next = requested {
             requested = nil
             do {
@@ -286,9 +292,6 @@ extension MacWorkspace {
             }
         }
         monitorApprovals()
-        if !joining {
-            coordinator?.openQueuedLinks()
-        }
         Task { [notifications] in await notifications?.reconnect() }
     }
 
@@ -307,13 +310,14 @@ extension MacWorkspace {
 
     func switchAccount(_ id: AccountId) async {
         guard !joining, setup.step != .installing,
-              let account = accounts.first(where: { $0.id == id }) else { return }
+              let account = accounts.first(where: { $0.id == id }),
+              coordinator?.panel.surface.save() != false else { return }
         do { try await activate(account) } catch { return accountFailed(error) }
         await refresh()
     }
 
-    func revoke() async {
-        do { try await revokeCurrent() } catch { accountFailed(error) }
+    func revoke(_ id: AccountId) async {
+        do { try await revokeCurrent(id) } catch { accountFailed(error) }
     }
 
     private func accountFailed(_ error: any Error) {
@@ -321,8 +325,9 @@ extension MacWorkspace {
         coordinator?.settings()
     }
 
-    private func revokeCurrent() async throws {
-        guard let current, !switching, !joining, setup.step != .installing else { return }
+    private func revokeCurrent(_ id: AccountId) async throws {
+        guard let current, current.id == id, !switching, !joining,
+              setup.step != .installing else { return }
         await updateT3(.uninstall)
         await notifications?.disconnect()
         try reset()

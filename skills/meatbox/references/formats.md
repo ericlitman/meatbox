@@ -1,5 +1,21 @@
 # Schema 1
 
+## Card links
+
+`openUrl` is `https://meatbox.app/request#account=<account>&id=<request>`.
+`cardUrl` is `meatbox://request?account=<account>&id=<request>` for native handoff.
+Both contain percent-encoded identifiers. Use the returned URLs as supplied.
+
+| Interface | Top-level fields on each receipt or detail | Fields on each item in `requests` |
+| --- | --- | --- |
+| CLI | `ask`, `ready`, `request-permission`, `publish`, `revise`, `get` | `list`, `search` |
+| HTTP MCP | `ask`, `revise`, `connect_return_route`, `get` in `structuredContent` | — |
+| REST | `POST /v1/requests`, `POST /v1/requests/{id}/publish`, `POST /v1/requests/{id}/revisions`, `GET /v1/requests/{id}` | `GET /v1/requests`, `GET /v1/search` |
+
+Staged requests also have links. Share only a published card, using its `openUrl` in a
+Markdown link. Keep raw `req_*` IDs and `cardUrl` out of human-facing text. Retrieve the
+links later with authenticated `get`.
+
 ## Request creation
 
 Start with a [creation manifest](examples.md). Supply `presentation`, `evidence` and

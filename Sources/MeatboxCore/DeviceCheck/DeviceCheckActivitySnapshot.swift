@@ -22,7 +22,7 @@ public struct DeviceCheckActivitySnapshot: Equatable, Sendable {
         } : 0
         total = spec.checks.count
         expiresAt = request.revision.expiresAt?.date
-        returnURL = try? InboxActionController.copyLink(for: request)
+        returnURL = try? InboxActionController.cardLink(for: request)
     }
 
     public var displayBuild: String? {

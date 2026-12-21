@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["YA2XPH73AK.app.meatbox.ios", "YA2XPH73AK.app.meatbox.mac"],
+        "components": [{ "/": "/request" }]
+      }
+    ]
+  }
+}

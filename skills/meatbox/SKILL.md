@@ -26,6 +26,14 @@ description: >-
 7. Review every warning and its suggested fix. Recheck any edits. Submit the checked content
    when each warning is resolved or the wording is intentional.
 
+## Share a card
+
+Share only published cards. If the request is staged, wait for publication. Use the returned
+`openUrl` as the destination of a Markdown link that names the decision, for example
+`[Choose the release date](https://meatbox.app/request#account=acct_demo&id=req_demo)`.
+Keep raw `req_*` IDs and native `meatbox://` links out of human-facing text. If you need the
+link later, call authenticated `get` and use its [card links](references/formats.md#card-links).
+
 ## In a T3 thread
 
 Use the Meatbox HTTP MCP tools first. Pass the current `context` with `environmentId`,

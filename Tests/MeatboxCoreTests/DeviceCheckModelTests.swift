@@ -134,6 +134,7 @@ private struct Offline: DraftTransport {
     let snapshot = try #require(DeviceCheckActivitySnapshot(request: request,
                                                             document: blank(request), now: now))
     let url = try #require(snapshot.returnURL)
+    #expect(url.scheme == "meatbox")
     let account = request.authority.recipientId
     #expect(try InboxActionController.resolve(url, account: account)
         == request.identity.requestId)

@@ -252,22 +252,37 @@ async fn inbox() {
         digest
     );
     let id = receipt["requestId"].as_str().unwrap();
-    assert_eq!(call(&ask)["replayed"], true);
     let account = joined["accountId"].as_str().unwrap();
+    let assert_links = |value: &Value, id: &str| {
+        assert_eq!(
+            value["cardUrl"],
+            format!("meatbox://request?account={account}&id={id}")
+        );
+        assert_eq!(
+            value["openUrl"],
+            format!("https://meatbox.app/request#account={account}&id={id}")
+        );
+    };
+    assert_links(&receipt, id);
+    let retry = call(&ask);
+    assert_eq!(retry["replayed"], true);
+    assert_links(&retry, id);
     let get = ["get", &format!("--account={account}"), "--", id];
-    assert_eq!(call(&get)["request"]["revision"]["state"], "open");
+    let detail = call(&get);
+    assert_eq!(detail["request"]["revision"]["state"], "open");
+    assert_links(&detail, id);
     assert_eq!(
         run(cli(root).args(["get", "--account=acct_other", "--", id]), 5)["code"],
         "account_unknown"
     );
-    assert_eq!(
-        call(&["list", "--state", "open", "-p", "demo"])["requests"][0]["requestId"],
-        id
-    );
-    assert_eq!(
-        call(&["search", "interval", "-p", "kit"])["requests"][0]["requestId"],
-        id
-    );
+    for result in [
+        call(&["list", "--state", "open", "-p", "demo"]),
+        call(&["search", "interval", "-p", "kit"]),
+    ] {
+        let item = &result["requests"][0];
+        assert_eq!(item["requestId"], id);
+        assert_links(item, id);
+    }
     assert_eq!(
         call(&["search", "interval", "-p", "other"])["requests"],
         json!([])
@@ -449,18 +464,17 @@ sleep 3
     let pending = call(&["wait", id, "--timeout", "1", "--ack"]);
     assert_eq!(pending["ownerConsumerId"], "worker");
     assert_eq!(pending["eventId"], answer["event"]["eventId"]);
-    assert_eq!(
-        call(&[
-            "ready",
-            "--title",
-            "Report",
-            "--summary",
-            "Done",
-            "--attach",
-            "proof.txt"
-        ])["state"],
-        "reference"
-    );
+    let ready = call(&[
+        "ready",
+        "--title",
+        "Report",
+        "--summary",
+        "Done",
+        "--attach",
+        "proof.txt",
+    ]);
+    assert_eq!(ready["state"], "reference");
+    assert_links(&ready, ready["requestId"].as_str().unwrap());
     let grant = call(&[
         "request-permission",
         "-p",
@@ -495,6 +509,7 @@ sleep 3
         "--expires-at",
         "2099-01-01T00:00:00Z",
     ]);
+    assert_links(&grant, grant["requestId"].as_str().unwrap());
     assert_eq!(grant["request"]["authority"]["kind"], "explicitGrant");
     let permission = &grant["request"]["interaction"];
     assert_eq!(permission["executorId"], "printer-agent");
