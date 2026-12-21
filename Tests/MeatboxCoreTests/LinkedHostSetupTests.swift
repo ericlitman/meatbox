@@ -1,4 +1,5 @@
 #if os(macOS)
+    import CryptoKit
     import Foundation
     @testable import MeatboxCore
     import os
@@ -270,7 +271,7 @@
             #expect(peer.withLock { $0.launches.count } == 2)
         }
 
-        @Test func registrationAndPublisherFailuresAreIndependent() async throws {
+        @Test func registrationConflictsSkipPublisherSetup() async throws {
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
             let client = try client(url)
@@ -278,44 +279,122 @@
             let integration = try T3Integration(owner: owner, client: client,
                                                 file: root.appending(path: "record.json"))
             let foreign = JSONValue.object(["enabled": .bool(true)])
-            peer.withLock { $0.entries = ["local": foreign, "linked": foreign] }
+            peer.withLock { $0.entries = ["local": foreign] }
             try await integration.sync(["empty": .selected([])])
-            #expect(integration.outcomes == ["probe": .configured, "local": .failed,
-                                             "linked": .failed])
-            #expect(integration.pending == ["local", "linked"])
+            #expect(integration.outcomes == ["probe": .configured, "local": .conflict,
+                                             "linked": .configured])
+            #expect(integration.pending == ["local"])
             #expect(peer.withLock { $0.entries["probe"]?["enabled"] } == .bool(true))
             guard case .unavailable(.restricted) = integration.publishers["probe"] else {
                 Issue.record("Expected an independent provider probe failure")
                 return
             }
             #expect(integration.publishers["empty"] == nil)
-            for name in ["local", "linked"] {
-                guard case let .ready(runner, scope) = integration.publishers[name] else {
-                    Issue.record("Missing publisher for \(name)")
-                    continue
-                }
-                let setup = LinkedHostSetup(
-                    host: name,
-                    purpose: "publisher.\(host)",
-                    client: client
-                )
-                defer { UserDefaults.standard.removeObject(forKey: setup.key) }
-                peer.withLock {
-                    $0.states = [.absent, .enrolled, .enrolled]
-                    $0.settled = [true]
-                }
-                #expect(scope.allowAllProjects)
-                #expect(scope.projectIds.isEmpty)
-                _ = try await setup.startPublisher(scope: scope, command: { $0 },
-                                                   runner: runner, owner: owner)
-                try await setup.waitForPublisher(owner: owner)
-            }
-            let providers = peer.withLock {
-                $0.launches.compactMap { $0["modelSelection"]?["instanceId"]?.string }
-            }
-            #expect(providers == ["muse", "pi"])
+            #expect(integration.publishers["local"] == nil)
             #expect(peer.withLock { $0.entries["local"] } == foreign)
-            #expect(peer.withLock { $0.entries["linked"] } == foreign)
+            guard case let .ready(runner, scope) = integration.publishers["linked"] else {
+                Issue.record("Expected a publisher on the registered linked host")
+                return
+            }
+            #expect(runner.instance == "pi")
+            #expect(scope.allowAllProjects)
+        }
+
+        @Test func adoptsStaleProjectOverridesWithoutPriorRecord() async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appending(path: "record.json")
+            let integration = try T3Integration(owner: owner(url), client: client(url), file: file)
+            let scratch = "scratch-project"
+            let included = "included-project"
+            let override = JSONValue.object(["enabled": .bool(false)])
+            peer.withLock {
+                $0.links = []
+                $0.projects["local"] = [(scratch, "scratch"), (included, "included")].map {
+                    .object(["id": .string($0), "title": .string($0),
+                             "workspaceRoot": .string(root.appending(path: $1).path)])
+                }
+                $0.entries["local/" + scratch] = override
+                $0.entries["local/" + included] = override
+            }
+            try await integration.sync(["local": .all(excluding: [])])
+            #expect(integration.outcomes == ["local": .configured])
+            #expect(integration.pending.isEmpty)
+            #expect(peer.withLock { $0.entries["local/" + scratch] } == override)
+            #expect(peer.withLock { $0.entries["local/" + included] } == nil)
+            let expected = JSONValue.object([
+                "url": .string("https://example.invalid/mcp"),
+                "enabled": .bool(true),
+                "headers": .object(["Authorization": .string("Bearer synthetic")]),
+            ])
+            #expect(peer.withLock { $0.entries["local"] } == expected)
+            let record = try T3Record.load(file)
+            let fingerprint = try SHA256.hash(data: Data(override.canonicalJSON().utf8)).hex
+            #expect(record.hosts["local"]?.entries[scratch] == fingerprint)
+            #expect(record.hosts["local"]?.entries[included] == nil)
+            guard case let .ready(runner, _) = integration.publishers["local"] else {
+                Issue.record("Expected ready publisher on configured host")
+                return
+            }
+            #expect(runner.instance == "muse")
+        }
+
+        @Test func replacesStaleEnvironmentEntryMatchingTargetURL() async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let integration = try T3Integration(
+                owner: owner(url), client: client(url), file: root.appending(path: "record.json")
+            )
+            let stale = JSONValue.object([
+                "url": .string("https://example.invalid/mcp"),
+                "enabled": .bool(false),
+                "headers": .object(["Authorization": .string("Bearer revoked")]),
+            ])
+            peer.withLock {
+                $0.links = []
+                $0.entries["local"] = stale
+            }
+            try await integration.sync()
+            #expect(integration.outcomes == ["local": .configured])
+            #expect(integration.pending.isEmpty)
+            let expected = JSONValue.object([
+                "url": .string("https://example.invalid/mcp"),
+                "enabled": .bool(true),
+                "headers": .object(["Authorization": .string("Bearer synthetic")]),
+            ])
+            #expect(peer.withLock { $0.entries["local"] } == expected)
+            #expect(peer.withLock { $0.installations } == ["local"])
+        }
+
+        @Test(arguments: [
+            JSONValue.object([
+                "url": .string("https://other.invalid/mcp"),
+                "enabled": .bool(true),
+                "headers": .object(["Authorization": .string("Bearer other")]),
+            ]),
+            JSONValue.object([
+                "command": .string("meatbox"),
+                "url": .string("https://example.invalid/mcp"),
+            ]),
+        ])
+        func foreignEnvironmentEntryReportsConflictWithoutInstallation(
+            foreign: JSONValue
+        ) async throws {
+            defer { withExtendedLifetime(server) {} }
+            defer { try? FileManager.default.removeItem(at: root) }
+            let integration = try T3Integration(
+                owner: owner(url), client: client(url), file: root.appending(path: "record.json")
+            )
+            peer.withLock {
+                $0.links = []
+                $0.entries["local"] = foreign
+            }
+            try await integration.sync()
+            #expect(integration.outcomes == ["local": .conflict])
+            #expect(integration.pending == ["local"])
+            #expect(peer.withLock { $0.entries["local"] } == foreign)
+            #expect(peer.withLock { $0.installations.isEmpty })
+            #expect(integration.publishers["local"] == nil)
         }
     }
 #endif

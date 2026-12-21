@@ -6,6 +6,9 @@
     struct LinkedHostPeer {
         var launches: [JSONValue] = []
         var entries: [String: JSONValue] = [:]
+        var projects: [String: [JSONValue]] = [:]
+        var links = ["linked", "empty", "probe"]
+        var installations: [String] = []
         var failed = false
         var states: [PublisherState] = []
         var grants: [JSONValue] = []
@@ -21,13 +24,20 @@
                      "canRunChildTask": .bool(true), "constraints": .array([])])
         }
 
+        private func entryKey(_ host: String, _ args: JSONValue) -> String {
+            if let project = args["projectId"]?.string, !project.isEmpty {
+                return host + "/" + project
+            }
+            return host
+        }
+
         mutating func call(_ name: String, _ args: JSONValue) throws -> JSONValue {
             let host = args["environmentId"]?.string ?? "local"
             switch name {
             case "t3_environment_read":
                 return .object(["environmentId": .string(host)])
             case "t3_environment_links":
-                return .object(["links": .array(["linked", "empty", "probe"].map {
+                return .object(["links": .array(links.map {
                     .object(["environmentId": .string($0), "status": .string("reachable"),
                              "access": .string("full-access")])
                 })])
@@ -39,12 +49,17 @@
                 return .object(["runtimeMode": .string("full-access"),
                                 "providers": .array([provider])])
             case "t3_project_list":
-                return .object(["projects": .array([]), "nextCursor": .null])
+                return .object(["projects": .array(projects[host] ?? []), "nextCursor": .null])
             case "t3_mcp_servers_read":
-                let servers = entries[host].map { ["meatbox": $0] } ?? [:]
+                let servers = entries[entryKey(host, args)].map { ["meatbox": $0] } ?? [:]
                 return .object(["servers": .object(servers)])
             case "t3_mcp_server_update":
-                entries[host] = args["server"]
+                let key = entryKey(host, args)
+                if args["server"] == .null {
+                    entries.removeValue(forKey: key)
+                } else {
+                    entries[key] = args["server"]
+                }
                 return .object([:])
             default:
                 return try thread(name, args, host)
@@ -123,8 +138,12 @@
                 decisions += 1
                 throw T3Error.denied
             } else if line.hasPrefix("GET /v1/projects ") {
-                value = #"{"bindings":[]}"#
+                value = #"{"bindings":[],"projects":[]}"#
+            } else if line.hasPrefix("POST /v1/projects") {
+                value = #"{"projectId":"project","bindingId":"binding"}"#
             } else if line.hasPrefix("POST /v1/t3/installations ") {
+                let payload = try JSONDecoder().decode(JSONValue.self, from: body)
+                try installations.append(payload.required("environmentId"))
                 value = #"{"installationId":"id","credentialId":"credential","token":"synthetic"}"#
             } else {
                 let rpc = try JSONDecoder().decode(JSONValue.self, from: body)

@@ -7,6 +7,7 @@
         case offline = "Offline"
         case restricted = "Restricted"
         case awaitingAuthorization = "Awaiting authorization"
+        case conflict = "Blocked by an existing “meatbox” entry"
         case failed = "Failed"
 
         init(failure: Error) throws {
@@ -15,6 +16,7 @@
             case T3Error.expiredLink: self = .awaitingAuthorization
             case T3Error.restrictedLink, T3Error.remoteLoopback, T3Error.denied: self = .restricted
             case T3Error.unreachable, is URLError: self = .offline
+            case T3Error.foreignEntry: self = .conflict
             default: self = .failed
             }
         }

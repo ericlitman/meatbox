@@ -1,5 +1,4 @@
 #if os(macOS)
-    import CryptoKit
     import Foundation
 
     @MainActor public final class T3Integration {
@@ -107,6 +106,7 @@
             } catch {
                 try Task.checkCancellation()
                 pending.insert(host)
+                publisherScopes[host] = nil
                 outcomes[host] = try InstallationOutcome(failure: error)
             }
             guard endpoint.scheme == "https", let scope = publisherScopes[host] else { return }
@@ -156,10 +156,8 @@
                 publisherScopes[host] = PublisherScope(allowAllProjects: all,
                                                        projectIds: all ? [] : Set(mapped.values))
             }
-            let scope = try JSONValue.object([
-                "environmentId": .string(host),
-                "projects": JSONValue(encoding: mapped),
-            ])
+            let scope = try JSONValue.object(["environmentId": .string(host),
+                                              "projects": JSONValue(encoding: mapped)])
             let url = endpoint.appending(path: "mcp").absoluteString
             var header = try await provision(host, scope: scope, url: url)
             let allowed = Set(mapped.keys)
@@ -168,11 +166,10 @@
             case .all:
                 keep = Set(items.keys).subtracting(allowed)
                 if record.hosts[host]?.entries[""] == nil {
-                    try await change(host, "", server: server(url, header, enabled: false))
-                    header = try await read(host, "")["headers"]?["Authorization"] ?? header
+                    header = try await adopt(host, url: url, header: header, allowed: allowed)
                 }
                 for project in keep.sorted() {
-                    try await change(host, project, server: .object(["enabled": .bool(false)]))
+                    try await change(host, project, server: Self.excluded)
                 }
             case .selected:
                 keep = allowed
@@ -194,9 +191,24 @@
                 try await change(host, "", server: server(url, header, enabled: true))
                 return true
             case .selected:
-                try await change(host, "", server: .null)
+                try await change(host, "", server: .null, adopting: url)
                 return !keep.isEmpty
             }
+        }
+
+        private static let excluded = JSONValue.object(["enabled": .bool(false)])
+
+        private func adopt(
+            _ host: String, url: String, header: JSONValue, allowed: Set<String>
+        ) async throws -> JSONValue {
+            for project in allowed.sorted() {
+                let current = try await read(host, project)
+                guard current == Self.excluded else { continue }
+                record.hosts[host]?.entries[project] = try Self.fingerprint(current)
+                try await change(host, project, server: .null)
+            }
+            try await change(host, "", server: server(url, header, enabled: false), adopting: url)
+            return try await read(host, "")["headers"]?["Authorization"] ?? header
         }
 
         private func server(_ url: String, _ header: JSONValue, enabled: Bool) -> JSONValue {
@@ -225,7 +237,10 @@
                 }
                 response = try await owner.t3(path + "/rotate", method: "POST", body: .object([:]))
             } else {
-                guard try await read(host, "") == .null else { throw T3Error.foreignEntry }
+                let current = try await read(host, "")
+                guard current == .null || Self.ours(current, url) else {
+                    throw T3Error.foreignEntry
+                }
                 response = try await owner.t3(root, method: "POST", body: scope)
                 record.hosts[host] = try T3Host(
                     installation: response.required("installationId"),
@@ -251,11 +266,12 @@
             return servers["meatbox"] ?? .null
         }
 
-        private static func fingerprint(_ value: JSONValue) throws -> String {
-            try SHA256.hash(data: Data(value.canonicalJSON().utf8)).hex
-        }
-
-        private func change(_ host: String, _ project: String, server: JSONValue) async throws {
+        private func change(
+            _ host: String,
+            _ project: String,
+            server: JSONValue,
+            adopting url: String? = nil
+        ) async throws {
             let current = try await read(host, project)
             let prior = record.hosts[host]?.entries[project]
             if current == .null && server == .null {
@@ -264,10 +280,13 @@
                 return
             }
             let actual = try Self.fingerprint(current)
-            guard prior == actual || (prior == nil && current == .null) else {
-                throw T3Error.foreignEntry
-            }
+            guard prior == actual || prior == nil && Self.adoptable(current, as: server, url: url)
+            else { throw T3Error.foreignEntry }
             if current == server {
+                if prior == nil {
+                    record.hosts[host]?.entries[project] = actual
+                    try save()
+                }
                 return
             }
             let stored = JSONValue.object(["stored": .bool(true)])
@@ -291,41 +310,12 @@
     }
 
     public extension T3Integration {
-        static func revoke(owner: HTTPInboxTransport, file: URL) async throws -> Set<String> {
-            var record = try T3Record.load(file)
-            for (host, prior) in record.hosts where !prior.revoked {
-                _ = try await owner.t3(
-                    "credentials/" + prior.credential + "/revoke",
-                    method: "POST", body: .object([:])
-                )
-                let tasks = try await owner.t3("t3/installations/" + prior.installation + "/tasks")
-                guard case let .object(items) = tasks else { throw T3Error.invalidResponse }
-                record.hosts[host]?.tasks = try items.mapValues(taskFingerprints)
-                record.hosts[host]?.revoked = true
-                try record.save(file)
-            }
-            return Set(record.hosts.keys)
-        }
-
         var registered: Bool {
             record.registered
         }
 
         var needsCleanup: Bool {
             record.hosts.values.contains(where: \.revoked)
-        }
-
-        private static func taskFingerprints(_ task: JSONValue) throws -> Set<String> {
-            guard case var .object(fields) = task else { throw T3Error.invalidResponse }
-            if task["projectId"]?.string != nil {
-                return try [fingerprint(task)]
-            }
-            fields["projectIds"] = nil
-            return try Set(task.items("projectIds").map { project in
-                guard project.string != nil else { throw T3Error.invalidResponse }
-                fields["projectId"] = project
-                return try fingerprint(.object(fields))
-            })
         }
 
         private func removeTask(

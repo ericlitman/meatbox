@@ -152,7 +152,7 @@ struct SetupView<Handle: View>: View {
         case .configured: palette.received
         case .offline: palette.metadata
         case .restricted, .awaitingAuthorization: palette.attention
-        case .failed: palette.problem
+        case .conflict, .failed: palette.problem
         }
     }
 
