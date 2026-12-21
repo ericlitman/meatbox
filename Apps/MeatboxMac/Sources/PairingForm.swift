@@ -191,7 +191,8 @@ extension PairingForm {
             VStack(alignment: .leading, spacing: 8) {
                 Text("On a connected device, open Settings and choose Add Device.")
             }.padding(.top, 8)
-        }.tint(palette.detail).foregroundStyle(palette.detail)
+        }
+        .fullRowDisclosure().tint(palette.detail).foregroundStyle(palette.detail)
         #if os(iOS)
             iosSampleEntry
         #endif

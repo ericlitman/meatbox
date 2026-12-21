@@ -65,6 +65,7 @@ struct VerificationDetailsDisclosure: View {
                 .accessibilityElement(children: .combine)
             }
         }
+        .fullRowDisclosure()
         .font(Appearance.section).foregroundStyle(palette.detail)
         .padding(.horizontal, 16).padding(.vertical, 12).optionSurface()
     }
