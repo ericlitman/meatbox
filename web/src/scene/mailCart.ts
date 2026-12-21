@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { impression, randomVerdict } from './ink'
+import { createVerdicts, impression } from './ink'
 import { box, contact, curve, cylinder, joint, material, mesh } from './model'
 import { form } from './paper'
 
@@ -9,6 +9,7 @@ const rubber = material(0x252a2d)
 const paper = material(0xf9f8f1)
 const edges = material(0xcacac4)
 export const thickness = 0.134
+const verdict = createVerdicts()
 
 export function ream(parent: T.Group, approved: boolean, height = thickness) {
   const stack = joint(parent, approved ? 'approved' : 'fresh')
@@ -34,7 +35,7 @@ export function ream(parent: T.Group, approved: boolean, height = thickness) {
   function stamp() {
     if (!red) return
     red.map?.dispose()
-    red.map = impression(randomVerdict())
+    red.map = impression(verdict())
   }
   return { stack, stamp }
 }

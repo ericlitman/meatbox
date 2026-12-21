@@ -75,10 +75,15 @@ export function createSoundscape() {
   const context = new AudioContext()
   const master = new GainNode(context, { gain: 0 })
   master.connect(context.destination)
-  const room = concreteRoom(context, master)
-  const foleyBus = new GainNode(context, { gain: 0.72 })
-  foleyBus.connect(room)
-  const foley = createFoley(context, foleyBus)
+  function createMix() {
+    const output = new GainNode(context)
+    output.connect(master)
+    const room = concreteRoom(context, output)
+    const foleyBus = new GainNode(context, { gain: 0.72 })
+    foleyBus.connect(room)
+    return { output, room, foley: createFoley(context, foleyBus) }
+  }
+  let mix = createMix()
   const buffers = new Map<Clip, AudioBuffer>()
   const analyser = new AnalyserNode(context, { fftSize: 256, smoothingTimeConstant: 0.45 })
   const samples = new Float32Array(analyser.fftSize)
@@ -133,7 +138,7 @@ export function createSoundscape() {
     const signal = clip === 'scream_hands' ? muffle(context, source) : source
     const gain = quiet ? 0.52 : clip === 'scream_hands' ? 0.44 : 0.82
     const volume = new GainNode(context, { gain })
-    signal.connect(volume).connect(clip === 'stare_proxy' ? master : room)
+    signal.connect(volume).connect(clip === 'stare_proxy' ? master : mix.room)
     volume.connect(analyser)
     voice = { source, volume }
     source.onended = () => {
@@ -169,7 +174,7 @@ export function createSoundscape() {
     if (cue === 'sigh' && canMurmur && Math.random() < 0.8) {
       if (say(sigh(), true)) return
     }
-    foley(cue, active)
+    mix.foley(cue, active)
     switch (cue) {
       case 'airplaneVerdict':
         say('airplane_fly')
@@ -249,7 +254,15 @@ export function createSoundscape() {
       stopListening()
       if (muted) stopVoice()
       fade(master.gain, 0, 0.06)
-      suspendTimer = window.setTimeout(() => void context.suspend(), 80)
+      if (context.state !== 'suspended') {
+        suspendTimer = window.setTimeout(() => {
+          if (muted) {
+            mix.output.disconnect()
+            mix = createMix()
+          }
+          void context.suspend()
+        }, 80)
+      }
     } else if (context.state === 'running') {
       start()
     } else {
@@ -258,7 +271,7 @@ export function createSoundscape() {
     }
   }
 
-  context.addEventListener('statechange', start)
+  context.addEventListener('statechange', sync)
   document.addEventListener('visibilitychange', sync)
   sync()
 

@@ -90,7 +90,7 @@ export function createPointOfView(
       camera.rotateY(pupil.x * 5.1)
       camera.clearViewOffset()
       camera.fov = 64
-      blink(Math.max(getBlinkClosure(), motion.matches ? 0 : 1 - smoothstep(age, 0, 0.123)))
+      blink(motion.matches ? 0 : Math.max(getBlinkClosure(), 1 - smoothstep(age, 0, 0.123)))
     } else {
       const t = mode === 'enteringPov' ? age / 0.9 : 1 - age / 0.75
       const travel = t ** 1.54

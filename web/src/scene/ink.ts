@@ -4,16 +4,19 @@ import { texture, type Point } from './model'
 
 const verdicts = ['APPROVED', 'DENIED', 'FINE', 'WHATEVER', 'SURE', 'NOTED']
 
-let remaining: string[] = []
-let previous: string
-
-export function randomVerdict() {
-  if (!remaining.length) remaining = verdicts.slice()
-  const choices = remaining.filter((word) => word !== previous)
-  previous = choices[T.MathUtils.randInt(0, choices.length - 1)]
-  remaining.splice(remaining.indexOf(previous), 1)
-  return previous
+export function createVerdicts() {
+  let remaining: string[] = []
+  let previous: string
+  return () => {
+    if (!remaining.length) remaining = verdicts.slice()
+    const choices = remaining.filter((word) => word !== previous)
+    previous = choices[T.MathUtils.randInt(0, choices.length - 1)]
+    remaining.splice(remaining.indexOf(previous), 1)
+    return previous
+  }
 }
+
+export const randomVerdict = createVerdicts()
 
 export function impression(word: string) {
   return texture(512, 192, (ctx) => {

@@ -33,10 +33,11 @@ before sending a request.
 
 ## Run or verify the local service
 
-If the Mac app already runs the service on port `7420`, skip `meatbox serve`.
+If the Mac app already runs the service on port `7420`, skip this step. If `meatbox` is on your
+`PATH`, such as after a Homebrew or source install, `meatbox serve` also works.
 
 ```sh
-meatbox serve
+"$HOME/.local/bin/meatbox" serve
 ```
 
 In another terminal, check for `"status":"ok"`.

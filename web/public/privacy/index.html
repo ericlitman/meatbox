@@ -135,19 +135,24 @@
         You run your own Meatbox server on your Mac or another machine you control. When you pair
         the Meatbox app with your server, the app communicates directly with the server address you
         supply. Your requests, answers, unsent drafts, and attachments stay on your server and on
-        devices you pair with it.
+        devices you pair with it, except when a publisher configures a webhook return route. Your
+        server then delivers response event notifications, including the selected choice and the
+        thread link when present, to that publisher's endpoint.
       </p>
 
       <h2>Data stored on your device</h2>
       <ul>
         <li>
-          <strong>Credentials and keys:</strong> Pairing credentials and account enrollment keys are
-          stored in Apple Keychain on your device.
+          <strong>Credentials and keys:</strong> Owner enrollment credentials are stored in Apple
+          Keychain and synchronize across your Apple devices through iCloud Keychain when iCloud
+          Keychain is on. Device pairing tokens stay in the local Keychain on each device.
         </li>
         <li>
           <strong>Cached inbox state:</strong> Cached decisions, attachments, and unsent drafts
           are stored locally on your device for offline reading and fast sync. Removing an account in
-          Settings or deleting the app removes its local data.
+          Settings removes its local data. Deleting the app on iOS or iPadOS removes its local data.
+          On macOS, moving Meatbox.app to the Trash leaves
+          <code>~/Library/Application Support/Meatbox</code> until you delete it.
         </li>
         <li>
           <strong>Sample inbox:</strong> Exploring the built-in sample inbox runs entirely offline

@@ -129,13 +129,14 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
     camera.position.set(2.18, 1.56, 4.88)
     camera.lookAt(0, camera.position.y, 0)
     camera.updateProjectionMatrix()
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    renderer.setPixelRatio(window.devicePixelRatio)
     renderer.setSize(width, height, false)
     render()
   }
   let previous = 0
   function play(now: number) {
-    if (previous) simulate((now - previous) / 1000)
+    const elapsed = (now - previous) / 1000
+    if (previous) simulate(elapsed > 0.25 ? dt : elapsed)
     previous = now
     render()
   }

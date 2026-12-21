@@ -569,7 +569,6 @@ export function createBehaviors(
     }
     if (request) {
       if (request.kind === 'foreheadDesk' && !papers.roomForBurst()) return
-      if (request.kind === 'waterCoolerInterrupt' && papers.state().stackCount === 12) return
       requests.shift()
       const idle = idleActs.find((act) => act === request.kind)
       if (idle) return idleEpisode(idle)
@@ -589,8 +588,7 @@ export function createBehaviors(
     const eligible = (act: Act) =>
       act !== previous &&
       (!busy || !needsRoom(act)) &&
-      (act !== 'foreheadDesk' || papers.roomForBurst()) &&
-      (act !== 'cooler' || papers.state().stackCount < 12)
+      (act !== 'foreheadDesk' || papers.roomForBurst())
     if (!bag.length) bag = [...acts]
     const choices = bag.filter(eligible)
     if (!choices.length) return

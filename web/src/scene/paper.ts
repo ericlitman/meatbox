@@ -195,10 +195,10 @@ export function createPaperFeed(desk: T.Group) {
   function update(dt: number, schedule = true) {
     if (schedule) next -= dt
     if (next < 1e-9) {
-      if (stack.length + pending + Number(!!incoming) < 12) pending++
+      pending++
       next = Math.random() < 0.14 ? T.MathUtils.randFloat(4.5, 8.5) : T.MathUtils.randFloat(16, 25)
     }
-    if (!incoming && pending && stack.length < 12 && !collecting) {
+    if (!incoming && pending && !collecting) {
       pending--
       duration = rapid ? 0.64 : 1.46
       if (rapid) rapid--
@@ -219,7 +219,7 @@ export function createPaperFeed(desk: T.Group) {
   return {
     update,
     serial: () => serial,
-    roomForBurst: () => stack.length + pending + Number(!!incoming) <= 6,
+    roomForBurst: () => stack.length + pending + Number(!!incoming) < overflowThreshold,
     burst(count: number) {
       rapid += count
       pending += count

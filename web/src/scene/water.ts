@@ -124,8 +124,6 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
   }
 
   let current = createBall()
-  let retired: ReturnType<typeof createBall> | undefined
-  let retiring = 0
   const start = new T.Vector3()
   const end = new T.Vector3()
   let flight = Infinity
@@ -157,13 +155,6 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     wet.opacity = 0.39 * smoothstep(spillAge, 0.29, 0.45) * (1 - smoothstep(spillAge, 4, 29))
     glint.opacity = wet.opacity * 0.9
     puddle.visible = wet.opacity > 0
-    if (retired) {
-      retiring += dt
-      const scale = 1 - smoothstep(retiring, 0, 0.76)
-      retired.ball.scale.setScalar(scale)
-      retired.ball.position.y = 0.04 * scale
-      retired.shadow.material.opacity = scale * 0.78
-    }
     if (flight === Infinity) return
     flight += dt
     const { ball, shadow } = current
@@ -184,11 +175,9 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
       flight = Infinity
       landed = false
       litter.push(current)
-      current = retired ?? collected.pop() ?? createBall()
+      current = collected.pop() ?? createBall()
       current.ball.visible = false
       current.ball.scale.setScalar(1)
-      retired = litter.length > 45 ? litter.shift() : undefined
-      retiring = 0
     }
   }
 
@@ -230,7 +219,7 @@ export function createWater(scene: T.Scene, props: ReturnType<typeof createProps
     tap: new T.Vector3(unit.position.x + 0.076, 0.544, unit.position.z + 0.218),
     spill,
     release,
-    count: () => Math.min(45, litter.length + Number(landed)),
+    count: () => litter.length + Number(landed),
     opacity: () => wet.opacity,
   }
 }

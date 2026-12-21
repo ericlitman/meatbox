@@ -111,6 +111,7 @@ button:hover,
 .profiles a:hover {
   transform: translateY(-2px);
 }
+button[hidden],
 [aria-pressed='true'] .mute,
 [aria-pressed='false'] .play {
   display: none;
@@ -220,6 +221,7 @@ footer {
 @media (max-height: 700px) and (max-aspect-ratio: 6/5) {
   main {
     top: 64px;
+    transform: none;
   }
   h1 {
     margin-bottom: 8px;
@@ -257,6 +259,11 @@ footer {
 }
 .pov-active nav:not(:hover, :focus-within) {
   opacity: 0;
+}
+@media (hover: none) {
+  .pov-active nav:not(:focus-within) :is(a, button) {
+    pointer-events: none;
+  }
 }
 .pov-active nav:is(:hover, :focus-within) {
   color: white;
