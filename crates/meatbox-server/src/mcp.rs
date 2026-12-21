@@ -156,6 +156,16 @@ fn tools() -> Vec<Value> {
             "replyToEventId project",
         ),
         (
+            "cancel",
+            concat!(
+                "Close a request at its current revision. Supply a replacement request ID to ",
+                "supersede it, or set handledElsewhere to true when the decision was made ",
+                "outside Meatbox."
+            ),
+            "requestId baseRevision reason",
+            "replacementRequestId handledElsewhere",
+        ),
+        (
             "get",
             "Read the current request, outcome and delivery status.",
             "requestId",
@@ -197,6 +207,7 @@ fn tools() -> Vec<Value> {
                 properties[key] = match key {
                     "manifest" => manifest_schema(name == "revise"),
                     "revision" | "baseRevision" => json!({"type":"integer","minimum":1}),
+                    "handledElsewhere" => json!({"type":"boolean"}),
                     _ => json!({"type":"string","minLength":1}),
                 };
             }
@@ -630,6 +641,19 @@ impl Session<'_> {
                     setup(&mut result, outbound)?;
                 }
                 Ok(result)
+            }
+            "cancel" => {
+                if let Some(next) = args["replacementRequestId"].as_str() {
+                    if args["handledElsewhere"] == true {
+                        return Err(INVALID);
+                    }
+                    if !owns(next)? {
+                        return Err(FORBIDDEN);
+                    }
+                }
+                let mut input = args.clone();
+                input.as_object_mut().ok_or(INVALID)?.remove("context");
+                inbox::cancel_request(conn, account, caller, &rid, &input)
             }
             "get" => {
                 let mut detail = inbox::request_detail(conn, account, caller, rid.clone())?;
