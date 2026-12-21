@@ -10,5 +10,9 @@
     </array>
   <key>aps-environment</key>
   <string>$(MEATBOX_APNS_ENVIRONMENT)</string>
+  <key>com.apple.developer.associated-domains</key>
+  <array>
+    <string>applinks:meatbox.app</string>
+  </array>
 </dict>
 </plist>

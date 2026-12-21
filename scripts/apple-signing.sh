@@ -75,8 +75,14 @@ identifier = "com.apple.application-identifier" if mac else "application-identif
 push = "com.apple.developer.aps-environment" if mac else "aps-environment"
 if entitlements.get(identifier) != prefix + bundle:
     raise SystemExit("Wrong provisioning app identifier")
-if apns != "none" and entitlements.get(push) != apns:
-    raise SystemExit("Wrong provisioning APNs environment")
+if apns != "none":
+    if entitlements.get(push) != apns:
+        raise SystemExit("Wrong provisioning APNs environment")
+    domains = entitlements.get("com.apple.developer.associated-domains")
+    if domains != "*" and not (
+        isinstance(domains, list) and ("*" in domains or "applinks:meatbox.app" in domains)
+    ):
+        raise SystemExit("Missing provisioning Associated Domains entitlement")
 uuid = profile["UUID"]
 name = profile["Name"]
 if str(UUID(uuid)) != uuid.lower() or not name or name.splitlines() != [name]:
