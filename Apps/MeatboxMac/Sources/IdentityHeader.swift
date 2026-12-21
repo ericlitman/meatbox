@@ -249,11 +249,11 @@ private struct BackgroundCopy: View {
                 .accessibilityHeading(.init(rawValue: UInt(level)) ?? .unspecified)
         case let .paragraph(runs):
             inline(runs)
-        case let .listItem(marker, runs):
+        case let .listItem(marker, depth, runs):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(marker).monospacedDigit().accessibilityHidden(marker == "•")
                 inline(runs)
-            }
+            }.padding(.leading, CGFloat(16 * depth))
         }
     }
 }

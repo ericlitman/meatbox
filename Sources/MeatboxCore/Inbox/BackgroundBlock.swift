@@ -3,7 +3,7 @@ import Foundation
 public enum BackgroundBlock: Equatable, Sendable {
     case heading(level: Int, runs: [BackgroundRun])
     case paragraph([BackgroundRun])
-    case listItem(marker: String, runs: [BackgroundRun])
+    case listItem(marker: String, depth: Int, runs: [BackgroundRun])
 
     public static func blocks(in source: String) throws -> [BackgroundBlock] {
         let inline = try NSRegularExpression(pattern: #"`([^`\n]+)`|"#
@@ -12,12 +12,14 @@ public enum BackgroundBlock: Equatable, Sendable {
         var blocks: [BackgroundBlock] = []
         var lines: [String] = []
         var marker: String?
+        var depth = 0
+        var widths: [Int] = []
 
         func finish() {
             guard !lines.isEmpty else { return }
             let runs = BackgroundRun.runs(in: lines.joined(separator: "\n"), matching: inline)
             if let marker {
-                blocks.append(.listItem(marker: marker, runs: runs))
+                blocks.append(.listItem(marker: marker, depth: depth, runs: runs))
             } else {
                 blocks.append(.paragraph(runs))
             }
@@ -32,13 +34,21 @@ public enum BackgroundBlock: Equatable, Sendable {
             } else if let (prefix, text) = markedLine(line) {
                 finish()
                 if prefix.first == "#" {
+                    widths.removeAll()
                     let runs = BackgroundRun.runs(in: text, matching: inline)
                     blocks.append(.heading(level: prefix.count, runs: runs))
                 } else {
+                    let width = raw.prefix(while: \.isWhitespace).count
+                    widths.removeAll { $0 >= width }
+                    depth = widths.count
+                    widths.append(width)
                     marker = prefix
                     lines.append(text)
                 }
             } else {
+                if marker == nil {
+                    widths.removeAll()
+                }
                 lines.append(line)
             }
         }

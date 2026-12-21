@@ -84,36 +84,46 @@ private func detail(
             .paragraph([.text("Next\nline")]), .paragraph([.text("Last")]),
         ]),
         ("Intro\n- item\n* item\n+ item\n  •\titem", [
-            .paragraph([.text("Intro")]), .listItem(marker: "•", runs: [.text("item")]),
-            .listItem(marker: "•", runs: [.text("item")]),
-            .listItem(marker: "•", runs: [.text("item")]),
-            .listItem(marker: "•", runs: [.text("item")]),
+            .paragraph([.text("Intro")]), .listItem(marker: "•", depth: 0, runs: [.text("item")]),
+            .listItem(marker: "•", depth: 0, runs: [.text("item")]),
+            .listItem(marker: "•", depth: 0, runs: [.text("item")]),
+            .listItem(marker: "•", depth: 1, runs: [.text("item")]),
         ]),
         ("1. first\n2) second\n10. tenth", [
-            .listItem(marker: "1.", runs: [.text("first")]),
-            .listItem(marker: "2)", runs: [.text("second")]),
-            .listItem(marker: "10.", runs: [.text("tenth")]),
+            .listItem(marker: "1.", depth: 0, runs: [.text("first")]),
+            .listItem(marker: "2)", depth: 0, runs: [.text("second")]),
+            .listItem(marker: "10.", depth: 0, runs: [.text("tenth")]),
+        ]),
+        ("1. Staging\n   - Restart the API\n2. Production\n   - Leave the API running", [
+            .listItem(marker: "1.", depth: 0, runs: [.text("Staging")]),
+            .listItem(marker: "•", depth: 1, runs: [.text("Restart the API")]),
+            .listItem(marker: "2.", depth: 0, runs: [.text("Production")]),
+            .listItem(marker: "•", depth: 1, runs: [.text("Leave the API running")]),
         ]),
         ("# \n- \n1.\t\n. dot\n٢) two", [.paragraph([.text("#\n-\n1.\n. dot\n٢) two")])]),
         ("- start\n  indented\ncontinued\n# End\n\nAfter", [
-            .listItem(marker: "•", runs: [.text("start\nindented\ncontinued")]),
+            .listItem(marker: "•", depth: 0, runs: [.text("start\nindented\ncontinued")]),
             .heading(level: 1, runs: [.text("End")]), .paragraph([.text("After")]),
         ]),
         ("# \(formatted)\n\(formatted)\n- \(formatted)", [
-            .heading(level: 1, runs: spans), .paragraph(spans), .listItem(marker: "•", runs: spans),
+            .heading(level: 1, runs: spans), .paragraph(spans),
+            .listItem(marker: "•", depth: 0, runs: spans),
         ]),
         ("- src/**/*.swift and **/*.md\n\n*end\nhere*\n`a\nb`\n**a\nb**", [
-            .listItem(marker: "•", runs: [.text("src/**/*.swift and **/*.md")]),
+            .listItem(marker: "•", depth: 0, runs: [.text("src/**/*.swift and **/*.md")]),
             .paragraph([.text("*end\nhere*\n`a\nb`\n**a\nb**")]),
         ]),
     ]
+    for (source, expected) in cases {
+        #expect(try BackgroundBlock.blocks(in: source) == expected, "\(source)")
+    }
+}
+
+@Test func backgroundHeadingLevels() throws {
     for level in 1 ... 6 {
         let source = String(repeating: "#", count: level) + " Title"
         let heading = BackgroundBlock.heading(level: level, runs: [.text("Title")])
         #expect(try BackgroundBlock.blocks(in: source) == [heading])
-    }
-    for (source, expected) in cases {
-        #expect(try BackgroundBlock.blocks(in: source) == expected, "\(source)")
     }
 }
 
