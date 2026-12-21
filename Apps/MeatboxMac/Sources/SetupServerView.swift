@@ -9,11 +9,6 @@ struct SetupServerView: View {
     @State private var copied = false
     @FocusState private var focused: SetupServer.ID?
 
-    private var link: Bool {
-        session.pairing.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased().hasPrefix("meatbox:")
-    }
-
     var body: some View {
         if session.step == .otherHost {
             VStack(alignment: .leading, spacing: 14) { otherHost }
@@ -165,7 +160,7 @@ struct SetupServerView: View {
             SecureField("Pairing link or short code", text: $session.pairing)
                 .focused($pairingFocused)
                 .setupField(icon: "link", focused: pairingFocused)
-            if !link {
+            if !session.link {
                 TextField("Server address", text: $session.address)
                     .focused($addressFocused)
                     .setupField(focused: addressFocused)
@@ -183,7 +178,7 @@ struct SetupServerView: View {
                    action: session.inspect)
                 .buttonStyle(ReaderButton(primary: true))
                 .disabled(session.busy || session.workspace.joining
-                    || !link && session.address.isEmpty || SetupFixtures.enabled)
+                    || !session.link && session.address.isEmpty || SetupFixtures.enabled)
         }
         ReaderDivider()
         Text("Install server on another host").font(Appearance.subject)

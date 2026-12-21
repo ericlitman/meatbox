@@ -292,11 +292,11 @@ extension SetupSession {
     }
 
     func paste() {
-        let value = (NSPasteboard.general.string(forType: .string) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard let value = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
+        let visibleAddress = !link && !address.isEmpty
         pairing = value
-        if value.lowercased().hasPrefix("meatbox:") || !address.isEmpty {
+        if link || visibleAddress {
             inspect()
         }
     }

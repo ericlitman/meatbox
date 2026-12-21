@@ -355,6 +355,7 @@ extension MacWorkspace {
             coordinator?.resetSurfaces()
         }
         confirmation = nil
+        pairingDraft = PairingDraft()
         reviews.removeAll()
         current = nil
         media = nil
