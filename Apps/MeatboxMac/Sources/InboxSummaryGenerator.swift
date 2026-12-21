@@ -262,12 +262,11 @@ final class InboxRowSummaries {
                 let cached = scheduler.acceptedText(for: key)
                     ?? savedText(key, for: input.id, in: store)
                 if let text = cached {
-                    guard await persist(text, key, for: input.id, in: store) else { return false }
+                    _ = await persist(text, key, for: input.id, in: store)
                     continue
                 }
                 guard !scheduler.hasResult(for: key) else { continue }
-                guard await summarize(input, key: key, prompt: prompt, in: store, token: token)
-                else { return false }
+                await summarize(input, key: key, prompt: prompt, in: store, token: token)
             }
             return !Task.isCancelled && scheduler.isActive(token) &&
                 SystemLanguageModel.default.isAvailable
@@ -277,7 +276,7 @@ final class InboxRowSummaries {
         private func summarize(
             _ input: InboxSummaryInput, key: Data, prompt: String, in store: InboxStore,
             token: UInt64
-        ) async -> Bool {
+        ) async {
             let session = LanguageModelSession(
                 model: .default,
                 instructions: InboxSummaryInput.instructions
@@ -286,25 +285,23 @@ final class InboxRowSummaries {
             do {
                 let response = try await session.respond(to: prompt)
                 acceptedText = input.acceptedSummary(from: response.content)
-            } catch is CancellationError {
-                return false
             } catch {
                 acceptedText = nil
             }
             guard !Task.isCancelled, scheduler.isActive(token),
-                  SystemLanguageModel.default.isAvailable else { return false }
-            guard let liveRow = store.unfilteredProjection[.toAnswer]
-                .first(where: { $0.id == input.id }),
-                let current = try? store.request(for: liveRow),
-                InboxSummaryInput(liveRow, request: current).cacheKey == key
-            else { return false }
+                  SystemLanguageModel.default.isAvailable,
+                  let liveRow = store.unfilteredProjection[.toAnswer]
+                  .first(where: { $0.id == input.id }),
+                  let current = try? store.request(for: liveRow),
+                  InboxSummaryInput(liveRow, request: current).cacheKey == key
+            else { return }
             if let acceptedText {
                 guard await persist(acceptedText, key, for: input.id, in: store),
                       !Task.isCancelled, scheduler.isActive(token),
-                      SystemLanguageModel.default.isAvailable else { return false }
+                      SystemLanguageModel.default.isAvailable else { return }
             }
             let display = acceptedText ?? input.fallback
-            return publish(display, accepted: acceptedText, for: key, token: token)
+            _ = publish(display, accepted: acceptedText, for: key, token: token)
         }
 
         @available(macOS 26.0, iOS 26.0, *)
