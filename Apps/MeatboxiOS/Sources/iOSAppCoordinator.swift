@@ -119,7 +119,7 @@ final class IOSAppCoordinator {
             epoch = try await switchAccount(matching)
         }
         guard let inbox, accountId == target.accountId else { throw InboxError.wrongAccount }
-        try? await inbox.refresh()
+        await refresh()
         guard !Task.isCancelled, epoch == accountEpoch, accountId == target.accountId,
               inbox === self.inbox, let request = inbox.cache.requests[target.requestId],
               request.authority.recipientId == target.accountId, request.revision.state != .staged
@@ -222,7 +222,7 @@ extension IOSAppCoordinator {
         guard !joining else { return }
         cancelForeground()
         _ = try await switchAccount(account)
-        try? await inbox?.refresh()
+        await refresh()
     }
 
     private func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
