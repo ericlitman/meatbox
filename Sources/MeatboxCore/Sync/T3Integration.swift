@@ -1,5 +1,4 @@
 #if os(macOS)
-    import CryptoKit
     import Foundation
 
     @MainActor public final class T3Integration {
@@ -167,12 +166,10 @@
             case .all:
                 keep = Set(items.keys).subtracting(allowed)
                 if record.hosts[host]?.entries[""] == nil {
-                    try await change(host, "", server: server(url, header, enabled: false),
-                                     adopting: url)
-                    header = try await read(host, "")["headers"]?["Authorization"] ?? header
+                    header = try await adopt(host, url: url, header: header, allowed: allowed)
                 }
                 for project in keep.sorted() {
-                    try await change(host, project, server: .object(["enabled": .bool(false)]))
+                    try await change(host, project, server: Self.excluded)
                 }
             case .selected:
                 keep = allowed
@@ -197,6 +194,21 @@
                 try await change(host, "", server: .null, adopting: url)
                 return !keep.isEmpty
             }
+        }
+
+        private static let excluded = JSONValue.object(["enabled": .bool(false)])
+
+        private func adopt(
+            _ host: String, url: String, header: JSONValue, allowed: Set<String>
+        ) async throws -> JSONValue {
+            for project in allowed.sorted() {
+                let current = try await read(host, project)
+                guard current == Self.excluded else { continue }
+                record.hosts[host]?.entries[project] = try Self.fingerprint(current)
+                try await change(host, project, server: .null)
+            }
+            try await change(host, "", server: server(url, header, enabled: false), adopting: url)
+            return try await read(host, "")["headers"]?["Authorization"] ?? header
         }
 
         private func server(_ url: String, _ header: JSONValue, enabled: Bool) -> JSONValue {
@@ -252,24 +264,6 @@
             guard case let .object(servers) = result["servers"]
             else { throw T3Error.invalidResponse }
             return servers["meatbox"] ?? .null
-        }
-
-        static func fingerprint(_ value: JSONValue) throws -> String {
-            try SHA256.hash(data: Data(value.canonicalJSON().utf8)).hex
-        }
-
-        private static func ours(_ value: JSONValue, _ url: String) -> Bool {
-            value["url"] == .string(url) && value["command"] == nil
-        }
-
-        private static func adoptable(
-            _ current: JSONValue, as server: JSONValue, url: String?
-        ) -> Bool {
-            if current == .null || current == server && server["headers"] == nil {
-                return true
-            }
-            guard let url, ours(current, url) else { return false }
-            return server == .null || server["headers"]?["Authorization"]?.string != nil
         }
 
         private func change(

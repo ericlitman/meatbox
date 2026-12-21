@@ -1,4 +1,5 @@
 #if os(macOS)
+    import CryptoKit
     import Foundation
 
     struct T3Host: Codable {
@@ -116,6 +117,26 @@
                 label: record.labels?[environment],
                 selected: record.publisherProjects(environment, available: available)
             )
+        }
+    }
+
+    extension T3Integration {
+        static func fingerprint(_ value: JSONValue) throws -> String {
+            try SHA256.hash(data: Data(value.canonicalJSON().utf8)).hex
+        }
+
+        static func ours(_ value: JSONValue, _ url: String) -> Bool {
+            value["url"] == .string(url) && value["command"] == nil
+        }
+
+        static func adoptable(
+            _ current: JSONValue, as server: JSONValue, url: String?
+        ) -> Bool {
+            if current == .null || current == server && server["headers"] == nil {
+                return true
+            }
+            guard let url, ours(current, url) else { return false }
+            return server == .null || server["headers"]?["Authorization"]?.string != nil
         }
     }
 #endif

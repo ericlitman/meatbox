@@ -138,7 +138,9 @@
                 decisions += 1
                 throw T3Error.denied
             } else if line.hasPrefix("GET /v1/projects ") {
-                value = #"{"bindings":[]}"#
+                value = #"{"bindings":[],"projects":[]}"#
+            } else if line.hasPrefix("POST /v1/projects") {
+                value = #"{"projectId":"project","bindingId":"binding"}"#
             } else if line.hasPrefix("POST /v1/t3/installations ") {
                 let payload = try JSONDecoder().decode(JSONValue.self, from: body)
                 try installations.append(payload.required("environmentId"))

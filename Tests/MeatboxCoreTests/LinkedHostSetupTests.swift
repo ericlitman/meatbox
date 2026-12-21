@@ -300,26 +300,28 @@
             #expect(scope.allowAllProjects)
         }
 
-        @Test func adoptsMatchingScratchProjectOverrideWithoutPriorRecord() async throws {
+        @Test func adoptsStaleProjectOverridesWithoutPriorRecord() async throws {
             defer { withExtendedLifetime(server) {} }
             defer { try? FileManager.default.removeItem(at: root) }
             let file = root.appending(path: "record.json")
             let integration = try T3Integration(owner: owner(url), client: client(url), file: file)
             let scratch = "scratch-project"
+            let included = "included-project"
             let override = JSONValue.object(["enabled": .bool(false)])
             peer.withLock {
                 $0.links = []
-                $0.projects["local"] = [.object([
-                    "id": .string(scratch),
-                    "title": .string("Scratch"),
-                    "workspaceRoot": .string(root.appending(path: "scratch").path),
-                ])]
+                $0.projects["local"] = [(scratch, "scratch"), (included, "included")].map {
+                    .object(["id": .string($0), "title": .string($0),
+                             "workspaceRoot": .string(root.appending(path: $1).path)])
+                }
                 $0.entries["local/" + scratch] = override
+                $0.entries["local/" + included] = override
             }
             try await integration.sync(["local": .all(excluding: [])])
             #expect(integration.outcomes == ["local": .configured])
             #expect(integration.pending.isEmpty)
             #expect(peer.withLock { $0.entries["local/" + scratch] } == override)
+            #expect(peer.withLock { $0.entries["local/" + included] } == nil)
             let expected = JSONValue.object([
                 "url": .string("https://example.invalid/mcp"),
                 "enabled": .bool(true),
@@ -329,6 +331,7 @@
             let record = try T3Record.load(file)
             let fingerprint = try SHA256.hash(data: Data(override.canonicalJSON().utf8)).hex
             #expect(record.hosts["local"]?.entries[scratch] == fingerprint)
+            #expect(record.hosts["local"]?.entries[included] == nil)
             guard case let .ready(runner, _) = integration.publishers["local"] else {
                 Issue.record("Expected ready publisher on configured host")
                 return
