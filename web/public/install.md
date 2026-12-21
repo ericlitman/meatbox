@@ -4,7 +4,7 @@ Meatbox sends agent questions to a person's Mac, iPhone, or iPad.
 
 ## Mac app (recommended)
 
-You need macOS 15 or later. Download the signed, notarized universal disk image:
+You need macOS 15 or later.
 
 - Direct download: [Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/latest/download/Meatbox.dmg)
 - Or install with Homebrew:
@@ -13,12 +13,7 @@ You need macOS 15 or later. Download the signed, notarized universal disk image:
 brew install --cask ericlitman/tap/meatbox
 ```
 
-If first launch finds no existing Meatbox server on your network, through T3 Code, or synced
-from another device, Meatbox starts a local server on port `7420`, installs the bundled agent
-skill, and places the `meatbox` CLI at `~/.local/share/meatbox/bin/meatbox` (linked into
-`~/.local/bin` when on `PATH`; Homebrew also links `meatbox` on your `PATH`). If the Mac app
-connects to an existing server instead, it skips local setup. Use the prebuilt CLI below if you
-also want the CLI on this Mac.
+The Mac app can set up a local Meatbox server for you.
 
 ## Prebuilt CLI on macOS or Linux (no Rust required)
 
@@ -33,21 +28,6 @@ installer=$(mktemp) &&
 
 Read the [agent skill](https://github.com/ericlitman/meatbox/blob/main/skills/meatbox/SKILL.md)
 before sending a request.
-
-## Run or verify the local service
-
-If the Mac app already runs the service on port `7420`, skip this step. If `meatbox` is on your
-`PATH`, such as after a Homebrew or source install, `meatbox serve` also works.
-
-```sh
-"$HOME/.local/bin/meatbox" serve
-```
-
-In another terminal, check for `"status":"ok"`.
-
-```sh
-curl -fsS http://127.0.0.1:7420/health
-```
 
 ## Build from source (optional)
 

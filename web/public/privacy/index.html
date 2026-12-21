@@ -132,95 +132,76 @@
 
       <h2>Self-hosted data</h2>
       <p>
-        You run your own Meatbox server on your Mac or another machine you control. When you pair
-        the Meatbox app with your server, the app communicates directly with the server address you
-        supply. A local Meatbox server advertises its address on your local network over Bonjour.
+        You run your own Meatbox server on your Mac or another machine you control. Your server
+        stores your inbox in a SQLite database and attachment files on that machine. The Meatbox
+        app connects directly to your server.
       </p>
 
       <h2>Where your data goes</h2>
-      <p>Your inbox data leaves your server only to:</p>
+      <p>Depending on what you connect, Meatbox also sends data to:</p>
       <ul>
         <li>
-          <strong>Your paired devices and authorized agents or publishers:</strong> Devices you
-          pair, and agents or publishers holding credentials you issue, read requests, answers, and
-          attachment files over MCP, the CLI, or the HTTP API.
+          <strong>Your paired devices and authorized agents:</strong> Devices you pair, and agents
+          holding credentials you issue, read requests, answers, and attachments from your server.
         </li>
         <li>
-          <strong>Webhook endpoints a publisher configures:</strong> They receive the full response
-          event: your selected choice, any text, notes, pins, or feedback you write, and attachment
-          filenames, media types, sizes, and digests (not the attachment files). Each event also
-          carries request and event identifiers and the thread link. Clarification replies,
-          cancellations, and revision updates are delivered the same way.
+          <strong>Webhook endpoints that a publisher configures:</strong> These receive your
+          answers and clarification questions. T3's relay at <code>relay.t3.codes</code> is one
+          such endpoint.
         </li>
         <li>
-          <strong>T3 Code installations you connect:</strong> The Mac app writes Meatbox's MCP
-          server configuration, including an access credential, into T3 Code. Your server sends T3
-          a wake message containing the account ID, request ID, response event ID, and thread
-          link, either directly or through T3's relay at <code>relay.t3.codes</code> or loopback.
+          <strong>T3 Code installations you connect:</strong> The Mac app gives T3 Code an access
+          credential for your server. Your server sends T3 Code messages that identify a request
+          and its thread.
         </li>
         <li>
-          <strong>Apple Push Notification service (APNs), if you allow notifications:</strong>
-          Apple receives your device token, account ID, request ID, revision, event sequence
-          number, update time, badge count, and a generic alert ("Meatbox" with "New decision
-          waiting" or "New update ready"). Apple never receives request text or answer content.
-        </li>
-        <li>
-          <strong>iCloud Keychain, if enabled:</strong> Stores and synchronizes your server
-          address, account name, public key, and access credentials, including credentials
-          obtained during device pairing, across your Apple devices.
+          <strong>Apple Push Notification service, if you allow notifications:</strong> Your device
+          sends its push token to your server. Apple receives that token and request and
+          notification metadata, such as identifiers and timestamps. Apple never receives request
+          text or answers.
         </li>
       </ul>
 
       <h2>Data stored on your device</h2>
       <ul>
         <li>
-          <strong>Credentials and keys:</strong> Server access credentials, including owner
-          enrollment credentials and credentials obtained during device pairing, are stored in
-          Apple Keychain. They synchronize across your Apple devices through iCloud Keychain when
-          iCloud Keychain is on.
+          <strong>Credentials:</strong> The Meatbox app stores server access credentials in Apple
+          Keychain. When iCloud Keychain is on, they may synchronize across your Apple devices.
+        </li>
+        <li>
+          <strong>Command-line tools:</strong> The Meatbox CLI and a local Meatbox server keep
+          their credentials and data in <code>~/.meatbox</code> on the machine that runs them.
         </li>
         <li>
           <strong>Cached inbox state:</strong> Cached decisions, attachments, and unsent drafts
-          are stored locally on your device for offline reading and fast sync. Removing an account in
-          Settings removes its local data. Deleting the app on iOS or iPadOS removes its local data.
-          On macOS, moving Meatbox.app to the Trash leaves
-          <code>~/Library/Application Support/Meatbox</code> until you delete it.
-        </li>
-        <li>
-          <strong>Sample inbox:</strong> Exploring the built-in sample inbox runs entirely offline
-          on your device using bundled synthetic examples and transmits nothing.
+          are stored on your device for offline reading and fast sync.
         </li>
       </ul>
 
       <h2>Device permissions</h2>
       <ul>
         <li>
-          <strong>Camera:</strong> Used only when you choose Scan QR code to read a pairing link
-          from your own Meatbox server. Camera frames are processed on-device and are never stored
-          or uploaded.
+          <strong>Camera:</strong> On iPhone and iPad, used only when you choose Scan QR code to
+          read a pairing link. Camera frames are processed on-device and are never stored or
+          uploaded.
         </li>
         <li>
-          <strong>Push notifications:</strong> Optional. If you allow notifications, Meatbox sends
-          your Apple Push Notification device token to your paired Meatbox server so your server can
-          deliver alerts through APNs. Alerts carry only the metadata listed above.
-        </li>
-        <li>
-          <strong>Local network:</strong> Optional. Used to discover a Meatbox server you run on
-          your local network or tailnet.
+          <strong>Local network:</strong> Used to find Meatbox servers on your network to pair
+          this device.
         </li>
       </ul>
 
       <h2>Analytics, advertising, and third-party tracking</h2>
       <p>
         Meatbox includes no third-party analytics SDKs, no crash-reporting services, no advertising
-        SDKs, and no cross-app tracking. We never receive, sell, or rent your data.
+        SDKs, and no cross-app tracking. We do not sell or rent your data.
       </p>
 
       <h2>Website hosting</h2>
       <p>
         The informational website at <code>meatbox.app</code> is hosted as a static site on
-        Cloudflare Pages and uses no cookies or behavioral tracking. Standard HTTP server logs may
-        be processed by Cloudflare to serve pages and protect against abuse.
+        Cloudflare Pages. It sets no cookies of its own and runs no analytics. Cloudflare may
+        process standard HTTP server logs to serve pages and protect against abuse.
       </p>
 
       <h2>Contact</h2>
