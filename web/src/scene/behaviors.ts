@@ -591,11 +591,9 @@ export function createBehaviors(
       (!busy || !needsRoom(act)) &&
       (act !== 'foreheadDesk' || papers.roomForBurst()) &&
       (act !== 'cooler' || papers.state().stackCount < 12)
-    let choices = bag.filter(eligible)
-    if (!choices.length) {
-      bag = [...acts]
-      choices = bag.filter(eligible)
-    }
+    if (!bag.length) bag = [...acts]
+    const choices = bag.filter(eligible)
+    if (!choices.length) return
     previous = choices[randInt(0, choices.length - 1)]
     bag = bag.filter((act) => act !== previous)
     if (previous !== 'cooler') return episode(previous)

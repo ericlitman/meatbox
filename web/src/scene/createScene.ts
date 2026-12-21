@@ -13,11 +13,10 @@ import { createPointOfView } from './pointOfView'
 import { createRoom } from './room'
 
 type Soundscape = ReturnType<typeof createSoundscape>
-type CameraView = 'default' | 'drawer' | 'deskCloseup' | 'faceCloseup'
 
 declare global {
   interface Window {
-    __meatbox: {
+    __meatbox?: {
       getCameraMode: ReturnType<typeof createPointOfView>['getCameraMode']
       getBlinkClosure(): number
       enterFirstPerson(): void
@@ -49,7 +48,6 @@ declare global {
       setClock(minute: 19 | 20, second: number): void
       advance(seconds: number): void
       resume(): void
-      setCameraView(preset: CameraView): void
     }
   }
 }
@@ -62,7 +60,6 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   renderer.toneMappingExposure = 1
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(30, 1, 0.05, 40)
-  let view: CameraView = 'default'
   const { fixture, dim } = createRoom(scene)
   const props = createProps(scene)
   const desk = createDesk(scene)
@@ -81,7 +78,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   let remainder = 0
   let manual = false
   let speechOverride: number | null = null
-  const getSpeechLevel = () => speechOverride ?? audio.getSpeechLevel()
+  const getSpeechLevel = () => (import.meta.env.DEV ? speechOverride : null) ?? audio.getSpeechLevel()
 
   function simulate(seconds: number) {
     remainder += seconds
@@ -129,23 +126,8 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       width,
       height,
     )
-    if (view === 'default') {
-      camera.position.set(2.18, 1.56, 4.88)
-      camera.lookAt(0, camera.position.y, 0)
-    } else {
-      camera.setViewOffset(width, height, -width * 0.129 * landscape, 0, width, height)
-      camera.fov = 35
-      if (view === 'faceCloseup') {
-        camera.position.set(0.31, 1.285, 0.58)
-        camera.lookAt(0, 1.166, -0.31)
-      } else if (view === 'drawer') {
-        camera.position.set(-1.53, 1.285, -1.25)
-        camera.lookAt(-0.24, 0.749, -0.418)
-      } else {
-        camera.position.set(0.072, 1.48, 0.74)
-        camera.lookAt(-0.146, 0.862, -0.066)
-      }
-    }
+    camera.position.set(2.18, 1.56, 4.88)
+    camera.lookAt(0, camera.position.y, 0)
     camera.updateProjectionMatrix()
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.setSize(width, height, false)
@@ -159,60 +141,58 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   }
   function playback() {
     previous = 0
-    const paused = manual || document.hidden || motion.matches
+    const paused = (import.meta.env.DEV && manual) || document.hidden || motion.matches
     renderer.setAnimationLoop(paused ? null : play)
     if (paused) render()
   }
   document.addEventListener('visibilitychange', playback)
   motion.addEventListener('change', playback)
-  window.__meatbox = {
-    getCameraMode: pov.getCameraMode,
-    getBlinkClosure: pov.getBlinkClosure,
-    enterFirstPerson: pov.enterFirstPerson,
-    exitFirstPerson: pov.exitFirstPerson,
-    getBulbState: fixture.getBulbState,
-    triggerBulbOutage: fixture.triggerBulbOutage,
-    getAudioState: audio.getState,
-    getSpeechLevel,
-    setSpeechLevel(level) {
-      speechOverride = level === null ? null : T.MathUtils.clamp(level, 0, 1)
-      render()
-    },
-    testCue: emitCue,
-    getState: () => ({
-      phase: ritual.phase(),
-      behavior: director.active(),
-      elapsed: frames * dt,
-      ...papers.state(),
-      ...clock.state(),
-    }),
-    triggerBehavior: director.triggerBehavior,
-    triggerVisitor: director.triggerVisitor,
-    getVisitorState: director.getVisitorState,
-    getTrashState: director.getTrashState,
-    getCupCount: director.getCupCount,
-    getPuddleOpacity: director.getPuddleOpacity,
-    getStampCounts: director.getStampCounts,
-    getForeheadMarkOpacity: director.getForeheadMarkOpacity,
-    spawnPapers: papers.spawnPapers,
-    setClock(minute, second) {
-      clock.setClock(minute, second)
-      render()
-    },
-    advance(seconds) {
-      if (!Number.isFinite(seconds) || seconds < 0) return
-      manual = true
-      simulate(seconds)
-      playback()
-    },
-    resume() {
-      manual = false
-      playback()
-    },
-    setCameraView(preset) {
-      view = preset
-      resize()
-    },
+  if (import.meta.env.DEV) {
+    window.__meatbox = {
+      getCameraMode: pov.getCameraMode,
+      getBlinkClosure: pov.getBlinkClosure,
+      enterFirstPerson: pov.enterFirstPerson,
+      exitFirstPerson: pov.exitFirstPerson,
+      getBulbState: fixture.getBulbState,
+      triggerBulbOutage: fixture.triggerBulbOutage,
+      getAudioState: audio.getState,
+      getSpeechLevel,
+      setSpeechLevel(level) {
+        speechOverride = level === null ? null : T.MathUtils.clamp(level, 0, 1)
+        render()
+      },
+      testCue: emitCue,
+      getState: () => ({
+        phase: ritual.phase(),
+        behavior: director.active(),
+        elapsed: frames * dt,
+        ...papers.state(),
+        ...clock.state(),
+      }),
+      triggerBehavior: director.triggerBehavior,
+      triggerVisitor: director.triggerVisitor,
+      getVisitorState: director.getVisitorState,
+      getTrashState: director.getTrashState,
+      getCupCount: director.getCupCount,
+      getPuddleOpacity: director.getPuddleOpacity,
+      getStampCounts: director.getStampCounts,
+      getForeheadMarkOpacity: director.getForeheadMarkOpacity,
+      spawnPapers: papers.spawnPapers,
+      setClock(minute, second) {
+        clock.setClock(minute, second)
+        render()
+      },
+      advance(seconds) {
+        if (!Number.isFinite(seconds) || seconds < 0) return
+        manual = true
+        simulate(seconds)
+        playback()
+      },
+      resume() {
+        manual = false
+        playback()
+      },
+    }
   }
   if (motion.matches) {
     simulate(1.78)
