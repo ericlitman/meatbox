@@ -1,9 +1,9 @@
 import { always, eventually, extract, next, now, type JSON } from "@antithesishq/bombadil";
 import { actions, string, weighted, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
-  activeWindow, available, command, label, loadError, matches, nodeTexts, openInbox, press, scroll,
-  menuItem, set, targets, tree,
-  type AxNode, type MacAppState,
+  activeWindow, available, command, discoverChaosControls, focusRecovers as checkFocus, label,
+  loadError, matches, menuItem, nodeTexts, openInbox, press, recoverFocus, scroll, set, targets,
+  tree, type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
   noActionErrors, noTreeTruncation, staysRunning, staysResponsive, noCrashes, noHangs,
@@ -51,7 +51,12 @@ function observe(state: MacAppState) {
   const visible = nodes.filter((n) => n.onScreen === true).flatMap(nodeTexts);
   const { paths, offscreen, add: target } = targets(root);
   const view = {
-    isTarget: state.foregroundApp?.isTarget === true, inlineWeb: false, loading: false,
+    isTarget: state.foregroundApp?.isTarget === true,
+    foregroundBundleId: state.foregroundApp?.bundleId ?? "",
+    chaosControls: discoverChaosControls(state, {
+      excludeLabels: ["Record cobalt", "Record amber"],
+    }),
+    inlineWeb: false, loading: false,
     screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
     listFocused: false,
@@ -60,6 +65,7 @@ function observe(state: MacAppState) {
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
+    recover: recoverFocus(state, state.foregroundApp?.isTarget !== true),
     open: [] as ActionTemplate[],
   };
   if (!modal) {
@@ -89,6 +95,7 @@ function observe(state: MacAppState) {
     target("web", viewport ?? web);
   }
   if (modal) {
+    view.screen = "dialog";
     if (web && button("Done")) {
       view.screen = "sheet";
       target("done", button("Done"));
@@ -98,6 +105,7 @@ function observe(state: MacAppState) {
 
   const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
   if (menu) {
+    view.screen = "popup";
     const items = tree(menu).filter((n) => n.role === "AXMenuItem" && available(n));
     if (items.some((n) => label(n) === "All sections" || label(n) === "All projects")) {
       view.screen = "filters";
@@ -262,7 +270,8 @@ function facts(
   const arrived = v.screen === "unseeded" && !!v.question && !!expected &&
     (expected === "row:" + v.question || expected.startsWith("row:" + v.question + ", "));
   return {
-    baseline, baselineHeadings, sent, expected,
+    baseline, baselineHeadings, sent, expected, isTarget: v.isTarget,
+    foregroundBundleId: v.foregroundBundleId,
     screen: arrived ? expected : v.screen, empty: !v.query, searched: v.query === query,
     rows: v.rows,
     noMatches: v.noMatches, scope: v.scope, headings: v.headings,
@@ -343,7 +352,7 @@ function triggerFor(v: View): Phase | "" {
       break;
     case "settings":
       if (p.window && !completed.has("window_raise")) return "window_raise";
-      if (p.window && (!completed.has("window_close") || setup)) return "window_close";
+      if (p.window && !completed.has("window_close")) return "window_close";
       break;
     case "disposable":
       if (v.amber) break;
@@ -360,8 +369,7 @@ function triggerFor(v: View): Phase | "" {
   return "";
 }
 
-const controls = extract((raw: JSON) => {
-  const view = observe(raw as MacAppState);
+function track(view: View) {
   const { screen } = view;
   if (screen === "filters") {
     view.query = previous?.query ?? "";
@@ -404,7 +412,7 @@ const controls = extract((raw: JSON) => {
   const returning = setupStep === 3;
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
-  const trigger = pending || moving ? "" : triggerFor(view);
+  const trigger = !view.isTarget || pending || moving ? "" : triggerFor(view);
   if (trigger === "send") sentExpected = expected;
   const waiting = !!pending || moving;
   pending ||= trigger;
@@ -413,6 +421,12 @@ const controls = extract((raw: JSON) => {
     completed: [...completed],
     background, pictured, inline, hasAnswers, history, returning, setup, sawDisposable,
   };
+}
+
+type Controls = ReturnType<typeof track>;
+const controls = extract((raw: JSON) => {
+  const view = track(observe(raw as MacAppState));
+  return { ...view, exploring: idle(view) };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
   ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send"), v.expected),
@@ -425,6 +439,7 @@ function transition(phase: Phase) {
   ));
 }
 
+export const focusRecovers = checkFocus(() => !surface.current.isTarget);
 export const searchFilters = transition("search");
 export const searchResets = transition("reset");
 export const toAnswerIsolated = transition("to_answer");
@@ -446,9 +461,8 @@ export const settingsRaised = transition("window_raise");
 export const settingsClosed = transition("window_close");
 
 const wait = { Wait: {} };
-type Controls = typeof controls.current;
 const isPriorityOne = (v: Controls) =>
-  v.waiting || v.trigger !== "" ||
+  !v.isTarget || v.waiting || v.trigger !== "" ||
   v.screen === "unknown" || v.screen === "menu" || v.screen === "sheet";
 const readerRevisit = ["review", "walkthrough", "evidence", "history"];
 const scrollScreens = ["inbox", "settings", "chooser", "other"];
@@ -488,6 +502,7 @@ const idle = (v: Controls) => !isPriorityOne(v) && inboxGoals(v).length === 0;
 const goals = actions((): ActionTemplate[] => {
   const v = controls.current;
   const p = v.paths;
+  if (!v.isTarget) return v.recover;
   if (v.waiting) return [wait];
   switch (v.trigger) {
     case "search": return [{ TypeText: { path: p.field, text: query } }];
@@ -499,10 +514,10 @@ const goals = actions((): ActionTemplate[] => {
   }
   const needs = (phase: Phase) => !v.completed.includes(phase);
   if (v.screen === "unknown") {
-    if (p.file && v.isTarget && (!v.open.length || needs("menu_inbox"))) return [press(p.file)];
+    if (p.file && (!v.open.length || needs("menu_inbox"))) return [press(p.file)];
     return v.open.length ? v.open : [wait];
   }
-  if (v.screen === "menu") return ["Escape"];
+  if (["menu", "popup", "dialog"].includes(v.screen)) return ["Escape"];
   if (v.screen === "sheet") {
     return p.web && v.webHeight
       ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
@@ -547,40 +562,21 @@ const goals = actions((): ActionTemplate[] => {
     default:
       return v.open.length ? v.open : [wait];
   }
-}).when(() => !idle(controls.current));
+}).when(() => !controls.current.exploring);
 
 const explore = actions((): ActionTemplate[] => {
   const v = controls.current;
   const p = v.paths;
-  const out: ActionTemplate[] = [];
-  const add = (...names: string[]) => {
-    for (const name of names) if (p[name]) out.push(press(p[name]));
-  };
-  switch (v.screen) {
-    case "inbox":
-      add("search", "filters", "settings", "clear", "evidence", "history", "walkthrough", "review");
-      if (v.isTarget && v.listFocused) {
-        for (const key of ["down", "up"]) out.push({ Key: { key } });
-        if (v.seededSelection) out.push({ Key: { key: "return" } });
-      }
-      if (v.isTarget) out.push(command("r"));
-      break;
-    case "filters":
-      add(...Object.keys(sections));
-      out.push("Escape");
-      break;
-    case "settings": add("setup"); break;
-    case "chooser": add("inbox", "other"); break;
-    case "other": add("inbox", "back"); break;
-    case "evidence": add("inbox"); break;
-    case "disposable":
-      if (!v.cobalt || v.completed.includes("send")) add("inbox");
-      break;
-    case "receipt":
-    case "unseeded":
-    case "walkthrough":
-    case "review": add("inbox"); break;
+  const out: ActionTemplate[] = v.chaosControls.map((c) => press(c.path));
+  if (v.screen === "inbox") {
+    if (v.listFocused) {
+      for (const key of ["down", "up"]) out.push({ Key: { key } });
+      if (v.seededSelection) out.push({ Key: { key: "return" } });
+    }
+    out.push(command("r"));
   }
+  if (["filters", "popup", "dialog"].includes(v.screen)) out.push("Escape");
+  if (v.screen === "settings") out.push(command("w"));
   if (scrollScreens.includes(v.screen) && p.scroll && v.scrollHeight) {
     for (const up of [true, false]) {
       out.push(scroll({ path: p.scroll, height: v.scrollHeight, up }));
@@ -595,6 +591,6 @@ const queries = weighted([
   const path = controls.current.paths.field;
   return [{ SetValue: { path, value: text } }, { TypeText: { path, text } }];
 }).when(() => !!controls.current.paths.field);
-const exploration = weighted([[1, explore], [1, queries]]).when(() => idle(controls.current));
+const exploration = weighted([[1, explore], [1, queries]]).when(() => controls.current.exploring);
 
 export const meatboxMacActions = weighted([[4, goals], [1, exploration]]);
