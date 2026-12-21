@@ -42,15 +42,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         followRoutes()
         updates = Task {
             await workspace.start()
-            if workspace.preview {
-                await workspace.refresh()
-            }
             restored = true
             updateAttention()
             openQueuedLinks()
-            if !workspace.preview {
-                await workspace.refresh()
-            }
+            await workspace.refresh()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 await workspace.refresh()
@@ -184,7 +179,7 @@ extension MacAppCoordinator {
 
     private func handleDeepLink(_ url: URL) {
         let pairing = url.scheme?.lowercased() == "meatbox" && url.host()?.lowercased() == "pair"
-        if !restored || workspace.joining || (!pairing && workspace.switching) {
+        if !restored || workspace.joining || workspace.switching {
             links.append(url)
             return
         }
@@ -205,17 +200,12 @@ extension MacAppCoordinator {
     private func openRequest(_ target: RequestDeepLink, generation: Int) {
         let account = target.accountId
         let id = target.requestId
-        if workspace.preview || workspace.current?.id == account {
+        if workspace.current?.id == account {
             let request = workspace.store?.cache.requests[id]
             if request?.authority.recipientId == account, request?.revision.state != .staged {
                 open(id, expectedAccount: account, activateApp: true)
-                if !workspace.preview {
-                    Task { await workspace.refresh() }
-                }
+                Task { await workspace.refresh() }
                 return
-            }
-            if workspace.preview {
-                return unavailableLink()
             }
         } else if !workspace.accounts.contains(where: { $0.id == account }) {
             return unavailableLink("This link is for an account that isn’t paired on this Mac.")
@@ -265,7 +255,7 @@ extension MacAppCoordinator {
         }
         let current = workspace.current?.id
         guard let store = workspace.store,
-              expectedAccount == nil || workspace.preview || current == expectedAccount,
+              expectedAccount == nil || current == expectedAccount,
               let request = store.cache.requests[id],
               expectedAccount == nil || request.authority.recipientId == expectedAccount,
               request.revision.state != .staged

@@ -90,7 +90,7 @@ struct MacSettingsView: View {
     @Bindable var owner: MacSettingsWindow
     @AppStorage("hideSurround") private var hidden = false
     @AppStorage("previewOnHover") private var hover = true
-    @State private var revoking = false
+    @State private var revoking: SavedAccount?
 
     var body: some View {
         Form {
@@ -143,10 +143,10 @@ struct MacSettingsView: View {
                     VStack(alignment: .trailing) { accountActions }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }.buttonStyle(.bordered)
-                if workspace.current != nil {
+                if let current = workspace.current {
                     HStack {
                         Spacer()
-                        Button("Remove from This Mac…", role: .destructive) { revoking = true }
+                        Button("Remove from This Mac…", role: .destructive) { revoking = current }
                             .foregroundStyle(.red)
                             .buttonStyle(.bordered)
                     }
@@ -167,7 +167,10 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped).tint(.meatbox)
         .task { await workspace.checkLocalHealth() }
-        .onChange(of: workspace.current?.id) { owner.clearCode() }
+        .onChange(of: workspace.current?.id) {
+            owner.clearCode()
+            revoking = nil
+        }
         .sheet(isPresented: $owner.showingCode) {
             if let transport = workspace.transport {
                 PairingQRCode(transport: transport)
@@ -176,10 +179,14 @@ struct MacSettingsView: View {
         .sheet(isPresented: Binding(get: {
             workspace.approval.request != nil && !owner.showingCode
         }, set: { _ in })) { PairingPrompt(approval: workspace.approval) }
-        .alert("Remove this account and its local drafts?", isPresented: $revoking) {
-            Button("Remove", role: .destructive) { Task { await workspace.revoke() } }
+        .alert(
+            "Remove \(revoking?.name ?? "this account") and its local drafts?",
+            isPresented: Binding(get: { revoking != nil }, set: { _ in revoking = nil }),
+            presenting: revoking
+        ) { account in
+            Button("Remove", role: .destructive) { Task { await workspace.revoke(account.id) } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Other devices stay connected.") }
+        } message: { _ in Text("Other devices stay connected.") }
     }
 
     @ViewBuilder private var accountActions: some View {

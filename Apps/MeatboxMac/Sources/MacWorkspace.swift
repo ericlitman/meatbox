@@ -316,8 +316,8 @@ extension MacWorkspace {
         await refresh()
     }
 
-    func revoke() async {
-        do { try await revokeCurrent() } catch { accountFailed(error) }
+    func revoke(_ id: AccountId) async {
+        do { try await revokeCurrent(id) } catch { accountFailed(error) }
     }
 
     private func accountFailed(_ error: any Error) {
@@ -325,8 +325,9 @@ extension MacWorkspace {
         coordinator?.settings()
     }
 
-    private func revokeCurrent() async throws {
-        guard let current, !switching, !joining, setup.step != .installing else { return }
+    private func revokeCurrent(_ id: AccountId) async throws {
+        guard let current, current.id == id, !switching, !joining,
+              setup.step != .installing else { return }
         await updateT3(.uninstall)
         await notifications?.disconnect()
         try reset()
