@@ -4,6 +4,11 @@ import SwiftUI
 struct PairingForm: View {
     @Environment(\.palette) private var palette
     @Binding var link: String
+    #if os(macOS)
+        @Binding var draft: PairingDraft
+    #else
+        @State private var draft = PairingDraft()
+    #endif
     let server: URL?
     let localAvailable: Bool
     let device: String
@@ -28,9 +33,6 @@ struct PairingForm: View {
         @State var requestingApproval = false
         @State var viewportSize: CGSize = .zero
     #endif
-    @State private var input = ""
-    @State private var address = ""
-    @State private var changing = false
     @State private var help = false
     @State var attempt: Task<Void, Never>?
     @State private var problem: PairingProblem?
@@ -39,14 +41,15 @@ struct PairingForm: View {
     @State var connected = false
 
     private var isLink: Bool {
-        input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("meatbox:")
+        draft.input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .hasPrefix("meatbox:")
     }
 
     private var destination: String {
-        if !changing, let server {
+        if !draft.changing, let server {
             return server.absoluteString
         }
-        return address
+        return draft.address
     }
 
     private var invitation: PairingInvitation? {
@@ -55,9 +58,9 @@ struct PairingForm: View {
 
     private func parse() throws -> PairingInvitation {
         #if os(iOS) && !targetEnvironment(simulator)
-            try PairingInvitation(input, server: destination, physicalPhone: true)
+            try PairingInvitation(draft.input, server: destination, physicalPhone: true)
         #else
-            try PairingInvitation(input, server: destination)
+            try PairingInvitation(draft.input, server: destination)
         #endif
     }
 
@@ -171,11 +174,12 @@ extension PairingForm {
         credentialsFields
         if !isLink, attempt == nil, server == nil || !servers.isEmpty {
             #if os(iOS)
-                RequestApproval(candidates: servers, address: address, request: requestApproval,
-                                active: $requestingApproval)
+                RequestApproval(candidates: servers, address: draft.address,
+                                request: requestApproval, active: $requestingApproval)
                     .disabled(openingSample)
             #else
-                RequestApproval(candidates: servers, address: address, request: requestApproval)
+                RequestApproval(candidates: servers, address: draft.address,
+                                request: requestApproval)
             #endif
         }
         #if os(iOS)
@@ -195,7 +199,7 @@ extension PairingForm {
 
     private var credentialsFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SecureField("Link or code", text: Binding(get: { input }, set: { replace($0) }),
+            SecureField("Link or code", text: Binding(get: { draft.input }, set: { replace($0) }),
                         prompt: Text("Link or code").foregroundColor(palette.metadata))
                 .padding(.trailing, Appearance.target)
                 .modifier(PairingField())
@@ -205,20 +209,21 @@ extension PairingForm {
                 .submitLabel(.continue)
             #endif
                 .onSubmit {
-                    if !input.isEmpty, !openingSample {
+                    if !draft.input.isEmpty, !openingSample {
                         proceed()
                     }
                 }
                 .overlay(alignment: .trailing) {
                     #if os(iOS)
-                        PairingSubmitButton(title: actionTitle, empty: input.isEmpty) { proceed() }
-                            .disabled(attempt != nil || input.isEmpty || openingSample)
+                        PairingSubmitButton(title: actionTitle, empty: draft.input.isEmpty,
+                                            action: proceed)
+                            .disabled(attempt != nil || draft.input.isEmpty || openingSample)
                     #else
                         Button(actionTitle, systemImage: "arrow.right.circle.fill") { proceed() }
                             .labelStyle(.iconOnly).font(.title2)
                             .buttonStyle(.plain)
-                            .foregroundStyle(input.isEmpty ? palette.metadata : Color.meatbox)
-                            .disabled(attempt != nil || input.isEmpty)
+                            .foregroundStyle(draft.input.isEmpty ? palette.metadata : Color.meatbox)
+                            .disabled(attempt != nil || draft.input.isEmpty)
                             .frame(width: Appearance.target, height: Appearance.target)
                             .contentShape(Rectangle())
                     #endif
@@ -230,7 +235,7 @@ extension PairingForm {
             }
             if isLink, let endpoint = invitation?.endpoint {
                 Text(endpoint.serverAddress).foregroundStyle(palette.detail)
-            } else if !isLink, server == nil || !input.isEmpty {
+            } else if !isLink, server == nil || !draft.input.isEmpty {
                 serverField
             }
         }
@@ -242,27 +247,27 @@ extension PairingForm {
     }
 
     @ViewBuilder private var serverField: some View {
-        if !changing, let server {
+        if !draft.changing, let server {
             HStack {
                 Text(server.serverHost)
                 Spacer()
                 Button("Change") {
                     stop()
-                    address = server.absoluteString
-                    changing = true
+                    draft.address = server.absoluteString
+                    draft.changing = true
                 }
             }
         } else {
-            TextField("Server address", text: $address,
+            TextField("Server address", text: $draft.address,
                       prompt: Text("Server address").foregroundColor(palette.metadata),
                       axis: .vertical)
                 .modifier(PairingField())
-                .onChange(of: address) { stop() }
+                .onChange(of: draft.address) { stop() }
             #if os(iOS)
                 .keyboardType(.URL)
             #endif
             if localAvailable {
-                Button("This Mac") { address = MeatboxRuntime.defaultEndpoint }
+                Button("This Mac") { draft.address = MeatboxRuntime.defaultEndpoint }
             }
         }
     }
@@ -320,7 +325,7 @@ extension PairingForm {
             }
             .buttonStyle(ReaderButton(primary: true))
             .keyboardShortcut(.defaultAction)
-            .disabled(attempt != nil || (input.isEmpty && problem == nil))
+            .disabled(attempt != nil || (draft.input.isEmpty && problem == nil))
         }.controlSize(.large)
     }
 }
@@ -343,7 +348,7 @@ extension PairingForm {
         stop()
         preview = nil
         connected = false
-        input = text
+        draft.input = text
         if inspect, isLink {
             proceed()
         }
@@ -364,7 +369,7 @@ extension PairingForm {
             do {
                 if let preview, let invitation = inspected {
                     try await join(invitation, preview, device)
-                    input = ""
+                    draft = PairingDraft()
                     inspected = nil
                     connected = true
                     #if os(iOS)
@@ -386,7 +391,7 @@ extension PairingForm {
                 inspected = nil
                 problem = failure
                 if !failure.retryable || isLink && failure == .address {
-                    input = ""
+                    draft.input = ""
                 }
             }
         }

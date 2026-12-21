@@ -66,7 +66,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     }
 
     func outsideClick() {
-        guard attachedOpen, panel.attachedSheet == nil,
+        guard attachedOpen, surface.body.dismissesOnOutsideClick, panel.attachedSheet == nil,
               NSApp.modalWindow == nil,
               !dragging, !surface.workspace.joining else { return }
         dismiss()

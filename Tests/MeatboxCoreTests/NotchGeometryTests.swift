@@ -15,6 +15,21 @@ struct NotchGeometryTests {
                       left: left, right: right)
     }
 
+    @Test(arguments: [
+        (NotchGeometry.Body.collapsed, true),
+        (.peek(.status), true),
+        (.peek(.row), true),
+        (.pairing(details: false), false),
+        (.pairing(details: true), false),
+        (.setup, false),
+        (.inbox, true),
+        (.detail, true),
+        (.wide, true),
+    ])
+    func dismissesOnOutsideClick(body: NotchGeometry.Body, expected: Bool) {
+        #expect(body.dismissesOnOutsideClick == expected)
+    }
+
     @Test(arguments: [true, false])
     func setup(flat: Bool) {
         let layout = NotchGeometry(frame: screen, visible: screen, scale: 2,

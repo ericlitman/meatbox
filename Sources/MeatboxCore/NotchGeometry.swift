@@ -43,6 +43,13 @@ public struct NotchGeometry: Equatable, Sendable {
             }
         }
 
+        public var dismissesOnOutsideClick: Bool {
+            switch self {
+            case .setup, .pairing: false
+            case .collapsed, .peek, .inbox, .detail, .wide: true
+            }
+        }
+
         public static func expandedEar(flat: Bool) -> CGFloat {
             flat ? 0 : 10
         }
