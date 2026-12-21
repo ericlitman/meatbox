@@ -28,7 +28,6 @@ struct IOSAttachmentView: View {
     let attachment: Attachment
     let files: AttachmentStore?
     let label: String
-    var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.displayScale) private var scale
     @Environment(\.evidencePlayers) private var players
@@ -52,7 +51,7 @@ struct IOSAttachmentView: View {
 
     var body: some View {
         if attachment.isHTML {
-            BriefEvidence(request: request, item: attachment, files: files, askBack: askBack)
+            BriefEvidence(request: request, item: attachment, files: files)
         } else {
             ordinary
         }

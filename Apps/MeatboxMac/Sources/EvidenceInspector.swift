@@ -15,9 +15,29 @@ extension View {
         isPresented: Binding<Bool>, item: Attachment? = nil, blind: Bool = false,
         @ViewBuilder content: @escaping () -> some View
     ) -> some View {
-        sheet(isPresented: isPresented) {
-            EvidenceInspector(item: item, blind: blind, content: content)
-        }
+        modifier(EvidencePresentation(isPresented: isPresented, item: item, blind: blind,
+                                      inspector: content))
+    }
+}
+
+private struct EvidencePresentation<Inspector: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let item: Attachment?
+    let blind: Bool
+    let inspector: () -> Inspector
+    @Environment(\.evidenceSelection) private var selection
+
+    func body(content: Content) -> some View {
+        let view = EvidenceInspector(item: item, blind: blind, content: inspector)
+        #if os(macOS)
+            content.sheet(isPresented: $isPresented) { view }
+        #else
+            if item?.isHTML == true || selection?.items.contains(where: \.isHTML) == true {
+                content.fullScreenCover(isPresented: $isPresented) { view }
+            } else {
+                content.sheet(isPresented: $isPresented) { view.presentationDetents([.large]) }
+            }
+        #endif
     }
 }
 
@@ -38,7 +58,12 @@ private struct EvidenceInspector<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        #if os(macOS)
+            let spacing: CGFloat = 12
+        #else
+            let spacing: CGFloat = 0
+        #endif
+        VStack(spacing: spacing) {
             HStack {
                 if let current {
                     EvidenceHeading(item: current, blind: blind)
@@ -49,19 +74,30 @@ private struct EvidenceInspector<Content: View>: View {
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                     .buttonStyle(ReaderButton(link: true))
+                #if os(iOS)
+                    .fixedSize()
+                #endif
             }
+            #if os(iOS)
+            .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+            #endif
             ReaderDivider()
             Group {
                 if let selection, let current, current.id != item?.id {
                     selection.render(current).id(current.contentKey)
-                        .environment(\.inspectingEvidence, true)
                 } else {
                     content()
                 }
             }
+            .environment(\.inspectingEvidence, true)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #if os(iOS)
+                .padding(current?.isHTML == true ? 0 : Appearance.inset)
+            #endif
         }
+        #if os(macOS)
         .padding(Appearance.inset)
+        #endif
         .foregroundStyle(palette.text)
         .background(palette.well)
         .onDisappear {
@@ -73,7 +109,7 @@ private struct EvidenceInspector<Content: View>: View {
         .frame(width: inspectorSize.width, height: inspectorSize.height)
         .presentationSizing(.fitted)
         #else
-        .presentationDetents([.large])
+        .presentationBackground(palette.well)
         #endif
     }
 

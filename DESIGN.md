@@ -80,7 +80,7 @@ from the verified revision. Distinguish an unconfirmed submission from authoriza
 
 Use one selector for supplementary files. Reserve the decision controls first. Use remaining
 space for a 150–320 pt preview on Mac or 240 pt on iOS. When space runs out, keep the
-selector and Expand. On Mac, keep at least 200 pt for supplementary images, video,
+selector and Expand. On Mac and iOS, keep at least 200 pt for supplementary images, video,
 HTML briefs and primary evidence in ranking and rating cards. Fit text and Markdown to
 their content with a 64 pt minimum. Pin permission and build actions below the scrolling content.
 Fit images without cropping. Show a loading state, the missing reason or Retry in the
@@ -99,8 +99,16 @@ full-viewport background override on `html` (not only `body`) so the root canvas
 scrolling and margins. If an opted-in brief overrides a surface or ink with a literal color or
 redefines a color token, pair both text and background so contrast holds across attached, dark and
 light surfaces—for example, `html { background: #181a1f; color: #f5f7fa; }`.
-Expand opens a native sheet with a selector for multiple files. On Mac, size the sheet to
-the visible screen and the brief’s minimum width. Done and Escape return to the same draft.
+
+On iOS, render HTML briefs directly, even when the publisher prefers desktop review. Keep the
+200–240 pt inline preview still while the card scrolls. Fade the bottom or trailing edge only
+when content extends past that edge. A tap or Expand opens a full-screen inspector with
+two-way scrolling and pinch zoom. Keep the same inspector when switching files in a set
+that includes HTML. Other sets open in a padded large sheet. For briefs over 8 MiB, show
+“Brief exceeds the 8 MiB limit.” without a retry action.
+
+Only Mac uses `minimumWidthPt` to size the attached card and inspector sheet. Fit the sheet
+to the visible screen. Done and Escape return to the same draft.
 The expanded web document has its own interaction state. Visual comparisons retain their
 comparison session.
 

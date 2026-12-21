@@ -31,10 +31,12 @@ fn manifest_schema(revision: bool) -> Value {
     let brief = json!({"type":"object",
         "description":"Use HTML when layout or tables convey more than text or images.",
         "properties":{
-            "desktopPreferred":{"type":"boolean","description":"Offer review on desktop."},
+            "desktopPreferred":{"type":"boolean","description":
+                "Prefer desktop review. iOS renders HTML briefs directly."},
             "minimumWidthPt":{"type":"integer","description":
-                "Offer desktop review below this width in points."},
-            "mobileSummary":{"type":"string","description":"Summarize the finding for phones."},
+                "Set the minimum width in points for Mac cards and inspector sheets."},
+            "mobileSummary":{"type":"string","description":
+                "Summarize the brief if the attachment exceeds the 8 MiB mobile limit."},
             "allowedFocusIds":{"type":"array","items":text,"description":
                 "List exact IDs for focus proposals. Use [] for none."}}});
     let attachment = json!({"type":"object",

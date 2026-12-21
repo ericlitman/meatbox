@@ -6,6 +6,54 @@
     import WebKit
 
     @MainActor
+    @Test(arguments: [390, 1440], [DesignTokens.Surface.dark, .light])
+    func wideBriefColumns(width: Int, surface: DesignTokens.Surface) async throws {
+        let data = Data("""
+        <!doctype html><meta name="meatbox-theme" content="tokens base">
+        <table style="width:900px;table-layout:fixed"><tr><td>Day<td>Week<td>Month<td>Year</table>
+        """.utf8)
+        let policy = try WebBriefPolicy(request: desktopBriefRequest(data),
+                                        attachmentId: AttachmentId("brief"), html: data)
+        let web = try await BriefPage().render(policy: policy, width: width, surface: surface)
+        for theme in [surface, surface == .dark ? .light : .dark] {
+            if theme != surface {
+                try await updateBriefTheme(web, surface: theme)
+            }
+            #expect(try await briefCardToken(web) == cssHex(DesignTokens(theme).card))
+            let check = """
+            (() => {
+              const last = document.querySelector('td:last-child');
+              scrollTo(0, 0);
+              const clipped = last.getBoundingClientRect().right > innerWidth;
+              scrollTo(document.documentElement.scrollWidth, 0);
+              return clipped === \(width == 390) && (scrollX > 0) === clipped &&
+                last.getBoundingClientRect().right <= innerWidth;
+            })()
+            """
+            #expect(try await evalBrief(web, check) as? Bool == true)
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [1, 20])
+    func briefPreviewOverflow(sections: Int) async throws {
+        let html = "<!doctype html>" + String(repeating: "<section><h2>Proof</h2>" +
+            "<p>Check the margin.</p></section>", count: sections)
+        let web = try await BriefPage().render(html, width: 390, height: 240)
+        let check = """
+        (() => {
+          const root = document.documentElement;
+          const tall = root.scrollHeight > innerHeight;
+          scrollTo(0, root.scrollHeight);
+          return tall === \(sections > 1) && (scrollY > 0) === tall &&
+            document.querySelector('section:last-of-type').getBoundingClientRect().bottom
+              <= innerHeight;
+        })()
+        """
+        #expect(try await evalBrief(web, check) as? Bool == true)
+    }
+
+    @MainActor
     @Test(arguments: [390, 1440])
     func semanticBriefLayout(width: Int) async throws {
         let html = """

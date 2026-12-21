@@ -158,11 +158,7 @@ private func buildCheckRequest() throws -> DecisionRequest {
     #expect(try sample("video/mp4").presentation == .playback)
 }
 
-@Test func oversizedWebBriefHandsOffWithoutReadingTheFile() throws {
-    let root = testDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let html = Data("<!doctype html><p>Brief</p>".utf8)
+func desktopBriefRequest(_ html: Data) throws -> DecisionRequest {
     let digest = "sha256:" + SHA256.hash(data: html).hex
     let brief: JSONValue = .object([
         "id": .string("brief"), "mediaType": .string("text/html"),
@@ -172,24 +168,36 @@ private func buildCheckRequest() throws -> DecisionRequest {
             "byteSize": .number(Decimal(html.count)),
         ]),
         "webBrief": .object([
-            "allowedFocusIds": .array([]), "desktopPreferred": .bool(false),
+            "allowedFocusIds": .array([]), "desktopPreferred": .bool(true),
+            "minimumWidthPt": .number(640),
         ]),
     ])
-    let request = try altered(mixedRequests()[0], field: "evidence", key: "attachments",
-                              value: .array([brief]))
+    return try altered(mixedRequests()[0], field: "evidence", key: "attachments",
+                       value: .array([brief]))
+}
+
+@Test func webBriefChecksDeclaredAndStoredSizes() throws {
+    let limit = WebBriefPolicy.mobileByteLimit
+    #expect(limit == 8 << 20)
+    let html = Data(repeating: 0x20, count: Int(limit))
+    let request = try desktopBriefRequest(html)
+    let root = testDirectory()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
     let id = try AttachmentId("brief")
     let file = root.appending(component: "brief.html")
     try html.write(to: file)
-    let limit = UInt64(html.count)
     #expect(try WebBriefPolicy(request: request, attachmentId: id, file: file,
                                byteLimit: limit).html == html)
     let grown = root.appending(component: "grown.html")
-    try Data(repeating: 0x20, count: html.count + 1).write(to: grown)
+    let oversized = html + Data([0x20])
+    try oversized.write(to: grown)
     #expect(throws: WebBriefPolicy.Failure.tooLarge) {
         try WebBriefPolicy(request: request, attachmentId: id, file: grown, byteLimit: limit)
     }
+    let declared = try desktopBriefRequest(oversized)
     #expect(throws: WebBriefPolicy.Failure.tooLarge) {
-        try WebBriefPolicy(request: request, attachmentId: id, file: file, byteLimit: limit - 1)
+        try WebBriefPolicy(request: declared, attachmentId: id, file: file, byteLimit: limit)
     }
 }
 
