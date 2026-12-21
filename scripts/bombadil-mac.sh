@@ -553,6 +553,8 @@ seed_requests() {
   require_local_active_account || die "refusing to seed outside the local server"
   python3 - "$HELPER_BIN" "$WALKTHROUGH_MANIFEST" "$WORK_TMP" "$OUT_DIR" <<'PY'
 import json
+import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -595,11 +597,14 @@ evidence = manifest("evidence", "Inspect the synthetic layout proof?", [
     {"id": "bars", "path": str(chart.with_name("bars.png")), "widthPx": 240, "heightPx": 120,
      "accessibleDescription": "Bombadil evidence image with three blue bars"},
 ])
-disposable = manifest("disposable", "Record the disposable Bombadil answer?", [
+opened = cli("list", "--state", "open", "-p", "local")["requests"]
+tagged = re.compile(r"Record the disposable Bombadil answer\? \[bmb-[0-9a-f]{8}\]")
+disposable = manifest("disposable", next(
+    (row["question"] for row in opened if tagged.fullmatch(row["question"])),
+    f"Record the disposable Bombadil answer? [bmb-{secrets.token_hex(4)}]"), [
     ("cobalt", "Record cobalt", "Record cobalt", []),
     ("amber", "Record amber", "Record amber", []),
 ])
-opened = cli("list", "--state", "open", "-p", "local")["requests"]
 ids = {}
 for name, path in dict(walkthrough=chart, review=review, evidence=evidence,
                        disposable=disposable).items():
@@ -723,12 +728,19 @@ summarize_traces() {
   python3 - "$BOMBADIL_BIN" "$OUT_DIR" <<'PY'
 import collections
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 bombadil_bin, out_dir = sys.argv[1:]
 out = Path(out_dir)
+seeded = json.loads((out / "seed-disposable.json").read_bytes())
+seeded = re.fullmatch(r"Record the disposable Bombadil answer\? \[(bmb-[0-9a-f]{8})\]",
+                      seeded["request"]["presentation"]["question"])
+if not seeded:
+    sys.exit("Unexpected seeded disposable question")
+seed_tag = seeded[1]
 recovery = out / "meatbox-mac-recovery.bin"
 healthy = sorted(set(out.glob("meatbox-mac*.bin")) - {recovery})
 paths = healthy + ([recovery] if recovery.exists() else [])
@@ -889,8 +901,9 @@ for path in paths:
                         coverage["filters"] |= pressed == "filters" and screen == "filters"
                         if pressed in ("evidence", "walkthrough", "review", "disposable"):
                             coverage["decision_card"] |= screen == pressed
-                        if sent and pressed == "history" and screen == "receipt":
-                            coverage["answered_history"] |= after["cobalt"]
+                        if (sent and pressed == "history" and screen == "receipt"
+                                and after["cobalt"] and after["tag"] == seed_tag):
+                            coverage["answered_history"] = coverage["send_receipt"] = True
                     if (source == "filters" and screen == "inbox" and pressed == trigger
                             and pressed in sections and after["scope"] == sections[pressed]):
                         title = sections[pressed]
@@ -940,14 +953,21 @@ for path in paths:
                         coverage["html_brief"] |= background and inline_web and expanded and scrolled
                     if (source == screen == "disposable" and pressed == trigger == "cobalt"
                             and not origin["cobalt"] and not origin["amber"] and after["cobalt"]
-                            and not after["amber"] and after["send"]):
+                            and not after["amber"] and after["send"]
+                            and after["tag"] == seed_tag):
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
-                            and origin["cobalt"] and not origin["amber"]):
-                        if ((screen == "inbox" and "history" in after["rows"]
-                                and "disposable" not in after["rows"])
-                                or (screen == "receipt" and after["cobalt"])):
-                            sent = coverage["card_submission"] = coverage["send_receipt"] = True
+                            and origin["cobalt"] and not origin["amber"]
+                            and origin["tag"] == seed_tag):
+                        receipt = (screen == "receipt" and after["cobalt"]
+                                   and after["tag"] == seed_tag)
+                        expected = origin["expected"]
+                        if (receipt or (screen == expected if expected else (
+                                screen == "inbox" and "disposable" not in after["rows"]
+                                and (after["scope"] == "To answer"
+                                     or "history" in after["rows"])))):
+                            sent = coverage["card_submission"] = True
+                            coverage["send_receipt"] |= receipt
                     if (kind == "Press" and screen != source and screen != "unknown"
                             and stepped is not pending):
                         stepped = pending

@@ -125,6 +125,11 @@ def assemble(repo, out):
     (out / "inbox.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")
 
 
+def expected_next(queue, answered):
+    at = queue.index(answered) + 1 if answered in queue else 0
+    return next((key for key in queue[at:] + queue[:at] if key != answered), None)
+
+
 def summarize(bombadil, out):
     writable = ("choice", "response", "permission", "subset", "rank", "rate", "build_check")
     incomplete = {"choice", "response", "build_check", "rank", "rate", "question", "cover"}
@@ -147,6 +152,8 @@ def summarize(bombadil, out):
         opened = detached = ""
         raised = False
         edited = set()
+        ready = {}
+        open_queue = []
         inspecting = reviewing = cancelled = editing = answered = False
         asking = question = first_sample = False
         with subprocess.Popen([bombadil, "trace", "--json", path],
@@ -183,11 +190,11 @@ def summarize(bombadil, out):
                     if tag == "Hover":
                         if (target and target == before["paths"].get("pill")
                                 and not source["peek"]):
-                            pending = (source, tag)
+                            pending = (source, tag, [], [])
                     elif (target and target == before["paths"].get("window")
                           and before["title"] == "Meatbox" and source["detached"]
                           and source["card"] == "artifact"):
-                        pending = (source, tag)
+                        pending = (source, tag, [], [])
                 elif tag in ("Press", "TypeText", "SetValue"):
                     args = action[tag]
                     key = next((k for k, v in before["paths"].items() if v == args["path"]), None)
@@ -199,14 +206,19 @@ def summarize(bombadil, out):
                             edited.add((after["card"], value))
                         pending = None
                     else:
-                        pending = (source, key) if key else None
+                        pending = ((source, key, list(open_queue), before["settled"])
+                                   if key else None)
                 elif tag != "Wait":
                     pending = None
+                if before and before["semantic"]["card"] == "inbox":
+                    opened = ""
                 before = controls
                 card = after["card"]
+                if card == "inbox" and controls.get("queue") is not None:
+                    open_queue = controls["queue"]
                 if not pending:
                     continue
-                source, key = pending
+                source, key, frozen_queue, frozen_settled = pending
                 origin = source["card"]
                 if key == "Hover":
                     coverage["hover"] |= after["peek"]
@@ -217,7 +229,25 @@ def summarize(bombadil, out):
                         w.get("title") != "Meatbox" for w in state.get("windows") or []):
                     coverage["window_close"] = True
                     raised = False
-                if origin == "inbox" and key == card:
+                entered = origin == "inbox" and key == card
+                successor = expected_next(
+                    [k for k in frozen_queue if k == origin or k not in ready], origin)
+                if (key == "submit" and origin in writable and opened in (origin, card)
+                        and source["canSubmit"] and not source["receipt"]
+                        and not source["correcting"]
+                        and ((card == origin and after["receipt"])
+                             or card == (successor or "inbox"))):
+                    ready[origin] = {
+                        "choice": source["selected"],
+                        "response": (origin, "Dawn") in edited,
+                        "permission": cancelled,
+                        "subset": source["chosen"],
+                        "rank": source["ranked"],
+                        "rate": source["rated"],
+                        "build_check": source["passed"] and (origin, "12.4") in edited,
+                    }[origin]
+                    entered = card == successor
+                if entered:
                     opened = card
                     if card in writable:
                         coverage[card] = True
@@ -265,27 +295,28 @@ def summarize(bombadil, out):
                     cancelled = reviewing
                 if key == "Change answer" and origin == card == "response" and after["correcting"]:
                     editing = answered and source["receipt"]
-                if (key == "submit" and opened == origin == card and card in writable
-                        and source["canSubmit"] and not source["receipt"] and after["receipt"]):
+                if (key == "submit" and opened == origin == card == "response"
+                        and source["correcting"] and source["canSubmit"]
+                        and not source["receipt"] and after["receipt"]):
+                    coverage["correction"] |= (editing and after["corrected"]
+                                               and (card, "Sunrise") in edited)
+                if (ready.get(card) and after["receipt"]
+                        and ((key == "submit" and origin == card and not source["correcting"])
+                             or (origin == "inbox" and key == card
+                                 and card in frozen_settled))):
                     answer = after["answer"]
-                    if card == "response" and source["correcting"]:
-                        coverage["correction"] |= (editing and after["corrected"]
-                                                   and (card, "Sunrise") in edited)
-                        continue
-                    if card == "response":
-                        answered = answer == "Dawn" and (card, answer) in edited
-                    coverage[card + "_receipt"] |= {
-                        "choice": source["selected"] and answer == "Approve",
-                        "response": answered,
-                        "permission": cancelled and answer == "Declined",
-                        "subset": source["chosen"] and after["rechecked"],
-                        "rank": source["ranked"] and answer == (
-                            "Set 1 · Blind Study · Set 1 · Sample A"
-                            " → Blind Study · Set 1 · Sample B"),
-                        "rate": source["rated"] and answer == "Blind Study · Sample A · Clear",
-                        "build_check": (source["passed"] and (card, "12.4") in edited
-                                        and after["approved"]),
+                    matched = {
+                        "choice": answer == "Approve",
+                        "response": answer == "Dawn",
+                        "permission": answer == "Declined",
+                        "subset": after["rechecked"],
+                        "rank": answer == ("Set 1 · Blind Study · Set 1 · Sample A"
+                                           " → Blind Study · Set 1 · Sample B"),
+                        "rate": answer == "Blind Study · Sample A · Clear",
+                        "build_check": after["approved"],
                     }[card]
+                    coverage[card + "_receipt"] |= matched
+                    answered |= card == "response" and matched
             if trace.wait() or before is None:
                 errors.append(f"Missing or unreadable states in {path}")
 
