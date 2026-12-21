@@ -99,12 +99,14 @@ impl DecisionRequest {
             "/replacement",
             "Keep the identity and advance one nonterminal revision.",
         );
+        if next.presentation.thread_url.is_none() {
+            next.presentation
+                .thread_url
+                .clone_from(&self.presentation.thread_url);
+        }
         issues.extend(next.validate(now));
         if !issues.is_empty() {
             return Err(issues);
-        }
-        if next.presentation.thread_url.is_none() {
-            next.presentation.thread_url = self.presentation.thread_url.take();
         }
         *self = next;
         Ok(())

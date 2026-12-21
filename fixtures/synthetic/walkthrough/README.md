@@ -1,7 +1,9 @@
 # Recover a decision and an open draft
 
 The [manifest](manifest.json) and [chart](bars.png) contain only synthetic data. Keep the two
-files together. The CLI resolves the PNG relative to the manifest and computes its digest.
+files together. The required conversation link uses a synthetic address. Replace
+`presentation.threadUrl` with the originating conversation when adapting this example.
+The CLI resolves the PNG relative to the manifest and computes its digest.
 
 Use a private Bash shell in the repository root with the [CLI installed](../../../README.md),
 `curl`, `jq` and SQLite's command-line shell 3.38 or later. Older shells cannot read the

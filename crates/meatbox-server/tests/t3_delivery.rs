@@ -34,6 +34,9 @@ struct Peer {
     bad_receipt: bool,
     reads: usize,
     messages: Vec<Value>,
+    launches: Vec<Value>,
+    no_provider: bool,
+    expired: bool,
     hooks: Vec<Value>,
     lost: bool,
     pause: Option<Arc<Notify>>,
@@ -89,7 +92,26 @@ async fn remote(
                     json!({"scheduledTaskId":args["scheduledTaskId"],"deleted":true})
                 }
                 "orchestrator_capabilities" => {
-                    json!({"runtimeMode":"auto","interactionMode":"default"})
+                    let mut result = json!({"runtimeMode":"auto","interactionMode":"default"});
+                    if !peer.no_provider {
+                        result["providers"] = json!([
+                            {"providerInstanceId":"disabled","driverKind":"claudeAgent",
+                            "enabled":false,"canRunChildTask":true,"models":[{"id":"claude-x"}]},
+                            {"providerInstanceId":"limited","driverKind":"claudeAgent",
+                            "constraints":["disabled"],"canRunChildTask":true,
+                            "models":[{"id":"claude-x"}]},
+                            {"providerInstanceId":"primary","driverKind":"codex","constraints":[],
+                            "canRunChildTask":true,"models":[{"id":"muse-x"},{"id":"gpt-test"}]}
+                        ]);
+                    }
+                    result
+                }
+                "t3_thread_launch" => {
+                    peer.launches.push(args.clone());
+                    pause = peer.pause.take();
+                    let id = if peer.bad_receipt { ".." } else { "new:thread" };
+                    json!({"thread":{"threadId":id,"environmentId":args["environmentId"],
+                        "projectId":args["projectId"].as_str().unwrap_or("scratch")}})
                 }
                 "t3_thread_read" => {
                     assert_eq!(args["threadId"], THREAD);
@@ -216,9 +238,14 @@ impl Fixture {
                 return Ok(None);
             }
             let generation = state.lock().unwrap().generation;
+            let expires = if state.lock().unwrap().expired {
+                1
+            } else {
+                4102444800_i64
+            };
             let bytes = json!({"token":BEARER,"endpoint":endpoint,"environmentId":LOCAL,
                 "grantGeneration":format!("aaaaaaaa-1111-2222-3333-{generation:012}"),
-                "expiresAt":4102444800_i64})
+                "expiresAt":expires})
             .to_string();
             Ok(Grant::read(bytes.as_bytes()))
         }));
@@ -288,6 +315,12 @@ impl Fixture {
             .await
             .unwrap();
         let status = response.status();
+        if path.ends_with("/conversation") {
+            assert!(response.headers().contains_key("x-meatbox-account-id"));
+            assert!(response.headers().contains_key("x-meatbox-config-version"));
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(response.headers()["vary"], "Authorization");
+        }
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let value = if bytes.is_empty() {
             Value::Null
@@ -380,6 +413,23 @@ impl Fixture {
             .await;
         r["event"]["eventId"].as_str().unwrap().into()
     }
+    async fn artifact(&self) -> String {
+        let result = self
+            .post(
+                "/v1/requests",
+                json!({
+                    "project":"demo","mode":"publish","idempotencyKey":"reference",
+                    "presentation":{"question":"Report","summary":"Signing failed",
+                        "context":"Weekly results"},
+                    "interaction":{"kind":"artifact","whatChanged":"New totals",
+                        "sourceSummary":"Nightly build"},
+                    "evidence":{"attachments":[]}
+                }),
+            )
+            .await;
+        result["requestId"].as_str().unwrap().into()
+    }
+
     async fn explicit(&self, key: &str, mode: &str, t3_project: &str) -> Value {
         let link = meatbox_core::ThreadUrl::t3_route(&self.environment, THREAD).unwrap();
         self.post(
@@ -1806,9 +1856,16 @@ async fn mcp_authoring_revisions_and_replay() {
     assert_eq!(pinned["request"]["presentation"]["threadUrl"], explicit);
     let mut repinned = update.clone();
     repinned["requestId"] = pinned["requestId"].clone();
-    repinned["manifest"]["presentation"]["threadUrl"] = explicit.clone();
+    let inherited = f.rpc("revise", repinned.clone()).await;
+    assert_eq!(inherited["request"]["presentation"]["threadUrl"], explicit);
+    repinned["baseRevision"] = json!(2);
+    let replacement = json!("https://example.com/threads/43");
+    repinned["manifest"]["presentation"]["threadUrl"] = replacement.clone();
     let repinned = f.rpc("revise", repinned).await;
-    assert_eq!(repinned["request"]["presentation"]["threadUrl"], explicit);
+    assert_eq!(
+        repinned["request"]["presentation"]["threadUrl"],
+        replacement
+    );
     f.bind(false).await;
     let published = f.rpc("ask", args).await;
     assert_eq!(published["revision"], 2, "{published}");
@@ -2453,4 +2510,163 @@ async fn mcp_cancel_reference_and_expired_requests() {
     let exp_detail = f.rpc("get", json!({"requestId":exp_id})).await;
     assert_eq!(exp_detail["request"]["revision"]["state"], "staged");
     assert!(exp_detail["outcome"].is_null());
+}
+
+#[tokio::test]
+async fn conversation_launch_requires_an_owner_and_a_published_card() {
+    let f = Fixture::new(LOCAL).await;
+    let staged = f.ask("held").await;
+    let path = format!(
+        "/v1/requests/{}/conversation",
+        staged["requestId"].as_str().unwrap()
+    );
+    for (token, status, code) in [
+        (&f.agent, 403, "forbidden"),
+        (&f.owner, 409, "invalid_state"),
+    ] {
+        let (actual, body) = f.send(token, "POST", &path, "{}").await;
+        assert_eq!(actual, status);
+        assert_eq!(body["code"], code);
+    }
+    let rid = f.artifact().await;
+    let path = format!("/v1/requests/{rid}/conversation");
+    for (status, code) in [
+        (503, "t3_not_connected"),
+        (503, "t3_reconnect"),
+        (503, "t3_unavailable"),
+        (502, "t3_invalid_response"),
+    ] {
+        {
+            let mut peer = f.peer.lock().unwrap();
+            peer.missing = code == "t3_not_connected";
+            peer.expired = code == "t3_reconnect";
+            peer.no_provider = code == "t3_unavailable";
+            peer.bad_receipt = code == "t3_invalid_response";
+        }
+        let (actual, body) = f.send(&f.owner, "POST", &path, "{}").await;
+        assert_eq!(actual, status, "{body}");
+        assert_eq!(body["code"], code);
+    }
+    f.db.execute(
+        "INSERT INTO t3_installation_projects SELECT account_id,installation_id,
+        'second',project_id FROM t3_installation_projects",
+        [],
+    )
+    .unwrap();
+    let (status, body) = f.send(&f.owner, "POST", &path, "{}").await;
+    assert_eq!(status, 409);
+    assert_eq!(body["code"], "t3_project_ambiguous");
+    f.db.execute(
+        "INSERT INTO t3_installation_requests SELECT installation_id,?,'project'
+        FROM t3_installations",
+        [&rid],
+    )
+    .unwrap();
+    f.db.execute("UPDATE t3_installations SET revoked_at='today'", [])
+        .unwrap();
+    let (status, body) = f.send(&f.owner, "POST", &path, "{}").await;
+    assert_eq!(status, 503);
+    assert_eq!(body["code"], "t3_project_unavailable");
+    assert_eq!(f.peer.lock().unwrap().launches.len(), 1);
+}
+
+#[tokio::test]
+async fn conversation_launch_uses_the_mapped_environment_or_scratch() {
+    for environment in ["linked", "offline", "unmapped"] {
+        let f = Fixture::new(environment).await;
+        let rid = f.artifact().await;
+        let path = format!("/v1/requests/{rid}/conversation");
+        if environment == "unmapped" {
+            f.db.execute("DELETE FROM t3_installation_projects", [])
+                .unwrap();
+        }
+        let (status, body) = f.send(&f.owner, "POST", &path, "{}").await;
+        if environment == "offline" {
+            assert_eq!(status, 503);
+            assert_eq!(body["code"], "t3_offline");
+            continue;
+        }
+        assert_eq!(status, 200, "{body}");
+        f.peer.lock().unwrap().missing = true;
+        assert_eq!(f.post(&path, json!({})).await, body);
+        let peer = f.peer.lock().unwrap();
+        assert_eq!(peer.launches.len(), 1);
+        let args = &peer.launches[0];
+        let env = if environment == "unmapped" {
+            assert_eq!(args["scratch"], true);
+            assert!(args.get("projectId").is_none());
+            LOCAL
+        } else {
+            assert_eq!(args["projectId"], PROJECT);
+            assert!(args.get("scratch").is_none());
+            environment
+        };
+        assert_eq!(args["environmentId"], env);
+        assert_eq!(
+            args["modelSelection"],
+            json!({"instanceId":"primary","model":"gpt-test"})
+        );
+        assert_eq!(
+            body["threadUrl"],
+            format!("t3-thread://v2/{env}/new%3Athread")
+        );
+        let message = args["message"].as_str().unwrap();
+        for detail in [
+            "Weekly results",
+            "Signing failed",
+            "New totals",
+            "Nightly build",
+            "meatbox://request",
+        ] {
+            assert!(message.contains(detail), "{detail}: {message}");
+        }
+        assert_eq!(args["runtimeMode"], "approval-required");
+        assert!(!message.contains("returnRoute") && !message.contains(BEARER));
+    }
+}
+
+#[tokio::test]
+async fn conversation_race_preserves_an_answer_and_logs_the_link_once() {
+    let f = Fixture::new(LOCAL).await;
+    let response = f
+        .post(
+            "/v1/requests",
+            json!({"project":"demo","mode":"publish",
+        "idempotencyKey":"legacy","presentation":{"question":"Ship?",
+        "threadUrl":"https://example.invalid/old"},"interaction":{"kind":"response"},
+        "evidence":{"attachments":[]}}),
+        )
+        .await;
+    let rid = response["requestId"].as_str().unwrap();
+    f.db.execute(
+        "UPDATE request_revisions SET request_json=json_remove(request_json,
+        '$.presentation.threadUrl','$.returnRoute.verifiedConversationLink')",
+        [],
+    )
+    .unwrap();
+    let path = format!("/v1/requests/{rid}/conversation");
+    let pause = Arc::new(Notify::new());
+    f.peer.lock().unwrap().pause = Some(pause.clone());
+    let detail = format!("/v1/requests/{rid}");
+    let (first, second) = tokio::join!(f.post(&path, json!({})), async {
+        wait(|| !f.peer.lock().unwrap().launches.is_empty()).await;
+        f.answer(rid, None).await;
+        let mut expected = f.api("GET", &detail, "").await["request"].clone();
+        let count = f.number("SELECT count(*) FROM cursor_log");
+        let winner = f.post(&path, json!({})).await;
+        pause.notify_one();
+        expected["presentation"]["threadUrl"] = winner["threadUrl"].clone();
+        assert_eq!(f.api("GET", &detail, "").await["request"], expected);
+        (winner, count)
+    });
+    assert_eq!(first, second.0);
+    assert_eq!(f.post(&path, json!({})).await, first);
+    assert_eq!(f.number("SELECT count(*) FROM cursor_log"), second.1 + 1);
+    let peer = f.peer.lock().unwrap();
+    assert_eq!(peer.launches.len(), 2);
+    assert_eq!(peer.launches[0], peer.launches[1]);
+    assert_eq!(
+        peer.launches[0]["clientRequestId"],
+        format!("meatbox-conversation-{rid}")
+    );
 }

@@ -457,9 +457,17 @@ fn interrupted_local_install_and_scoped_publisher() {
         "other"
     );
     for (project, ok) in [("local", true), ("other", false)] {
-        let result = command(&["ask", "--question", "Choose a color", "-p", project])
-            .output()
-            .unwrap();
+        let result = command(&[
+            "ask",
+            "--question",
+            "Choose a color",
+            "-p",
+            project,
+            "--thread-url",
+            "https://inbox.example.invalid/t/color",
+        ])
+        .output()
+        .unwrap();
         assert_eq!(
             result.status.success(),
             ok,

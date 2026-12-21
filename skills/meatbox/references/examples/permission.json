@@ -15,6 +15,7 @@
     "contentDigest": "sha256:481f1b7e9508ea9feb2dbff922451947443a7ed67f214102c9bd48488e7d0148"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/permission",
     "question": "May the print worker order two proof sheets for up to USD 6.00 total?",
     "projectDisplay": "Chart kit",
     "ifWrong": "The studio owes up to USD 6.00 even if the chart needs another edit.",

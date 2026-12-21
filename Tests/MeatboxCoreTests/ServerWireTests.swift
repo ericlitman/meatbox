@@ -89,3 +89,40 @@ private let wireFixture = contractRoot.appending(path: "fixtures/synthetic/wire/
         #expect(conflict.conflictBranches.count == 1)
     }
 }
+
+@Test func conversationResponsesRequireThePairedAccount() async throws {
+    let id = try RequestId("a/b?#")
+    let link = "t3-thread://v2/env/thread"
+    for (status, account, expected) in [
+        (200, "synthetic", nil as InboxError?),
+        (409, "synthetic", InboxError.rejected(409, "t3_project_ambiguous")),
+        (503, "synthetic", InboxError.rejected(503, "t3_offline")),
+        (200, "other", InboxError.wrongAccount),
+        (409, "other", InboxError.wrongAccount),
+        (503, "other", InboxError.rejected(503, "http_error")),
+    ] {
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let code = status == 409 ? "t3_project_ambiguous" : "t3_offline"
+        let body = status == 200 ? #"{"threadUrl":"\#(link)"}"# : #"{"code":"\#(code)"}"#
+        let server = try StubServer(responding: "HTTP/1.1 \(status) Response\r\n"
+            + "X-Meatbox-Account-Id: \(account)\r\nX-Meatbox-Config-Version: 12\r\n"
+            + "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)")
+        let client = try await pairedTransport(server.start(), root: root,
+                                               credentials: InMemoryCredentialStore())
+        do {
+            let opened = try await client.ensureConversation(for: id)
+            #expect(expected == nil)
+            #expect(opened.absoluteString == link)
+        } catch let failure as InboxError {
+            #expect(failure == expected)
+        }
+        let version = await client.configVersion
+        #expect(version == (account == "synthetic" ? 12 : nil))
+        let bytes = server.received.withLock { $0.first ?? Data() }
+        let sent = try #require(String(bytes: bytes, encoding: .utf8))
+        #expect(sent.hasPrefix("POST /v1/requests/a%2Fb%3F%23/conversation "))
+        #expect(sent.contains("Bearer old-token"))
+        #expect(sent.hasSuffix("{}"))
+    }
+}

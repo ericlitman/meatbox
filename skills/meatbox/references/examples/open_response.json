@@ -14,6 +14,7 @@
     "contentDigest": "sha256:a84e9498abd9782b44757cc59c58546a6d7add112da3da3eabfcf82713decb80"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/open-response",
     "question": "What should the chart caption say?",
     "projectDisplay": "Chart kit",
     "context": "The fourth reading is the highest. The fifth is slightly lower."

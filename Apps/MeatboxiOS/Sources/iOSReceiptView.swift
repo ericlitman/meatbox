@@ -17,9 +17,13 @@ struct IOSReaderDestination: View {
             store.cache.keepsCorrection(of: id, from: editing)
         }, set: { editing = $0 ? detail.record?.eventId : nil })
         let draft = request.revision.state == .open && store.unsynced.contains(id)
+        let conversation = ConversationLink(request: request, launch: app.interactiveDemo ? nil : {
+            let url = try await store.ensureConversation(for: id)
+            guard app.inbox === store, app.path.last == id else { throw CancellationError() }
+            return url
+        })
         VStack(spacing: 0) {
-            ProjectLine(request: request, draft: draft,
-                        conversation: ConversationLink(request: request))
+            ProjectLine(request: request, draft: draft, conversation: conversation)
             ReaderDivider()
             if changed == id, detail.status.editable {
                 RevisionNotice(request: request) { changed = nil }

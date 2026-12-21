@@ -573,7 +573,7 @@ def cli(*args):
     return json.loads(subprocess.check_output([helper, *args]))
 
 def manifest(name, question, choices, summary=None, attachments=None):
-    presentation = {"question": question}
+    presentation = {"question": question, "threadUrl": f"https://inbox.example.invalid/t/{name}"}
     if summary:
         presentation["summary"] = summary
     data = {

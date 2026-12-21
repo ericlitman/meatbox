@@ -39,7 +39,8 @@ link later, call authenticated `get` and use its [card links](references/formats
 Use the Meatbox HTTP MCP tools first. Pass the current `context` with `environmentId`,
 `threadId` and the T3 `projectId` when available. If missing, use `t3_environment_read {}`
 and `t3_thread_list { "limit": 1 }`. Verify the thread matches this conversation before use.
-Call `context` to resolve the project. Pass the checked manifest to `ask` with a stable
+Call `context` to resolve the project. The verified T3 conversation supplies the link required
+for interactive decisions. Pass the checked manifest to `ask` with a stable
 `idempotencyKey`. Use `cancel` with the original `context`, `requestId`, `baseRevision` and
 a nonblank `reason` to close a staged, open, `waitingForReply` or reference request. It
 records `cancelled` by default. Optionally pass an owned `replacementRequestId` to record
@@ -92,10 +93,11 @@ permission grant can authorize spending. Use `artifact` for a reference that nee
 ## Prepare a request
 
 Run `meatbox context` first. If `projectAmbiguous` is true, choose a slug from
-`availableProjects` and pass `-p <slug>` to both check and submit. For a simple choice use flags.
+`availableProjects` and pass `-p <slug>` to both check and submit. For the examples below, set
+`THREAD_URL` to the originating conversation, or omit the flag in a verified T3 thread.
 
 ```sh
-meatbox ask -p demo --question 'How often should we report?' \
+meatbox ask -p demo --thread-url "$THREAD_URL" --question 'How often should we report?' \
   --choice 'd:Daily:Send a report each day' --choice 'w:Weekly:Send one every Friday' \
   --recommend d --scope 'Include charts' --note-required \
   --issue 'DEMO-12|Report cadence|https://example.com/issues/12' \
@@ -116,18 +118,29 @@ for overrides, [HTML briefs](references/formats.md#html-briefs) for host styling
 
 ## Return to the originating thread
 
+Every interactive decision needs a conversation link. Replace the synthetic thread URL in
+examples with the real conversation, or remove it when T3 can supply the link.
+
 In T3, Meatbox derives `t3-thread://v2/<environmentId>/<threadId>` from
 `T3CODE_ENVIRONMENT_ID` and `T3CODE_THREAD_ID`. If the environment ID is absent, Meatbox
-reads `$T3CODE_HOME/userdata/environment-id`. Use `--thread-url` to override the link or set
-`presentation.threadUrl` in a creation manifest. The flag takes precedence. **Talk it through**
+reads `$T3CODE_HOME/userdata/environment-id`. It fills `presentation.threadUrl` even with
+`--poll`, `--wait`, `--owner` or `--harness t3-workflow`. A link in the creation manifest
+takes precedence over the derived link. `--thread-url` overrides both. **Talk it through**
 opens this link on Mac and iPhone, even after an answer or handoff. The link does not change
 the owner or webhook. Use a canonical T3 link or an HTTPS URL with a host and path, up to
 2048 bytes. If the derived T3 link is longer, Meatbox omits it from the presentation. Keep the
-private webhook URL out of the presentation.
+private webhook URL out of the presentation. Only a verified T3 return route can supply a
+longer link. For other routes, pass a shorter link.
+
+A headless job can publish `meatbox ready` without a link. On a published reference,
+**Talk it through** starts a T3 discussion on demand. Meatbox saves the link for later visits.
+Connect T3 Code in Meatbox Settings on your Mac to use this feature.
 
 ## Submit and resume
 
-1. Run `meatbox check --file request.json`. Fix validation issues. If `pass` is true and
+1. Run `meatbox check --file request.json`. If the manifest and environment supply no link,
+   pass the same `--thread-url <URL>` to `check` and `ask` or `request-permission`.
+   For a full record, set the link in the record. Fix validation issues. If `pass` is true and
    `routeReady` is false, the manifest is valid and the first T3 decision will stage privately.
 2. Run `meatbox ask --file request.json` for a decision. Use `ready` for a reference or
    `request-permission -p <slug> --explicit-project` for a grant. Keep the same idempotency key
@@ -207,7 +220,7 @@ workflow environment and projects on the Mac. Run these commands from the same s
 on the workflow host.
 
 ```sh
-meatbox ask --question 'Which build should the preview group test?' \
+meatbox ask --thread-url "$THREAD_URL" --question 'Which build should the preview group test?' \
   --harness t3-workflow --run-id run-demo \
   --wait-name decision/release --environment-id env-demo --wait-schema requestId,eventId
 meatbox listen --t3-workflow

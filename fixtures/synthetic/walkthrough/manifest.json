@@ -1,6 +1,7 @@
 {
   "project": "walkthrough",
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/walkthrough",
     "question": "Should we label the bars in the sample chart?"
   },
   "evidence": {

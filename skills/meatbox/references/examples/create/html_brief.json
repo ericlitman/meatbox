@@ -1,5 +1,6 @@
 {
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/html-brief",
     "question": "Which interval should the PDF report use?",
     "lead": "The same outage looks different at each interval."
   },

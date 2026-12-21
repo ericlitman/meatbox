@@ -118,6 +118,15 @@ pub(super) fn load(
     caller: &Credential,
     rid: &str,
 ) -> Result<DecisionRequest> {
+    Ok(load_with_publication(conn, account, caller, rid)?.0)
+}
+
+pub(super) fn load_with_publication(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: &str,
+) -> Result<(DecisionRequest, bool)> {
     let (raw, published, publisher_id): (String, bool, String) = conn
         .query_row(
             "SELECT request_json,published,publisher_id FROM active_requests
@@ -132,7 +141,7 @@ pub(super) fn load(
     if !published && !caller.sees_unpublished(&publisher_id) {
         return Err(MISSING);
     }
-    Ok(request)
+    Ok((request, published))
 }
 
 fn conflict(code: &'static str, request: &DecisionRequest) -> Error {
@@ -255,12 +264,19 @@ fn published_state(kind: &Value) -> RequestState {
     }
 }
 
-fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest> {
-    let display = raw["presentation"]["projectDisplay"].clone();
-    raw["presentation"] = input["presentation"].clone();
-    if raw["presentation"].is_object() {
-        raw["presentation"]["projectDisplay"] = display;
+fn inherit_thread_url(presentation: &mut Value, link: &Value) {
+    if presentation.is_object() && presentation["threadUrl"].is_null() && !link.is_null() {
+        presentation["threadUrl"] = link.clone();
     }
+}
+
+fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest> {
+    let mut presentation = input["presentation"].clone();
+    if presentation.is_object() {
+        presentation["projectDisplay"] = raw["presentation"]["projectDisplay"].clone();
+        inherit_thread_url(&mut presentation, &raw["presentation"]["threadUrl"]);
+    }
+    raw["presentation"] = presentation;
     raw["interaction"] = input["interaction"].clone();
     raw["evidence"] = input["evidence"].clone();
     raw["requiredFeatures"] = input.get("requiredFeatures").cloned().unwrap_or(json!([]));
@@ -699,7 +715,7 @@ pub(super) fn publish_request(
     }
     r.revision.state = published_state(&json!(r.interaction)["kind"]);
     r.revision.updated_at = clock()?;
-    let issues = r.validate(r.revision.updated_at);
+    let issues = r.validate_for_publish(r.revision.updated_at);
     if !issues.is_empty() {
         return Err(Error::validation(issues));
     }
@@ -797,22 +813,26 @@ pub(super) fn revise_request(
     input: &Value,
     inline: Option<Vec<blobs::Inline>>,
 ) -> Result<Value> {
+    let mut r = load(conn, account, caller, rid)?;
+    caller.publisher(&r)?;
     let (base_revision, submitted) = if inline.is_some() {
         (revision_number(&input["baseRevision"])?, None)
     } else {
+        let mut input = input.clone();
+        if let Some(presentation) = input.pointer_mut("/replacement/presentation") {
+            inherit_thread_url(presentation, &json!(r.presentation.thread_url));
+        }
         let issues = core::validate_publish(&input["replacement"], clock()?);
         if !issues.is_empty() {
             return Err(Error::validation(issues));
         }
-        let command: Revise = core::decode_write(input).map_err(Error::validation)?;
+        let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
         check_request(rid, &command.update.request_id)?;
         (
             command.update.base_revision,
             Some(command.update.replacement),
         )
     };
-    let mut r = load(conn, account, caller, rid)?;
-    caller.publisher(&r)?;
     check_revision(&r, base_revision)?;
     let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
     let mut replacement = if let Some(submitted) = submitted {

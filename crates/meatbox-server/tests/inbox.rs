@@ -2066,7 +2066,8 @@ async fn compact_list_and_search_report_expiry() {
 fn permission_command() -> Value {
     json!({"mode":"publish","project":"demo","idempotencyKey":"grant",
         "explicitProjectConfirmed":true,"expiresAt":"2099-01-01T00:00:00Z",
-        "presentation":{"question":"Approve the eight takes?","title":"Recording"},
+        "presentation":{"question":"Approve the eight takes?","title":"Recording",
+            "threadUrl":"https://inbox.example.invalid/t/recording"},
         "evidence":{"attachments":[]},
         "interaction":{"kind":"permission","action":"Record eight takes",
             "executorId":"recorder","batchId":"takes","batchRevision":3,
@@ -2856,6 +2857,74 @@ async fn staged(author: &Client, key: &str) -> String {
 
 async fn titled(client: &Client, query: &str) -> Value {
     client.call("GET", query, Value::Null, 200).await["requests"].clone()
+}
+
+#[tokio::test]
+async fn interactive_links_at_create_revise_publish_and_answer() {
+    let inbox = Inbox::open().await;
+    let owner = &inbox.owner;
+    let mut input = command();
+    input["presentation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("threadUrl");
+    let missing = owner.call("POST", "/requests", input, 422).await;
+    assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+    let created = owner.call("POST", "/requests", command(), 200).await;
+    let rid = created["requestId"].as_str().unwrap();
+    let path = format!("/requests/{rid}/revisions");
+    let mut replacement = revised(&created["request"], "Again?");
+    replacement["presentation"]["threadUrl"] = Value::Null;
+    let mut update = json!({"requestId":rid,"baseRevision":1,"replacement":replacement});
+    update["replacement"]["extra"] = json!(true);
+    let failure = owner.call("POST", &path, update.clone(), 422).await;
+    assert_eq!(failure["issues"][0]["code"], "unknown_field");
+    update["replacement"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extra");
+    let inherited = owner.call("POST", &path, update, 200).await;
+    assert_eq!(
+        inherited["request"]["presentation"]["threadUrl"],
+        created["request"]["presentation"]["threadUrl"]
+    );
+    let other = "https://example.invalid/other";
+    let mut replacement = revised(&inherited["request"], "One more?");
+    replacement["presentation"]["threadUrl"] = json!(other);
+    let changed = owner
+        .call(
+            "POST",
+            &path,
+            json!({"requestId":rid,"baseRevision":2,"replacement":replacement}),
+            200,
+        )
+        .await;
+    assert_eq!(changed["request"]["presentation"]["threadUrl"], other);
+    let held = staged(owner, "held").await;
+    let open = owner.create_with("legacy").await;
+    inbox
+        .sql(
+            "UPDATE request_revisions SET request_json=json_remove(request_json,
+        '$.presentation.threadUrl','$.returnRoute.verifiedConversationLink')",
+        )
+        .await;
+    let missing = owner
+        .call(
+            "POST",
+            &format!("/requests/{held}/publish"),
+            json!({"revision":1}),
+            422,
+        )
+        .await;
+    assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+    owner
+        .call(
+            "POST",
+            &format!("/requests/{open}/answer"),
+            submission(&open),
+            200,
+        )
+        .await;
 }
 
 #[tokio::test]

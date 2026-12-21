@@ -120,6 +120,7 @@ public struct SubmissionReceipt: Codable, Sendable {
 
 public protocol InboxTransport: Sendable {
     var accountId: AccountId? { get }
+    func ensureConversation(for requestId: RequestId) async throws -> URL
     func snapshot() async throws -> SyncSnapshot
     func changes(cursor: UInt64) async throws -> SyncPage
     func config(etag: String?) async throws -> (config: InboxConfig, etag: String)?
@@ -128,6 +129,10 @@ public protocol InboxTransport: Sendable {
 }
 
 public extension InboxTransport {
+    func ensureConversation(for _: RequestId) async throws -> URL {
+        throw InboxError.invalidAction("Conversation launch is unavailable.")
+    }
+
     var tokenHash: String? {
         nil
     }

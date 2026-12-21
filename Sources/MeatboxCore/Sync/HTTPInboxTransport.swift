@@ -240,6 +240,18 @@ public extension HTTPInboxTransport {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    func ensureConversation(for requestId: RequestId) async throws -> URL {
+        struct ConversationResponse: Decodable {
+            let threadUrl: String
+        }
+        let call = try await resource(requestId, "conversation", method: "POST",
+                                      body: Data("{}".utf8))
+        let response: ConversationResponse = try await read(call)
+        guard let url = InboxActionController.conversationURL(response.threadUrl)
+        else { throw URLError(.badServerResponse) }
+        return url
+    }
+
     func health() async throws -> MeatboxRuntime.LocalHealth {
         try await read(request("health", authenticated: false))
     }

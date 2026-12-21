@@ -14,6 +14,7 @@
     "contentDigest": "sha256:d0af84ed1bfe4bb4e1b2938c1922a9b817d79976896666c26301677d9d9c09e9"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/approval",
     "question": "Does the chart export pass the release checks?",
     "projectDisplay": "Chart kit",
     "sources": [
