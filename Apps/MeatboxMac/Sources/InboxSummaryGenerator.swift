@@ -6,7 +6,7 @@ import Observation
     import FoundationModels
 #endif
 
-struct InboxSummaryInput: Equatable {
+struct InboxSummaryInput: Equatable, Sendable {
     static let spendingAction = "Review the spending request"
     static let genericAction = "Review the request"
     static let instructions = """
@@ -158,11 +158,14 @@ struct InboxSummaryInput: Equatable {
 
 @MainActor @Observable
 final class InboxRowSummaries {
-    private var results: [Data: String] = [:]
-    @ObservationIgnored private var holding = false
-    @ObservationIgnored private var pending: [Data: String] = [:]
-    @ObservationIgnored private var accepted: [Data: String] = [:]
+    @ObservationIgnored
+    private var scheduler = InboxSummaryScheduler<ObjectIdentifier, InboxSummaryInput, Data>()
     @ObservationIgnored private var worker: Task<Void, Never>?
+
+    private var results: [Data: String] {
+        access(keyPath: \.results)
+        return scheduler.results
+    }
 
     func text(
         for row: PendingDecisionSummary,
@@ -194,24 +197,31 @@ final class InboxRowSummaries {
     }
 
     func setHolding(_ held: Bool) {
-        holding = held
-        if !held, !pending.isEmpty {
-            results.merge(pending) { _, new in new }
-            pending.removeAll()
+        guard !held, scheduler.hasPending else {
+            scheduler.setHolding(held)
+            return
+        }
+        withMutation(keyPath: \.results) {
+            scheduler.setHolding(false)
         }
     }
 
     func clear() {
         worker?.cancel()
-        pending.removeAll()
-        accepted.removeAll()
-        results.removeAll()
+        if scheduler.results.isEmpty {
+            scheduler.clear()
+        } else {
+            withMutation(keyPath: \.results) {
+                scheduler.clear()
+            }
+        }
     }
 
-    func inputs(in store: InboxStore) -> [InboxSummaryInput] {
+    func inputs(in store: InboxStore, unfiltered: Bool = false) -> [InboxSummaryInput] {
         #if canImport(FoundationModels)
             if #available(macOS 26.0, iOS 26.0, *), SystemLanguageModel.default.isAvailable {
-                return store.projection[.toAnswer].compactMap { row in
+                let rows = (unfiltered ? store.unfilteredProjection : store.projection)[.toAnswer]
+                return rows.compactMap { row in
                     guard let request = try? store.request(for: row) else { return nil }
                     return InboxSummaryInput(row, request: request)
                 }
@@ -223,19 +233,18 @@ final class InboxRowSummaries {
     func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
         #if canImport(FoundationModels)
             guard #available(macOS 26.0, iOS 26.0, *) else { return }
-            let previous = worker
-            previous?.cancel()
-            worker = Task(priority: .utility) {
-                await previous?.value
-                for input in inputs {
-                    guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                    guard let key = input.cacheKey, let prompt = input.prompt else { continue }
-                    if let text = accepted[key] ?? savedText(key, for: input.id, in: store) {
-                        _ = await persist(text, key, for: input.id, in: store)
-                        continue
-                    }
-                    guard results[key] == nil, pending[key] == nil else { continue }
-                    await summarize(input, key: key, prompt: prompt, in: store)
+            switch scheduler.schedule(inputs, in: ObjectIdentifier(store)) {
+            case .keep:
+                return
+            case .cancel:
+                worker?.cancel()
+            case let .start(token):
+                let previous = worker
+                previous?.cancel()
+                worker = Task(priority: .utility) {
+                    await previous?.value
+                    let completed = await run(inputs, in: store, token: token)
+                    scheduler.finish(token: token, completed: completed)
                 }
             }
         #endif
@@ -243,9 +252,32 @@ final class InboxRowSummaries {
 
     #if canImport(FoundationModels)
         @available(macOS 26.0, iOS 26.0, *)
+        private func run(
+            _ inputs: [InboxSummaryInput], in store: InboxStore, token: UInt64
+        ) async -> Bool {
+            for input in inputs {
+                guard !Task.isCancelled, scheduler.isActive(token),
+                      SystemLanguageModel.default.isAvailable else { return false }
+                guard let key = input.cacheKey, let prompt = input.prompt else { continue }
+                let cached = scheduler.acceptedText(for: key)
+                    ?? savedText(key, for: input.id, in: store)
+                if let text = cached {
+                    guard await persist(text, key, for: input.id, in: store) else { return false }
+                    continue
+                }
+                guard !scheduler.hasResult(for: key) else { continue }
+                guard await summarize(input, key: key, prompt: prompt, in: store, token: token)
+                else { return false }
+            }
+            return !Task.isCancelled && scheduler.isActive(token) &&
+                SystemLanguageModel.default.isAvailable
+        }
+
+        @available(macOS 26.0, iOS 26.0, *)
         private func summarize(
-            _ input: InboxSummaryInput, key: Data, prompt: String, in store: InboxStore
-        ) async {
+            _ input: InboxSummaryInput, key: Data, prompt: String, in store: InboxStore,
+            token: UInt64
+        ) async -> Bool {
             let session = LanguageModelSession(
                 model: .default,
                 instructions: InboxSummaryInput.instructions
@@ -255,27 +287,36 @@ final class InboxRowSummaries {
                 let response = try await session.respond(to: prompt)
                 acceptedText = input.acceptedSummary(from: response.content)
             } catch is CancellationError {
-                return
+                return false
             } catch {
                 acceptedText = nil
             }
-            guard !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-            guard let liveRow = InboxOrdering
-                .project(store.cache, freshness: store.freshness)[.toAnswer]
+            guard !Task.isCancelled, scheduler.isActive(token),
+                  SystemLanguageModel.default.isAvailable else { return false }
+            guard let liveRow = store.unfilteredProjection[.toAnswer]
                 .first(where: { $0.id == input.id }),
                 let current = try? store.request(for: liveRow),
                 InboxSummaryInput(liveRow, request: current).cacheKey == key
-            else { return }
+            else { return false }
             if let acceptedText {
                 guard await persist(acceptedText, key, for: input.id, in: store),
-                      !Task.isCancelled, SystemLanguageModel.default.isAvailable else { return }
-                accepted[key] = acceptedText
+                      !Task.isCancelled, scheduler.isActive(token),
+                      SystemLanguageModel.default.isAvailable else { return false }
             }
             let display = acceptedText ?? input.fallback
-            if holding {
-                pending[key] = display
-            } else {
-                results[key] = display
+            return publish(display, accepted: acceptedText, for: key, token: token)
+        }
+
+        @available(macOS 26.0, iOS 26.0, *)
+        private func publish(
+            _ display: String, accepted: String?, for key: Data, token: UInt64
+        ) -> Bool {
+            guard scheduler.isActive(token) else { return false }
+            if scheduler.holding {
+                return scheduler.publish(display, accepted: accepted, for: key, token: token)
+            }
+            return withMutation(keyPath: \.results) {
+                scheduler.publish(display, accepted: accepted, for: key, token: token)
             }
         }
     #endif

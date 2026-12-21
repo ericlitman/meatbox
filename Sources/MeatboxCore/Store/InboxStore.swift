@@ -41,6 +41,11 @@
                                          unsynced: unsynced)
         }
 
+        public var unfilteredProjection: InboxProjection {
+            access(keyPath: \.projection)
+            return InboxOrdering.project(cache, freshness: freshness, unsynced: unsynced)
+        }
+
         public var canUndoClearRecentHistory: Bool {
             cache.canUndoClearRecentHistory
         }

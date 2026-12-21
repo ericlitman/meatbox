@@ -104,7 +104,12 @@ struct MacQueueView: View {
                     }
                 }
                 .onAppear { Task { await surface.workspace.refresh() } }
-                .onDisappear { moving = false }
+                .onDisappear {
+                    moving = false
+                    scrolling = false
+                    summaries.setHolding(false)
+                    buffer.holding = false
+                }
                 .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
                 .onChange(of: rows, initial: true) { _, next in
                     buffer.update(next, shown: store.cache.requests)
@@ -146,9 +151,6 @@ struct MacQueueView: View {
                     }
                 }
             }
-        }
-        .onChange(of: summaries.inputs(in: store), initial: true) { _, inputs in
-            summaries.update(inputs, in: store)
         }
         .onChange(of: surface.searching) { _, active in
             let wasSearching = searching
