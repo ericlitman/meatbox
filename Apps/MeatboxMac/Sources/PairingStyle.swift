@@ -24,6 +24,7 @@ extension PairingForm {
                 Text(offer.publicKeyEd25519).font(.footnote.monospaced())
                     .textSelection(.enabled).padding(.top, 8)
             }
+            .fullRowDisclosure()
             .foregroundStyle(.primary).padding(.vertical, 8)
         }
         .pairingGroup()

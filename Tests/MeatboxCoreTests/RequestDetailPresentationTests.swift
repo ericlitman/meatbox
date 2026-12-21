@@ -52,7 +52,7 @@ private func detail(
         "*.swift and *.rs", "src/**/*.swift and **/*.md", "a/**/foo/**/b", "src/*test*/x",
         "x**y**z", "*args, **kwargs", "HEAD~1 and HEAD~2", "a_b_c.swift and __tests__/x",
         "call __init__ then __post_init__", "foo_bar_baz and _private_ name", #"C:\Users\a\_b"#,
-        "&amp; [docs](https://x.com) <b>x</b>", "1. first",
+        "&amp; [docs](https://x.com) <b>x</b>",
     ]
     let formatted: [(String, [BackgroundRun])] = [
         ("**bold**", [.strong("bold")]),
@@ -61,10 +61,59 @@ private func detail(
         ("**a * b**", [.strong("a * b")]),
         ("**path/to/x**", [.strong("path/to/x")]),
         ("`a_b*c`", [.code("a_b*c")]),
-        ("- item\n* item\n1. first", [.text("• item\n• item\n1. first")]),
     ]
     for (source, runs) in literal.map({ ($0, [BackgroundRun.text($0)]) }) + formatted {
-        #expect(try BackgroundRun.runs(in: source) == runs, "\(source)")
+        #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(runs)], "\(source)")
+    }
+}
+
+@Test func backgroundMarkdownBlocks() throws {
+    let spans: [BackgroundRun] = [
+        .code("foo"), .text(" "), .strong("bar"), .text(" "), .emphasis("baz"),
+    ]
+    let formatted = "`foo` **bar** *baz*"
+    let cases: [(String, [BackgroundBlock])] = [
+        ("", []), ("\n  \t\n", []),
+        ("#nospace\n####### seven", [.paragraph([.text("#nospace\n####### seven")])]),
+        ("\nFirst\nwrapped\n\n\nSecond\n \t\nThird\n", [
+            .paragraph([.text("First\nwrapped")]), .paragraph([.text("Second")]),
+            .paragraph([.text("Third")]),
+        ]),
+        ("Intro\r\n## Heading\r\nNext\r\nline\r\n\r\nLast", [
+            .paragraph([.text("Intro")]), .heading(level: 2, runs: [.text("Heading")]),
+            .paragraph([.text("Next\nline")]), .paragraph([.text("Last")]),
+        ]),
+        ("Intro\n- item\n* item\n+ item\n  •\titem", [
+            .paragraph([.text("Intro")]), .listItem(marker: "•", runs: [.text("item")]),
+            .listItem(marker: "•", runs: [.text("item")]),
+            .listItem(marker: "•", runs: [.text("item")]),
+            .listItem(marker: "•", runs: [.text("item")]),
+        ]),
+        ("1. first\n2) second\n10. tenth", [
+            .listItem(marker: "1.", runs: [.text("first")]),
+            .listItem(marker: "2)", runs: [.text("second")]),
+            .listItem(marker: "10.", runs: [.text("tenth")]),
+        ]),
+        ("# \n- \n1.\t\n. dot\n٢) two", [.paragraph([.text("#\n-\n1.\n. dot\n٢) two")])]),
+        ("- start\n  indented\ncontinued\n# End\n\nAfter", [
+            .listItem(marker: "•", runs: [.text("start\nindented\ncontinued")]),
+            .heading(level: 1, runs: [.text("End")]), .paragraph([.text("After")]),
+        ]),
+        ("# \(formatted)\n\(formatted)\n- \(formatted)", [
+            .heading(level: 1, runs: spans), .paragraph(spans), .listItem(marker: "•", runs: spans),
+        ]),
+        ("- src/**/*.swift and **/*.md\n\n*end\nhere*\n`a\nb`\n**a\nb**", [
+            .listItem(marker: "•", runs: [.text("src/**/*.swift and **/*.md")]),
+            .paragraph([.text("*end\nhere*\n`a\nb`\n**a\nb**")]),
+        ]),
+    ]
+    for level in 1 ... 6 {
+        let source = String(repeating: "#", count: level) + " Title"
+        let heading = BackgroundBlock.heading(level: level, runs: [.text("Title")])
+        #expect(try BackgroundBlock.blocks(in: source) == [heading])
+    }
+    for (source, expected) in cases {
+        #expect(try BackgroundBlock.blocks(in: source) == expected, "\(source)")
     }
 }
 

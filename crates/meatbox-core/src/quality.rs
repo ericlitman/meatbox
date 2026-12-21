@@ -18,9 +18,9 @@ fn normalized(text: &str) -> String {
         .to_lowercase()
 }
 
-fn structured(summary: &str) -> bool {
+fn structured(text: &str) -> bool {
     let mut gap = false;
-    for line in summary.trim().lines().map(str::trim) {
+    for line in text.trim().lines().map(str::trim) {
         if line.is_empty() {
             gap = true;
             continue;
@@ -151,6 +151,16 @@ impl DecisionRequest {
                     "Add a distinct lead or split the summary into paragraphs or a list.",
                 );
             }
+        }
+        let context = p.context.as_deref().unwrap_or_default().trim();
+        if context.chars().count() > 240 && !structured(context) {
+            warn(
+                "unstructured_context",
+                "/presentation/context".into(),
+                "The context is one long block.",
+                "Split the context into Markdown paragraphs, headings or lists, or attach \
+                 an HTML brief.",
+            );
         }
         if !matches!(self.interaction, InteractionSpec::Artifact(_))
             && matches!(
@@ -325,6 +335,42 @@ mod tests {
                 codes(&r).contains(&"unstructured_summary"),
                 warn,
                 "{lead} {context}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_structure() {
+        let mut r = choice();
+        r.presentation.lead = Some("One day was offline.".into());
+        r.presentation.summary = Some("The chart shows seven days.".into());
+        let long = "界".repeat(241);
+        let warning = QualityWarning {
+            code: "unstructured_context",
+            path: "/presentation/context".into(),
+            message: "The context is one long block.",
+            fix: "Split the context into Markdown paragraphs, headings or lists, or attach \
+                 an HTML brief.",
+        };
+        for (context, warn) in [
+            (None, false),
+            (Some("Short.".into()), false),
+            (Some("界".repeat(240)), false),
+            (Some(format!(" \n{}\t ", "界".repeat(240))), false),
+            (Some(long.clone()), true),
+            (Some(format!("{long}\nordinary wrapping")), true),
+            (Some(format!("{long}\n \nNext paragraph")), false),
+            (Some(format!("## Heading\n{long}")), false),
+            (Some(format!("{long}\n- First")), false),
+            (Some(format!("1. First\n{long}")), false),
+        ] {
+            r.presentation.context = context;
+            let expected = if warn { vec![warning.clone()] } else { vec![] };
+            assert_eq!(
+                r.quality_warnings(),
+                expected,
+                "{:?}",
+                r.presentation.context
             );
         }
     }

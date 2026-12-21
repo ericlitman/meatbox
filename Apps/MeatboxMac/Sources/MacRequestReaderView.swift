@@ -357,6 +357,7 @@ private struct MacDraftRecovery: View {
                 }
                 ForEach(inputs.indices, id: \.self) { Text(inputs[$0]).textSelection(.enabled) }
             }
+            .fullRowDisclosure()
         }
         ForEach(editor.review.conflicts, id: \.branchId) { branch in
             DisclosureGroup("Conflicting draft · \(branch.draft.updatedAt.local)") {
@@ -364,6 +365,7 @@ private struct MacDraftRecovery: View {
                 Button("Use This Draft") { editor.adopt(branch) }
                     .disabled(!editor.writable)
             }
+            .fullRowDisclosure()
         }
     }
 }

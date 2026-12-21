@@ -203,6 +203,7 @@ struct SetupServerView: View {
         DisclosureGroup("Another Linux or Mac host…") {
             installCommand.padding(.top, 8)
         }
+        .fullRowDisclosure()
     }
 
     private func installRow(_ host: LinkedHost) -> some View {
