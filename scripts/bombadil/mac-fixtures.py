@@ -200,8 +200,10 @@ def summarize(bombadil, out):
                             coverage["chaos_press"] = True
                 if conversation:
                     paths_before = before["paths"]
+                    offered = [a["Press"]["path"] for a in before["recover"] + before["open"]
+                               if isinstance(a, dict) and "Press" in a]
                     reopen = (tag == "Press" and target and target in
-                              (paths_before.get("pill"), paths_before.get("peek"))) or (
+                              (paths_before.get("pill"), paths_before.get("peek"), *offered)) or (
                         tag == "Key" and args.get("key") == "n"
                         and args.get("modifiers") == ["command"]
                     )

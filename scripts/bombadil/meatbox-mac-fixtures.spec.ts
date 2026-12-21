@@ -30,6 +30,7 @@ const rows = {
     "sites and the return trip through the harbor",
 };
 const sections = ["To answer", "Answered", "Reference"];
+const coverChoices = ["Coastal Light · Recommended", "Coastal Light", "Orchard", "Night ferry"];
 const primary: Record<string, string> = {
   choice: "Send", legacy: "Send", cover: "Send", clarify: "Send", response: "Send",
   question: "Send Question", permission: "Decline", subset: "Recheck selection",
@@ -45,12 +46,14 @@ let sampleA = false;
 let played = false;
 const hoverWaitLimit = 4;
 const hoverAttemptLimit = 2;
+const handoffWaitLimit = 4;
 let hover: "park" | "close" | "settle" | "enter" | "wait" | "done" | "missed" = "park";
 let hoverWaits = 0;
 let hoverAttempts = 0;
 let raising = false;
 let closing = false;
 let talkTriggered = false;
+let handoffWaits = 0;
 let exploring = false;
 
 function observe(state: MacAppState) {
@@ -110,9 +113,8 @@ function observe(state: MacAppState) {
     typeof n.value === "string" && n.value.trim() !== "");
   const incomplete = !receipt && (
     (["choice", "legacy", "clarify"].includes(card) && !asked && !selected && !value) ||
-    (card === "cover" && !value && !buttons.some((n) =>
-      n.value === "Your choice" ||
-      (n.selected === true && ["Coastal Light", "Orchard", "Night ferry"].some((c) => matches(n, c))))) ||
+    (card === "cover" && !value && !buttons.some((n) => n.value === "Your choice" ||
+      (n.value == null && n.selected === true && coverChoices.includes(label(n))))) ||
     (card === "response" && (!value || (correcting && value === "Dawn"))) ||
     (card === "question" && !value) ||
     (card === "build_check" && (value !== "12.4" || !passed)) ||
@@ -152,10 +154,6 @@ function observe(state: MacAppState) {
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
   const { paths, offscreen, add } = targets(root);
-  if (card === "legacy" && table && !talkTriggered) {
-    add("Talk it through", buttons.find((n) =>
-      [n.title, n.description, n.help].includes("Talk it through")));
-  }
   if (pill) add("pill", pill);
   add("peek", peek);
   const area = card === "inbox"
@@ -225,7 +223,17 @@ function observe(state: MacAppState) {
   if (talkTriggered && (isTarget === false || dismissed || card === "conversation_unavailable")) {
     finished.add("legacy");
   }
-  talkTriggered ||= isTarget === true && !moving && card === "legacy" && !!paths["Talk it through"];
+  const onLegacy = isTarget === true && !moving && card === "legacy";
+  if (talkTriggered && onLegacy && !finished.has("legacy")) {
+    handoffWaits -= 1;
+    talkTriggered = handoffWaits > 0;
+  }
+  if (table && onLegacy && !talkTriggered) {
+    add("Talk it through", buttons.find((n) =>
+      [n.title, n.description, n.help].includes("Talk it through")));
+    talkTriggered = !!paths["Talk it through"];
+    handoffWaits = handoffWaitLimit;
+  }
   const allDone = hover === "done" && talkTriggered &&
     Object.keys(rows).every((key) => finished.has(key));
   exploring ||= allDone && isTarget === true && !moving && card === "inbox";
@@ -258,7 +266,7 @@ function observe(state: MacAppState) {
       ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",
     root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
-    recover: unexpectedFocusLoss ? recoverFocus(state) : [],
+    recover: recoverFocus(state, unexpectedFocusLoss),
     open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
   };
 }

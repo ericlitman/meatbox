@@ -357,7 +357,7 @@ export function needsActivation(state: MacAppState, hovering = false) {
 
 export function focusRecovers(unexpectedLoss: () => boolean) {
   return always(now(unexpectedLoss).implies(
-    next(eventually(() => !unexpectedLoss()).within(5, "seconds")),
+    eventually(() => !unexpectedLoss()).within(5, "seconds"),
   ));
 }
 
@@ -371,7 +371,13 @@ export function openInbox(state: MacAppState, nodes: AxNode[]): ActionTemplate[]
     ? [command("n")] : [];
 }
 
-export function recoverFocus(state: MacAppState): ActionTemplate[] {
+let triedActivate = false;
+
+export function recoverFocus(state: MacAppState, needed: boolean): ActionTemplate[] {
+  if (!needed) {
+    triedActivate = false;
+    return [];
+  }
   const windows = visibleWindows(state);
   const nodes = windows.flatMap(tree);
   const open = nodes.find((n) => available(n) && n.role === "AXButton" &&
@@ -382,7 +388,10 @@ export function recoverFocus(state: MacAppState): ActionTemplate[] {
   if (!modal && root && !windows.some((w) => w.subrole === "AXStandardWindow")) {
     const close = tree(root).find((n) =>
       available(n) && n.role === "AXButton" && label(n) === "Close");
-    if (close?.path) return [press(close.path)];
+    if (close?.path) {
+      triedActivate = !triedActivate;
+      return [triedActivate ? "Activate" : press(close.path)];
+    }
   }
   return ["Activate"];
 }

@@ -65,7 +65,7 @@ function observe(state: MacAppState) {
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
-    recover: state.foregroundApp?.isTarget === true ? [] : recoverFocus(state),
+    recover: recoverFocus(state, state.foregroundApp?.isTarget !== true),
     open: [] as ActionTemplate[],
   };
   if (!modal) {
