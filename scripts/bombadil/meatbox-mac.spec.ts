@@ -287,10 +287,17 @@ const results = {
   window_close: (s: Facts) => !s.settings,
 };
 type Phase = keyof typeof results;
+const requiredPhases: Phase[] = [
+  "search", "reset", "to_answer", "reference", "all", "expand", "done",
+  "menu_inbox", "menu_settings", "window_raise", "window_close",
+];
 let pending: Phase | "" = "";
 const completed = new Set<Phase>();
 let previous: View | undefined;
+let lastScreen = "";
 let hasAnswers = false;
+let sawDisposable = false;
+let exploring = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
@@ -365,6 +372,7 @@ const controls = extract((raw: JSON) => {
     baselineHeadings = view.headings;
   }
   if (screen === "inbox") hasAnswers ||= view.headings.includes("Answered");
+  sawDisposable ||= screen === "disposable" || view.rows.includes("disposable");
   if (screen === "evidence") {
     background ||= view.token;
     pictured ||= view.image;
@@ -373,19 +381,28 @@ const controls = extract((raw: JSON) => {
   if (screen === "sheet" && previous?.screen === screen && previous.position &&
       view.position && previous.position !== view.position) scrolled = true;
   history ||= completed.has("send") && screen === "receipt" && view.cobalt &&
-    previous?.screen === "inbox";
-  if (screen === "menu" && previous?.screen !== "menu") menuOrigin = previous?.screen ?? "";
-  returning ||= screen === "chooser" && previous?.screen === "other";
-  setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
+    lastScreen === "inbox";
+  if (screen === "menu" && lastScreen !== "menu") menuOrigin = lastScreen;
+  returning ||= screen === "chooser" && lastScreen === "other";
+  setup ||= returning && screen === "inbox" && lastScreen === "chooser";
+  if (screen !== "unknown") lastScreen = screen;
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
   const trigger = pending || moving ? "" : triggerFor(view);
   if (trigger === "send") sentExpected = expected;
   const waiting = !!pending || moving;
   pending ||= trigger;
-  return { ...view, baseline, baselineHeadings, expected, trigger, waiting,
+  const goalsDone = requiredPhases.every((phase) => completed.has(phase)) &&
+    setup &&
+    (!sawDisposable || (completed.has("send") && history)) &&
+    (!(hasAnswers || sawDisposable) || completed.has("answered"));
+  exploring ||= screen === "inbox" && !view.query && view.scope === "All" && goalsDone;
+  return {
+    ...view, baseline, baselineHeadings, expected, trigger, waiting,
     completed: [...completed],
-    background, pictured, inline, hasAnswers, history, returning, setup };
+    background, pictured, inline, hasAnswers, history, returning, setup,
+    sawDisposable, exploring,
+  };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
   ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send"), v.expected),
@@ -419,6 +436,13 @@ export const settingsRaised = transition("window_raise");
 export const settingsClosed = transition("window_close");
 
 const wait = { Wait: {} };
+const isPriorityOne = (v: typeof controls.current) =>
+  v.waiting || v.trigger !== "" ||
+  v.screen === "unknown" || v.screen === "menu" || v.screen === "sheet";
+const rowGoals = ["disposable", "history", "evidence", "review", "walkthrough"];
+const readerRevisit = ["review", "walkthrough", "evidence", "history"];
+const scrollScreens = ["inbox", "settings", "chooser", "other"];
+
 const goals = actions((): ActionTemplate[] => {
   const v = controls.current;
   const p = v.paths;
@@ -431,6 +455,12 @@ const goals = actions((): ActionTemplate[] => {
     case "": break;
     default: return [press(p[v.trigger])];
   }
+  if (v.screen === "unknown") return v.open.length ? v.open : [wait];
+  if (v.screen === "menu") return ["Escape"];
+  if (v.screen === "sheet") {
+    return p.web && v.webHeight
+      ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
+  }
   const choose = (name: string) => p[name] ? [press(p[name])] :
     v.offscreen[name] ? [scroll(v.offscreen[name])] : [wait];
   const needs = (phase: Phase) => !v.completed.includes(phase);
@@ -439,19 +469,29 @@ const goals = actions((): ActionTemplate[] => {
     case "inbox": {
       if (v.query) return p.clear ? choose("clear") : p.field ? [set(p.field, "")] : [wait];
       if (v.scope !== "All") return choose(needs("all") ? "filters" : "clear");
-      const names = [];
+      const names: string[] = [];
       if (needs("search")) names.push("search");
       if (needs("to_answer") || needs("reference") || (needs("answered") && v.hasAnswers)) {
         names.push("filters");
       }
-      if (needs("send")) names.push("disposable");
-      if (!v.history && !needs("send")) names.push("history");
+      if (v.sawDisposable && needs("send")) names.push("disposable");
+      if (v.sawDisposable && !v.history && !needs("send")) names.push("history");
       if (needs("done")) names.push("evidence");
-      if (needs("menu_settings")) names.push("app");
-      if (!v.setup && !needs("window_close")) names.push("settings");
+      if (needs("menu_settings")) names.push(p.app ? "app" : "settings");
+      else if (!v.setup && !needs("window_close")) names.push("settings");
+      if (needs("menu_inbox") && p.file &&
+          !names.some((k) => ["disposable", "history", "evidence"].includes(k))) {
+        const reader = readerRevisit.find((k) => p[k] || v.offscreen[k]);
+        names.push(reader ?? "review");
+      }
       const options = names.filter((k) => p[k]).map((k) => press(p[k]));
+      if (options.length) return options;
       const hidden = names.find((k) => v.offscreen[k]);
-      return hidden ? [...options, scroll(v.offscreen[hidden])] : options;
+      if (hidden) return [scroll(v.offscreen[hidden])];
+      if (names.some((k) => rowGoals.includes(k)) && p.scroll && v.scrollHeight) {
+        return [scroll({ path: p.scroll, height: v.scrollHeight, up: false })];
+      }
+      return [wait];
     }
     case "filters": return ["Escape"];
     case "settings": return choose("setup");
@@ -471,17 +511,16 @@ const goals = actions((): ActionTemplate[] => {
       if (!v.background && !v.backgroundOpen && (p.background || v.offscreen.background)) {
         return choose("background");
       }
-      if (v.offscreen.expand && v.inline && v.pictured && v.background) return choose("expand");
+      if (!v.background && v.offscreen.background) return [scroll(v.offscreen.background)];
+      if (v.offscreen.expand && (!v.inline || (v.pictured && v.background))) {
+        return choose("expand");
+      }
       return p.scroll && v.scrollHeight
         ? [scroll({ path: p.scroll, height: v.scrollHeight, up: !v.pictured })] : [wait];
-    case "sheet":
-      return p.web && v.webHeight
-        ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
     default:
-      if (p.file && needs("menu_inbox") && v.isTarget) return choose("file");
       return v.open.length ? v.open : [wait];
   }
-});
+}).when(() => !controls.current.exploring || isPriorityOne(controls.current));
 
 const explore = actions((): ActionTemplate[] => {
   const v = controls.current;
@@ -499,11 +538,14 @@ const explore = actions((): ActionTemplate[] => {
       }
       if (v.isTarget) out.push(command("r"));
       break;
-    case "filters": add(...Object.keys(sections)); break;
+    case "filters":
+      add(...Object.keys(sections));
+      out.push("Escape");
+      break;
     case "settings": add("setup"); break;
     case "chooser": add("inbox", "other"); break;
     case "other": add("inbox", "back"); break;
-    case "evidence": add("inbox", "background"); break;
+    case "evidence": add("inbox"); break;
     case "disposable":
       if (!v.cobalt || v.completed.includes("send")) add("inbox");
       break;
@@ -512,13 +554,12 @@ const explore = actions((): ActionTemplate[] => {
     case "walkthrough":
     case "review": add("inbox"); break;
   }
-  for (const up of [true, false]) {
-    if (p.scroll && v.scrollHeight) {
+  if (scrollScreens.includes(v.screen) && p.scroll && v.scrollHeight) {
+    for (const up of [true, false]) {
       out.push(scroll({ path: p.scroll, height: v.scrollHeight, up }));
     }
-    if (p.web && v.webHeight) out.push(scroll({ path: p.web, height: v.webHeight, up }));
   }
-  return out;
+  return out.length ? out : [wait];
 });
 const queries = weighted([
   [1, string({ Regexp: "[[:alpha:]]+" })],
@@ -529,7 +570,7 @@ const queries = weighted([
 }).when(() => !!controls.current.paths.field);
 const exploration = weighted([[1, explore], [1, queries]]).when(() => {
   const v = controls.current;
-  return !v.trigger && !v.waiting;
+  return v.exploring && !isPriorityOne(v);
 });
 
 export const meatboxMacActions = weighted([[4, goals], [1, exploration]]);

@@ -413,6 +413,13 @@ stop_pid() {
   local pid="$1"
   [ -n "$pid" ] || return 0
   kill -TERM "$pid" 2>/dev/null || true
+  local deadline=$((SECONDS + 10))
+  while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.25
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
   wait "$pid" 2>/dev/null || true
 }
 
@@ -444,11 +451,31 @@ cleanup() {
 }
 
 wait_until_ready() {
-  local pid="$1" log="$2"
-  shift 2
+  local pid="$1" log="$2" timeout="$3"
+  shift 3
+  local start=$SECONDS deadline=$((SECONDS + timeout))
   until "$@"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       printf 'bombadil-mac.sh: process %s exited before it was ready (see %s)\n' "$pid" "$log" >&2
+      return 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      local elapsed=$((SECONDS - start))
+      printf 'bombadil-mac.sh: timed out after %ss waiting for pid %s (%s; see %s)\n' \
+        "$elapsed" "$pid" "$*" "$log" >&2
+      if [ "${1:-}" = local_account_ready ]; then
+        local missing=()
+        local_server_healthy || missing+=(health)
+        [ -f "$HOME/.meatbox/active" ] || missing+=("~/.meatbox/active")
+        if [ -z "${APP_BUNDLE_ID:-}" ] ||
+          ! defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1; then
+          missing+=("defaults accounts")
+        fi
+        if [ "${#missing[@]}" -gt 0 ]; then
+          local IFS=","
+          printf 'bombadil-mac.sh: failing readiness checks: %s\n' "${missing[*]}" >&2
+        fi
+      fi
       return 1
     fi
     sleep 0.25
@@ -456,7 +483,7 @@ wait_until_ready() {
 }
 
 local_server_healthy() {
-  curl -fsS "$LOCAL_ENDPOINT/health" >/dev/null 2>&1
+  curl -fsS --connect-timeout 2 --max-time 5 "$LOCAL_ENDPOINT/health" >/dev/null 2>&1
 }
 
 local_account_ready() {
@@ -646,19 +673,25 @@ PY
 }
 
 with_seed_helper() {
-  local fifo="$WORK_TMP/$1.fifo" log="$OUT_DIR/$1-server.log"
-  mkfifo "$fifo"
+  local fifo="$WORK_TMP/$1.fifo" log="$OUT_DIR/$1-server.log" rc=0
+  mkfifo "$fifo" || return 1
   exec 3<>"$fifo"
   SEED_FIFO_OPEN=1
   "$SERVICE_BIN" serve --managed --exit-on-stdin-eof <"$fifo" 3>&- >/dev/null 2>"$log" &
   SEED_HELPER_PID=$!
-  wait_until_ready "$SEED_HELPER_PID" "$log" local_server_healthy
-  "$1"
-  exec 3>&-
+  wait_until_ready "$SEED_HELPER_PID" "$log" 20 local_server_healthy || rc=1
+  if [ "$rc" -eq 0 ]; then
+    "$1" || rc=1
+  fi
+  exec 3>&- 2>/dev/null || true
   SEED_FIFO_OPEN=0
   stop_pid "$SEED_HELPER_PID"
   SEED_HELPER_PID=""
-  check_survivors || die "Meatbox process or port 7420 listener remained after $1"
+  if ! check_survivors; then
+    printf 'bombadil-mac.sh: Meatbox process or port 7420 listener remained after %s\n' "$1" >&2
+    rc=1
+  fi
+  return "$rc"
 }
 
 bootstrap_and_seed() {
@@ -673,13 +706,15 @@ bootstrap_and_seed() {
   if [ "$has_account" -eq 0 ]; then
     printf 'Bootstrapping disposable local Meatbox account...\n'
     if [ -n "$GUI_WRAPPER" ]; then
-      "$GUI_WRAPPER" "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+      "$GUI_WRAPPER" /usr/bin/env "T3CODE_HOME=$WORK_TMP/no-t3" "$APP_EXEC" \
+        </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
     else
-      "$APP_EXEC" </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
+      /usr/bin/env "T3CODE_HOME=$WORK_TMP/no-t3" "$APP_EXEC" \
+        </dev/null >/dev/null 2>"$OUT_DIR/bootstrap.log" &
     fi
     BOOTSTRAP_PID=$!
 
-    wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" local_account_ready
+    wait_until_ready "$BOOTSTRAP_PID" "$OUT_DIR/bootstrap.log" 60 local_account_ready
     if [ "$SPEC" = healthy ]; then seed_requests; fi
 
     stop_pid "$BOOTSTRAP_PID"
@@ -687,7 +722,7 @@ bootstrap_and_seed() {
     check_survivors || die "Meatbox process or port 7420 listener remained after bootstrap"
   elif [ "$SPEC" = healthy ]; then
     printf 'Seeding synthetic requests into disposable local server...\n'
-    with_seed_helper seed_requests
+    with_seed_helper seed_requests || die "seeding synthetic requests failed"
   fi
 }
 
@@ -721,7 +756,7 @@ with open(sys.argv[1], "w") as log, HTTPServer(("127.0.0.1", 7420), Stub) as ser
     server.serve_forever()
 PY
   STUB_PID=$!
-  wait_until_ready "$STUB_PID" "$OUT_DIR/recovery-stub.jsonl" local_server_healthy
+  wait_until_ready "$STUB_PID" "$OUT_DIR/recovery-stub.jsonl" 20 local_server_healthy
 }
 
 summarize_traces() {
@@ -1020,6 +1055,7 @@ build_driver_cmd() {
   if [ "$MENU" -eq 1 ]; then DRIVER_CMD+=(--include-main-menu); fi
   if [ "$WEB" -eq 1 ]; then DRIVER_CMD+=(--enable-web-accessibility); fi
   if [ "$CGEVENT" -eq 1 ]; then DRIVER_CMD+=(--cgevent-clicks); fi
+  if [ "$SPEC" != fixtures ]; then DRIVER_CMD+=(--env "T3CODE_HOME=$WORK_TMP/no-t3"); fi
   DRIVER_CMD+=(-- "$APP_EXEC")
   if [ "$SPEC" = fixtures ]; then DRIVER_CMD+=(--demo-fixtures "$FIXTURES_INBOX"); fi
 }
@@ -1231,8 +1267,7 @@ fi
 READBACK_RC=0
 RECOVERY_RC=0
 if [ "$SURVIVOR_RC" -eq 0 ]; then
-  with_seed_helper readback &
-  wait "$!" || READBACK_RC=$?
+  with_seed_helper readback || READBACK_RC=$?
 fi
 if [ "$SURVIVOR_RC" -eq 0 ] && [ "$READBACK_RC" -eq 0 ]; then
   if start_recovery_stub; then
