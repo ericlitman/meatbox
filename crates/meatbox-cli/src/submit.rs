@@ -1211,11 +1211,9 @@ impl Command {
                 Attempt { intent, body }.save(&path, true)?;
             }
             result["idempotencyKey"] = json!(key);
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("account", record.account_scope.as_str())
-                .append_pair("id", id.as_str())
-                .finish();
-            result["cardUrl"] = json!(format!("meatbox://request?{query}"));
+            let (card, open) = core::request_links(&record.account_scope, id);
+            result["cardUrl"] = json!(card);
+            result["openUrl"] = json!(open);
             if result["routeReady"] == false {
                 let revision: u32 = serde_json::from_value(result["revision"].clone())?;
                 let link = record

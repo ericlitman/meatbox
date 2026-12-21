@@ -536,7 +536,8 @@ pub(super) fn execute(
     let (s, expected, replayed) = db.run(Access::Write, |conn, account| {
         let caller = authenticate(conn, account)?;
         let replay = inbox::Replay::new(account, &caller, "connect_return_route", &key, args)?;
-        if let Some(r) = replay.read(conn, "replayed")? {
+        if let Some(mut r) = replay.read(conn, "replayed")? {
+            inbox::ensure_links(&mut r, &account.account_id)?;
             return Ok(((None, Value::Null, Some(r)), false));
         }
         let s = scope(conn, account, &caller, args)?;
@@ -582,7 +583,8 @@ pub(super) fn execute(
     let result = db.run(Access::Write, |conn, account| {
         let caller = authenticate(conn, account)?;
         let replay = inbox::Replay::new(account, &caller, "connect_return_route", &key, args)?;
-        if let Some(r) = replay.read(conn, "replayed")? {
+        if let Some(mut r) = replay.read(conn, "replayed")? {
+            inbox::ensure_links(&mut r, &account.account_id)?;
             return Ok((r, false));
         }
         if scope(conn, account, &caller, args)? != s {

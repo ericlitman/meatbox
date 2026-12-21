@@ -11,6 +11,17 @@ use std::{
 use support::*;
 use tokio::sync::Barrier;
 
+fn assert_links(value: &Value, account: &str, id: &str) {
+    assert_eq!(
+        value["cardUrl"],
+        format!("meatbox://request?account={account}&id={id}")
+    );
+    assert_eq!(
+        value["openUrl"],
+        format!("https://meatbox.app/request#account={account}&id={id}")
+    );
+}
+
 async fn execute(dir: &Path, sql: String) {
     let path = dir.join("meatbox.sqlite3");
     tokio::task::spawn_blocking(move || {
@@ -894,10 +905,12 @@ async fn strict_revision_cancel_and_ack_commands() {
     let inbox = Inbox::open().await;
     let owner = &inbox.owner;
     let rid = owner.create().await;
-    let request = owner
+    let detail = owner
         .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
-        .await["request"]
-        .clone();
+        .await;
+    let account = account_id(owner).await;
+    assert_links(&detail, &account, &rid);
+    let request = detail["request"].clone();
     let replacement = revised(&request, "Choose a cooler color");
     let revise = format!("/requests/{rid}/revisions");
     for (body, status) in [
@@ -931,6 +944,7 @@ async fn strict_revision_cancel_and_ack_commands() {
             200,
         )
         .await;
+    assert_links(&revised, &account, &rid);
     assert_eq!(
         revised["request"]["presentation"]["question"],
         "Choose a cooler color"
@@ -1003,6 +1017,12 @@ async fn create_and_publish_replay_before_routing_and_state() {
     let inbox = Inbox::open().await;
     let owner = &inbox.owner;
     let created = owner.call("POST", "/requests", command(), 200).await;
+    let account = account_id(owner).await;
+    let id = created["requestId"].as_str().unwrap();
+    assert_links(&created, &account, id);
+    let remove_links = "UPDATE idempotency_keys SET result_json =
+        json_remove(result_json, '$.cardUrl', '$.openUrl')";
+    inbox.sql(remove_links).await;
     let project = created["projectId"].as_str().unwrap();
     owner
         .call(
@@ -1013,6 +1033,7 @@ async fn create_and_publish_replay_before_routing_and_state() {
         )
         .await;
     let replay = owner.call("POST", "/requests", command(), 200).await;
+    assert_links(&replay, &account, id);
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["requestId"], created["requestId"]);
 
@@ -1020,26 +1041,28 @@ async fn create_and_publish_replay_before_routing_and_state() {
     staged["project"] = json!("renamed");
     staged["mode"] = json!("staged");
     staged["idempotencyKey"] = json!("staged");
-    let rid = owner.call("POST", "/requests", staged, 200).await["requestId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let staged = owner.call("POST", "/requests", staged, 200).await;
+    let rid = staged["requestId"].as_str().unwrap();
+    assert_links(&staged, &account, rid);
     let publish = format!("/requests/{rid}/publish");
     let published = owner
         .call("POST", &publish, json!({"revision":1}), 200)
         .await;
+    assert_links(&published, &account, rid);
+    inbox.sql(remove_links).await;
     assert_eq!(published["published"], true);
     owner
         .call(
             "POST",
             &format!("/requests/{rid}/answer"),
-            submission(&rid),
+            submission(rid),
             200,
         )
         .await;
     let retry = owner
         .call("POST", &publish, json!({"revision":1}), 200)
         .await;
+    assert_links(&retry, &account, rid);
     assert_eq!(retry["replayed"], true);
     assert_eq!(retry["state"], "open");
     let changed = owner
@@ -2009,6 +2032,7 @@ async fn ask_back_requires_an_idempotency_key() {
 async fn compact_list_and_search_report_expiry() {
     let inbox = Inbox::open().await;
     let owner = &inbox.owner;
+    let account = account_id(owner).await;
     let expired = owner.create_with("expired").await;
     let live = owner.create_with("live").await;
     inbox
@@ -2029,9 +2053,11 @@ async fn compact_list_and_search_report_expiry() {
                 .clone()
         };
         let stale = find(&expired);
+        assert_links(&stale, &account, &expired);
         assert_eq!(stale["state"], "expired", "{path}");
         assert_eq!(stale["expiresAt"], "2000-01-01T00:00:00Z");
         let open = find(&live);
+        assert_links(&open, &account, &live);
         assert_eq!(open["state"], "open");
         assert!(open.get("expiresAt").is_none());
     }

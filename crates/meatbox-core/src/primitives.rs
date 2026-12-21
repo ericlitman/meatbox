@@ -53,6 +53,29 @@ wire_string!(ContentDigest, |s: &str| s.len() == 71
 wire_string!(CurrencyCode, |s: &str| s.len() == 3
     && s.bytes().all(|b| b.is_ascii_uppercase()));
 
+fn encode_request_query(account_id: &AccountId, request_id: &RequestId) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("account", account_id.as_str())
+        .append_pair("id", request_id.as_str())
+        .finish()
+}
+
+pub fn request_links(account_id: &AccountId, request_id: &RequestId) -> (String, String) {
+    let query = encode_request_query(account_id, request_id);
+    (
+        format!("meatbox://request?{query}"),
+        format!("https://meatbox.app/request#{query}"),
+    )
+}
+
+pub fn card_url(account_id: &AccountId, request_id: &RequestId) -> String {
+    request_links(account_id, request_id).0
+}
+
+pub fn open_url(account_id: &AccountId, request_id: &RequestId) -> String {
+    request_links(account_id, request_id).1
+}
+
 wire_string!(SourceUrl, |link: &str| ThreadUrl::is_https(link, false));
 
 wire_string!(ThreadUrl, |link: &str| link.len() <= ThreadUrl::MAX_BYTES
@@ -342,5 +365,21 @@ impl TryFrom<Coordinates> for NormalizedPoint {
     type Error = &'static str;
     fn try_from(c: Coordinates) -> Result<Self, Self::Error> {
         Self::new(c.x, c.y)
+    }
+}
+
+#[test]
+fn request_link_encoding() {
+    for (account, id, pairs) in [
+        ("acct_demo", "req_demo", "account=acct_demo&id=req_demo"),
+        ("a+&=#", "r%2B*~", "account=a%2B%26%3D%23&id=r%252B*%7E"),
+    ] {
+        let account = account.parse().unwrap();
+        let id = id.parse().unwrap();
+        let (card, open) = request_links(&account, &id);
+        assert_eq!(card, format!("meatbox://request?{pairs}"));
+        assert_eq!(open, format!("https://meatbox.app/request#{pairs}"));
+        assert_eq!(card_url(&account, &id), card);
+        assert_eq!(open_url(&account, &id), open);
     }
 }

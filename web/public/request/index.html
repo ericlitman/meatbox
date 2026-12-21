@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="data:," />
+    <title>Open request — Meatbox</title>
+    <style>
+      :root {
+        --surface: #f3f3f5;
+        --ink: #1c1c20;
+        --detail: #404048;
+        --muted: #52525a;
+        --rule: #dadae0;
+        --accent: #634bc6;
+        --selection: #ebe7fc;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --surface: #1c1c20;
+          --ink: #f7f7fa;
+          --detail: #c4c4ce;
+          --muted: #b0b0bb;
+          --rule: #44444c;
+          --accent: #b7a5ff;
+          --selection: #383052;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--surface);
+        color: var(--ink);
+        font:
+          450 1rem / 1.6 -apple-system,
+          BlinkMacSystemFont,
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        padding: max(env(safe-area-inset-top), 32px) max(env(safe-area-inset-right), 20px)
+          max(env(safe-area-inset-bottom), 48px) max(env(safe-area-inset-left), 20px);
+      }
+      ::selection {
+        background: var(--selection);
+        color: var(--accent);
+      }
+      main {
+        max-width: 65ch;
+        margin: 0 auto;
+      }
+      nav {
+        margin-bottom: 24px;
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 4px;
+      }
+      nav a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        color: var(--ink);
+        font-size: 0.9375rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      nav a:hover {
+        text-decoration: underline;
+      }
+      :focus-visible {
+        outline: 3px solid var(--ink);
+        outline-offset: 2px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: clamp(2rem, 5vw, 2.75rem);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+      }
+      p {
+        margin: 0 0 24px;
+        color: var(--detail);
+      }
+      #open:not([hidden]) {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        padding: 0 20px;
+        border-radius: 12px;
+        background: var(--accent);
+        color: var(--surface);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      #open:hover {
+        text-decoration: underline;
+      }
+      footer {
+        margin-top: 40px;
+        padding-top: 20px;
+        border-top: 1px solid var(--rule);
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Meatbox">
+        <a href="/">← Meatbox</a>
+      </nav>
+      <h1>Open request</h1>
+      <p id="status" role="status"></p>
+      <a id="open" hidden>Open in Meatbox</a>
+      <noscript>Turn on JavaScript to open this request in Meatbox.</noscript>
+      <footer>Medialets · Meatbox</footer>
+    </main>
+    <script>
+      function requestTarget() {
+        const pairs = (location.hash || location.search).slice(1).split('&')
+        if (pairs.length !== 2) return
+        const fields = new Map()
+        for (const pair of pairs) {
+          const split = pair.indexOf('=')
+          if (split < 1) return
+          const key = pair.slice(0, split)
+          if ((key !== 'account' && key !== 'id') || fields.has(key)) return
+          let value
+          try {
+            value = decodeURIComponent(pair.slice(split + 1))
+          } catch {
+            return
+          }
+          if (!/^[\x21-\x7E]+$/.test(value)) return
+          fields.set(key, value)
+        }
+        const query = new URLSearchParams({ account: fields.get('account'), id: fields.get('id') })
+        return 'meatbox://request?' + query
+      }
+
+      function openRequest() {
+        const target = requestTarget()
+        const link = document.getElementById('open')
+        const status = document.getElementById('status')
+        link.hidden = !target
+        if (!target) {
+          link.removeAttribute('href')
+          status.textContent = 'This link is invalid. Ask the sender for a new link.'
+          return
+        }
+        status.textContent = 'Opening Meatbox…'
+        link.href = target
+        window.location.replace(target)
+      }
+
+      window.addEventListener('hashchange', openRequest)
+      openRequest()
+    </script>
+  </body>
+</html>

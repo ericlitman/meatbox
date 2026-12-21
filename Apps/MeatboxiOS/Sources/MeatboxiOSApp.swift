@@ -28,7 +28,6 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private var launchURL: URL?
     private var polling: Task<Void, Never>?
 
     private var coordinator: IOSAppCoordinator? {
@@ -41,7 +40,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options: UIScene.ConnectionOptions
     ) {
         guard let scene = scene as? UIWindowScene, let coordinator else { return }
-        launchURL = options.urlContexts.first?.url
+        let launchURL = options.urlContexts.first?.url ?? options.userActivities.compactMap {
+            $0.activityType == NSUserActivityTypeBrowsingWeb ? $0.webpageURL : nil
+        }.first
         let tap = options.notificationResponse.flatMap { response in
             response.actionIdentifier == UNNotificationDefaultActionIdentifier
                 ? NotificationEvent(userInfo: response.notification.request.content.userInfo) : nil
@@ -53,6 +54,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = UIHostingController(rootView: InboxRoot(app: coordinator))
         self.window = window
         window.makeKeyAndVisible()
+        coordinator.open(launchURL)
     }
 
     func scene(_: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
@@ -61,9 +63,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    func sceneWillEnterForeground(_: UIScene) {
-        coordinator?.open(launchURL)
-        launchURL = nil
+    func scene(_: UIScene, continue userActivity: NSUserActivity) {
+        guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+              let url = userActivity.webpageURL else { return }
+        coordinator?.open(url)
     }
 
     func sceneWillResignActive(_: UIScene) {
@@ -88,6 +91,22 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private func refreshIgnoringCancellation() async {
         guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
         _ = await Task { await coordinator.refresh() }.value
+    }
+}
+
+extension IOSAppCoordinator {
+    func loadDemoFixtures() throws -> Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--demo-fixtures"),
+              arguments.indices.contains(index + 1) else { return false }
+        let path = arguments[index + 1]
+        let fixtures = try FixtureInbox(path: path)
+        unsupported = fixtures.unsupported
+        let preview = try fixtures.store()
+        attachments = AttachmentStore(fixturesAt: URL(filePath: path),
+                                      account: preview.engine.drafts.account)
+        demo = preview
+        return true
     }
 }
 

@@ -108,7 +108,8 @@ private struct ThreadLinkVectors: Decodable {
     let standalone = try altered(current, field: "returnRoute", key: "verifiedConversationLink",
                                  value: .null)
     #expect(InboxActionController.openSource(for: standalone) == nil)
-    #expect(try InboxActionController.copyLink(for: standalone).scheme == "meatbox")
+    #expect(try InboxActionController.copyLink(for: standalone).scheme == "https")
+    #expect(try InboxActionController.cardLink(for: standalone).scheme == "meatbox")
 }
 
 @MainActor

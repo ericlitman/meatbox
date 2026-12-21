@@ -1178,6 +1178,7 @@ dependencies = [
  "sha2",
  "tear-pbt",
  "time",
+ "url",
 ]
 
 [[package]]

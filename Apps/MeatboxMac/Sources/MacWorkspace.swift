@@ -190,11 +190,12 @@ extension MacWorkspace {
             throw CancellationError()
         }
         joining = true
-        defer { joining = false }
         do {
             try await exchange(invitation, offer: offer, device: device,
                                setupOwned: setupOwned)
+            joining = false
         } catch {
+            joining = false
             coordinator?.openQueuedLinks()
             throw error
         }
@@ -245,7 +246,12 @@ extension MacWorkspace {
         requested = account
         guard !switching else { return }
         switching = true
-        defer { switching = false }
+        defer {
+            switching = false
+            if !joining {
+                coordinator?.openQueuedLinks()
+            }
+        }
         while let next = requested {
             requested = nil
             do {
@@ -286,9 +292,6 @@ extension MacWorkspace {
             }
         }
         monitorApprovals()
-        if !joining {
-            coordinator?.openQueuedLinks()
-        }
         Task { [notifications] in await notifications?.reconnect() }
     }
 

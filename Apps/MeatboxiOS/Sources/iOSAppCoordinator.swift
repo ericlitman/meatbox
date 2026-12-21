@@ -72,19 +72,10 @@ final class IOSAppCoordinator {
                 }
             }
             do {
-                if starting, inbox == nil {
-                    let arguments = ProcessInfo.processInfo.arguments
-                    let option = arguments.firstIndex(of: "--demo-fixtures")
-                    if let index = option, arguments.indices.contains(index + 1) {
-                        let fixtures = try FixtureInbox(path: arguments[index + 1])
-                        unsupported = fixtures.unsupported
-                        let preview = try fixtures.store()
-                        attachments = AttachmentStore(
-                            fixturesAt: URL(filePath: arguments[index + 1]),
-                            account: preview.engine.drafts.account
-                        )
-                        demo = preview
-                    } else if let current = accounts.first {
+                if starting, inbox == nil, try !loadDemoFixtures() {
+                    let target = url.flatMap { try? InboxActionController.parseRequestLink($0) }
+                    let saved = accounts.contains { $0.id == target?.accountId }
+                    if let current = accounts.first, !saved {
                         try await activate(current)
                     } else if url == nil {
                         try await discover([])
@@ -104,8 +95,7 @@ final class IOSAppCoordinator {
     }
 
     func route(_ url: URL) async throws {
-        guard url.scheme == "meatbox" else { throw URLError(.badURL) }
-        if url.host == "pair" {
+        if url.scheme?.lowercased() == "meatbox", url.host()?.lowercased() == "pair" {
             if interactiveDemo || openingSample {
                 leaveSampleInbox()
             } else if demo != nil {
@@ -116,16 +106,24 @@ final class IOSAppCoordinator {
             pairing = true
             return
         }
-        guard let accountId, let inbox else { throw InboxError.wrongAccount }
-        let id = try InboxActionController.resolve(url, account: accountId)
+        let target = try InboxActionController.parseRequestLink(url)
+        var epoch = accountEpoch
+        if interactiveDemo || openingSample || accountId != target.accountId || inbox == nil {
+            guard let matching = accounts.first(where: { $0.id == target.accountId }) else {
+                throw InboxError.wrongAccount
+            }
+            leaveSampleInbox()
+            epoch = try await switchAccount(matching)
+        }
+        guard let inbox, accountId == target.accountId else { throw InboxError.wrongAccount }
         try? await inbox.refresh()
-        try Task.checkCancellation()
-        guard inbox === self.inbox, let request = inbox.cache.requests[id],
-              request.authority.recipientId == accountId, request.revision.state != .staged
+        guard !Task.isCancelled, epoch == accountEpoch, accountId == target.accountId,
+              inbox === self.inbox, let request = inbox.cache.requests[target.requestId],
+              request.authority.recipientId == target.accountId, request.revision.state != .staged
         else { throw InboxError.wrongAccount }
         settings = false
         pairing = false
-        path = [id]
+        path = [target.requestId]
     }
 }
 
@@ -218,12 +216,17 @@ extension IOSAppCoordinator {
 
     func select(_ account: InboxAccount) async throws {
         guard !joining else { return }
+        cancelForeground()
+        _ = try await switchAccount(account)
+        try? await inbox?.refresh()
+    }
+
+    private func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
         accountEpoch += 1
         let epoch = accountEpoch
-        cancelForeground()
         try await activate(account)
         try adopt(account, epoch: epoch)
-        try? await inbox?.refresh()
+        return epoch
     }
 
     private func adopt(_ account: InboxAccount, epoch: UInt64) throws {
@@ -240,8 +243,10 @@ extension IOSAppCoordinator {
         path = []
         confirmation = nil
         await notifications?.leaveAccount()
+        try Task.checkCancellation()
         interactiveDemo = false
         openingSample = false
+        returnedFromSample = false
         demo = nil
         unsupported = []
         notifications = nil

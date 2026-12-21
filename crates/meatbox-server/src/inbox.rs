@@ -420,10 +420,29 @@ fn store_revision(conn: &Connection, r: &DecisionRequest) -> Result<()> {
 }
 
 pub(super) fn receipt(r: &DecisionRequest) -> Value {
+    let (card, open) = core::request_links(&r.authority.recipient_id, &r.identity.request_id);
     json!({"requestId":r.identity.request_id,"projectId":r.identity.project_id,
+        "cardUrl":card,"openUrl":open,
         "conversationId":r.identity.conversation_id,"revision":r.revision.revision,
         "contentDigest":r.revision.content_digest,"state":r.revision.state,
         "published":r.revision.state!=RequestState::Staged,"replayed":false,"request":r})
+}
+
+pub(super) fn ensure_links(value: &mut Value, account_id: &str) -> Result<()> {
+    if value.get("cardUrl").is_some() && value.get("openUrl").is_some() {
+        return Ok(());
+    }
+    let account = account_id.parse().map_err(|_| INTERNAL)?;
+    let id = value["requestId"]
+        .as_str()
+        .ok_or(INTERNAL)?
+        .parse()
+        .map_err(|_| INTERNAL)?;
+    let (card, open) = core::request_links(&account, &id);
+    let fields = value.as_object_mut().ok_or(INTERNAL)?;
+    fields.entry("cardUrl").or_insert(json!(card));
+    fields.entry("openUrl").or_insert(json!(open));
+    Ok(())
 }
 
 fn header_key(auth: &Auth) -> Result<Option<String>> {
@@ -495,6 +514,8 @@ pub(super) fn create_request(
                         origin.as_deref(),
                     )?);
                 }
+            } else {
+                ensure_links(&mut response, &account.account_id)?;
             }
             return Ok(response);
         }
@@ -635,7 +656,8 @@ pub(super) fn publish_request(
         key.as_deref().unwrap_or(&rid),
         &scoped,
     )?;
-    if let Some(response) = replay.read(conn, "replayed")? {
+    if let Some(mut response) = replay.read(conn, "replayed")? {
+        ensure_links(&mut response, &account.account_id)?;
         return Ok(response);
     }
     check_revision(&r, revision_number(&input["revision"])?)?;
@@ -706,8 +728,10 @@ pub(super) fn request_detail(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
+    let (card, open) = core::request_links(&r.authority.recipient_id, &r.identity.request_id);
     Ok(
         json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
+            "cardUrl":card,"openUrl":open,
             "clarifications":r.clarifications,"replacementRequestId":replacement}),
     )
 }
@@ -1284,7 +1308,16 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
             ],
         )?;
         let at = clock()?;
+        let account_id = account.account_id.parse().map_err(|_| INTERNAL)?;
         for item in &mut data {
+            let id = item["requestId"]
+                .as_str()
+                .ok_or(INTERNAL)?
+                .parse()
+                .map_err(|_| INTERNAL)?;
+            let (card, open) = core::request_links(&account_id, &id);
+            item["cardUrl"] = json!(card);
+            item["openUrl"] = json!(open);
             let expiry = item["expiresAt"]
                 .as_str()
                 .and_then(|v| v.parse::<Timestamp>().ok());

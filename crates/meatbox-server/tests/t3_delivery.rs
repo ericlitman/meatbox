@@ -141,6 +141,20 @@ async fn remote(
         .into_response()
 }
 
+fn assert_links(result: &Value) {
+    let request = &result["request"];
+    let account = request["authority"]["recipientId"].as_str().unwrap();
+    let id = request["identity"]["requestId"].as_str().unwrap();
+    assert_eq!(
+        result["cardUrl"],
+        format!("meatbox://request?account={account}&id={id}")
+    );
+    assert_eq!(
+        result["openUrl"],
+        format!("https://meatbox.app/request#account={account}&id={id}")
+    );
+}
+
 struct Fixture {
     app: Router,
     owner: String,
@@ -570,6 +584,17 @@ async fn challenge_is_scoped_single_use_and_atomic() {
     assert_eq!(a["published"], true, "{a}");
     assert_eq!(b["published"], true, "{b}");
     assert_ne!(a["replayed"], b["replayed"]);
+    assert_links(&a);
+    assert_links(&b);
+    f.db.execute(
+        "UPDATE idempotency_keys SET result_json =
+        json_remove(result_json, '$.cardUrl', '$.openUrl')
+        WHERE operation_kind = 'connect_return_route'",
+        [],
+    )
+    .unwrap();
+    let replay = f.rpc("connect_return_route", next.clone()).await;
+    assert_eq!(replay, if a["replayed"] == true { a } else { b });
     wait(|| {
         f.number(
             "SELECT count(*) FROM t3_binding_challenges WHERE consumed_at IS NOT NULL
@@ -1702,6 +1727,7 @@ async fn mcp_authoring_revisions_and_replay() {
     }
     let args = json!({"manifest":manifest,"idempotencyKey":"report"});
     let ask = f.rpc("ask", args.clone()).await;
+    assert_links(&ask);
     assert_eq!(ask["warnings"], checked["warnings"], "{ask}");
     assert_eq!(ask["state"], "staged");
     let rid = &ask["requestId"];
@@ -1743,6 +1769,8 @@ async fn mcp_authoring_revisions_and_replay() {
     );
     let (revision, stale) = if a["revision"] == 2 { (a, b) } else { (b, a) };
     assert_eq!(stale["code"], "stale_revision", "{stale} {revision}");
+    assert_links(&revision);
+    assert_links(&f.rpc("get", json!({"requestId":rid})).await);
     assert_eq!(revision["warnings"], checked["warnings"]);
     assert_eq!(revision["state"], "staged");
     assert!(revision["request"]["revision"].get("expiresAt").is_none());
