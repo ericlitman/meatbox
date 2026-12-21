@@ -36,8 +36,10 @@ path for replay. Each run starts with the same 12 synthetic requests.
 Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `yes`.
 
 - `choice`, `response`, `permission`, `subset`, `rank`, `rate`, `build_check` and each corresponding
-  `_receipt` flag require opening the reader and submitting an answer with a matching receipt.
-  Permission review cancels authorization before declining.
+  `_receipt` flag require opening the reader, submitting an answer and seeing a matching receipt.
+  Submitting opens the next open card in queue order, or Inbox when none remain. The run then
+  reopens the answered row from Inbox to see its receipt. Permission review cancels
+  authorization before declining.
 - `artifact`, `unsupported`, `artifact_read_only` and `unsupported_read_only` cover the reference
   image and the schema-2 sheet. `incomplete_disabled` covers the choice, response, build, ranking,
   rating and Ask back forms. The clip requires a rating. An empty subset is valid.
@@ -148,7 +150,9 @@ target and later state in the same trace. Only Wait actions may intervene.
 - `toAnswerIsolated`, `answeredIsolated`, `referenceIsolated` and `allSectionsRestored` check
   section headings and filter scope. Reference can be empty.
 - `cobaltEnablesSend` requires selected Cobalt, no selected Amber and enabled Send.
-  `sendShowsReceipt` requires a Cobalt receipt. CLI readback also checks the seeded request ID.
+  `sendShowsReceipt` requires `Send` to open the next open seeded card, Inbox without the
+  disposable row, or a Cobalt receipt. `send_receipt` then needs the answered row reopened from
+  Inbox with a Cobalt receipt in the same trace. CLI readback also checks the seeded request ID.
 - `expandShowsBrief` and `doneReturnsToCard` check the HTML sheet and return to the reader.
 - `menuOpensInbox` and `menuOpensSettings` exercise File → Open Inbox and Meatbox → Settings….
   `settingsRaised` and `settingsClosed` check the titled Settings window.

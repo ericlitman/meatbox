@@ -249,7 +249,8 @@ const results = {
     s.baseline.every((row) => s.rows.includes(row) ||
       (row === "disposable" && s.sent && s.rows.includes("history"))),
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
-  send: (s: Facts) => (s.screen === "receipt" && s.cobalt) ||
+  send: (s: Facts) => ["evidence", "review", "walkthrough"].includes(s.screen) ||
+    (s.screen === "receipt" && s.cobalt) ||
     (s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
   expand: (s: Facts) => s.screen === "sheet",
   done: (s: Facts) => s.screen === "evidence",

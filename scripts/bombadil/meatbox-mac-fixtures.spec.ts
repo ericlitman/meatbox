@@ -28,6 +28,7 @@ const rows = {
   artifact: "Field notes from the north coast after the first survey of all seven observation " +
     "sites and the return trip through the harbor",
 };
+const sections = ["To answer", "Answered", "Reference"];
 const primary: Record<string, string> = {
   choice: "Send", legacy: "Send", cover: "Send", clarify: "Send", response: "Send",
   question: "Send Question", permission: "Decline", subset: "Recheck selection",
@@ -145,10 +146,19 @@ function observe(state: MacAppState) {
   const area = card === "inbox"
     ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
+  const settled: string[] = [];
   if (card === "inbox") {
     add("Close", button("Close"));
     for (const [key, title] of Object.entries(rows)) {
       add(key, buttons.find((n) => matches(n, title)));
+    }
+    let history = false;
+    for (const n of nodes) {
+      if (n.role === "AXHeading" && sections.some((s) => matches(n, s))) {
+        history = matches(n, "Answered");
+      }
+      const key = Object.keys(rows).find((k) => n.role === "AXButton" && matches(n, rows[k]));
+      if (key && history) settled.push(key);
     }
   } else if (menu) {
     for (const item of tree(menu)) {
@@ -208,7 +218,7 @@ function observe(state: MacAppState) {
   };
   return {
     moving,
-    paths, offscreen, semantic, modal, raise, hoverStep,
+    paths, offscreen, semantic, modal, raise, hoverStep, settled,
     list: area?.path && area.frame
       ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",
@@ -230,7 +240,8 @@ export const htmlSourceIsLiteral = always(() => !fixture.current.htmlRenderer);
 export const fixtureEvidenceLoads = always(() => !fixture.current.evidenceError);
 
 export const fixtureActions = actions((): ActionTemplate[] => {
-  const { paths: p, offscreen, semantic: v, open, raise, list, hoverStep } = controls.current;
+  const { paths: p, offscreen, semantic: v, open, raise, list, hoverStep, settled } =
+    controls.current;
   const wait = [{ Wait: {} }];
   const choose = (name: string) => p[name] ? [press(p[name])] :
     offscreen[name] ? [scroll(offscreen[name])] : wait;
@@ -248,11 +259,14 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     if (hoverStep === "enter") return [{ Hover: { path: p.pill } }];
   }
   if (v.card === "inbox") {
-    const cards = Object.keys(rows).filter((k) => p[k] && !v.finished.includes(k));
+    const unfinished = Object.keys(rows).filter((k) => !v.finished.includes(k));
+    const reopen = unfinished.filter((k) => settled.includes(k) && (p[k] || offscreen[k]));
+    const todo = reopen.length ? reopen : unfinished;
+    const cards = todo.filter((k) => p[k]);
     if (cards.length) return cards.map((k) => press(p[k]));
-    const next = Object.keys(rows).find((k) => offscreen[k] && !v.finished.includes(k));
+    const next = todo.find((k) => offscreen[k]);
     if (next) return choose(next);
-    if (list && Object.keys(rows).some((k) => !v.finished.includes(k))) return [scroll(list)];
+    if (list && todo.length) return [scroll(list)];
     const explore = Object.keys(rows).filter((k) => p[k]);
     return explore.length ? explore.map((k) => press(p[k])) : wait;
   }

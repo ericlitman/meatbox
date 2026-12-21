@@ -147,6 +147,7 @@ def summarize(bombadil, out):
         opened = detached = ""
         raised = False
         edited = set()
+        ready = {}
         inspecting = reviewing = cancelled = editing = answered = False
         asking = question = first_sample = False
         with subprocess.Popen([bombadil, "trace", "--json", path],
@@ -217,7 +218,23 @@ def summarize(bombadil, out):
                         w.get("title") != "Meatbox" for w in state.get("windows") or []):
                     coverage["window_close"] = True
                     raised = False
-                if origin == "inbox" and key == card:
+                entered = origin == "inbox" and key == card
+                if (key == "submit" and origin in writable and opened in (origin, card)
+                        and source["canSubmit"] and not source["receipt"]
+                        and not source["correcting"]
+                        and ((card == origin and after["receipt"])
+                             or card not in (origin, "unknown"))):
+                    ready[origin] = {
+                        "choice": source["selected"],
+                        "response": (origin, "Dawn") in edited,
+                        "permission": cancelled,
+                        "subset": source["chosen"],
+                        "rank": source["ranked"],
+                        "rate": source["rated"],
+                        "build_check": source["passed"] and (origin, "12.4") in edited,
+                    }[origin]
+                    entered = card not in (origin, "inbox")
+                if entered:
                     opened = card
                     if card in writable:
                         coverage[card] = True
@@ -265,27 +282,25 @@ def summarize(bombadil, out):
                     cancelled = reviewing
                 if key == "Change answer" and origin == card == "response" and after["correcting"]:
                     editing = answered and source["receipt"]
-                if (key == "submit" and opened == origin == card and card in writable
-                        and source["canSubmit"] and not source["receipt"] and after["receipt"]):
+                if (key == "submit" and opened == origin == card == "response"
+                        and source["correcting"] and source["canSubmit"]
+                        and not source["receipt"] and after["receipt"]):
+                    coverage["correction"] |= (editing and after["corrected"]
+                                               and (card, "Sunrise") in edited)
+                if card == opened and ready.get(card) and after["receipt"]:
                     answer = after["answer"]
-                    if card == "response" and source["correcting"]:
-                        coverage["correction"] |= (editing and after["corrected"]
-                                                   and (card, "Sunrise") in edited)
-                        continue
-                    if card == "response":
-                        answered = answer == "Dawn" and (card, answer) in edited
-                    coverage[card + "_receipt"] |= {
-                        "choice": source["selected"] and answer == "Approve",
-                        "response": answered,
-                        "permission": cancelled and answer == "Declined",
-                        "subset": source["chosen"] and after["rechecked"],
-                        "rank": source["ranked"] and answer == (
-                            "Set 1 · Blind Study · Set 1 · Sample A"
-                            " → Blind Study · Set 1 · Sample B"),
-                        "rate": source["rated"] and answer == "Blind Study · Sample A · Clear",
-                        "build_check": (source["passed"] and (card, "12.4") in edited
-                                        and after["approved"]),
+                    matched = {
+                        "choice": answer == "Approve",
+                        "response": answer == "Dawn",
+                        "permission": answer == "Declined",
+                        "subset": after["rechecked"],
+                        "rank": answer == ("Set 1 · Blind Study · Set 1 · Sample A"
+                                           " → Blind Study · Set 1 · Sample B"),
+                        "rate": answer == "Blind Study · Sample A · Clear",
+                        "build_check": after["approved"],
                     }[card]
+                    coverage[card + "_receipt"] |= matched
+                    answered |= card == "response" and matched
             if trace.wait() or before is None:
                 errors.append(f"Missing or unreadable states in {path}")
 

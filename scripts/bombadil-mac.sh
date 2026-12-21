@@ -889,8 +889,9 @@ for path in paths:
                         coverage["filters"] |= pressed == "filters" and screen == "filters"
                         if pressed in ("evidence", "walkthrough", "review", "disposable"):
                             coverage["decision_card"] |= screen == pressed
-                        if sent and pressed == "history" and screen == "receipt":
-                            coverage["answered_history"] |= after["cobalt"]
+                        if (sent and pressed == "history" and screen == "receipt"
+                                and after["cobalt"]):
+                            coverage["answered_history"] = coverage["send_receipt"] = True
                     if (source == "filters" and screen == "inbox" and pressed == trigger
                             and pressed in sections and after["scope"] == sections[pressed]):
                         title = sections[pressed]
@@ -944,10 +945,12 @@ for path in paths:
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
                             and origin["cobalt"] and not origin["amber"]):
-                        if ((screen == "inbox" and "history" in after["rows"]
-                                and "disposable" not in after["rows"])
-                                or (screen == "receipt" and after["cobalt"])):
-                            sent = coverage["card_submission"] = coverage["send_receipt"] = True
+                        receipt = screen == "receipt" and after["cobalt"]
+                        if (receipt or screen in ("evidence", "review", "walkthrough")
+                                or (screen == "inbox" and "history" in after["rows"]
+                                    and "disposable" not in after["rows"])):
+                            sent = coverage["card_submission"] = True
+                            coverage["send_receipt"] |= receipt
                     if (kind == "Press" and screen != source and screen != "unknown"
                             and stepped is not pending):
                         stepped = pending
