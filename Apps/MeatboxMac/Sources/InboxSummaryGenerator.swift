@@ -219,8 +219,8 @@ final class InboxRowSummaries {
 
     func inputs(in store: InboxStore, unfiltered: Bool = false) -> [InboxSummaryInput] {
         #if canImport(FoundationModels)
+            let rows = (unfiltered ? store.unfilteredProjection : store.projection)[.toAnswer]
             if #available(macOS 26.0, iOS 26.0, *), SystemLanguageModel.default.isAvailable {
-                let rows = (unfiltered ? store.unfilteredProjection : store.projection)[.toAnswer]
                 return rows.compactMap { row in
                     guard let request = try? store.request(for: row) else { return nil }
                     return InboxSummaryInput(row, request: request)
@@ -269,7 +269,13 @@ final class InboxRowSummaries {
                 await summarize(input, key: key, prompt: prompt, in: store, token: token)
             }
             return !Task.isCancelled && scheduler.isActive(token) &&
-                SystemLanguageModel.default.isAvailable
+                SystemLanguageModel.default.isAvailable &&
+                inputs.allSatisfy { input in
+                    guard let key = input.cacheKey, input.prompt != nil else { return true }
+                    return scheduler.hasResult(for: key) ||
+                        scheduler.acceptedText(for: key) != nil ||
+                        savedText(key, for: input.id, in: store) != nil
+                }
         }
 
         @available(macOS 26.0, iOS 26.0, *)
