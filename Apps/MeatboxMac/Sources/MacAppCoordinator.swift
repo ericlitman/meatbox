@@ -229,7 +229,7 @@ extension MacAppCoordinator {
             }
             guard routing == generation else { return }
             guard workspace.current?.id == account else {
-                if workspace.message == nil {
+                if workspace.message == nil, !panel.surface.retrySave {
                     unavailableLink()
                 }
                 return

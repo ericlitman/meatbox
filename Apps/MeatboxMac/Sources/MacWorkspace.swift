@@ -310,7 +310,8 @@ extension MacWorkspace {
 
     func switchAccount(_ id: AccountId) async {
         guard !joining, setup.step != .installing,
-              let account = accounts.first(where: { $0.id == id }) else { return }
+              let account = accounts.first(where: { $0.id == id }),
+              coordinator?.panel.surface.save() != false else { return }
         do { try await activate(account) } catch { return accountFailed(error) }
         await refresh()
     }
