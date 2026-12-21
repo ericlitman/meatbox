@@ -225,12 +225,15 @@ jobs:
           delivery = prefix + "com.meatbox.t3-delivery"
           assert app["com.apple.application-identifier"] == prefix + os.environ["BUNDLE_PREFIX"] + ".mac"
           assert app["com.apple.developer.aps-environment"] == "production"
+          assert app["com.apple.developer.associated-domains"] == ["applinks:meatbox.app"]
           assert app["keychain-access-groups"][0] == prefix + "com.meatbox.enrollment"
           assert delivery in app["keychain-access-groups"]
           assert helper["com.apple.application-identifier"] == app["com.apple.application-identifier"]
           assert helper["keychain-access-groups"] == [delivery]
           assert "com.apple.developer.aps-environment" not in helper and "aps-environment" not in helper
+          assert "com.apple.developer.associated-domains" not in helper
           assert "keychain-access-groups" not in cli
+          assert "com.apple.developer.associated-domains" not in cli
           for bundle in (app, helper, cli):
               assert "com.apple.security.get-task-allow" not in bundle
           PY

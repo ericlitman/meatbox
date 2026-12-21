@@ -37,8 +37,8 @@ and `.ios.widgets`. Register the identifiers with your team. The example enables
 Apple Development signing and allows signing on iPhone. Select your Mac or a registered
 iPhone as the destination in Xcode.
 
-For push, enable Push Notifications for the two app IDs and refresh their profiles. Keep
-these settings from the example.
+To use `*Push.entitlements`, enable Push Notifications and Associated Domains on both app
+IDs and refresh their profiles. Keep these settings from the example.
 
 ```xcconfig
 MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
@@ -140,7 +140,7 @@ Use a Developer ID Application certificate and a Developer ID profile for `.mac`
 
 TestFlight uploads run independently on stable version tags. Use an Apple Distribution
 certificate and App Store Connect profiles for `.ios` and `.ios.widgets`. Enable production
-push on both apps and leave push off the widget.
+push and Associated Domains on both apps. Leave both capabilities off the widget.
 
 A tag such as `v1.2.3-beta.1` gives the Mac app version `1.2.3` and skips TestFlight.
 Manual runs use the workspace version in `Cargo.toml`. To upload a prerelease, run

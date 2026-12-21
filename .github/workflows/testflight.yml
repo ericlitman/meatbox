@@ -117,8 +117,11 @@ jobs:
           }
           signed = entitlements(app)
           assert signed["aps-environment"] == "production"
+          assert signed["com.apple.developer.associated-domains"] == ["applinks:meatbox.app"]
           assert os.environ["APP_ID_PREFIX"] + "com.meatbox.enrollment" in signed["keychain-access-groups"]
-          assert "aps-environment" not in entitlements(widgets)
+          widget_entitlements = entitlements(widgets)
+          assert "aps-environment" not in widget_entitlements
+          assert "com.apple.developer.associated-domains" not in widget_entitlements
           privacy = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
           assert privacy["NSPrivacyTracking"] is False
           reasons = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
