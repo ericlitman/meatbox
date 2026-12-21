@@ -121,7 +121,9 @@ function observe(state: MacAppState) {
   );
   const search = controls.find((n) => n.role === "AXSearchField" ||
     (n.role === "AXTextField" && [n.title, n.description, n.placeholder].includes("Search")));
-  const inbox = !!filter || (!!search && texts.includes("Inbox") && !button("Inbox"));
+  const header = nodes.some((n) => ["AXStaticText", "AXHeading"].includes(n.role ?? "") &&
+    nodeTexts(n).includes("Meatbox"));
+  const inbox = !!filter || (!!search && header && !button("Inbox"));
   const settings = root.title === "Settings";
   const reader = button("Inbox") && readers.length > 0;
   const heading = nodes.find((n) => n.role === "AXHeading");

@@ -141,11 +141,12 @@ jobs:
         with:
           pattern: meatbox-darwin-*
           path: artifacts
-      - name: Select Xcode 16.4
+      - name: Select Xcode 26.3
         if: steps.gate.outputs.enabled == 'true'
         run: |
-          sudo xcode-select --switch /Applications/Xcode_16.4.app
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
           xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
       - name: Build universal helper
         if: steps.gate.outputs.enabled == 'true'
         run: |
@@ -211,6 +212,7 @@ jobs:
             grep -E 'flags=.*runtime' <<< "$signature"
             grep '^Timestamp=' <<< "$signature"
           done
+          otool -arch arm64 -L "$app/Contents/MacOS/Meatbox" | grep -F 'FoundationModels.framework'
           python3 - "$app" "$helper" "$cli" <<'PY'
           import os, plistlib, subprocess, sys
 

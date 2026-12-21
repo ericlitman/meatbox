@@ -61,7 +61,6 @@ struct InboxRowContent: View {
                 if let summary {
                     Text(verbatim: summary)
                         .font(Appearance.effect).foregroundStyle(palette.detail)
-                        .lineLimit(size.isAccessibilitySize ? nil : 1)
                         .accessibilityLabel(Text(verbatim: summary))
                 }
             }

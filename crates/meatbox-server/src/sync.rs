@@ -87,7 +87,7 @@ async fn snapshot(auth: Auth) -> Result<Response> {
         caller.require_owner()?;
         let requests = values(
             conn,
-            "SELECT request_json FROM active_requests WHERE account_id=?",
+            "SELECT request_json FROM active_requests WHERE account_id=? AND published",
             [&account.account_id],
         )?;
         let delivery = values(
