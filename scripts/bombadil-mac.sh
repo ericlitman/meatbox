@@ -456,19 +456,6 @@ wait_until_ready() {
       local elapsed=$((SECONDS - start))
       printf 'bombadil-mac.sh: timed out after %ss waiting for pid %s (%s; see %s)\n' \
         "$elapsed" "$pid" "$*" "$log" >&2
-      if [ "${1:-}" = local_account_ready ]; then
-        local missing=()
-        local_server_healthy || missing+=(health)
-        [ -f "$HOME/.meatbox/active" ] || missing+=("~/.meatbox/active")
-        if [ -z "${APP_BUNDLE_ID:-}" ] ||
-          ! defaults read "$APP_BUNDLE_ID" accounts >/dev/null 2>&1; then
-          missing+=("defaults accounts")
-        fi
-        if [ "${#missing[@]}" -gt 0 ]; then
-          local IFS=","
-          printf 'bombadil-mac.sh: failing readiness checks: %s\n' "${missing[*]}" >&2
-        fi
-      fi
       return 1
     fi
     sleep 0.25
