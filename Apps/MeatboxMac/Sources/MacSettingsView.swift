@@ -162,6 +162,7 @@ struct MacSettingsView: View {
             }
             Section("Advanced") {
                 DisclosureGroup("Local Service") { helperControls }
+                    .fullRowDisclosure()
             }.disabled(workspace.preview)
         }
         .formStyle(.grouped).tint(.meatbox)
@@ -272,6 +273,7 @@ struct MacSettingsView: View {
             }
             Button("Refresh") { Task { await workspace.checkLocalHealth() } }
         }
+        .fullRowDisclosure()
         .task(id: helper.running) {
             await workspace.checkLocalHealth()
             while helper.running, workspace.health == nil, !Task.isCancelled {

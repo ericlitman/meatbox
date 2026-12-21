@@ -77,6 +77,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                             let lines = (item.request ?? request).recoveryLines(item.draft)
                             ForEach(lines.indices, id: \.self) { Text(verbatim: lines[$0]) }
                         }
+                        .fullRowDisclosure()
                     }
                     if store.failure != nil {
                         SyncBanner(store: store, refresh: refresh)

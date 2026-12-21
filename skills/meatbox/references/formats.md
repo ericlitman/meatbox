@@ -7,10 +7,13 @@ Start with a [creation manifest](examples.md). Supply `presentation`, `evidence`
 A question mark in a field list marks an optional field and stays out of JSON.
 
 - In `presentation.question`, name the decision. Give the most useful fact in `lead` and
-  the background in `context`. Use `sources` for issues and pull requests. Break longer
-  summaries into paragraphs, headings or lists. Rust warns when a trimmed summary exceeds
-  240 Unicode scalar values without structure or a distinct lead or context. The Swift reader
-  counts grapheme clusters.
+  the background in `context`. Keep `context` short. Use Markdown paragraphs, `#` headings
+  or lists starting with `-` or `1.`. Avoid one long block. Rust warns with
+  `unstructured_context` when trimmed context exceeds 240 Unicode scalar values without
+  structure. Put multi-item breakdowns, tables and long context in an [HTML brief](#html-briefs).
+  Use `sources` for issues and pull requests. Break longer summaries into paragraphs, headings
+  or lists. Rust warns when a trimmed summary exceeds 240 Unicode scalar values without
+  structure or a distinct lead or context. The Swift reader counts grapheme clusters.
 - In `interaction`, choose a [wire kind](#interaction-fields). Make each `effect` describe
   what changes. Use `recommendedChoiceId` when one outcome best fits the evidence.
 - For consequential actions, supply `presentation.ifWrong` and `presentation.toUndo`.
@@ -67,6 +70,15 @@ pass `replyToEventId` and answer the question in `changeSummary`. Fetch the late
 after a stale response. A staged revision stays private. Use its new revision and setup
 details to connect the return route. The CLI equivalent is
 `meatbox revise <id> --expected-revision <n> --file update.json [--reply-to-event <id>]`.
+
+For `cancel`, pass the original `context`, `requestId`, the current `baseRevision` and a
+nonblank `reason`. Optionally pass `replacementRequestId` to mark the request `superseded`
+with an owned replacement in the same thread and project, or set `handledElsewhere` to true
+when the decision was made outside Meatbox. Do not combine `replacementRequestId` with
+`handledElsewhere: true`. Cancelling retires pending delivery events and leaves staged
+requests unpublished. Fetch the latest revision with `get` after a `stale_revision` response.
+The CLI equivalent is
+`meatbox cancel <id> --base-revision <n> --reason <text> [--replacement <id> | --handled-elsewhere]`.
 
 ## HTTP requests
 

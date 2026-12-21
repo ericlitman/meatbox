@@ -159,6 +159,48 @@ struct DecisionTerms: View {
     }
 }
 
+#if os(macOS)
+    struct FullRowDisclosureStyle: DisclosureGroupStyle {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        func makeBody(configuration: Configuration) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    configuration.isExpanded.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(.tint)
+                            .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                            .frame(width: 12)
+                            .accessibilityHidden(true)
+                        configuration.label
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Appearance.target, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .textSelection(.disabled)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+                if configuration.isExpanded {
+                    configuration.content.padding(.leading, 20)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut, value: configuration.isExpanded)
+        }
+    }
+#endif
+
+extension View {
+    func fullRowDisclosure() -> some View {
+        #if os(macOS)
+            disclosureGroupStyle(FullRowDisclosureStyle())
+        #else
+            self
+        #endif
+    }
+}
+
 struct DecisionBackground: View {
     let request: DecisionRequest
     @Environment(\.palette) private var palette
@@ -169,34 +211,65 @@ struct DecisionBackground: View {
             DisclosureGroup("Background") {
                 VStack(alignment: .leading, spacing: 8) {
                     if let context = request.backgroundText {
-                        backgroundCopy(context)
+                        BackgroundCopy(source: context)
                     }
                     if let waits = copy.legacyContext {
-                        backgroundCopy(waits).foregroundStyle(palette.detail)
+                        BackgroundCopy(source: waits).foregroundStyle(palette.detail)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+                .padding(.top, 8)
             }
+            .fullRowDisclosure()
             .foregroundStyle(palette.text)
             .tint(palette.detail)
         }
     }
 }
 
-private func backgroundCopy(_ source: String) -> Text {
-    let runs = (try? BackgroundRun.runs(in: source)) ?? [.text(source)]
+private struct BackgroundCopy: View {
+    let source: String
+
+    var body: some View {
+        let blocks = (try? BackgroundBlock.blocks(in: source)) ?? [.paragraph([.text(source)])]
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks.indices, id: \.self) { index in
+                block(blocks[index])
+            }
+        }
+        .readingText(alignment: .leading)
+    }
+
+    @ViewBuilder private func block(_ block: BackgroundBlock) -> some View {
+        switch block {
+        case let .heading(level, runs):
+            let font = Appearance.headings[min(level, 3) - 1]
+            inline(runs, font: font).font(font)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHeading(.init(rawValue: UInt(level)) ?? .unspecified)
+        case let .paragraph(runs):
+            inline(runs)
+        case let .listItem(marker, depth, runs):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(marker).monospacedDigit().accessibilityHidden(marker == "•")
+                inline(runs)
+            }.padding(.leading, CGFloat(16 * depth))
+        }
+    }
+}
+
+private func inline(_ runs: [BackgroundRun], font: Font = Appearance.body) -> Text {
     var result = AttributedString()
     for run in runs {
         switch run {
         case let .text(text):
             result += AttributedString(text)
         case let .code(text):
-            result += styled(text, Appearance.body.monospaced())
+            result += styled(text, font.monospaced())
         case let .strong(text):
-            result += styled(text, Appearance.body.bold())
+            result += styled(text, font.bold())
         case let .emphasis(text):
-            result += styled(text, Appearance.body.italic())
+            result += styled(text, font.italic())
         }
     }
     return Text(result)
