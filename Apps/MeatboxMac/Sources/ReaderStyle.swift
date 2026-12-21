@@ -356,13 +356,13 @@ struct ReaderScroll: ViewModifier {
 }
 
 extension View {
-    func readingText() -> some View {
+    func readingText(alignment: Alignment = .center) -> some View {
         font(Appearance.body)
             .lineSpacing(Appearance.leading)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: Appearance.measure, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: alignment)
     }
 }
 

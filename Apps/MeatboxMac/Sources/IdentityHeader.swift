@@ -237,7 +237,7 @@ private struct BackgroundCopy: View {
                 block(blocks[index])
             }
         }
-        .readingText()
+        .readingText(alignment: .leading)
     }
 
     @ViewBuilder private func block(_ block: BackgroundBlock) -> some View {
