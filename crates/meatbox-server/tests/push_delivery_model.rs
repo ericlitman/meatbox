@@ -585,6 +585,27 @@ async fn detail_hides_an_unpublished_replacement_from_peers() {
     let mut staged = command();
     staged["mode"] = json!("staged");
     staged["idempotencyKey"] = json!("staged");
+    let hidden = peer.call("POST", "/requests", staged.clone(), 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    peer.call(
+        "POST",
+        &format!("/requests/{hidden}/cancel"),
+        json!({"requestId":hidden,"baseRevision":1,"reason":"done","replacementRequestId":rid}),
+        200,
+    )
+    .await;
+    let error = publisher
+        .call(
+            "POST",
+            &format!("/requests/{rid}/cancel"),
+            json!({"requestId":rid,"baseRevision":1,"reason":"done",
+            "replacementRequestId":hidden}),
+            404,
+        )
+        .await;
+    assert_eq!(error["code"], "not_found");
     let next = publisher.call("POST", "/requests", staged, 200).await["requestId"].clone();
     publisher
         .call(

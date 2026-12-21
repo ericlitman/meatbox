@@ -943,11 +943,10 @@ pub(super) fn cancel_request(
     r.cancel(&command.request, clock()?)
         .map_err(Error::validation)?;
     if let Some(replacement) = &command.replacement_request_id {
-        if replacement_reaches(conn, replacement.as_str(), rid)?
-            || load(conn, account, caller, replacement.as_str())?
-                .identity
-                .project_id
-                != r.identity.project_id
+        let next = load(conn, account, caller, replacement.as_str())?;
+        if replacement.as_str() == rid
+            || next.identity.project_id != r.identity.project_id
+            || next.revision.state == RequestState::Superseded
         {
             return Err(INVALID);
         }
@@ -964,16 +963,6 @@ pub(super) fn cancel_request(
     events::retire(conn, rid, None)?;
     save(conn, &r)?;
     Ok(json!({"request":r,"outcome":r.outcome}))
-}
-
-fn replacement_reaches(conn: &Connection, replacement: &str, rid: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "WITH RECURSIVE chain(id) AS (SELECT ?1 UNION SELECT replacement_request_id
-            FROM requests JOIN chain ON request_id=id WHERE replacement_request_id IS NOT NULL)
-            SELECT count(*)>0 FROM chain WHERE id=?2",
-        params![replacement, rid],
-        |row| row.get(0),
-    )?)
 }
 
 async fn answer(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
