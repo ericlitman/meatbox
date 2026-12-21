@@ -20,12 +20,27 @@ struct MacReceiptView: View {
 
 extension MacSurface {
     func conversation(_ request: DecisionRequest) -> ConversationLink {
-        ConversationLink(request: request, window: {
+        let launch: (() async throws -> URL)? = if let store = workspace.store, !workspace.preview {
+            {
+                let id = request.identity.requestId
+                guard self.workspace.store === store, self.selection == id else {
+                    throw CancellationError()
+                }
+                let url = try await store.ensureConversation(for: id)
+                guard self.workspace.store === store, self.selection == id else {
+                    throw CancellationError()
+                }
+                return url
+            }
+        } else {
+            nil
+        }
+        return ConversationLink(request: request, window: {
             guard self.selection == request.identity.requestId else { return nil }
             return self.workspace.coordinator?.panel.hostingWindow
         }, prepare: save, opened: {
             guard self.selection == request.identity.requestId else { return }
             self.workspace.coordinator?.panel.dismiss()
-        })
+        }, launch: launch)
     }
 }

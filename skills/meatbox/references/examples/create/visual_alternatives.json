@@ -1,5 +1,6 @@
 {
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/visual-alternatives",
     "question": "Which chart should appear in the phone report?",
     "lead": "The daily view shows the outage. The weekly view uses fewer labels."
   },

@@ -44,6 +44,7 @@
         },
         "presentation": {
           "title": "Palette",
+          "threadUrl": "https://inbox.example.invalid/t/palette",
           "question": "Choose a color",
           "projectDisplay": "demo"
         },
@@ -112,6 +113,7 @@
         },
         "presentation": {
           "title": "Palette",
+          "threadUrl": "https://inbox.example.invalid/t/palette",
           "question": "Choose a warmer color",
           "projectDisplay": "demo"
         },
@@ -199,6 +201,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a color",
             "projectDisplay": "demo"
           },
@@ -248,6 +251,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a color",
             "projectDisplay": "demo"
           },
@@ -299,6 +303,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a color",
             "projectDisplay": "demo"
           },
@@ -399,6 +404,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a color",
             "projectDisplay": "demo"
           },
@@ -483,6 +489,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a color",
             "projectDisplay": "demo"
           },
@@ -526,6 +533,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a warmer color",
             "projectDisplay": "demo"
           },
@@ -569,6 +577,7 @@
           },
           "presentation": {
             "title": "Palette",
+            "threadUrl": "https://inbox.example.invalid/t/palette",
             "question": "Choose a warmer color",
             "projectDisplay": "demo"
           },
@@ -773,6 +782,7 @@
       },
       "presentation": {
         "title": "Palette",
+        "threadUrl": "https://inbox.example.invalid/t/palette",
         "question": "Choose a warmer color",
         "projectDisplay": "demo"
       },

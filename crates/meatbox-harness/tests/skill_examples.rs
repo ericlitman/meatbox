@@ -16,7 +16,10 @@ fn skill_examples_match_the_contract() {
         let raw = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let request: DecisionRequest =
             decode_write(&raw).unwrap_or_else(|issues| panic!("{}: {issues:?}", path.display()));
-        let issues = request.validate(request.revision.updated_at);
+        let issues = meatbox_core::validate_publish(&raw, request.revision.updated_at);
+        if raw["interaction"]["kind"] == "artifact" {
+            assert!(request.conversation_link().is_none());
+        }
         assert!(issues.is_empty(), "{}: {issues:?}", path.display());
         assert_eq!(request.quality_warnings(), vec![], "{}", path.display());
         kinds.insert(raw["interaction"]["kind"].as_str().unwrap().to_owned());

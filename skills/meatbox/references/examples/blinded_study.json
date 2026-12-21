@@ -14,6 +14,7 @@
     "contentDigest": "sha256:0df0658f8db3e4303f44b3d1d0e0e830c1d11388f31985da65ea1ebc4b2a1199"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/blinded-study",
     "question": "Rank the charts by how quickly you can find the peak.",
     "projectDisplay": "Chart kit"
   },

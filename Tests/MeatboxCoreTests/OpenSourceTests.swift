@@ -26,6 +26,10 @@ private func linked(_ link: String) throws -> DecisionRequest {
 
 @Test func refusesMalformedThreadLinks() throws {
     for link in [
+        "https://example.invalid/a b",
+        "https://user:secret@example.invalid/thread",
+        "t3://user@thread/env",
+        "t3:///missing",
         "t3-thread://v1/env/thread",
         "t3-thread://v2/env/thread/extra",
         "t3-thread://v2/env/",
@@ -144,4 +148,33 @@ func opensThreadCandidatesWhenCompletionRunsOffMainThread(
     }
     #expect(opened == expectedResult)
     #expect(tried == expectedTried)
+}
+
+@Test func conversationLinkSyncKeepsTheCardRevision() async throws {
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let artifact = try altered(mixedRequests()[2], field: "returnRoute",
+                               key: "verifiedConversationLink", value: .null)
+    let account = AccountDirectory(root: root, accountId: artifact.authority.recipientId)
+    let server = ReplayTransport(snapshot([artifact]))
+    let engine = try SyncEngine(account: account, transport: server)
+    try await engine.synchronize()
+    #expect(InboxActionController.openSource(for: artifact) == nil)
+    let link = "t3-thread://v2/environment/thread"
+    let linked = try altered(
+        artifact,
+        field: "presentation",
+        key: "threadUrl",
+        value: .string(link)
+    )
+    let delta = SyncChange(seq: 3, request: .supported(linked), deliveryState: nil, draft: nil)
+    let page = SyncPage(cursor: 3, hasMore: false, configVersion: 1, changes: [delta])
+    await server.compact(snapshot([artifact], cursor: 2), pages: [page])
+    async let first: Void = engine.synchronize()
+    async let second: Void = engine.synchronize()
+    _ = try await (first, second)
+    let cache = try await engine.current().0
+    let stored = try #require(cache.requests[artifact.identity.requestId])
+    #expect(stored.revision == artifact.revision)
+    #expect(InboxActionController.openSource(for: stored)?.absoluteString == link)
 }

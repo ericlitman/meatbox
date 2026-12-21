@@ -1,5 +1,6 @@
 {
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/open-response",
     "question": "What caption should explain the June 4 outage?",
     "lead": "Availability fell to 30% for one day and returned to 100% on June 5."
   },

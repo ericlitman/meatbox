@@ -1,5 +1,6 @@
 {
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/phone-desktop",
     "question": "Use the daily chart on both screens?",
     "lead": "The daily chart reveals the June 4 outage.",
     "context": "Review starts on the phone exception. Show all pairs to check desktop as well."

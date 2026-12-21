@@ -168,6 +168,15 @@
             activeRefreshes > 0
         }
 
+        public func ensureConversation(for requestId: RequestId) async throws -> URL {
+            guard active else { throw CancellationError() }
+            let url = try await InboxActionController(engine: engine)
+                .ensureConversation(for: requestId)
+            guard active else { throw CancellationError() }
+            Task { try? await self.refresh() }
+            return url
+        }
+
         public func refresh() async throws {
             activeRefreshes += 1
             defer { activeRefreshes -= 1 }

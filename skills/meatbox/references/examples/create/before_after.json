@@ -1,5 +1,6 @@
 {
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/before-after",
     "question": "Use the daily chart on phones?",
     "lead": "The daily chart reveals the June 4 outage."
   },

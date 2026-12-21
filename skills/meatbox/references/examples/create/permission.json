@@ -3,6 +3,7 @@
   "explicitProjectConfirmed": true,
   "expiresAt": "2099-01-01T00:00:00Z",
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/permission",
     "question": "May the print worker order two proof sheets for up to USD 6.00 total?",
     "ifWrong": "The studio owes up to USD 6.00 even if the chart needs another edit.",
     "toUndo": "Cancel before printing starts. Printed sheets are nonrefundable."

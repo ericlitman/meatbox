@@ -10,6 +10,25 @@ write. Use `decode_write` for revision, correction, cancellation and receipt com
 fields fail before the state transition. Swift's `ContractCompatibility` checks answers locally.
 The Rust validator makes the final decision.
 
+Publishing a choice, response, permission, subset, rank, rate or buildCheck requires a
+conversation link. Meatbox uses `presentation.threadUrl` first, then a valid
+`returnRoute.verifiedConversationLink`. A canonical T3 route can exceed the presentation
+limit of 2048 bytes. Missing links produce `missing_conversation_link` at
+`/presentation/threadUrl`. An artifact can publish without a link. Older unlinked decisions
+still accept answers and corrections. On revision, an omitted or null `presentation.threadUrl`
+inherits the previous link. An explicit replacement takes precedence.
+
+`InteractionSpec::Unknown` remains readable and syncable. Its write check still rejects the
+action with `unsupported_action` at `/interaction/kind`. The publish check skips unknown
+actions so it does not add `missing_conversation_link`.
+
+An owner can send `POST /v1/requests/{id}/conversation` with `{}` for a published card.
+The server returns `{"threadUrl":"…"}` immediately for an existing link. Otherwise it starts
+a read-only discussion in the mapped T3 project or uses scratch for an unmapped project.
+Ambiguous mappings and unavailable recorded projects fail. The server saves the link as
+navigation metadata and syncs it without changing the revision, timestamp, content digest,
+answer or return route.
+
 A request keeps its identity across revisions. A stale base revision requires a reload. Keep
 drafts private to the account, request and revision. Reuse notes, pins and scores only when both
 the item ID and attachment digest match. A cancellation closes the request without an answer.

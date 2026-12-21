@@ -16,6 +16,10 @@ public actor SyncEngine {
     private var syncing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
+    public func ensureConversation(for requestId: RequestId) async throws -> URL {
+        try await transport.ensureConversation(for: requestId)
+    }
+
     public init(account: AccountDirectory, transport: any InboxTransport) throws {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         self.account = account

@@ -123,8 +123,11 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
 and digests of the form `sha256:` followed by 64 lowercase hex digits. Revisions start at 1.
 Supply a change summary on later revisions. The core computes the canonical content digest.
-The optional [originating thread link](../SKILL.md#return-to-the-originating-thread) is
-navigation metadata. It does not affect the schema 1 content digest.
+Interactive decisions require an [originating conversation](../SKILL.md#return-to-the-originating-thread).
+Use `presentation.threadUrl` or a verified conversation link on the return route.
+The link does not affect the schema 1 content digest. Replace example links before publishing.
+An `artifact` may omit the link. For headless `meatbox ready` reports, **Talk it through**
+can start a T3 discussion on demand and save the link.
 States are `staged`, `open`, `waitingForReply`, `reference`, `answered`, `cancelled`, `expired`,
 `superseded` and `handledElsewhere`. The last five are terminal.
 Transport is `webhook`, `outboundConsumer` or `pollOnly`. Historical records can contain
@@ -204,10 +207,9 @@ screenshots. See the [phone and desktop example](examples/create/phone_desktop.j
 ## HTML briefs
 
 Attach self-contained UTF-8 HTML as `text/html`. Put a viewport declaration in `<head>`.
-Keep answer controls native. On the attachment, set `webBrief.desktopPreferred` to true
-for a desktop review. The reader offers desktop continuation when this is true or the
-available width falls below `minimumWidthPt` in points. Supply `mobileSummary` so a phone
-reader can see the finding. A focus proposal must match an entry in `allowedFocusIds`
+Keep answer controls native. iOS renders HTML briefs directly, inline and full screen.
+On Mac, `webBrief.minimumWidthPt` sizes desktop inspection in points. Set `desktopPreferred`
+to true for a desktop review. A focus proposal must match an entry in `allowedFocusIds`
 exactly. Use `[]` without focus proposals. See the [themed table](examples/create/comparison.html).
 
 

@@ -316,14 +316,23 @@ public struct InboxActionController: Sendable {
         return link.requestId
     }
 
+    public func ensureConversation(for requestId: RequestId) async throws -> URL {
+        try await engine.ensureConversation(for: requestId)
+    }
+
     public static func openSource(for request: DecisionRequest) -> URL? {
         if let thread = request.presentation.threadUrl {
             return thread.url
         }
-        guard let link = request.returnRoute.verifiedConversationLink, let url = URL(string: link),
-              url.user == nil, url.password == nil else { return nil }
+        return request.returnRoute.verifiedConversationLink.flatMap(conversationURL)
+    }
+
+    static func conversationURL(_ link: String) -> URL? {
+        guard let url = URL(string: link, encodingInvalidCharacters: false),
+              url.user == nil, url.password == nil,
+              let host = url.host(), !host.isEmpty else { return nil }
         switch url.scheme {
-        case "https", "t3": return url.host() == nil ? nil : url
+        case "https", "t3": return url
         case "t3-thread": return ThreadURL.isT3Thread(link) ? url : nil
         default: return nil
         }

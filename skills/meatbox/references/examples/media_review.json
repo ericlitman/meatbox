@@ -14,6 +14,7 @@
     "contentDigest": "sha256:1315b4be6ce45fbb00daa19ce808e2f2f738d2cb8c5f67f6ce6693295c816296"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/media-review",
     "question": "How easy is it to see each change in direction?",
     "projectDisplay": "Chart kit"
   },

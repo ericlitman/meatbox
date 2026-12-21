@@ -97,7 +97,8 @@ impl Client {
 
 pub fn command() -> Value {
     json!({"mode":"publish","project":"demo","idempotencyKey":"attempt",
-        "presentation":{"question":"Choose a color","title":"Palette"},
+        "presentation":{"question":"Choose a color","title":"Palette",
+            "threadUrl":"https://inbox.example.invalid/t/palette"},
         "evidence":{"attachments":[]},"interaction":{"kind":"response"}})
 }
 

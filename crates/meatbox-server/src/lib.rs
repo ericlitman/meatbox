@@ -16,6 +16,7 @@ pub mod push;
 mod sync;
 mod t3_binding;
 mod t3_client;
+mod t3_conversation;
 pub mod t3_credentials;
 mod t3_delivery;
 mod t3_installations;
@@ -257,6 +258,7 @@ impl Service {
             .merge(t3_installations::routes())
             .merge(mcp::routes())
             .merge(t3_binding::routes())
+            .merge(t3_conversation::routes())
             .route("/v1/bootstrap/claim", post(bootstrap::claim))
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))

@@ -44,11 +44,18 @@ pub enum Command {
         html_source: bool,
         #[arg(long, help = "Validate at this UTC timestamp")]
         now: Option<Timestamp>,
+        #[arg(
+            long,
+            value_name = "URL",
+            help = "Link to the originating conversation"
+        )]
+        thread_url: Option<core::ThreadUrl>,
     },
     #[command(
         about = "Request a decision or open response",
         after_help = concat!(
-            "meatbox ask -p demo --question 'Which build?' --choice a:Alpha --choice b:Beta\n",
+            "meatbox ask -p demo --thread-url <URL> --question 'Which build?' ",
+            "--choice a:Alpha --choice b:Beta\n",
             "meatbox ask --file - --idempotency-key release",
         )
     )]
@@ -659,6 +666,31 @@ fn authority(kind: &Value) -> &'static str {
     }
 }
 
+fn apply_thread_url(
+    data: &mut Value,
+    explicit: Option<&core::ThreadUrl>,
+    preferred: Option<&str>,
+    t3: &T3HarnessAdapter,
+) {
+    let Some(presentation) = data.get_mut("presentation").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(link) = explicit {
+        presentation.insert("threadUrl".into(), json!(link));
+    } else if presentation.get("threadUrl").is_none_or(Value::is_null) {
+        let link = preferred
+            .map(String::from)
+            .or_else(|| t3.verify_deep_link());
+        if let Some(url) = link.and_then(|link| link.parse::<core::ThreadUrl>().ok()) {
+            presentation.insert("threadUrl".into(), json!(url));
+        }
+    }
+}
+
+fn local_route() -> Value {
+    json!({"routeRevision":1,"ownerConsumerId":"local","transport":"pollOnly"})
+}
+
 fn validate(data: &Value, at: Timestamp) -> Result<DecisionRequest> {
     let mut raw = data.clone();
     if raw.get("identity").is_none() {
@@ -702,8 +734,7 @@ fn validate(data: &Value, at: Timestamp) -> Result<DecisionRequest> {
         raw["authority"] = json!({"kind":authority(kind),"recipientId":"local","publisherId":"local",
             "explicitProjectConfirmed":data["explicitProjectConfirmed"]==true});
         if raw.get("returnRoute").is_none() {
-            raw["returnRoute"] = json!({"routeRevision":1,
-                "ownerConsumerId":"local","transport":"pollOnly"});
+            raw["returnRoute"] = local_route();
         } else if let Some(route) = raw["returnRoute"].as_object_mut() {
             route.remove("webhookUrl");
         }
@@ -782,6 +813,11 @@ pub fn revision(
     if data["explicitProjectConfirmed"] == true {
         replacement["authority"]["explicitProjectConfirmed"] = json!(true);
     }
+    if replacement["presentation"]["threadUrl"].is_null()
+        && !request["presentation"]["threadUrl"].is_null()
+    {
+        replacement["presentation"]["threadUrl"] = request["presentation"]["threadUrl"].clone();
+    }
     replacement["presentation"]["projectDisplay"] =
         request["presentation"]["projectDisplay"].clone();
     let revision = replacement["revision"]
@@ -823,6 +859,7 @@ impl Command {
                 target,
                 authoring,
                 now: clock,
+                thread_url,
                 html_source,
             } => {
                 let mut data = read(&file).map_err(|e| {
@@ -830,6 +867,11 @@ impl Command {
                     "path":file.display().to_string(),"message":e.to_string()}]))
                 })?;
                 let full = data.get("identity").is_some();
+                if full && thread_url.is_some() {
+                    return Err(invalid(
+                        "--thread-url is only available for creation manifests",
+                    ));
+                }
                 let files = Files::prepare(&mut data, Some(&file), &authoring, html_source)?;
                 manifest_key(&data).map_err(|e| {
                     issues(json!([{"code":"invalid_idempotency_key",
@@ -917,6 +959,23 @@ impl Command {
                     });
                     data["explicitProjectConfirmed"] = json!(confirmed);
                     data["project"] = json!(id);
+                    let link = online
+                        .as_ref()
+                        .and_then(|(ctx, _)| ctx.thread_link.as_deref());
+                    apply_thread_url(&mut data, thread_url.as_ref(), link, &client.t3);
+                    if use_t3 {
+                        let verified = link.map(String::from).or_else(|| t3.verify_deep_link());
+                        if let Some(url) = verified.filter(|url| core::ThreadUrl::is_t3(url)) {
+                            let route = data
+                                .as_object_mut()
+                                .unwrap()
+                                .entry("returnRoute")
+                                .or_insert_with(local_route);
+                            if route.is_object() {
+                                route["verifiedConversationLink"] = json!(url);
+                            }
+                        }
+                    }
                 }
                 let request = validate(&data, clock.unwrap_or(now()?))?;
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
@@ -1086,15 +1145,7 @@ impl Command {
         let explicit_transport = input.routing.explicit_transport();
         let webhook_flag = input.routing.webhook_flag().is_some();
         let ctx = input.routing.discover(client, workflow)?;
-        let derived = ctx
-            .thread_link
-            .as_deref()
-            .map(str::parse::<core::ThreadUrl>);
-        if let Some(Ok(link)) = derived {
-            if data["presentation"].get("threadUrl").is_none() {
-                data["presentation"]["threadUrl"] = json!(link);
-            }
-        }
+        apply_thread_url(&mut data, None, ctx.thread_link.as_deref(), &client.t3);
         intent["ownerConsumerId"] = json!(ctx.owner_consumer_id);
         intent["conversationId"] = json!(ctx.conversation_id);
         intent["workspace"] = json!({

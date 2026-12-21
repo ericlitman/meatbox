@@ -130,22 +130,76 @@ pub(crate) fn inspect_request(
 
 pub fn checked_request(raw: &Value, now: Timestamp) -> Result<DecisionRequest, Issues> {
     let mut issues = vec![];
-    inspect_request(raw, now, &mut issues)
-        .filter(|_| issues.is_empty())
-        .ok_or(issues)
+    let request = inspect_request(raw, now, &mut issues);
+    if let Some(request) = &request {
+        issues.extend(request.validate_publish_requirements());
+    }
+    request.filter(|_| issues.is_empty()).ok_or(issues)
 }
 
 pub fn validate_publish(raw: &Value, now: Timestamp) -> Issues {
-    let mut issues = vec![];
-    inspect_request(raw, now, &mut issues);
-    issues
+    checked_request(raw, now).err().unwrap_or_default()
 }
 
 pub(crate) fn distinct<'a>(mut values: impl Iterator<Item = &'a String>) -> bool {
     let mut seen = HashSet::new();
     values.all(|v| !v.trim().is_empty() && seen.insert(v))
 }
+
+fn valid_route_conversation_link(link: &str) -> bool {
+    if ThreadUrl::is_t3(link) {
+        return true;
+    }
+    let Some(rest) = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("t3://"))
+    else {
+        return false;
+    };
+    valid_address(rest)
+        && url::Url::parse(link).is_ok_and(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.host_str().is_some_and(|host| !host.is_empty())
+        })
+}
+
 impl DecisionRequest {
+    pub fn conversation_link(&self) -> Option<&str> {
+        self.presentation
+            .thread_url
+            .as_ref()
+            .map(ThreadUrl::as_str)
+            .or_else(|| {
+                self.return_route
+                    .verified_conversation_link
+                    .as_deref()
+                    .filter(|link| valid_route_conversation_link(link))
+            })
+    }
+
+    pub fn validate_publish_requirements(&self) -> Issues {
+        let mut issues = vec![];
+        check(
+            &mut issues,
+            matches!(
+                self.interaction,
+                InteractionSpec::Artifact(_) | InteractionSpec::Unknown(_)
+            ) || self.conversation_link().is_some(),
+            "missing_conversation_link",
+            "/presentation/threadUrl",
+            "Pass --thread-url, set presentation.threadUrl, or publish from a verified T3 \
+             conversation.",
+        );
+        issues
+    }
+
+    pub fn validate_for_publish(&self, now: Timestamp) -> Issues {
+        let mut issues = self.validate(now);
+        issues.extend(self.validate_publish_requirements());
+        issues
+    }
+
     pub fn blind(&self) -> bool {
         match &self.interaction {
             InteractionSpec::Rank(spec) => spec.blind,
@@ -615,6 +669,10 @@ pub(crate) fn valid_app_link(url: &str) -> bool {
     {
         return false;
     }
+    valid_address(rest)
+}
+
+fn valid_address(rest: &str) -> bool {
     let mut bytes = rest.bytes();
     while let Some(byte) = bytes.next() {
         match byte {

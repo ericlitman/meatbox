@@ -76,6 +76,71 @@ fn canonical_t3_routes_are_not_capped_like_presentation_links() {
     assert!(route.len() > 2048);
     assert!(ThreadUrl::is_t3(&route));
     assert!(route.parse::<ThreadUrl>().is_err());
+    let mut raw = inbox(0);
+    for (link, valid) in [
+        (route.as_str(), true),
+        ("https://example.invalid/thread", true),
+        ("t3://thread/env", true),
+        ("https://user@example.invalid/thread", false),
+        ("t3://user:pass@thread/env", false),
+        ("t3://", false),
+        ("https:///path", false),
+        ("https://example.invalid/a b", false),
+        ("https://example.invalid/%xx", false),
+        ("t3-thread://v2/env/..", false),
+        ("file:///etc", false),
+    ] {
+        raw["returnRoute"]["verifiedConversationLink"] = json!(link);
+        let issues = validate_publish(&raw, now());
+        if valid {
+            assert!(issues.is_empty(), "{link}");
+        } else {
+            assert_eq!(codes(&issues), ["missing_conversation_link"], "{link}");
+        }
+    }
+    raw["presentation"]["threadUrl"] = json!("https://example.invalid/origin");
+    assert_eq!(
+        checked_request(&raw, now()).unwrap().conversation_link(),
+        Some("https://example.invalid/origin")
+    );
+}
+
+#[test]
+fn publish_requires_a_link_only_for_known_decisions() {
+    for row in fixture("mixed-inbox.json").as_array().unwrap() {
+        let mut raw = row["request"].clone();
+        raw["returnRoute"]
+            .as_object_mut()
+            .unwrap()
+            .remove("verifiedConversationLink");
+        raw["presentation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("threadUrl");
+        let issues = validate_publish(&raw, now());
+        if raw["interaction"]["kind"] == "artifact" {
+            assert!(issues.is_empty());
+        } else {
+            assert_eq!(codes(&issues), ["missing_conversation_link"]);
+            assert_eq!(issues[0].path, "/presentation/threadUrl");
+        }
+        for answer in row["submissions"].as_array().unwrap() {
+            assert_eq!(
+                validate_answer(&raw, answer, now()),
+                validate_answer(&row["request"], answer, now())
+            );
+        }
+    }
+    let mut future = inbox(0);
+    future["returnRoute"]
+        .as_object_mut()
+        .unwrap()
+        .remove("verifiedConversationLink");
+    future["interaction"] = json!({"kind":"future"});
+    assert_eq!(
+        codes(&validate_publish(&future, now())),
+        ["unsupported_action"]
+    );
 }
 
 #[tear_pbt::test]

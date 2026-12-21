@@ -14,6 +14,7 @@
     "contentDigest": "sha256:eeb824e9a5abe133f0e7008872140b9740e354656214a37334cd1797c5ba2bd7"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/ask-back",
     "question": "Which interval should the mobile chart use?",
     "projectDisplay": "Chart kit"
   },

@@ -14,6 +14,7 @@
     "contentDigest": "sha256:3a61c45978ae558050effa3f5644dc1a6e8f3ba1be926208729149c41fa85a89"
   },
   "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/multi-select",
     "question": "Which build folders should I measure again?",
     "projectDisplay": "Chart kit",
     "context": "The build needs 200 MiB free. Rechecking leaves every file in place."

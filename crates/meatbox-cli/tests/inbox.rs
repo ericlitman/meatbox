@@ -13,6 +13,8 @@ use std::{
     time::Instant,
 };
 
+const LINK: &str = "https://inbox.example.invalid/t/test";
+
 fn cli(dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_meatbox"));
     cmd.current_dir(dir)
@@ -174,7 +176,7 @@ async fn inbox() {
     let cid = ctx["conversationId"].as_str().unwrap();
     assert_eq!(call(&["context", "-p", "kit"])["conversationId"], cid);
     call(&["--help"]);
-    let mut data = json!({"presentation":{"question":"Which interval?"},
+    let mut data = json!({"presentation":{"question":"Which interval?", "threadUrl": LINK},
         "interaction":{"kind":"response"},"evidence":{"attachments":[{"path":"proof.txt"}]}});
     fs::write(root.join("request.json"), data.to_string()).unwrap();
     assert_eq!(
@@ -188,7 +190,7 @@ async fn inbox() {
     assert_eq!(check["files"][0]["digest"], digest);
     assert_eq!(check["routeReady"], true);
     fs::write(root.join("a.svg"), "<svg/>").unwrap();
-    let mut visual = json!({"project":"demo","presentation":{"question":"Use A?"},
+    let mut visual = json!({"project":"demo","presentation":{"question":"Use A?", "threadUrl":LINK},
         "interaction":{"kind":"response"},"evidence":{"attachments":[
             {"id":"a","availability":{"kind":"present","path":"a.svg"}}]}});
     let manifest = root.join("visual.json");
@@ -222,6 +224,8 @@ async fn inbox() {
     );
     let ask = [
         "ask",
+        "--thread-url",
+        LINK,
         "--question",
         "Which interval?",
         "--choice",
@@ -341,7 +345,7 @@ sleep 3
         woke["nextCommand"],
         json!(["meatbox", "get", format!("--account={account}"), "--", id])
     );
-    let third = call(&["ask", "--question", "Which build?"]);
+    let third = call(&["ask", "--thread-url", LINK, "--question", "Which build?"]);
     let id = third["requestId"].as_str().unwrap();
     let answer = call(&["answer", id, "--text", "Latest"]);
     let event: EventEnvelope = serde_json::from_value(answer["event"].clone()).unwrap();
@@ -474,9 +478,12 @@ sleep 3
         "proof.txt",
     ]);
     assert_eq!(ready["state"], "reference");
+    assert!(ready["request"]["presentation"]["threadUrl"].is_null());
     assert_links(&ready, ready["requestId"].as_str().unwrap());
     let grant = call(&[
         "request-permission",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--explicit-project",
@@ -567,7 +574,7 @@ sleep 3
         "obsolete",
         "--handled-elsewhere",
     ]);
-    let file_request = call(&["ask", "--question", "Which color?"]);
+    let file_request = call(&["ask", "--thread-url", LINK, "--question", "Which color?"]);
     let id = file_request["requestId"].as_str().unwrap();
     let submission = json!({"requestId":id,"idempotencyKey":"color","baseRevision":1,
         "answer":{"kind":"response","text":"Blue","wrapUp":false}});
@@ -955,6 +962,8 @@ async fn local_html_attachments() {
     let summary = format!("Review the design. {}", "x".repeat(831));
     let weak = [
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
@@ -1037,7 +1046,7 @@ async fn local_html_attachments() {
         run(cli(root).args(["check", "--file", "input.json"]), 2)["issues"][0]["code"],
         "digest_mismatch"
     );
-    let mut data = json!({"project":"demo","presentation":{"question":"Ship?"},
+    let mut data = json!({"project":"demo","presentation":{"question":"Ship?","threadUrl":LINK},
         "interaction":{"kind":"response"},"changeSummary":"Source",
         "evidence":{"attachments":[{"localPath":name}]}});
     let check = ["check", "--file", "input.json", "--html-source"];
@@ -1082,7 +1091,7 @@ async fn local_html_attachments() {
     assert_eq!(call(&check[..3])["files"][0]["mediaType"], "text/plain");
     fs::write(root.join("brief"), "<h1>Daily totals</h1>").unwrap();
     fs::write(root.join("report:1.txt"), "June 4: 30%").unwrap();
-    data["presentation"] = json!({"question":"Which interval should we use?","lead":"Old lead",
+    data["presentation"] = json!({"threadUrl":LINK,"question":"Which interval should we use?","lead":"Old lead",
         "context":"Old context","summary":summary});
     data["evidence"]["attachments"][0]["accessibleDescription"] =
         json!("The first week averaged 90%.");
@@ -1195,6 +1204,8 @@ async fn local_html_attachments() {
     let grant = grant_args(
         &digest,
         &[
+            "--thread-url",
+            LINK,
             "--batch-id",
             "proof",
             "--expires-at",
@@ -1259,6 +1270,8 @@ async fn standalone_submission() {
 
     let polled = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--poll",
@@ -1270,6 +1283,8 @@ async fn standalone_submission() {
     assert_eq!(polled["request"]["returnRoute"]["transport"], "pollOnly");
     let hooked = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--webhook-url",
@@ -1283,6 +1298,8 @@ async fn standalone_submission() {
 
     let expiring = [
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
@@ -1318,6 +1335,8 @@ async fn standalone_submission() {
     });
     let attached = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
@@ -1347,10 +1366,23 @@ async fn standalone_submission() {
         .as_str()
         .unwrap()
         .contains("--explicit-project"));
-    call(&["request-permission", "--file", "grant.json"]);
+    let unlinked = run(
+        cli(root).args(["request-permission", "--file", "grant.json"]),
+        2,
+    );
+    assert_eq!(unlinked["issues"][0]["code"], "missing_conversation_link");
+    call(&[
+        "request-permission",
+        "--file",
+        "grant.json",
+        "--thread-url",
+        LINK,
+    ]);
 
     let choice = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
@@ -1381,6 +1413,7 @@ async fn standalone_submission() {
     fs::write(root.join("update.json"), update.to_string()).unwrap();
     let revised = call(&revise);
     assert_eq!(revised["request"]["authority"]["kind"], "informational");
+    assert_eq!(revised["request"]["presentation"]["threadUrl"], LINK);
 
     let example = call(&["example", "single_choice"]);
     fs::write(root.join("example.json"), example.to_string()).unwrap();
@@ -1693,7 +1726,15 @@ async fn unsupported_schema_version_is_rejected() {
         2,
     );
     let asked = run(
-        cli(root).args(["ask", "-p", "demo", "--question", "Which?"]),
+        cli(root).args([
+            "ask",
+            "--thread-url",
+            LINK,
+            "-p",
+            "demo",
+            "--question",
+            "Which?",
+        ]),
         0,
     );
     let id = asked["requestId"].as_str().unwrap();
@@ -1750,7 +1791,15 @@ async fn rejected_submission_returns_its_key_and_frees_it() {
     );
     let limited = issued["token"].as_str().unwrap();
     let refused = run(
-        env_cli(root, &url, limited).args(["ask", "-p", "demo", "--question", "Which?"]),
+        env_cli(root, &url, limited).args([
+            "ask",
+            "--thread-url",
+            LINK,
+            "-p",
+            "demo",
+            "--question",
+            "Which?",
+        ]),
         5,
     );
     let key = refused["idempotencyKey"].as_str().unwrap();
@@ -1802,6 +1851,8 @@ async fn credentials_keep_separate_owners_and_attempts() {
     let limited = issued["token"].as_str().unwrap();
     let shared = [
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--owner",
@@ -1830,7 +1881,15 @@ async fn changed_intent_is_not_replayed() {
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
     run(cli(root).args(["project", "create", "demo"]), 0);
-    let ask = ["ask", "-p", "demo", "--question", "Which?"];
+    let ask = [
+        "ask",
+        "--thread-url",
+        LINK,
+        "-p",
+        "demo",
+        "--question",
+        "Which?",
+    ];
     let keyed = |key: &'static str, extra: &[&'static str]| {
         let mut args = ask.to_vec();
         args.extend(["--idempotency-key", key]);
@@ -1853,7 +1912,15 @@ async fn replay_skips_project_resolution() {
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
     run(cli(root).args(["project", "create", "demo"]), 0);
-    let ask = ["ask", "--question", "Which?", "--idempotency-key", "sole"];
+    let ask = [
+        "ask",
+        "--thread-url",
+        LINK,
+        "--question",
+        "Which?",
+        "--idempotency-key",
+        "sole",
+    ];
     let first = run(cli(root).args(ask), 0);
     run(cli(root).args(["project", "create", "other"]), 0);
     let retried = run(cli(root).args(ask), 0);
@@ -1872,6 +1939,8 @@ async fn explicit_transport_switches_saved_route() {
     let ask = |question: &'static str, extra: &[&'static str]| {
         let mut args = vec![
             "ask",
+            "--thread-url",
+            LINK,
             "-p",
             "demo",
             "--conversation",
@@ -2240,7 +2309,15 @@ async fn wait_timeout_bounds_profile_lock() {
         .to_owned();
     run(cli(&saved).args(["project", "create", "demo"]), 0);
     let asked = run(
-        cli(&saved).args(["ask", "-p", "demo", "--question", "Which?"]),
+        cli(&saved).args([
+            "ask",
+            "--thread-url",
+            LINK,
+            "-p",
+            "demo",
+            "--question",
+            "Which?",
+        ]),
         0,
     );
     let id = asked["requestId"].as_str().unwrap();
@@ -2318,7 +2395,15 @@ async fn replay_requires_the_same_workspace() {
         );
         projects.push(path);
     }
-    let ask = ["ask", "--question", "Which?", "--idempotency-key", "where"];
+    let ask = [
+        "ask",
+        "--thread-url",
+        LINK,
+        "--question",
+        "Which?",
+        "--idempotency-key",
+        "where",
+    ];
     run(cli(root).current_dir(&projects[0]).args(ask), 0);
     let moved = run(cli(root).current_dir(&projects[1]).args(ask), 3);
     assert_eq!(moved["code"], "idempotency_key_conflict");
@@ -2355,14 +2440,25 @@ async fn failure_after_creation_reports_the_request() {
         .unwrap()
         .to_owned();
     run(cli(root).args(["project", "create", "demo"]), 0);
-    run(cli(root).args(["ask", "--question", "First?"]), 0);
+    run(
+        cli(root).args(["ask", "--thread-url", LINK, "--question", "First?"]),
+        0,
+    );
     let store = root
         .join("accounts")
         .join(hex::encode(sha2::Sha256::digest(&account)));
     fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
     if fs::write(store.join("probe"), "").is_err() {
         let output = cli(root)
-            .args(["ask", "--conversation", "fresh", "--question", "Second?"])
+            .args([
+                "ask",
+                "--thread-url",
+                LINK,
+                "--conversation",
+                "fresh",
+                "--question",
+                "Second?",
+            ])
             .args(["--idempotency-key", "late"])
             .output()
             .unwrap();
@@ -2434,8 +2530,37 @@ async fn t3_thread_link_is_independent_of_the_webhook_and_route_owner() {
     let (url, token, task) = serve(&root.join("server")).await;
     join(root, &url, &token);
     run(cli(root).args(["project", "create", "demo"]), 0);
+    let missing = run(cli(root).args(["ask", "--question", "Ship?"]), 2);
+    assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
     let hook = "http://127.0.0.1:1/thread";
     let route = "t3-thread://v2/test/task%3A1";
+    for flags in [&["--poll"][..], &["--owner", "worker"]] {
+        let result = run(
+            t3_cli(root, "task:1")
+                .args(["ask", "--question", "Ship?"])
+                .args(flags),
+            0,
+        );
+        assert_eq!(result["request"]["presentation"]["threadUrl"], route);
+        assert!(result["request"]["returnRoute"]["verifiedConversationLink"].is_null());
+    }
+    let replay = [
+        "ask",
+        "--poll",
+        "--question",
+        "Replay?",
+        "--idempotency-key",
+        "same",
+    ];
+    let original = run(t3_cli(root, "task:1").args(replay), 0);
+    let retry = run(t3_cli(root, "another").args(replay), 0);
+    assert_eq!(retry["requestId"], original["requestId"]);
+    assert_eq!(retry["request"]["presentation"]["threadUrl"], route);
+    let ready = run(
+        t3_cli(root, "task:1").args(["ready", "--poll", "--title", "Report"]),
+        0,
+    );
+    assert_eq!(ready["request"]["presentation"]["threadUrl"], route);
     let ask = |args: &[&str]| {
         let mut cmd = t3_cli(root, "task:1");
         cmd.env("MEATBOX_T3_WEBHOOK_URL", hook)
@@ -2479,6 +2604,17 @@ async fn long_t3_routes_stage_without_a_derived_thread_link() {
     join(root, &url, &token);
     run(cli(root).args(["project", "create", "demo"]), 0);
     let thread = "t:".repeat(700);
+    let manifest = json!({"presentation":{"question":"Ship?"},"interaction":{"kind":"response"}});
+    run(cli(root).arg("context"), 0);
+    let check = ["check", "--file", "request.json"];
+    let offline = tempfile::tempdir().unwrap();
+    for dir in [root, offline.path()] {
+        fs::write(dir.join("request.json"), manifest.to_string()).unwrap();
+        let missing = run(cli(dir).args(check), 2);
+        assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+        run(cli(dir).args(check).args(["--thread-url", LINK]), 0);
+        run(t3_cli(dir, &thread).args(check), 0);
+    }
     let route = format!("t3-thread://v2/test/{}", "t%3A".repeat(700));
     let ask = |args: &[&str]| {
         let mut cmd = t3_cli(root, &thread);
@@ -2773,7 +2909,15 @@ async fn revise_keeps_confirmation_for_a_replacement_grant() {
     join(root, &url, &token);
     let demo = run(cli(root).args(["project", "create", "demo"]), 0);
     let asked = run(
-        cli(root).args(["ask", "-p", "demo", "--question", "Which?"]),
+        cli(root).args([
+            "ask",
+            "--thread-url",
+            LINK,
+            "-p",
+            "demo",
+            "--question",
+            "Which?",
+        ]),
         0,
     );
     assert_eq!(
@@ -3172,7 +3316,7 @@ echo 'Already delivered.'
     let mut workflow = workflow;
     workflow["waitSchema"] = json!(["requestId", "eventId"]);
 
-    let mut manifest = json!({"presentation":{"question":"Ship?", "threadUrl":link},
+    let mut manifest = json!({"presentation":{"question":"Ship?"},
         "interaction":{"kind":"response"},"t3Workflow":workflow});
     let file = root.join("workflow.json");
     fs::write(&file, manifest.to_string()).unwrap();
@@ -3190,7 +3334,12 @@ echo 'Already delivered.'
         request["identity"]["conversationId"]
     );
     assert_eq!(second["request"]["returnRoute"], request["returnRoute"]);
-    assert_eq!(second["request"]["presentation"]["threadUrl"], link);
+    assert_eq!(
+        second["request"]["presentation"]["threadUrl"],
+        "t3-thread://v2/test/unrelated"
+    );
+    manifest["presentation"]["threadUrl"] = json!(link);
+    fs::write(&file, manifest.to_string()).unwrap();
     let id = second["requestId"].as_str().unwrap();
     call(&[
         "cancel",
@@ -3439,6 +3588,8 @@ async fn download_verifies_current_reply_before_replacing_files() {
     fs::write(root.join("source.txt"), "bytes").unwrap();
     let ask = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
@@ -3502,6 +3653,8 @@ async fn download_all_never_overwrites_a_file_from_the_same_command() {
     fs::write(root.join("lower.pdf"), "lower").unwrap();
     let ask = call(&[
         "ask",
+        "--thread-url",
+        LINK,
         "-p",
         "demo",
         "--question",
