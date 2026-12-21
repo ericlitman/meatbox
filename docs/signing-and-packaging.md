@@ -45,7 +45,7 @@ MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
 MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPush.entitlements
 ```
 
-The files request the development environment with `com.apple.developer.aps-environment`
+By default the files request the development environment with `com.apple.developer.aps-environment`
 on macOS and `aps-environment` on iOS. Check the signed entitlements after export. The
 provisioning profile and distribution method determine which environment the build can use.
 
@@ -77,10 +77,10 @@ Supply these five environment variables to the **server process** through its su
 Use the exact bundle identifiers for the topics. Restart the service. If the key path is
 unset, Meatbox disables APNs. If set, the provider requires all four other values, including
 both topics. Allow outbound HTTPS with HTTP/2 to Apple's sandbox and production APNs hosts.
-Pair the signed app with **Decision notifications** on. Allow alerts when prompted and
-test delivery with a new request on each device. Check **Settings → Notifications** for
-the delivery state. If the OS blocks alerts, allow them in system settings. An unsigned
-build or disabled provider still supports foreground refresh.
+Pair the signed app. Allow alerts when prompted and send a new request to each device.
+With previews visible, check the project name, question and short summary in the alert.
+Check **Settings → Notifications** for the delivery state. If the OS blocks alerts, allow
+them in system settings. An unsigned build or disabled provider still supports foreground refresh.
 
 ## T3 delivery on Mac
 
@@ -95,23 +95,56 @@ lacks `com.meatbox.enrollment`. Reauthorize T3 to create a grant generation for 
 installation. For an installed signed build, quit the GUI and verify an outbound wake through
 the managed service.
 
-The helper bundle shares the app's `com.apple.application-identifier` so macOS accepts its
-provisioning profile. That identifier lets it read every item in the app-ID Keychain group, so
-the GUI keeps owner tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the
-device-only, nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed
-first in the signed entitlements. At launch, and again before it starts or registers the
-helper, the app moves every such item from the app-ID group or the legacy file keychain into
-that group and deletes the old copy. If that move fails, the helper does not start. Reads,
-writes and removals also move or delete any old copy, and fail instead of reporting a missing
-or removed item when the keychain refuses.
+The helper bundle has its own bundle ID, the app ID plus `.helper`, so LaunchServices and
+Notification Center resolve the app's ID only to `Meatbox.app`, while it keeps the app's
+`com.apple.application-identifier` for its provisioning profile and Keychain group. That
+identifier lets it read every item in the app-ID Keychain group, so the GUI keeps owner
+tokens, pending-owner tokens, remote claim keys and T3 OAuth tokens in the device-only,
+nonsynchronizing `$(AppIdentifierPrefix)com.meatbox.enrollment` group, listed first in the
+signed entitlements. At launch, and again before it starts or registers the helper, the app
+moves every such item from the app-ID group or the legacy file keychain into that group and
+deletes the old copy. If that move fails, the helper does not start. Reads, writes and
+removals also move or delete any old copy, and fail instead of reporting a missing or removed
+item when the keychain refuses.
 
 A signed build fails if the app lacks `embedded.provisionprofile`, `AppIdentifierPrefix` or
 `DEVELOPMENT_TEAM`, instead of signing a helper that cannot read the T3 delivery group. The
-helper copies its version from the app's built `Info.plist`.
+helper copies its version from the app's built `Info.plist`. On upgrades, LaunchServices can
+keep records of older helper copies registered under the app's ID (for example, old
+`DerivedData` builds) until
+`/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <path to that MeatboxHelper.app>`
+removes them.
 
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
 Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
 OAuth grant in a development token file. Keep unsigned builds free of provisioning profiles.
+
+## GitHub Actions distribution
+
+Set repository variables `APPLE_TEAM_ID` and `MEATBOX_BUNDLE_PREFIX` (for example,
+`com.example.meatbox`). Add the App Store Connect API key as repository secrets
+`ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY` (the complete PEM text).
+Base64-encode each certificate with its private key as a PKCS#12 file and each profile
+separately. Store passwords as plain secret values.
+
+| Workflow | Additional repository secrets |
+| --- | --- |
+| [Mac DMG](../.github/workflows/release.yml) | `MAC_DEVELOPER_ID_P12_BASE64`, `MAC_DEVELOPER_ID_P12_PASSWORD`, `MAC_PROVISIONING_PROFILE_BASE64` |
+| [TestFlight](../.github/workflows/testflight.yml) | `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD`, `IOS_APP_PROVISIONING_PROFILE_BASE64`, `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64` |
+
+Set `MAC_DMG_ENABLED` to `true` to require a signed, notarized and stapled universal
+`Meatbox.dmg` alongside the CLI archives on every release. Otherwise releases stay CLI-only.
+The workflow submits a ZIP of `Meatbox.app` for notarization, staples the ticket to the app
+and verifies the app signature. It then builds, signs, notarizes and staples `Meatbox.dmg`.
+Use a Developer ID Application certificate and a Developer ID profile for `.mac`.
+
+TestFlight uploads run independently on stable version tags. Use an Apple Distribution
+certificate and App Store Connect profiles for `.ios` and `.ios.widgets`. Enable production
+push on both apps and leave push off the widget.
+
+A tag such as `v1.2.3-beta.1` gives the Mac app version `1.2.3` and skips TestFlight.
+Manual runs use the workspace version in `Cargo.toml`. To upload a prerelease, run
+TestFlight manually and optionally set `marketing_version` to a value such as `1.2.3`.
 
 ## Archive and export
 

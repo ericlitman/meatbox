@@ -20,7 +20,6 @@ private struct NotificationModel {
         request = base
         other = try AccountId("other")
         now = try Timestamp("2026-06-10T12:00:00Z").date
-        state.enabled = true
         state.permission = .authorized
         events = [NotificationEvent(request: base, eventSeq: 1)]
     }
@@ -40,7 +39,7 @@ private struct NotificationModel {
         case 3: request = request.updating(.answered)
         case 4: request = request.updating(.cancelled)
         case 5: switched.toggle()
-        case 6: state.enabled.toggle()
+        case 6: state.permission = state.permission == .authorized ? .denied : .authorized
         case 7: state.review = nil
         default: break
         }
@@ -56,8 +55,8 @@ private struct NotificationModel {
         let eligible = request.revision.state == .open
         let current = event.revision == request.revision.revision
         let reading = (state.review?.expiresAt ?? .distantPast) > now
-        let expected = !switched && current && eligible && state.enabled && !reading
-            && !seen.contains(event)
+        let expected = !switched && current && eligible && !reading
+            && state.permission == .authorized && !seen.contains(event)
         if expected {
             seen.insert(event)
         }
@@ -65,7 +64,7 @@ private struct NotificationModel {
                                  state: state, now: now)
         try context.assert((alert != nil) == expected)
         if let alert {
-            try context.assert(alert.title == "Meatbox" && alert.body == "New decision waiting")
+            try context.assert(alert.title == "Atelier" && alert.body == "What would you change?")
         }
         let duplicate = policy.alert(for: event, activeAccountId: active, cache: cache,
                                      state: state, now: now)
@@ -129,14 +128,12 @@ private struct NotificationModel {
     var cache = InboxCache()
     try cache.reset(snapshot([artifact, base], cursor: 5), account: account)
     var state = NotificationState()
-    state.enabled = true
     state.permission = .authorized
-    state.previewMode = .hidden
     var policy = NotificationPolicyEngine()
     let quiet = NotificationEvent(request: artifact, eventSeq: 3)
     #expect(policy.alert(for: quiet, activeAccountId: account, cache: cache, state: state) == nil)
     let alert = policy.alert(for: event, activeAccountId: account, cache: cache, state: state)
-    #expect(alert?.title == "Meatbox" && alert?.body == nil)
+    #expect(alert?.title == "Atelier" && alert?.body == "What would you change?")
     let stale = NotificationPolicyEngine.reconciliation(
         cache: cache, freshness: .stale, accountId: account, delivered: ["quiet": quiet]
     )
@@ -153,13 +150,13 @@ private struct NotificationModel {
     defer { defaults.removePersistentDomain(forName: name) }
     let controller = try NotificationController(
         transport: server, center: center, deviceId: DeviceId("test"),
-        platform: .ios, environment: .sandbox, preferences: defaults
+        platform: .ios, environment: .sandbox, foreground: { true }, preferences: defaults
     )
-    await controller.setEnabled(true)
+    await controller.reconnect()
     controller.registrationFailed(NSError(domain: NSCocoaErrorDomain, code: 3000))
     #expect(controller.state.registration == .missingEntitlement)
     #expect(controller.state.statusText ==
-        "Preference saved. Alerts need the App Store or TestFlight build.")
+        "Alerts need the App Store or TestFlight build.")
     await controller.didRegister(Data([0, 255]))
     await controller.didRegister(Data([1]))
     #expect(await server.tokens == ["00ff", "01"])
@@ -170,8 +167,8 @@ private struct NotificationModel {
     let change = SyncChange(seq: 1, request: .supported(request), deliveryState: nil, draft: nil)
     await controller.foregroundSync(change, cache: cache)
     #expect(center.alerts.count == 1)
-    #expect(await !controller.foregroundPush(event, title: "Meatbox",
-                                             body: "New decision waiting"))
+    #expect(await !controller.foregroundPush(event, title: "Atelier",
+                                             body: "What would you change?"))
     center.events = ["one": event]
     await controller.reconnect()
     #expect(center.badge == 1 && controller.state.clientObservedAt != nil)
@@ -204,7 +201,6 @@ private struct NotificationModel {
 
 @Test func effectiveDeliveryRequiresPermissionRegistrationAndProvider() throws {
     var state = NotificationState()
-    state.enabled = true
     #expect(state.statusText == "Connecting to notifications…")
     state.registration = .registered
     state.permission = .authorized
@@ -220,7 +216,7 @@ private struct NotificationModel {
     #expect(state.statusText == "Blocked by iOS")
     state.platform = .macos
     #expect(state.statusText == "Blocked by macOS")
-    state.enabled = false
+    state.permission = .authorized
     state.registration = .removalPending
     #expect(state.statusText == "Turning off…")
 }
@@ -235,31 +231,62 @@ private func capability(available: Bool, provider: String = "configured") throws
 
 @Test func deliveryNeedsAuthorizedRegistrationAndServerPush() throws {
     var state = NotificationState()
-    state.enabled = true
     state.permission = .authorized
     state.capability = try capability(available: true)
-    #expect(!state.delivering)
+    #expect(state.statusText != "On")
     for registration in [PushRegistrationState.registering, .unavailable, .missingEntitlement] {
         state.registration = registration
-        #expect(!state.delivering)
+        #expect(state.statusText != "On")
     }
     state.registration = .registered
-    #expect(state.delivering)
     #expect(state.statusText == "On")
     state.capability = nil
-    #expect(!state.delivering)
+    #expect(state.canRetry)
     state.capability = try capability(available: false)
-    #expect(!state.delivering)
     #expect(state.statusText == "This server isn’t sending alerts")
     state.capability = try capability(available: true, provider: "disabled")
-    #expect(!state.delivering)
+    #expect(state.statusText == "This server isn’t sending alerts")
     state.capability = try capability(available: true, provider: "failed")
-    #expect(!state.delivering)
+    #expect(state.canRetry)
+    #expect(state.statusText == "Couldn’t register")
     state.capability = try capability(available: true)
-    #expect(state.delivering)
-    state.permission = .denied
-    #expect(!state.delivering)
-    state.permission = .provisional
-    state.enabled = false
-    #expect(!state.delivering)
+    #expect(!state.canRetry)
+    #expect(state.statusText == "On")
+}
+
+@Test func notificationCopyTable() throws {
+    let exact = String(repeating: "🌲", count: 160)
+    let long = String(repeating: "🌲", count: 161)
+    let clipped = String(repeating: "🌲", count: 159) + "…"
+    let accents = String(repeating: "e\u{301}", count: 79)
+    let escaped = "\"\\\u{1}"
+    let rows = [
+        (["projectDisplay": "  Field\u{a0} Notes ", "question": " Ship\n now? ",
+          "title": "Ignored", "lead": " After\t review ", "summary": "Later"],
+         false, "Field Notes", "Ship now? After review"),
+        (["projectDisplay": " ", "question": "\t", "title": " Go? ",
+          "lead": "\n", "summary": " Today "], false, "Meatbox", "Go? Today"),
+        (["projectDisplay": "App", "question": "A B", "lead": " A\nB ", "summary": "C"],
+         false, "App", "A B"),
+        (["projectDisplay": "App", "question": "é", "lead": "e\u{301}"],
+         false, "App", "é e\u{301}"),
+        (["projectDisplay": "App", "question": "", "summary": "Only detail"],
+         true, "App", "Only detail"),
+        (["projectDisplay": "", "question": ""], false, "Meatbox", "New decision waiting"),
+        (["projectDisplay": "", "question": " "], true, "Meatbox", "New update ready"),
+        (["projectDisplay": exact, "question": exact], false, exact, exact),
+        (["projectDisplay": long, "question": long], false, clipped, clipped),
+        (["projectDisplay": "App", "question": accents, "lead": "xy"],
+         false, "App", accents + "…"),
+        (["projectDisplay": "App", "question": "Ship?", "lead": long],
+         false, "App", "Ship? " + String(repeating: "🌲", count: 153) + "…"),
+        (["projectDisplay": escaped, "question": escaped], false, escaped, escaped),
+    ]
+    for (input, artifact, title, body) in rows {
+        let presentation = try JSONDecoder().decode(Presentation.self,
+                                                    from: JSONEncoder().encode(input))
+        let copy = presentation.notificationCopy(artifact: artifact)
+        #expect(copy.title.utf8.elementsEqual(title.utf8))
+        #expect(copy.body.utf8.elementsEqual(body.utf8))
+    }
 }

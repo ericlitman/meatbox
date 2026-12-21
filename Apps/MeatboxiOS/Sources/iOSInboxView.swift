@@ -1,13 +1,13 @@
 import MeatboxCore
 import SwiftUI
 
-private struct InboxSnapshot {
+struct InboxSnapshot {
     let cache: InboxCache
     let freshness: SyncFreshness
     let unsynced: Set<RequestId>
 }
 
-private struct KeyedEnvelope: Identifiable {
+struct KeyedEnvelope: Identifiable {
     let id: String
     let envelope: UnsupportedEnvelope
 }
@@ -16,32 +16,24 @@ struct IOSInboxView: View {
     @Bindable var app: IOSAppCoordinator
     @Bindable var store: InboxStore
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @AccessibilityFocusState var sampleLabelFocused: Bool
+    @AccessibilityFocusState private var settingsButtonFocused: Bool
     @State private var changed: RequestId?
     @State private var anchor: RequestId?
-    @State private var buffer = HitTargetStabilityBuffer()
+    @State var buffer = HitTargetStabilityBuffer<InboxSnapshot?>(nil)
     @State private var scrolling = false
-    @State private var shown: InboxSnapshot?
     @State private var returned: RequestId?
     @State private var refreshes = 0
 
     var body: some View {
         NavigationStack(path: $app.path) {
             inboxContent
-                .onChange(of: store.projection.rows, initial: true) {
-                    if appliesLive {
-                        applyLive()
-                    } else {
-                        buffer.update(contents(live, now: Date()).rows, holding: true)
-                    }
-                }
+                .onChange(of: store.projection.rows, initial: true) { receiveLive() }
                 .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
                     app.summaries.update(inputs, in: store)
                 }
-                .onChange(of: store.cache.unsupported) {
-                    if appliesLive {
-                        applyLive()
-                    }
-                }
+                .onChange(of: store.cache.unsupported) { receiveLive() }
                 .onChange(of: store.filter) { applyLive() }
                 .task(id: store.cache.cursor) { await app.synced(store) }
                 .task(id: store.projection.globalActionableCount) {
@@ -68,11 +60,7 @@ struct IOSInboxView: View {
                     guard let deadline else { return }
                     try? await Task.sleep(for: .seconds(deadline.timeIntervalSinceNow))
                     guard !Task.isCancelled else { return }
-                    if scrolling {
-                        buffer.update(contents(live, now: Date()).rows, holding: true)
-                    } else {
-                        advance()
-                    }
+                    receiveLive()
                 }
                 .navigationDestination(for: RequestId.self) { id in
                     if let request = store.cache.requests[id], request.revision.state != .staged {
@@ -88,7 +76,6 @@ struct IOSInboxView: View {
             guard phase == .active, !app.starting, !app.pairing, !app.joining,
                   let controller = app.notifications else { return }
             await controller.resumeReview()
-            await controller.visitInbox()
         }
     }
 
@@ -98,16 +85,22 @@ struct IOSInboxView: View {
                 if showsMenus {
                     ToolbarItem(placement: .topBarLeading) { InboxMenus(store: store) }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    let count = buffer.updateCount + envelopeUpdates
-                    if count > 0 {
-                        Button(count == 1 ? "1 update" : "\(count) updates") { applyLive() }
-                            .disabled(scrolling)
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") {
                         app.confirmation = nil
                         app.settings = true
                     }
+                    .accessibilityFocused($settingsButtonFocused)
+                }
+            }
+            .onAppear {
+                if app.interactiveDemo {
+                    sampleLabelFocused = true
+                }
+            }
+            .onChange(of: app.settings) { old, next in
+                if old, !next, app.interactiveDemo {
+                    settingsButtonFocused = true
                 }
             }
             .onScrollPhaseChange { _, phase in
@@ -118,20 +111,12 @@ struct IOSInboxView: View {
             }
             .onChange(of: scrolling, initial: true) { _, scrolling in
                 app.summaries.setHolding(scrolling)
-                if !scrolling {
-                    if buffer.rows.isEmpty {
-                        applyLive()
-                    } else {
-                        advance()
-                    }
-                }
+                buffer.holding = scrolling
             }
             .refreshable {
                 await app.refresh()
                 refreshes += 1
-                if !scrolling {
-                    applyLive()
-                }
+                receiveLive()
             }
     }
 
@@ -146,24 +131,18 @@ struct IOSInboxView: View {
 }
 
 extension IOSInboxView {
-    private var appliesLive: Bool {
-        buffer.rows.isEmpty && (!scrolling || unsupported.isEmpty)
-    }
-
     private var live: InboxSnapshot {
         InboxSnapshot(cache: store.cache, freshness: store.freshness, unsynced: store.unsynced)
     }
 
     private func applyLive() {
         let snapshot = live
-        shown = snapshot
-        buffer.update(contents(snapshot, now: Date()).rows, holding: false)
+        buffer.show(contents(snapshot, now: Date()).rows, shown: snapshot)
     }
 
-    private func advance() {
-        guard let shown else { return }
-        buffer.update(contents(shown, now: Date()).rows, holding: false)
-        buffer.update(contents(live, now: Date()).rows, holding: true)
+    private func receiveLive() {
+        let snapshot = live
+        buffer.update(contents(snapshot, now: Date()).rows, shown: snapshot)
     }
 
     private func updateHistory(_ action: @escaping @MainActor () async throws -> Void) {
@@ -175,12 +154,6 @@ extension IOSInboxView {
                 app.error = error.localizedDescription
             }
         }
-    }
-
-    private var envelopeUpdates: Int {
-        let live = store.cache.unsupported
-        let seen = shown?.cache.unsupported ?? [:]
-        return Set(live.keys).union(seen.keys).filter { live[$0] != seen[$0] }.count
     }
 
     private func contents(
@@ -196,14 +169,14 @@ extension IOSInboxView {
     }
 
     private var deadline: Date? {
-        shown?.cache.nextInboxDeadline
+        buffer.shown?.cache.nextInboxDeadline
     }
 
-    private var unsupported: [KeyedEnvelope] {
+    var unsupported: [KeyedEnvelope] {
         let fixtures = app.unsupported.indices.map {
             KeyedEnvelope(id: "fixture:\($0)", envelope: app.unsupported[$0])
         }
-        let cached = (shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
+        let cached = (buffer.shown?.cache.unsupported ?? [:]).sorted { $0.key < $1.key }
             .map { KeyedEnvelope(id: $0.key, envelope: $0.value) }
         return (fixtures + cached).filter { store.filter.includes($0.envelope) }
     }
@@ -239,13 +212,14 @@ extension IOSInboxView {
 
     @ViewBuilder private var content: some View {
         let envelopes = unsupported
-        let recent = contents(shown ?? live, now: Date()).recent
+        let recent = contents(buffer.shown ?? live, now: Date()).recent
         let hasHistory = (recent?.totalCount ?? 0) > 0
         let canUndo = recent != nil && store.canUndoClearRecentHistory
         if buffer.rows.isEmpty, envelopes.isEmpty, !hasHistory, !canUndo {
             InboxEmpty(store: store) {
                 Task { await app.refresh() }
             } repair: { app.repair() }
+                .modifier(SampleCentered(active: centersSample, width: sampleRowWidth))
                 .listRowSeparator(.hidden)
         }
         ForEach(InboxSection.allCases, id: \.self) { section in
@@ -256,12 +230,20 @@ extension IOSInboxView {
                     entries(rows)
                     if section == .reference {
                         ForEach(envelopes) {
-                            UnsupportedRow(envelope: $0.envelope).listRowSeparator(.hidden)
+                            UnsupportedRow(envelope: $0.envelope)
+                                .modifier(SampleCentered(
+                                    active: centersSample, width: sampleRowWidth,
+                                    horizontalPadding: Appearance.rowInset
+                                ))
+                                .listRowSeparator(.hidden)
                         }
                     }
                 } header: {
                     heading(section, rows: rows, recent: recent)
                         .padding(.horizontal, Appearance.rowInset)
+                        .frame(maxWidth: centersSample ? sampleRowWidth : .infinity,
+                               alignment: .leading)
+                        .frame(maxWidth: .infinity)
                         .listRowInsets(EdgeInsets())
                 }
                 .listSectionSeparator(.hidden)
@@ -304,12 +286,13 @@ extension IOSInboxView {
     private func entries(_ rows: [PendingDecisionSummary]) -> some View {
         let showProject = store.filter.project == nil && Set(buffer.rows.map(\.projectId)).count > 1
         return ForEach(rows) { row in
-            let request = store.shownRequest(for: row, in: shown?.cache.requests ?? [:])
+            let request = store.shownRequest(for: row, in: buffer.shown?.cache.requests ?? [:])
             let summary = app.summaries.text(for: row, request: request, in: store)
             IOSInboxRowView(
                 row: row, request: request, files: app.attachments, refreshes: refreshes,
                 summary: summary, showProject: showProject, selected: returned == row.id
             ) { open(row) }
+                .modifier(SampleCentered(active: centersSample, width: sampleRowWidth))
                 .id(row.id)
         }
     }
@@ -326,12 +309,11 @@ extension IOSInboxView {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }.listRowSeparator(.hidden)
                 }
-                if app.notifications?.needsFirstVisit == true {
-                    Text(
-                        "Decision notifications are on for this inbox."
-                    ).listRowSeparator(.hidden)
-                }
-                notices.listRowSeparator(.hidden)
+                sampleListRow
+                notices
+                    .modifier(SampleCentered(active: centersSample, width: sampleRowWidth,
+                                             horizontalPadding: Appearance.rowInset))
+                    .listRowSeparator(.hidden)
                 content
             }
             .listStyle(.plain)
@@ -357,37 +339,18 @@ extension IOSInboxView {
         }
         .simultaneousGesture(TapGesture().onEnded { app.confirmation = nil })
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if !buffer.rows.isEmpty || !unsupported.isEmpty {
-                    InboxFilterBar(store: store).padding(.horizontal, Appearance.inset)
-                }
-                if showsSyncBanner {
-                    SyncBanner(store: store) { Task { await app.refresh() } } repair: {
-                        app.repair()
-                    }
-                    .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                }
-            }
-            .background(.bar)
+            sampleTopInset
         }
-        .navigationTitle("Inbox")
+        .navigationTitle("Meatbox")
         .navigationBarTitleDisplayMode(.large)
     }
 
-    private var showsSyncBanner: Bool {
+    var showsSyncBanner: Bool {
         (store.failure != nil || store.freshness == .stale)
             && (store.hasCache || !app.unsupported.isEmpty)
     }
 
     private var showsMenus: Bool {
         !buffer.rows.isEmpty || !unsupported.isEmpty || store.filter != InboxFilter()
-    }
-
-    private var pinnedChecks: [DecisionRequest] {
-        store.cache.requests.values.filter { request in
-            guard case .buildCheck = request.interaction else { return false }
-            return DeviceCheckActivityController.pinned(request)
-        }
-        .sorted { $0.identity.requestId.stringValue < $1.identity.requestId.stringValue }
     }
 }

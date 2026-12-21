@@ -6,20 +6,20 @@ struct MacPairingView: View {
     let surface: MacSurface
 
     var body: some View {
-        PairingForm(link: $workspace.pairingLink, server: workspace.current?.endpoint,
+        PairingForm(link: $workspace.pairingLink, draft: $workspace.pairingDraft,
+                    server: workspace.current?.endpoint,
                     localAvailable: workspace.health != nil, device: "Meatbox for Mac",
                     servers: workspace.discoveredServers.filter { server in
                         !workspace.accounts.contains { $0.id == server.account.id }
                     },
                     requestApproval: { account, display in
                         try await workspace.requestApproval(account, display: display)
+                        workspace.pairingDraft = PairingDraft()
                     },
                     cancel: nil,
-                    verify: workspace.verify, join: { link, offer, device, enabled in
-                        try await workspace.join(link, offer: offer, device: device,
-                                                 notifications: enabled)
-                    }, finish: workspace.finishPairing,
-                    delivering: { workspace.notifications?.state.delivering == true })
+                    verify: workspace.verify, join: { link, offer, device in
+                        try await workspace.join(link, offer: offer, device: device)
+                    }, finish: workspace.finishPairing)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 surface.measurePairing(height)
             }

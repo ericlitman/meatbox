@@ -11,6 +11,42 @@ struct IOSSettingsView: View {
     @State private var health: MeatboxRuntime.LocalHealth?
 
     var body: some View {
+        if app.interactiveDemo {
+            sampleForm
+        } else {
+            accountForm
+        }
+    }
+
+    private var sampleForm: some View {
+        Form {
+            Section {
+                Button(action: app.leaveSampleInbox) {
+                    Text("Connect a server")
+                        .font(Appearance.body)
+                        .frame(maxWidth: .infinity, minHeight: Appearance.target,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .tint(.meatbox)
+                .accessibilityHint("Returns to pairing and clears sample answers.")
+            } header: {
+                Text("Sample inbox").textCase(nil).font(Appearance.section)
+            } footer: {
+                Text("Leaving the sample inbox clears your answers.")
+                    .font(.footnote)
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { app.settings = false }
+            }
+        }
+    }
+
+    private var accountForm: some View {
         Form {
             if let notifications = app.notifications {
                 IOSNotificationSettingsView(controller: notifications)

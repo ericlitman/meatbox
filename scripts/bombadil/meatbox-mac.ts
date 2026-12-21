@@ -1,5 +1,5 @@
 import { always, extract, next, now, type JSON } from "@antithesishq/bombadil";
-import type { ActionTemplate } from "@antithesishq/bombadil/external";
+import { integer, type ActionTemplate } from "@antithesishq/bombadil/external";
 
 type AxFrame = {
   x: number;
@@ -52,6 +52,11 @@ type HangEvent = {
 };
 
 export type MacAppState = {
+  menuBar?: AxNode[] | null;
+  statusItems?: AxNode[] | null;
+  treeTruncated?: boolean | null;
+  truncated?: boolean | null;
+  depthTruncated?: boolean | null;
   actionError?: string | null;
   alert?: {
     source?: string;
@@ -78,7 +83,7 @@ function asMacState(raw: JSON): MacAppState {
   return raw as unknown as MacAppState;
 }
 
-function visibleWindows(state: MacAppState): AxNode[] {
+export function visibleWindows(state: MacAppState): AxNode[] {
   return (state.windows ?? []).filter((win) => win.minimized !== true);
 }
 
@@ -144,6 +149,13 @@ const hasUnexpectedSystemAlert = extract((raw: JSON) => {
 const hasFatalLog = extract((raw: JSON) =>
   (asMacState(raw).logErrors ?? []).some((entry) => isFatalLogEntry(entry)),
 );
+const actionError = extract((raw: JSON) => asMacState(raw).actionError ?? null);
+const isTruncated = extract((raw: JSON) => {
+  const state = asMacState(raw);
+  return !!(state.treeTruncated || state.truncated || state.depthTruncated);
+});
+export const noActionErrors = always(() => actionError.current === null);
+export const noTreeTruncation = always(() => !isTruncated.current);
 export const staysRunning = always(() => isRunning.current);
 export const staysResponsive = always(() => isResponsive.current);
 export const noCrashes = always(() => crashCount.current === 0);
@@ -200,6 +212,57 @@ export function label(node: AxNode): string {
 export function available(node: AxNode) {
   return !!node.path && node.enabled !== false && node.onScreen !== false;
 }
+
+export function matches(node: AxNode, text: string) {
+  return [node.title, node.description].some((s) => s === text || s?.startsWith(text + ", "));
+}
+
+export type Viewport = { path: string; height: number; up: boolean; x?: number; y?: number };
+
+export function scroll({ height, up, ...target }: Viewport) {
+  return { Scroll: { ...target, deltaY: up ? integer([1, height]) : -height } };
+}
+
+export function targets(root: AxNode | null) {
+  const paths: Record<string, string> = {};
+  const offscreen: Record<string, Viewport> = {};
+  const areas = root ? tree(root).filter((n) => n.role === "AXScrollArea" && n.frame) : [];
+  function add(name: string, node?: AxNode) {
+    if (!node?.path || node.enabled === false) return;
+    let clip = root?.frame;
+    for (const area of areas) {
+      const f = area.frame;
+      if (!area.path || !f || !node.path.startsWith(area.path + "/")) continue;
+      const frame = node.frame;
+      if (!frame || frame.width <= 0 || frame.height <= 0) return;
+      const x = Math.max(f.x, clip?.x ?? f.x);
+      const y = Math.max(f.y, clip?.y ?? f.y);
+      const right = Math.min(f.x + f.width, clip ? clip.x + clip.width : Infinity);
+      const bottom = Math.min(f.y + f.height, clip ? clip.y + clip.height : Infinity);
+      const height = bottom - y;
+      const cx = frame.x + frame.width / 2;
+      const cy = frame.y + frame.height / 2;
+      if (height <= 0 || cx < x || cx >= right) return;
+      if (cy < y || cy >= bottom) {
+        offscreen[name] = { path: area.path, height, up: cy < y, x: x + 1, y: y + height / 2 };
+        return;
+      }
+      clip = { x, y, width: right - x, height };
+    }
+    if (available(node)) paths[name] = node.path;
+  }
+  return { paths, offscreen, add };
+}
+
+export function menuItem(state: MacAppState, title: string, item: string) {
+  const bar = state.menuBar?.find((n) => n.role === "AXMenuBarItem" && label(n) === title &&
+    n.enabled === true && available(n));
+  const entry = bar && tree(bar).find((n) => n.role === "AXMenuItem" && label(n) === item &&
+    n.enabled === true && available(n));
+  return { bar, entry };
+}
+
+export const set = (path: string, value: string) => ({ SetValue: { path, value } });
 
 export const press = (path: string) => ({ Press: { path } });
 export const command = (key: string) => ({ Key: { key, modifiers: ["command"] } });

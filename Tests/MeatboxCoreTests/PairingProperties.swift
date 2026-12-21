@@ -138,16 +138,3 @@ private final class OldTokenStore: CredentialStore {
         }
     }
 }
-
-@MainActor @Test func recordPairingPersistsOptOutAndPendingRemoval() throws {
-    let suite = "meatbox-record-pairing-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let account = try AccountId("acct_optout")
-    let device = try DeviceId("dev_optout")
-    NotificationController.recordPairing(account: account, device: device, enabled: false,
-                                         defaults: defaults)
-    #expect(!NotificationController.preference(account: account, device: device,
-                                               defaults: defaults))
-    #expect(PushRemovalRegistry(preferences: defaults, deviceId: device).contains(account))
-}

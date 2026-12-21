@@ -10,8 +10,9 @@ open class NotificationController: NSObject {
     let center: any NotificationCenterClient
     private let deviceId: DeviceId
     private let environment: PushEnvironment
-    let preferences: UserDefaults
-    let preferenceKey: String
+    private let preferences: UserDefaults
+    private let preferenceKey: String
+    private let foreground: @MainActor () -> Bool
     private let removals: PushRemovalRegistry
     private(set) var activeAccountId: AccountId?
     private var token: Data?
@@ -20,7 +21,6 @@ open class NotificationController: NSObject {
     private var writes: Task<Void, Never>?
     private var registrationGeneration = 0
     private var checkingPermission = false
-    private var promptPending = false
     private var reconnecting = false
     private var cleanedUp = false
     private var removal: Task<Bool, Never>?
@@ -34,7 +34,7 @@ open class NotificationController: NSObject {
     public init(
         transport: any PushInboxTransport, center: any NotificationCenterClient,
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
-        preferences: UserDefaults = .standard,
+        foreground: @escaping @MainActor () -> Bool, preferences: UserDefaults = .standard,
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil },
         leaseRenewal: Duration = .seconds(60)
     ) {
@@ -43,68 +43,17 @@ open class NotificationController: NSObject {
         self.center = center
         self.deviceId = deviceId
         self.environment = environment
+        self.foreground = foreground
         self.preferences = preferences
         self.leaseRenewal = leaseRenewal
         removals = PushRemovalRegistry(preferences: preferences, deviceId: deviceId)
         activeAccountId = transport.accountId
         preferenceKey = Self.key(account: transport.accountId, device: deviceId)
         super.init()
-        state.enabled = Self.preference(account: activeAccountId, device: deviceId,
-                                        defaults: preferences)
         state.platform = platform
-        state.previewMode = preferences.string(forKey: preferenceKey + ".preview")
-            .flatMap(NotificationPreview.init(rawValue:)) ?? .generic
         state.quietArtifactsMuted = preferences.object(forKey: preferenceKey + ".quietArtifacts")
             as? Bool ?? true
         center.attach(self)
-    }
-
-    public func paired(enabled: Bool, foreground: Bool) async {
-        guard activeAccountId != nil else { return }
-        choose(enabled)
-        preferences.set(enabled, forKey: preferenceKey)
-        preferences.set(enabled && !foreground, forKey: preferenceKey + ".pending")
-        if !enabled {
-            removals.insert(transport.accountId)
-            Task {
-                if !state.enabled, activeAccountId != nil {
-                    await removeRegistration()
-                }
-            }
-        } else if foreground {
-            await requestRegistration(prompt: true)
-        }
-    }
-
-    public func setEnabled(_ enabled: Bool) async {
-        guard activeAccountId != nil else { return }
-        choose(enabled)
-        preferences.removeObject(forKey: preferenceKey + ".pending")
-        preferences.set(enabled, forKey: preferenceKey)
-        if enabled {
-            await requestRegistration(prompt: true)
-        } else {
-            await removeRegistration()
-        }
-    }
-
-    private func choose(_ enabled: Bool) {
-        if enabled != state.enabled {
-            registrationGeneration += 1
-        }
-        if !enabled {
-            state.registration = .disabled
-        }
-        state.enabled = enabled
-    }
-
-    public func setPreview(_ mode: NotificationPreview) async {
-        guard activeAccountId != nil else { return }
-        state.previewMode = mode
-        preferences.set(mode.rawValue, forKey: preferenceKey + ".preview")
-        if let token {
-            await register(token, refreshed: false)
-        }
     }
 
     public func setQuietArtifactsMuted(_ muted: Bool) async {
@@ -116,33 +65,23 @@ open class NotificationController: NSObject {
         }
     }
 
-    private func requestRegistration(prompt: Bool) async {
-        guard activeAccountId != nil, state.enabled else { return }
-        if checkingPermission {
-            promptPending = promptPending || prompt
-            return
-        }
+    private func requestRegistration() async {
+        guard activeAccountId != nil, !checkingPermission else { return }
         checkingPermission = true
         defer {
             checkingPermission = false
-            if promptPending {
-                promptPending = false
-                Task { await requestRegistration(prompt: true) }
-            }
             resumeReconnect()
         }
         let generation = registrationGeneration
         var permission = await center.permission(request: false)
         guard generation == registrationGeneration else { return }
-        if prompt, permission == .undetermined {
+        if permission == .undetermined, foreground() {
             permission = await center.permission(request: true)
             guard generation == registrationGeneration else { return }
         }
         state.permission = permission
         if permission == .denied {
-            if !cleanedUp, prompt {
-                Task { await removeRegistration() }
-            } else if !cleanedUp {
+            if !cleanedUp {
                 await removeRegistration()
             }
             return
@@ -156,12 +95,12 @@ open class NotificationController: NSObject {
 
     public func retry() async {
         guard activeAccountId != nil else { return }
-        if !state.enabled || state.permission == .denied {
+        if state.permission == .denied {
             await removeRegistration()
         } else {
             token = nil
             state.registration = .disabled
-            await requestRegistration(prompt: true)
+            await requestRegistration()
         }
     }
 
@@ -171,14 +110,13 @@ open class NotificationController: NSObject {
     }
 
     private func register(_ token: Data, refreshed: Bool) async {
-        guard state.enabled, activeAccountId != nil, !token.isEmpty,
+        guard activeAccountId != nil, !token.isEmpty,
               state.permission == .authorized || state.permission == .provisional
         else { return }
         self.token = token
         state.registration = .registering
         let registration = PushRegistration(deviceId: deviceId, platform: state.platform,
                                             environment: environment, token: token,
-                                            previewMode: state.previewMode,
                                             quietArtifactsMuted: state.quietArtifactsMuted,
                                             tokenRefreshed: refreshed)
         let generation = registrationGeneration
@@ -200,7 +138,7 @@ open class NotificationController: NSObject {
     }
 
     public func registrationFailed(_ error: any Error) {
-        guard activeAccountId != nil, state.enabled, state.registration == .registering
+        guard activeAccountId != nil, state.registration == .registering
         else { return }
         let failure = error as NSError
         state.registration = failure.domain == NSCocoaErrorDomain && failure.code == 3000
@@ -240,7 +178,6 @@ public extension NotificationController {
     func deactivate() {
         activeAccountId = nil
         registrationGeneration += 1
-        state.enabled = false
         state.review = nil
         route = nil
         reviews = []
@@ -314,23 +251,15 @@ public extension NotificationController {
             reconnecting = false
             resumeReconnect()
         }
-        let pending = transport.accountId.map(removals.contains) == true
-        if pending {
+        if let account = transport.accountId, removals.contains(account) {
             await removeRegistration()
         }
         await serialize {
             await self.removals.retry(excluding: self.transport.accountId,
                                       transportFor: self.transportFor)
         }
-        guard activeAccountId != nil, !needsFirstVisit,
-              !preferences.bool(forKey: preferenceKey + ".pending") else { return }
-        guard state.enabled else {
-            if !pending, !cleanedUp {
-                await removeRegistration()
-            }
-            return
-        }
-        await requestRegistration(prompt: false)
+        guard activeAccountId != nil else { return }
+        await requestRegistration()
         let generation = registrationGeneration
         if state.registration == .registered {
             let status = try? await transport.notificationStatus()

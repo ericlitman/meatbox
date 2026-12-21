@@ -7,7 +7,6 @@ import SwiftUI
 final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     let workspace = MacWorkspace()
     lazy var panel = NotchPanelController(workspace: workspace)
-    private lazy var status = StatusItemController(coordinator: self)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
     private var restored = false
     private(set) var locked = false
@@ -31,6 +30,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         if Bundle.main.bundleURL.pathExtension == "app" {
             workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
                 NSApplication.shared.registerForRemoteNotifications()
+            } received: { [weak self] in
+                Task { await self?.workspace.refresh() }
             }
         }
         workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
@@ -258,7 +259,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             workspace.setup.lock()
         }
         panel.visibilityChanged()
-        if locked, !panel.surface.visiting {
+        if locked, !panel.surface.visiting || panel.hover.isOpen {
             panel.dismiss()
         }
     }
@@ -280,6 +281,10 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
 }
 
 extension MacAppCoordinator {
+    func application(_: NSApplication, didReceiveRemoteNotification _: [String: Any]) {
+        Task { await workspace.refresh() }
+    }
+
     private func observeAttention() {
         withObservationTracking {
             _ = workspace.count
@@ -292,12 +297,13 @@ extension MacAppCoordinator {
     func updateAttention() {
         let count = workspace.count
         let hideSurround = UserDefaults.standard.bool(forKey: "hideSurround")
-        let hide = hideSurround || !restored || count.isZero
-        status.update(count, showCount: hideSurround)
-        if !hide {
+        let enabled = restored && !hideSurround
+        let hideCollapsed = !enabled || count.isZero
+        let previewOnHover = UserDefaults.standard.object(forKey: "previewOnHover") as? Bool ?? true
+        if !hideCollapsed {
             panel.panel.update(count)
         }
-        panel.setHideCollapsed(hide)
+        panel.setAttention(hideCollapsed: hideCollapsed, hoverEnabled: enabled && previewOnHover)
     }
 
     func resetSurfaces() {

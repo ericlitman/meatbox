@@ -5,12 +5,29 @@ service_app="$contents/Helpers/MeatboxHelper.app"
 agents="$contents/Library/LaunchAgents"
 label="$PRODUCT_BUNDLE_IDENTIFIER.service"
 plist="$agents/$label.plist"
-rm -rf "$helper" "$service_app" "$plist"
-for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meatbox"; do
+for output in "$helper" "$service_app" "$plist"; do
+    if [ -e "$output" ] || [ -L "$output" ]; then
+        find "$output" -depth -delete
+    fi
+done
+identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+profile="${MEATBOX_MAC_PROFILE_PATH:-$contents/embedded.provisionprofile}"
+timestamp=""
+set -- "$SRCROOT/../target/release/meatbox"
+if [ -n "${MEATBOX_MAC_PROFILE_PATH:-}" ]; then
+    if [ -z "$identity" ] || [ "$identity" = - ] || [ ! -r "$profile" ]; then
+        echo "error: distribution needs a signing identity and readable profile" >&2
+        exit 1
+    fi
+    timestamp="--timestamp"
+    lipo "$1" -verify_arch arm64
+    lipo "$1" -verify_arch x86_64
+else
+    set -- "$1" "$SRCROOT/../target/debug/meatbox"
+fi
+for built do
     if [ -x "$built" ] && "$built" serve --check --exit-on-stdin-eof >/dev/null 2>&1 &&
         "$built" local initialize --help >/dev/null 2>&1; then
-        identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
-        profile="$contents/embedded.provisionprofile"
         if [ -n "$identity" ] && [ "$identity" != - ] && { [ ! -f "$profile" ] ||
             [ -z "${AppIdentifierPrefix:-}" ] || [ -z "${DEVELOPMENT_TEAM:-}" ]; }; then
             echo "error: signing MeatboxHelper.app needs embedded.provisionprofile, AppIdentifierPrefix and DEVELOPMENT_TEAM" >&2
@@ -35,7 +52,7 @@ for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meat
     <key>CFBundleExecutable</key>
     <string>meatbox</string>
     <key>CFBundleIdentifier</key>
-    <string>$PRODUCT_BUNDLE_IDENTIFIER</string>
+    <string>$PRODUCT_BUNDLE_IDENTIFIER.helper</string>
     <key>CFBundleName</key>
     <string>MeatboxHelper</string>
     <key>CFBundlePackageType</key>
@@ -50,7 +67,6 @@ for built in "$SRCROOT/../target/release/meatbox" "$SRCROOT/../target/debug/meat
 </plist>
 EOF
         if [ -n "$identity" ] && [ "$identity" != - ]; then
-            timestamp=""
             case "${EXPANDED_CODE_SIGN_IDENTITY_NAME:-}" in
             "Developer ID Application"*) timestamp="--timestamp" ;;
             esac
@@ -72,3 +88,7 @@ EOF
         exit 0
     fi
 done
+if [ -n "${MEATBOX_MAC_PROFILE_PATH:-}" ]; then
+    echo "error: distribution needs a compatible target/release/meatbox" >&2
+    exit 1
+fi

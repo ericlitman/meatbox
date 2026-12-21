@@ -141,7 +141,10 @@
             })
         }
 
-        public func perform(_ action: (InboxActionController) async throws -> Void) async throws {
+        public func perform(
+            _ action: (InboxActionController) async throws -> Void,
+            committed: () -> Void = {}
+        ) async throws {
             guard active else { throw CancellationError() }
             do {
                 try await action(InboxActionController(engine: engine))
@@ -150,6 +153,7 @@
                 throw error
             }
             try await reload()
+            committed()
             if !cache.journal.isEmpty {
                 try await refresh()
             }
@@ -172,7 +176,7 @@
             lastRefresh = Date()
         }
 
-        func close() throws {
+        public func close() throws {
             engine.drafts.close()
             active = false
             deadlineTask?.cancel()

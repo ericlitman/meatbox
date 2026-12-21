@@ -43,6 +43,13 @@ public struct NotchGeometry: Equatable, Sendable {
             }
         }
 
+        public var dismissesOnOutsideClick: Bool {
+            switch self {
+            case .setup, .pairing: false
+            case .collapsed, .peek, .inbox, .detail, .wide: true
+            }
+        }
+
         public static func expandedEar(flat: Bool) -> CGFloat {
             flat ? 0 : 10
         }
@@ -61,6 +68,7 @@ public struct NotchGeometry: Equatable, Sendable {
     public let center: CGFloat
     public let neck: CGRect?
     public let scale: CGFloat
+    private var hotZone = CGRect.zero
 
     public init(
         frame: CGRect, visible: CGRect, scale: CGFloat, inset: CGFloat,
@@ -83,6 +91,15 @@ public struct NotchGeometry: Equatable, Sendable {
             center = frame.midX
             neck = nil
         }
+        guard !self.frame(for: .inbox).isEmpty else { return }
+        let span = neck ?? self.frame(for: .collapsed)
+        let bottom = neck == nil ? min(visible.maxY, frame.maxY - 1) : top
+        hotZone = CGRect(x: span.minX, y: bottom, width: span.width, height: frame.maxY - bottom)
+    }
+
+    public func hotZoneContains(_ point: CGPoint) -> Bool {
+        point.x >= hotZone.minX && point.x < hotZone.maxX &&
+            point.y > hotZone.minY && point.y <= hotZone.maxY
     }
 
     public var available: CGSize {
@@ -102,7 +119,7 @@ public struct NotchGeometry: Equatable, Sendable {
         let width = neck?.width ?? 0
         let size = switch body {
         case .collapsed:
-            CGSize(width: neck == nil ? 68 : width + 12, height: neck == nil ? 24 : 20)
+            CGSize(width: neck == nil ? 68 : width + 12, height: 28)
         case let .peek(style):
             CGSize(
                 width: neck == nil ? 396 : max(width + 48, 416),

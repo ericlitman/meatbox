@@ -164,26 +164,35 @@ public enum InboxOrdering {
     }
 }
 
-public struct HitTargetStabilityBuffer: Sendable {
+public struct HitTargetStabilityBuffer<Shown> {
     public private(set) var rows: [PendingDecisionSummary] = []
-    private var incoming: [PendingDecisionSummary]?
+    public private(set) var shown: Shown
+    private var incoming: (rows: [PendingDecisionSummary], shown: Shown)?
 
-    public init() {}
-
-    public var updateCount: Int {
-        guard let incoming else { return 0 }
-        let old = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-        let removed = Set(old.keys).subtracting(incoming.map(\.id))
-        return removed.count + incoming.filter { $0 != old[$0.id] }.count
+    public var holding = false {
+        didSet {
+            if !holding, let incoming {
+                show(incoming.rows, shown: incoming.shown)
+            }
+        }
     }
 
-    public mutating func update(_ next: [PendingDecisionSummary], holding: Bool) {
+    public init(_ shown: Shown) {
+        self.shown = shown
+    }
+
+    public mutating func update(_ next: [PendingDecisionSummary], shown nextShown: Shown) {
         if holding {
-            incoming = next
+            incoming = (next, nextShown)
         } else {
-            rows = next
-            incoming = nil
+            show(next, shown: nextShown)
         }
+    }
+
+    public mutating func show(_ next: [PendingDecisionSummary], shown nextShown: Shown) {
+        rows = next
+        shown = nextShown
+        incoming = nil
     }
 
     public var visibleRows: [PendingDecisionSummary] {
@@ -197,11 +206,6 @@ public struct HitTargetStabilityBuffer: Sendable {
         }
         return ordered[min(max(index + (down ? 1 : -1), 0), ordered.count - 1)]
     }
-
-    public mutating func applyUpdates() {
-        if let incoming {
-            rows = incoming
-        }
-        incoming = nil
-    }
 }
+
+extension HitTargetStabilityBuffer: Sendable where Shown: Sendable {}

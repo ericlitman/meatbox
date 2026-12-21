@@ -18,6 +18,8 @@ use std::{
 use support::*;
 use tokio::sync::Notify;
 
+const APNS_PAYLOAD_LIMIT: usize = 4096;
+
 #[derive(Default)]
 struct MockPushProvider {
     pause: Option<(Notify, Notify)>,
@@ -127,6 +129,8 @@ impl Client {
             .clone();
         replacement["revision"]["revision"] = json!(revision + 1);
         replacement["revision"]["changeSummary"] = json!("updated");
+        replacement["presentation"]["question"] = json!(format!("Revision {}?", revision + 1));
+        replacement["presentation"]["lead"] = json!("Choose again.");
         let typed: meatbox_core::DecisionRequest =
             serde_json::from_value(replacement.clone()).unwrap();
         replacement["revision"]["contentDigest"] =
@@ -207,6 +211,10 @@ fn delivery_model(commands: Vec<u8>) {
                 if let Some(token) = expected {
                     assert_eq!(deliveries[0].0, token);
                     assert_eq!(deliveries[0].1["revision"], revision);
+                    assert_eq!(
+                        deliveries[0].1["aps"]["alert"],
+                        json!({"title":"demo","body":format!("Revision {revision}? Choose again.")})
+                    );
                 }
                 assert_eq!(owner.status().await["registered"], token.is_some());
             }
@@ -214,11 +222,12 @@ fn delivery_model(commands: Vec<u8>) {
 }
 
 #[tokio::test]
-async fn generic_badge_cursor_and_reordered_delivery() {
+async fn decision_alert_badge_cursor_and_reordered_delivery() {
     let provider = Arc::new(MockPushProvider::default());
     let inbox = provider.inbox().await;
     let owner = &inbox.owner;
-    owner.register("Aa").await;
+    let legacy_hidden_preview = json!({"previewMode":"hidden"});
+    owner.register_with("Aa", legacy_hidden_preview).await;
     let rid = owner.create().await;
     assert_eq!(rid, owner.create().await);
     let snapshot = owner.call("GET", "/sync/snapshot", Value::Null, 200).await;
@@ -227,12 +236,30 @@ async fn generic_badge_cursor_and_reordered_delivery() {
     artifact["idempotencyKey"] = json!("quiet");
     artifact["interaction"] = json!({"kind":"artifact","whatChanged":"Private evidence"});
     owner.call("POST", "/requests", artifact, 200).await;
+    let escaped = "\u{1}".repeat(160);
+    let project = snapshot["requests"][0]["identity"]["projectId"]
+        .as_str()
+        .unwrap();
+    owner
+        .call(
+            "PATCH",
+            &format!("/projects/{project}"),
+            json!({"displayName":escaped}),
+            200,
+        )
+        .await;
     let mut second = command();
+    second["presentation"]["question"] = json!(escaped);
     second["idempotencyKey"] = json!("second");
     owner.call("POST", "/requests", second, 200).await;
     let mut pushes = provider.drain(&inbox).await;
     assert_eq!(pushes.len(), 2);
     let newest = pushes.pop().unwrap().1;
+    assert_eq!(
+        newest["aps"]["alert"],
+        json!({"title":escaped,"body":escaped})
+    );
+    assert!(serde_json::to_vec(&newest).unwrap().len() < APNS_PAYLOAD_LIMIT);
     let (token, first) = pushes.pop().unwrap();
     assert_eq!(token, "aa");
     assert!(newest["eventSeq"].as_u64() > first["eventSeq"].as_u64());
@@ -240,8 +267,9 @@ async fn generic_badge_cursor_and_reordered_delivery() {
         first,
         json!({"accountId":account,"requestId":rid,"revision":1,
         "eventSeq":snapshot["cursor"],
-        "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],"aps":{"alert":{"title":"Meatbox",
-        "body":"New decision waiting"},"badge":2,"interruption-level":"active"}})
+        "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],
+        "aps":{"alert":{"title":"demo","body":"Choose a color"},
+        "badge":2,"interruption-level":"active"}})
     );
     assert!(provider.drain(&inbox).await.is_empty());
     assert!(owner.status().await["lastApnsAcceptedAt"].is_string());
@@ -491,7 +519,10 @@ async fn artifact_alerts_follow_quiet_artifacts_preference() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "aa");
     assert_eq!(sent[0].1["requestId"], rid);
-    assert_eq!(sent[0].1["aps"]["alert"]["body"], "New update ready");
+    assert_eq!(
+        sent[0].1["aps"]["alert"],
+        json!({"title":"demo","body":"Choose a color"})
+    );
 }
 
 #[tokio::test]

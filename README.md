@@ -1,95 +1,110 @@
 # Meatbox
 
-Send a decision from the CLI, review the evidence on macOS or iOS, and collect the answer
-from the same conversation. A single `meatbox` binary runs the server and the CLI client.
+Congratulations. Your job is now answering your agents.
 
-- [Try a decision and restore it from backup](fixtures/synthetic/walkthrough/README.md)
-- [Host the service on macOS or Linux](docs/self-hosting.md)
-- [Build, sign and package the apps](docs/signing-and-packaging.md)
-- [Upgrade, back up, move or retire an instance](docs/operations.md)
-
-## Run a local instance
-
-Install [rustup](https://rustup.rs/) and a native build toolchain. Run these commands from
-the repository root. The workspace selects Rust 1.90.0.
-
-```sh
-cargo install --path crates/meatbox-cli --locked
-meatbox serve
-```
-
-Leave the server running and check it from a second terminal.
-
-```sh
-curl -fsS http://127.0.0.1:7420/health
-```
-
-Expect `{"app":"Meatbox","endpoint":"http://127.0.0.1:7420","schemaVersion":1,"status":"ok"}`.
-The Mac and iPhone simulator share this loopback address. Stop the server with
-Control-C before starting the [walkthrough](fixtures/synthetic/walkthrough/README.md).
-The walkthrough uses separate data and credentials.
-
-## Decision contract
-
-Read requests through `VersionedDecisionRequest`. Schema 1 supports choice, response, artifact,
-permission, subset, rank, rate and buildCheck. A client may display a newer schema or an unknown
-action. It must block writes until it understands the schema, every required feature and the
-action. Only permission can authorize spending. An artifact is a read-only reference.
-
-Pass the original JSON to Rust’s `validate_publish` and `validate_answer` before accepting a
-write. Use `decode_write` for revision, correction, cancellation and receipt commands so misspelled
-fields fail before the state transition. Swift’s `ContractCompatibility` checks answers locally.
-The Rust validator makes the final decision.
-
-A request keeps its identity across revisions. A stale base revision requires a reload. Keep
-drafts private to the account, request and revision. Reuse notes, pins and scores only when both
-the item ID and attachment digest match. A cancellation closes the request without an answer.
-Answered, cancelled, expired, superseded and handledElsewhere are terminal. A correction to a
-non-permission answer keeps the request answered and emits a new event naming the old event in
-`supersedesEventId`.
-
-Use one idempotency key per logical submission and one event ID per event. Reuse those IDs for
-retries. Only the owner consumer in the event’s conversation can acknowledge its event ID.
-Repeated acknowledgements from that owner have no further effect.
-
-On macOS, `swift test --filter contractFixtures` runs the Rust example against the same
-[synthetic cases](fixtures/synthetic/contract/v1/manifest.json) Swift decodes. To inspect the
-write rejections for a newer action, run this command from the repository root.
-
-```sh
-cargo run -q -p meatbox-core --example contract_roundtrip -- 2026-06-10T12:00:00Z \
-  < fixtures/synthetic/contract/v1/compatibility-future.json
-```
+Meatbox puts their questions in one inbox on your Mac and iPhone. Compare two layouts, approve a
+purchase, or tell an agent what to fix. Your answer goes back to the thread that asked.
 
 ## Run on Mac
 
-Use Xcode 16 or later with Swift 6.0 or later on macOS 15 or later.
+You need macOS 15 or later. Download
+[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.1.2/Meatbox.dmg), open
+it, drag **Meatbox** to Applications, and open it.
+
+Or install it with Homebrew.
 
 ```sh
-swift test
-cargo build -p meatbox-cli
+brew install --cask ericlitman/tap/meatbox
+```
+
+The release build is signed, notarized, and universal for Apple Silicon and Intel Macs.
+
+If Meatbox finds no existing server on your Mac or network, it starts a local server on first
+launch. It installs the bundled agent skill and places the `meatbox` CLI at
+`~/.local/share/meatbox/bin/meatbox`. When `~/.local/bin` is on your `PATH`, Meatbox also links
+the binary into `~/.local/bin`. Homebrew also links `meatbox` on your `PATH`.
+
+The signed release app can register a LaunchAgent so the server keeps running in the background.
+
+Click the mark below your Mac's camera or menu bar to open your inbox. Choose **Detach** on a
+review to open it in a resizable window. Choose **Reattach** to return it to the notch.
+
+<details>
+<summary>Build from source instead</summary>
+
+You need macOS 15 or later and Xcode 16 or later. You do not need Rust. Run these commands from
+the repository root to download the prebuilt helper, build the Mac app, and launch it.
+
+```sh
+sh scripts/install.sh --version v0.1.2 --install-dir target/release
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
-  -destination 'platform=macOS' -derivedDataPath DerivedData build
+  -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 open DerivedData/Build/Products/Debug/Meatbox.app
 ```
 
-Click the mark below the camera or menu bar to open Meatbox. Use **Detach** to keep a
-review in a resizable window. **Reattach** returns it to the panel.
+If your checkout changes the Rust code after `v0.1.2`, build the helper from source instead, as
+[Docs and development](#docs-and-development) describes. A local ad-hoc build runs the server only
+while Meatbox stays open.
 
-The first launch opens **Connect your inbox**. Ask the owner for a
-[fresh device invitation](docs/self-hosting.md). Paste the link or type the short code
-and choose a server. Check the account and address before you choose **Connect**.
-Decision notifications start on unless you previously turned them off for this account.
-Open **Settings → Advanced → Local Service → Connection details** to check local health.
+</details>
 
-## Run on an iPhone simulator
+## Send a decision
 
-Install an iOS 18 or later simulator runtime in Xcode. Choose an available iPhone from the list.
-Set `UDID` to its identifier. Skip the boot command if the iPhone is running.
+If this Mac started a fresh local server and has no earlier active CLI account, keep Meatbox
+open, open Terminal, and send a test decision to the `local` project.
+
+```sh
+"$HOME/.local/share/meatbox/bin/meatbox" ask -p local --wait \
+  --question "Which palette should we ship?" \
+  --choice "light:Light:Keep the current colors" \
+  --choice "dark:Dark:Switch to dark slate" \
+  --recommend light \
+  --if-wrong "The new colors may make text harder to read." \
+  --to-undo "Revert the color changes."
+```
+
+If you connected to an existing server or already have another active CLI account, pass
+`--account <account-id>` and your project slug (`-p <slug>`), or install the CLI below first.
+
+Open Meatbox on your Mac and pick an option. Terminal prints the decision event after you submit
+your answer.
+
+## Connect T3 Code
+
+Choose **Connect T3 Code** in Meatbox and follow the prompts to approve access. On the first
+connection, Meatbox opens T3 Code so you can confirm a short code and grant access.
+
+Meatbox registers its HTTP MCP server for **All projects** on this Mac. Once Meatbox has a
+reachable HTTPS address, it also rolls out to full-access linked T3 hosts and enrolls eligible
+Muse Code and Pi instances.
+
+T3 Code agents call Meatbox's HTTP MCP tools directly. Read the
+[Meatbox agent skill](skills/meatbox/SKILL.md) for return-route setup and CLI fallback.
+
+## Pair an iPhone
+
+Build and install the iPhone app for your Apple team with
+[Signing and packaging](docs/signing-and-packaging.md).
+
+Your iPhone needs an HTTPS address it can reach. If you use Tailscale, connect both devices to
+your tailnet. On your Mac, open **Settings**, then **Advanced**, then **Local Service**. Choose
+**Set up Tailscale HTTPS**, review the address, and choose **Use HTTPS**.
+
+On your Mac, open **Settings**, then **Account**, then **Add Device**. On your iPhone, tap
+**Scan QR code**, scan the code, and tap **Connect**.
+
+<details>
+<summary>Run on an iPhone Simulator instead</summary>
+
+Install an iOS 18 or later simulator runtime in Xcode. Choose an available iPhone from the
+device list and set `UDID` to its identifier. If that simulator is already running, skip the
+`xcrun simctl boot` command. If you changed `MEATBOX_BUNDLE_PREFIX`, substitute your bundle ID
+for `com.meatbox.ios` in the launch command.
 
 ```sh
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData build
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath DerivedData build
 xcrun simctl list devices available
 UDID="your-simulator-identifier"
 xcrun simctl boot "$UDID"
@@ -99,8 +114,70 @@ xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/Me
 xcrun simctl launch "$UDID" com.meatbox.ios
 ```
 
-After pairing the simulator with the local server, open **Settings → Account → Connection
-details** and use **Refresh** to check its status. On a physical iPhone, scan the QR code
-from **Settings → Account → Show pairing QR code** on Mac or paste an invitation with a
-[reachable HTTPS address](docs/self-hosting.md). If you change the signing
-prefix, substitute your bundle ID for `com.meatbox.ios` in the launch command.
+Pair the simulator with the address your Mac server advertises: `http://127.0.0.1:7420` before
+HTTPS setup, or your Tailscale HTTPS address after **Use HTTPS**. Choose **Request Approval** in
+the simulator and compare the code on your Mac to approve the device.
+
+</details>
+
+## Install the CLI on another machine
+
+Install the prebuilt binary and bundled skill on another Mac or Linux host without Rust.
+
+```sh
+installer=$(mktemp) &&
+  curl -fsSL -o "$installer" \
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.2/scripts/install.sh &&
+  sh "$installer" --version v0.1.2 &&
+  "$HOME/.local/bin/meatbox" install &&
+  rm "$installer"
+```
+
+The installer downloads the prebuilt binary for macOS or Linux on `arm64` or `x64`, verifies its
+SHA-256 checksum, and installs it to `~/.local/bin/meatbox`. Add `~/.local/bin` to your `PATH`
+to run `meatbox` directly.
+
+Claude Code, Codex, Gemini, Pi, and shell scripts use the CLI with the installed skill. Read
+[Self-hosting Meatbox](docs/self-hosting.md) to host a server without the Mac app or pair a
+remote CLI client.
+
+## What lands in your inbox
+
+| Decision type | What you do |
+| --- | --- |
+| Choice | Pick one concrete outcome with per-option effects, a recommendation, and optional add-ons. |
+| Multi-select | Select which measured items to recheck or include. |
+| Build check | Approve or reject a named build against explicit checks. |
+| Permission | Grant bounded spending or an irreversible action with explicit caps, risk, and recovery steps. |
+| Blinded ranking | Rank anonymous variants with their model and run hidden. |
+| Media review | Score images, audio, or video items independently on a defined scale. |
+| Open response | Supply copy, facts, or reply attachments when multiple choice does not fit. |
+
+Any decision can carry before and after frames, competing layouts with clickable pins, audio with
+transcripts, video, or an interactive HTML brief that opens in an expanded sheet. Agents can also
+send a read-only artifact when they need no answer.
+
+You host the Meatbox server yourself. One `meatbox` binary runs the server and the CLI. It stores
+decisions in SQLite and attachments on disk. Unsent drafts stay private to your account and sync
+between your Mac and iPhone.
+
+## Docs and development
+
+Use these guides for agent authoring, hosting, packaging, operations, and testing.
+
+- [Author and validate agent requests with the Meatbox skill](skills/meatbox/SKILL.md)
+- [Host Meatbox on an always-on Mac or Linux server](docs/self-hosting.md)
+- [Sign, package, and configure APNs for Mac and iOS](docs/signing-and-packaging.md)
+- [Upgrade, back up, restore, and move a server](docs/operations.md)
+- [Read the decision wire contract and fixture tests](docs/contract.md)
+- [Inspect the card design system](DESIGN.md)
+- [Walk through a synthetic decision and backup restore](fixtures/synthetic/walkthrough/README.md)
+
+To build from source, install Rust 1.90.0 with [rustup](https://rustup.rs/) and run
+`cargo build --release -p meatbox-cli` from the repository root. On macOS, run both test suites
+from the repository root.
+
+```sh
+cargo test --workspace
+swift test
+```

@@ -83,9 +83,6 @@ struct NotchContent: View {
                 if let confirmation = workspace.confirmation, store.freshness == .live {
                     Label(confirmation, systemImage: "checkmark.circle")
                 }
-                if workspace.notifications?.needsFirstVisit == true {
-                    Text("Decision notifications are on for this inbox.")
-                }
                 MacQueueView(store: store, surface: surface)
                     .simultaneousGesture(TapGesture().onEnded { workspace.confirmation = nil })
 
@@ -169,7 +166,7 @@ struct NotchContent: View {
     private var navigation: some View {
         HStack(spacing: 8) {
             if surface.detached {
-                if surface.page == .inbox, workspace.store != nil {
+                if surface.page == .inbox, workspace.store != nil, workspace.setup.inProgress {
                     Button("Continue setup") { controller?.visit(.setup) }
                 } else if split, case .review = surface.page {
                     Button("Show Inbox", systemImage: "sidebar.left") { surface.sidebar.toggle() }

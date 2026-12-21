@@ -9,6 +9,7 @@ struct DeviceCheckiOSView: View {
     let transport: (any ScreenshotTransport)?
     let writable: Bool
     let correcting: Bool
+    let allowLiveActivity: Bool
     @State private var disposition: Disposition?
     let submit: (AnswerPayload) async throws -> Bool
     @State private var pinned = false
@@ -64,7 +65,7 @@ struct DeviceCheckiOSView: View {
             if let url = spec.testFlightLink {
                 Link("Open in TestFlight", destination: url)
             }
-            if let snapshot, ActivityAuthorizationInfo().areActivitiesEnabled {
+            if allowLiveActivity, let snapshot, ActivityAuthorizationInfo().areActivitiesEnabled {
                 Button(pinned ? "Unpin Live Activity" : "Pin Live Activity while testing") {
                     toggle(snapshot)
                 }
@@ -156,8 +157,10 @@ struct DeviceCheckiOSView: View {
                 await session.flush()
                 do {
                     guard try await submit(payload) else { return }
-                    await DeviceCheckActivityController.reconcile(request, snapshot: nil)
-                    pinned = DeviceCheckActivityController.pinned(request)
+                    if allowLiveActivity {
+                        await DeviceCheckActivityController.reconcile(request, snapshot: nil)
+                        pinned = DeviceCheckActivityController.pinned(request)
+                    }
                 } catch { message = "Couldn’t submit the check." }
             }
         } label: {
@@ -174,6 +177,7 @@ struct DeviceCheckiOSView: View {
     }
 
     private func toggle(_ current: DeviceCheckActivitySnapshot) {
+        guard allowLiveActivity else { return }
         if pinned {
             Task {
                 await DeviceCheckActivityController.reconcile(request, snapshot: nil)
@@ -188,6 +192,10 @@ struct DeviceCheckiOSView: View {
     }
 
     private func reconcile() async {
+        guard allowLiveActivity else {
+            pinned = false
+            return
+        }
         await DeviceCheckActivityController.reconcile(request, snapshot: snapshot)
         pinned = DeviceCheckActivityController.pinned(request)
     }

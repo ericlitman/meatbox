@@ -100,6 +100,7 @@ struct MacSettingsView: View {
                 )).tint(Color.meatbox)
                     .onChange(of: hidden) { workspace.coordinator?.updateAttention() }
                 Toggle("Preview on hover", isOn: $hover).tint(Color.meatbox)
+                    .onChange(of: hover) { workspace.coordinator?.updateAttention() }
                     .disabled(hidden)
                 let shortcut = workspace.shortcut
                 Picker("Open Meatbox", selection: Binding(
@@ -117,7 +118,11 @@ struct MacSettingsView: View {
                 MacNotificationSettingsView(controller: notifications)
             }
             Section("Account") {
-                Button("Continue setup") { owner.setup() }
+                if workspace.current == nil || workspace.setup.inProgress {
+                    Button("Continue setup") { owner.setup() }
+                } else {
+                    Button("Configure Server…") { owner.setup() }
+                }
                 if let current = workspace.current {
                     LabeledContent("Name", value: current.name)
                     LabeledContent("Server", value: current.endpoint.serverHost)

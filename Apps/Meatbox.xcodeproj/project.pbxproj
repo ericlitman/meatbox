@@ -26,6 +26,7 @@
 				B00000000000000000000139,
 				B0000000000000000000013A,
 				B0000000000000000000013B,
+				B00000000000000000000147,
 				B00000000000000000000004,
 				B00000000000000000000003,
 			);
@@ -193,7 +194,7 @@
 		B00000000000000000000146 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (B00000000000000000000148);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B000000000000000000000CD = {
@@ -231,6 +232,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_IOS_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxiOS/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "$(MEATBOX_IOS_APP_PROFILE)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -313,6 +315,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]" = "$(MEATBOX_BUNDLE_PREFIX).ios.widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "$(MEATBOX_IOS_WIDGETS_PROFILE)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -394,6 +397,17 @@
 			isa = PBXBuildFile;
 			productRef = B00000000000000000000142;
 		};
+		B00000000000000000000147 = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder;
+			name = "decision-cards";
+			path = "../fixtures/synthetic/decision-cards";
+			sourceTree = "<group>";
+		};
+		B00000000000000000000148 = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000147;
+		};
 		B00000000000000000000144 = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -404,7 +418,7 @@
 			outputPaths = ();
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\"\n";
+			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\" && /bin/sh \"$SRCROOT/MeatboxMac/check-bundle-identity.sh\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
 		};
 	};
 	rootObject = B00000000000000000000001;

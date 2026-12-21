@@ -9,6 +9,6 @@
         <string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
     </array>
   <key>aps-environment</key>
-  <string>development</string>
+  <string>$(MEATBOX_APNS_ENVIRONMENT)</string>
 </dict>
 </plist>

@@ -18,7 +18,7 @@ actor PushFixture: PushInboxTransport {
     private var held: [CheckedContinuation<Void, Never>] = []
     private var deleteWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(_ initial: SyncSnapshot, account: AccountId) {
+    init(_ initial: SyncSnapshot, account: AccountId?) {
         accountId = account
         current = initial
     }
@@ -147,6 +147,7 @@ final class NotificationFixture: NotificationCenterClient {
     var events: [String: NotificationEvent] = [:]
     var alerts: [NotificationAlert] = []
     var badge: Int?
+    var foreground = true
     var allowed = true
     func attach(_: NotificationController) {}
     var determined = true

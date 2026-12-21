@@ -84,7 +84,7 @@ function observe(state: State) {
   const asking = title("Ask Back") && !!button("Cancel") &&
     visible.some(n => ["TextField", "TextView"].includes(n.type) &&
       (n.placeholderValue === "Question" || n.value === "Question"));
-  const back = button("BackButton") ?? button("Inbox");
+  const back = button("BackButton") ?? button("Meatbox");
   const reader = !!back && !!button("Request actions");
   const active = reader ? headers[0]?.label ?? "" : "";
   const receipt = texts.indexOf("Your answer");
@@ -93,7 +93,7 @@ function observe(state: State) {
   const sendEnabled = button("Send")?.isEnabled === "1";
   const ask = button("Ask back");
   const screen = asking ? "ask" : settings ? "settings" : menu ? "filters" :
-    ask ? "actions" : reader ? "card" : title("Inbox") || field ? "inbox" : "unknown";
+    ask ? "actions" : reader ? "card" : title("Meatbox") || field ? "inbox" : "unknown";
   const alert = state.alert != null || visible.some(n => n.type === "Alert");
   const targets: Record<string, Record<string, string | number>> = {};
   function target(key: string, n?: Element) {
