@@ -5,77 +5,106 @@ import SwiftUI
 struct IOSIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
     let attachments: [Attachment]
+    let context: WebBridgeProposal?
     let accept: (WebBridgeProposal) -> Void
-    let askBack: (() -> Void)?
-    let continueOnMac: () -> Void
-
-    var body: some View {
-        GeometryReader { geometry in
-            if policy.needsDesktop(availableWidth: geometry.size.width) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Full brief available on Mac").font(Appearance.section)
-                        if let summary = policy.metadata?.mobileSummary {
-                            Text(verbatim: summary).readingText()
-                        }
-                        Button("Continue on Mac", action: continueOnMac)
-                        if let askBack {
-                            Button("Ask back", action: askBack)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                }
-            } else {
-                BriefContent(policy: policy, attachments: attachments, accept: accept)
-                    .id(policy)
-            }
-        }
-    }
-}
-
-private struct BriefContent: View {
-    let policy: WebBriefPolicy
-    let attachments: [Attachment]
-    let accept: (WebBridgeProposal) -> Void
+    let expand: (() -> Void)?
+    @Environment(\.palette) private var palette
     @State private var pending: WebBridgeProposal?
     @State private var failed = false
+    @State private var overflow = OverflowState()
+    @State private var previewSize = CGSize.zero
 
     var body: some View {
-        VStack(alignment: .leading) {
-            if let pending, case let .pinLabel(attachment, point, label) = pending {
-                ScrollView {
-                    VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 0) {
+            if let expand {
+                page
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { previewSize = $0 }
+                    .overlay(alignment: .bottom) {
+                        if overflow.vertical {
+                            LinearGradient(colors: [.clear, palette.well],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: Appearance.inset)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .overlay(alignment: .trailing) {
+                        if overflow.horizontal {
+                            LinearGradient(colors: [.clear, palette.well],
+                                           startPoint: .leading, endPoint: .trailing)
+                                .frame(width: Appearance.inset)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: expand)
+            } else {
+                if let context {
+                    Label(context.summary, systemImage: "scope")
+                        .font(Appearance.metadata).lineLimit(2)
+                        .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                    ReaderDivider()
+                }
+                if let pending, case let .pinLabel(attachment, point, label) = pending {
+                    let details = VStack(alignment: .leading, spacing: 4) {
                         if let item = attachments.first(where: { $0.id == attachment }) {
-                            let name = item.displayLabel
-                            Text("Suggested pin · \(name)")
+                            Text("Suggested pin · \(item.displayLabel)")
                         }
                         Text("(\(point.horizontal), \(point.vertical))")
                         Text(verbatim: label)
+                    }
+                    .font(Appearance.metadata)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ViewThatFits(in: .vertical) {
+                        details
+                        ScrollView { details }.frame(maxHeight: 140)
+                    }
+                    .frame(maxHeight: 140, alignment: .top)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Appearance.inset).padding(.top, 8)
+                    HStack {
                         Button("Use pin label") {
                             accept(pending)
                             self.pending = nil
                         }
                         Button("Dismiss") { self.pending = nil }
                     }
+                    .buttonStyle(ReaderButton(link: true))
+                    .padding(.horizontal, Appearance.inset)
+                    ReaderDivider()
                 }
+                page.ignoresSafeArea(.container, edges: .bottom)
             }
-            if failed {
-                Text("Brief unavailable")
-            } else {
-                BriefWebView(policy: policy, propose: { proposal in
-                    switch proposal {
-                    case .focus: accept(proposal)
-                    case .pinLabel: pending = proposal
-                    }
-                }, failure: { failed = true })
-            }
+        }
+        .background(palette.well)
+    }
+
+    @ViewBuilder private var page: some View {
+        if failed {
+            Text("Brief unavailable")
+        } else {
+            BriefWebView(policy: policy, interactive: expand == nil, previewSize: previewSize,
+                         overflow: $overflow, propose: { proposal in
+                             switch proposal {
+                             case .focus: accept(proposal)
+                             case .pinLabel: pending = proposal
+                             }
+                         }, failure: { failed = true })
+                .id(policy)
         }
     }
 }
 
+private struct OverflowState: Equatable {
+    var vertical = false
+    var horizontal = false
+}
+
 private struct BriefWebView: UIViewRepresentable {
     let policy: WebBriefPolicy
+    let interactive: Bool
+    let previewSize: CGSize
+    @Binding var overflow: OverflowState
     let propose: (WebBridgeProposal) -> Void
     let failure: () -> Void
 
@@ -87,17 +116,28 @@ private struct BriefWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.ignoresViewportScaleLimits = interactive
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
         config.userContentController.addUserScript(WKUserScript(
-            source: BriefStyle.injectionScript(for: palette.tokens),
+            source: """
+            if (!document.querySelector('meta[name="viewport" i]')) {
+              const meta = document.createElement('meta');
+              meta.name = 'viewport';
+              meta.content = 'width=device-width, initial-scale=1';
+              document.head.append(meta);
+            }
+            \(BriefStyle.injectionScript(for: palette.tokens))
+            """,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
         ))
         switch policy.mode {
         case .legacyStatic:
             config.defaultWebpagePreferences.allowsContentJavaScript = false
         case .declared:
-            config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+            if interactive {
+                config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+            }
             config.userContentController.addUserScript(WKUserScript(
                 source: WebBriefPolicy.networkLockdown,
                 injectionTime: .atDocumentStart,
@@ -105,6 +145,19 @@ private struct BriefWebView: UIViewRepresentable {
             ))
         }
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.isOpaque = true
+        webView.alpha = 0
+        setBackground(webView)
+        webView.isUserInteractionEnabled = interactive
+        let scroll = webView.scrollView
+        scroll.isScrollEnabled = interactive
+        scroll.bounces = interactive
+        scroll.alwaysBounceVertical = interactive
+        scroll.alwaysBounceHorizontal = false
+        scroll.showsVerticalScrollIndicator = interactive
+        scroll.showsHorizontalScrollIndicator = interactive
+        scroll.pinchGestureRecognizer?.isEnabled = interactive
+        scroll.contentInsetAdjustmentBehavior = interactive ? .automatic : .never
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsLinkPreview = false
@@ -112,10 +165,21 @@ private struct BriefWebView: UIViewRepresentable {
         return webView
     }
 
+    private func setBackground(_ webView: WKWebView) {
+        let color = UIColor(palette.well)
+        webView.backgroundColor = color
+        webView.scrollView.backgroundColor = color
+        webView.underPageBackgroundColor = color
+    }
+
     func updateUIView(_ webView: WKWebView, context: Context) {
         let changed = context.coordinator.tokens != palette.tokens
+        if context.coordinator.view.previewSize != previewSize {
+            context.coordinator.measure(webView.scrollView)
+        }
         context.coordinator.view = self
         if changed {
+            setBackground(webView)
             context.coordinator.tokens = palette.tokens
             context.coordinator.applyTheme(webView)
         }
@@ -136,6 +200,7 @@ private struct BriefWebView: UIViewRepresentable {
         var view: BriefWebView
         var tokens: DesignTokens
         private var active = Set<ObjectIdentifier>()
+        private var observation: NSKeyValueObservation?
         private var loading: Task<Void, Never>?
 
         init(_ view: BriefWebView) {
@@ -144,6 +209,13 @@ private struct BriefWebView: UIViewRepresentable {
         }
 
         func start(_ webView: WKWebView) {
+            if !view.interactive {
+                let scroll = webView.scrollView
+                observation = scroll
+                    .observe(\.contentSize, options: [.new]) { [weak self] view, _ in
+                        self?.measure(view)
+                    }
+            }
             loading = Task { [weak webView] in
                 do {
                     let rules = try await WKContentRuleListStore.default().compileContentRuleList(
@@ -162,7 +234,21 @@ private struct BriefWebView: UIViewRepresentable {
             }
         }
 
+        nonisolated func measure(_ scroll: UIScrollView) {
+            Task { @MainActor [weak self, weak scroll] in
+                guard let self, observation != nil, let scroll else { return }
+                let size = scroll.contentSize
+                let overflow = OverflowState(vertical: size.height > scroll.bounds.height + 2,
+                                             horizontal: size.width > scroll.bounds.width + 2)
+                if view.overflow != overflow {
+                    view.overflow = overflow
+                }
+            }
+        }
+
         func stop() {
+            observation?.invalidate()
+            observation = nil
             loading?.cancel()
             loading = nil
             active.removeAll()
@@ -184,12 +270,18 @@ private struct BriefWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
-            applyTheme(webView)
+            applyTheme(webView) { [weak self, weak webView] in
+                guard let self, let webView else { return }
+                webView.alpha = 1
+                if !view.interactive {
+                    measure(webView.scrollView)
+                }
+            }
         }
 
-        func applyTheme(_ webView: WKWebView) {
+        func applyTheme(_ webView: WKWebView, completion: (() -> Void)? = nil) {
             webView.evaluateJavaScript(BriefStyle.updateScript(for: tokens),
-                                       in: nil, in: .defaultClient, completionHandler: nil)
+                                       in: nil, in: .defaultClient) { _ in completion?() }
         }
 
         func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {

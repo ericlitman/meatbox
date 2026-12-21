@@ -215,6 +215,23 @@ func comparisonOwnershipAndWidth(extra: Int) throws {
     }
 }
 
+@Test(arguments: [640, 300], [0, 240])
+func compactLongCardPreview(viewport: CGFloat, previous: CGFloat) throws {
+    let brief = try desktopBriefRequest(Data("<p>Report</p>".utf8))
+    let notes = try image("notes", type: "text/plain")
+    let text = try request(spec([choice("a", [])]),
+                           Evidence(declaredItemCount: nil, attachments: [notes]))
+    for (item, expected) in [(brief, CGFloat(200)), (text, 0)] {
+        let card = DecisionCardPresentation(item)
+        let height = DecisionCardPresentation.evidencePreviewHeight(
+            viewport: viewport, decisionEnd: 1100,
+            previews: [CGRect(x: 0, y: 100, width: 390, height: previous)],
+            minimum: 140, maximum: 240, prioritize: card.prioritizesEvidence
+        )
+        #expect(height == expected)
+    }
+}
+
 @Test(arguments: [0, 149, 150, 199, 200, 219, 240, 320, 600])
 func viewportBudgetDoesNotDependOnLoadedHeight(remaining: Int) {
     for height: CGFloat in [0, 150, 320] {

@@ -41,9 +41,10 @@ private func brief(
     )
 }
 
-@Test func verifiedOriginAndDesktopHandoff() throws {
+@Test(arguments: [false, true])
+func verifiedBriefOriginAndMetadata(desktop: Bool) throws {
     let html = Data("<h1>Report</h1>".utf8)
-    let policy = try brief(html)
+    let policy = try brief(html, desktop: desktop)
     #expect(throws: InboxError.self) { try brief(html, replacement: Data("<h1>Edited</h1>".utf8)) }
     #expect(policy.allows(URL(string: "meatbox-brief://rev-1/brief")))
     let denied = ["https://example.invalid", "javascript:alert(1)", "file:///brief",
@@ -52,9 +53,10 @@ private func brief(
     for url in denied {
         #expect(!policy.allows(URL(string: url)))
     }
-    #expect(policy.needsDesktop(availableWidth: 375))
-    #expect(!policy.needsDesktop(availableWidth: 600))
-    #expect(try brief(html, desktop: true).needsDesktop(availableWidth: 1024))
+    #expect(policy.resource(for: policy.url)?.data == html)
+    #expect(policy.metadata?.desktopPreferred == desktop)
+    #expect(policy.metadata?.minimumWidthPt == 600)
+    #expect(policy.metadata?.allowedFocusIds == ["chart"])
     #expect(policy.metadata?.mobileSummary == "Chart summary")
     #expect(policy.headers["Content-Security-Policy"]?.contains("connect-src 'none'") == true)
     #expect(policy.headers["Content-Type"] == "text/html")

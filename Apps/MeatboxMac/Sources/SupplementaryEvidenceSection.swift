@@ -10,12 +10,18 @@ struct EvidenceSelection {
 extension EnvironmentValues {
     @Entry var inspectingEvidence = false
     @Entry var evidenceSelection: EvidenceSelection?
+    #if os(iOS)
+        @Entry var briefContexts: Binding<[String: WebBridgeProposal]>?
+    #endif
 }
 
 struct SupplementaryEvidenceSection<Content: View>: View {
     let items: [Attachment]
     @ViewBuilder let evidence: (Attachment) -> Content
     @State private var index = 0
+    #if os(iOS)
+        @State private var contexts: [String: WebBridgeProposal] = [:]
+    #endif
 
     var body: some View {
         if !items.isEmpty {
@@ -27,6 +33,9 @@ struct SupplementaryEvidenceSection<Content: View>: View {
             .environment(\.evidenceSelection, EvidenceSelection(
                 items: items, index: $index, render: { AnyView(evidence($0)) }
             ))
+            #if os(iOS)
+            .environment(\.briefContexts, $contexts)
+            #endif
             .optionSurface()
         }
     }
@@ -101,10 +110,16 @@ struct EvidenceHeading: View {
                     }
                 } label: {
                     Text("\(title) \(current + 1) of \(items.count)").monospacedDigit()
+                    #if os(iOS)
+                        .lineLimit(1)
+                    #endif
                 }
                 .frame(minHeight: Appearance.target)
             } else {
                 Text(verbatim: title).foregroundStyle(palette.detail)
+                #if os(iOS)
+                    .lineLimit(2).truncationMode(.tail)
+                #endif
             }
             if !blind, let filename = item.detailFilename {
                 Menu("Details", systemImage: "info.circle") {

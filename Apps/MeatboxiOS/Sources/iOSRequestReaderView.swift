@@ -92,6 +92,7 @@ struct IOSRequestReaderView: View {
     }
 
     var body: some View {
+        let card = DecisionCardPresentation(request, comparing: embeds)
         let hasNotice = store.cache.conflicts[id] != nil || replaced != nil || draft.issue != nil
             || (correcting && pending)
         return ScrollViewReader { proxy in
@@ -100,7 +101,7 @@ struct IOSRequestReaderView: View {
                     header
                     status
                     if supported, lifetime != nil {
-                        VStack(alignment: .leading, spacing: 20) { details }
+                        VStack(alignment: .leading, spacing: 20) { details(card.evidence) }
                     } else if !supported {
                         Label("Update Meatbox to review this request.",
                               systemImage: "arrow.up.circle")
@@ -118,7 +119,7 @@ struct IOSRequestReaderView: View {
             }
             .modifier(ReaderScroll(
                 viewport: lifetime != nil && request.reviewsVisually ? draft.position : nil,
-                restore: !hasNotice
+                restore: !hasNotice, prioritize: card.prioritizesEvidence
             ))
             .safeAreaPadding(.bottom, inline && showsFooter ? Appearance.inset : 0)
             .onPreferenceChange(NoteFocus.self) { focused in
@@ -260,20 +261,16 @@ extension IOSRequestReaderView {
         }
     }
 
-    private var askBack: (() -> Void)? {
-        editable && !correcting ? { asking = true } : nil
-    }
-
-    @ViewBuilder private var details: some View {
-        let layout = DecisionCardPresentation(request, comparing: embeds).evidence
+    @ViewBuilder private func details(
+        _ layout: DecisionCardPresentation.EvidenceLayout
+    ) -> some View {
         SupplementaryEvidenceSection(items: request.blinded ? [] : layout.supplementary) { item in
             attachment(item)
         }
         if embeds {
             embedded
         } else {
-            IOSDecisionControlsView(draft: draft, files: files, editable: editable,
-                                    askBack: askBack)
+            IOSDecisionControlsView(draft: draft, files: files, editable: editable)
         }
 
         if case let .choice(spec) = request.interaction {
@@ -296,8 +293,7 @@ extension IOSRequestReaderView {
 
     private func attachment(_ item: Attachment) -> some View {
         IOSAttachmentView(request: request, attachment: item, files: files,
-                          label: item.visibleLabel(blind: request.blinded),
-                          askBack: askBack)
+                          label: item.visibleLabel(blind: request.blinded))
     }
 
     private func recovery(_ saved: DraftDocument, labels: DecisionRequest) -> some View {

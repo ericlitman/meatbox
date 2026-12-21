@@ -1650,10 +1650,18 @@ async fn mcp_authoring_contract() {
         let fields = &manifest["properties"];
         let attachment = &fields["evidence"]["properties"]["attachments"]["items"]["properties"];
         assert!(attachment.get("path").is_none());
-        assert_eq!(
-            attachment["webBrief"]["properties"]["minimumWidthPt"]["type"],
-            "integer"
-        );
+        let brief = &attachment["webBrief"]["properties"];
+        assert_eq!(brief["minimumWidthPt"]["type"], "integer");
+        for (field, description) in [
+            ("desktopPreferred", "iOS renders HTML briefs directly"),
+            ("minimumWidthPt", "Mac cards and inspector sheets"),
+            ("mobileSummary", "exceeds the 8 MiB mobile limit"),
+        ] {
+            assert!(brief[field]["description"]
+                .as_str()
+                .unwrap()
+                .contains(description));
+        }
         let interaction = &fields["interaction"]["properties"];
         assert_eq!(
             interaction["choices"]["items"]["properties"]["requiresFullCoverage"]["type"],

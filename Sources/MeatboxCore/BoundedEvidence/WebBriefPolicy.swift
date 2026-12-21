@@ -139,10 +139,6 @@ public struct WebBriefPolicy: Hashable, Sendable {
         candidate?.scheme == Self.scheme && candidate?.host == "rev-\(revision)" && candidate == url
     }
 
-    public func needsDesktop(availableWidth: Double) -> Bool {
-        metadata?.desktopPreferred == true || Double(metadata?.minimumWidthPt ?? 0) > availableWidth
-    }
-
     public func resource(for candidate: URL?) -> Resource? {
         guard let candidate else { return nil }
         if allows(candidate) {

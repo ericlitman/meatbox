@@ -700,8 +700,8 @@ fn creation_examples() {
                 assert_eq!(files.len(), 1);
                 assert_eq!(files[0]["mediaType"], "text/html");
                 let brief = &items[0]["webBrief"];
-                assert_eq!(brief["desktopPreferred"], true);
-                assert!(brief["minimumWidthPt"].as_u64().unwrap() > 0);
+                assert_eq!(brief["desktopPreferred"], false);
+                assert_eq!(brief["minimumWidthPt"], 640);
                 assert!(nonblank(&brief["mobileSummary"]));
                 assert_eq!(brief["allowedFocusIds"], json!([]));
                 let html =
@@ -1069,13 +1069,13 @@ async fn local_html_attachments() {
     assert!(source.get("webBrief").is_none());
     assert_eq!(source["availability"]["digest"], digest);
     data["evidence"]["attachments"][0]["webBrief"] =
-        json!({"desktopPreferred":true,"allowedFocusIds":["hero"]});
+        json!({"desktopPreferred":true,"minimumWidthPt":640,"allowedFocusIds":["hero"]});
     fs::write(&file, data.to_string()).unwrap();
     assert_eq!(run(cli(root).args(check), 2)["code"], "validation_failed");
     let declared = call(&["ask", "--file", "input.json"]);
     assert_eq!(
-        declared["request"]["evidence"]["attachments"][0]["webBrief"]["desktopPreferred"],
-        true
+        declared["request"]["evidence"]["attachments"][0]["webBrief"],
+        data["evidence"]["attachments"][0]["webBrief"]
     );
     data["evidence"]["attachments"][0] = json!({"path":name,"mediaType":"text/plain"});
     fs::write(&file, data.to_string()).unwrap();

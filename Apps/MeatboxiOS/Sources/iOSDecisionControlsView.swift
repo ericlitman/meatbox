@@ -5,7 +5,6 @@ struct IOSDecisionControlsView: View {
     let draft: ReaderDraft
     let files: AttachmentStore?
     let editable: Bool
-    let askBack: (() -> Void)?
 
     var body: some View {
         switch draft.request.interaction {

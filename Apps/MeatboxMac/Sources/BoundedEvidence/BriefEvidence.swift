@@ -16,7 +16,6 @@ struct BriefEvidence: View {
     let request: DecisionRequest
     let item: Attachment
     let files: AttachmentStore?
-    var askBack: (() -> Void)?
     @Environment(\.attachmentRefreshes) private var refreshes
     @Environment(\.inspectingEvidence) private var inspecting
     @Environment(\.dismiss) private var dismiss
@@ -26,8 +25,12 @@ struct BriefEvidence: View {
     @State private var expanded = false
     @State private var retries = 0
     #if os(iOS)
-        @State private var handoffRequired = false
-        @State private var handoff: String?
+        @Environment(\.briefContexts) private var contexts
+        @State private var tooLarge = false
+
+        private var accepted: Binding<WebBridgeProposal?> {
+            contexts?[item.contentKey] ?? $context
+        }
     #endif
 
     @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
@@ -42,31 +45,24 @@ struct BriefEvidence: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let context {
-                Label(context.summary, systemImage: "scope")
-            }
-            #if os(iOS)
-                if let handoff {
-                    Label(handoff, systemImage: "laptopcomputer")
-                }
-                if handoffRequired {
-                    EvidenceHeading(item: item, blind: request.blinded)
-                    Text("Full brief available on Mac").font(Appearance.section)
-                    if let summary = item.webBrief?.mobileSummary {
-                        Text(verbatim: summary).readingText()
-                    }
-                    Button("Continue on Mac", action: continueOnMac)
-                    if let askBack {
-                        Button("Ask back", action: askBack)
-                    }
+            #if os(macOS)
+                if let context {
+                    Label(context.summary, systemImage: "scope")
                 }
             #endif
             if let policy {
                 EvidencePreview(item: item, blind: request.blinded, expanded: $expanded) {
-                    viewer(policy)
+                    viewer(policy, inspecting: false)
                 } inspector: {
-                    viewer(policy)
+                    viewer(policy, inspecting: true)
                 }
+                #if os(iOS)
+                    if let context = accepted.wrappedValue, !inspecting {
+                        Label(context.summary, systemImage: "scope")
+                            .font(Appearance.metadata).lineLimit(2)
+                            .padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+                    }
+                #endif
             } else if failed {
                 EvidenceProblem(item: item, blind: request.blinded, message: "Brief unavailable") {
                     retries += 1
@@ -76,7 +72,10 @@ struct BriefEvidence: View {
                                 message: request.blinded ? "Missing evidence" : reason.reason)
             } else {
                 #if os(iOS)
-                    if !handoffRequired {
+                    if tooLarge {
+                        EvidenceProblem(item: item, blind: request.blinded,
+                                        message: "Brief exceeds the 8 MiB limit.")
+                    } else {
                         EvidenceLoading(item: item, blind: request.blinded)
                     }
                 #else
@@ -99,15 +98,10 @@ struct BriefEvidence: View {
         failed = false
         policy = nil
         #if os(iOS)
-            handoffRequired = false
-            handoff = nil
+            tooLarge = false
         #endif
         guard case .present = item.availability else { return }
         #if os(iOS)
-            if item.webBrief?.desktopPreferred == true {
-                handoffRequired = true
-                return
-            }
             let limit = WebBriefPolicy.mobileByteLimit
         #else
             let limit = UInt64.max
@@ -121,7 +115,7 @@ struct BriefEvidence: View {
             guard !Task.isCancelled else { return }
             #if os(iOS)
                 if case WebBriefPolicy.Failure.tooLarge = error {
-                    handoffRequired = true
+                    tooLarge = true
                     return
                 }
             #endif
@@ -129,7 +123,7 @@ struct BriefEvidence: View {
         }
     }
 
-    private func viewer(_ policy: WebBriefPolicy) -> some View {
+    private func viewer(_ policy: WebBriefPolicy, inspecting isInspector: Bool) -> some View {
         let attachments = request.blinded ? [] : request.evidence.attachments
         #if os(macOS)
             return MacIsolatedWebBriefView(policy: policy, attachments: attachments,
@@ -144,23 +138,9 @@ struct BriefEvidence: View {
                                            })
         #else
             return IOSIsolatedWebBriefView(policy: policy, attachments: attachments,
-                                           accept: { context = $0 }, askBack: askBack.map { ask in
-                                               {
-                                                   expanded = false
-                                                   ask()
-                                               }
-                                           }, continueOnMac: continueOnMac)
+                                           context: accepted.wrappedValue,
+                                           accept: { accepted.wrappedValue = $0 },
+                                           expand: isInspector ? nil : { expanded = true })
         #endif
     }
-
-    #if os(iOS)
-        private func continueOnMac() {
-            do {
-                UIPasteboard.general.url = try InboxActionController.copyLink(for: request)
-                handoff = "Link copied. Open it on your Mac."
-            } catch {
-                handoff = "Couldn’t create a link for this request."
-            }
-        }
-    #endif
 }
