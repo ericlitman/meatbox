@@ -149,6 +149,10 @@ function observe(state: MacAppState) {
     target("field", search);
     view.query = typeof search?.value === "string" ? search.value : "";
     let section = "";
+    let rowIndex = -1;
+    let firstVisible = -1;
+    let lastVisible = -1;
+    const named: [string, AxNode, number][] = [];
     for (const n of nodes) {
       if (n.role === "AXHeading") {
         const heading = Object.values(sections).find((name) => matches(n, name));
@@ -160,6 +164,11 @@ function observe(state: MacAppState) {
       if (n.role !== "AXRow") continue;
       const row = tree(n).find((child) => child.role === "AXButton");
       if (!row) continue;
+      rowIndex += 1;
+      if (row.onScreen === true && row.frame && row.frame.width > 0 && row.frame.height > 0) {
+        if (firstVisible < 0) firstVisible = rowIndex;
+        lastVisible = rowIndex;
+      }
       const text = label(row);
       const tag = text.match(tagged)?.[1];
       const status = text.match(/, (To answer|Answered|Reference)(?:, |$)/)?.[1] ??
@@ -172,9 +181,14 @@ function observe(state: MacAppState) {
       view.consistent &&= !!section && (!status || status === section) &&
         (!name || section === (name === "history" ? "Answered" : "To answer"));
       if (name) {
-        if (!paths[name] && !offscreen[name]) target(name, row);
+        named.push([name, row, rowIndex]);
         view.seededSelection ||= !!row.selected || !!n.selected;
       }
+    }
+    for (const [name, row, index] of named) {
+      const above = firstVisible < 0 ? undefined : index < firstVisible ? true
+        : index > lastVisible ? false : undefined;
+      if (!paths[name] && !offscreen[name]) target(name, row, above);
     }
     view.listFocused = !search?.focused && controls.some((n) =>
       n.focused && ["AXList", "AXOutline", "AXTable"].includes(n.role ?? ""));
@@ -231,6 +245,8 @@ function observe(state: MacAppState) {
     target("inbox", button("Inbox"));
   } else if (!reader) {
     view.open = openInbox(state, nodes);
+    const peek = buttons.find((n) => available(n) && matches(n, "Open Inbox"));
+    if (!view.open.length && peek?.path) view.open = [press(peek.path)];
   }
   const area = controls.find((n) => n.role === "AXScrollArea");
   target("scroll", area);
@@ -287,10 +303,12 @@ const results = {
   window_close: (s: Facts) => !s.settings,
 };
 type Phase = keyof typeof results;
+const setupSteps = ["settings>chooser", "chooser>other", "other>chooser", "chooser>inbox"];
 let pending: Phase | "" = "";
 const completed = new Set<Phase>();
 let previous: View | undefined;
 let hasAnswers = false;
+let sawDisposable = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
@@ -301,7 +319,7 @@ let pictured = false;
 let inline = false;
 let scrolled = false;
 let history = false;
-let returning = false;
+let setupStep = 0;
 let setup = false;
 
 function triggerFor(v: View): Phase | "" {
@@ -365,6 +383,7 @@ const controls = extract((raw: JSON) => {
     baselineHeadings = view.headings;
   }
   if (screen === "inbox") hasAnswers ||= view.headings.includes("Answered");
+  sawDisposable ||= screen === "disposable" || view.rows.includes("disposable");
   if (screen === "evidence") {
     background ||= view.token;
     pictured ||= view.image;
@@ -375,17 +394,25 @@ const controls = extract((raw: JSON) => {
   history ||= completed.has("send") && screen === "receipt" && view.cobalt &&
     previous?.screen === "inbox";
   if (screen === "menu" && previous?.screen !== "menu") menuOrigin = previous?.screen ?? "";
-  returning ||= screen === "chooser" && previous?.screen === "other";
-  setup ||= returning && screen === "inbox" && previous?.screen === "chooser";
+  if (previous && screen !== previous.screen && screen !== "unknown") {
+    setupStep = setupSteps[setupStep] === `${previous.screen}>${screen}` ? setupStep + 1 : 0;
+    if (setupStep === setupSteps.length) {
+      setup = true;
+      setupStep = 0;
+    }
+  }
+  const returning = setupStep === 3;
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
   const trigger = pending || moving ? "" : triggerFor(view);
   if (trigger === "send") sentExpected = expected;
   const waiting = !!pending || moving;
   pending ||= trigger;
-  return { ...view, baseline, baselineHeadings, expected, trigger, waiting,
+  return {
+    ...view, baseline, baselineHeadings, expected, trigger, waiting,
     completed: [...completed],
-    background, pictured, inline, hasAnswers, history, returning, setup };
+    background, pictured, inline, hasAnswers, history, returning, setup, sawDisposable,
+  };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
   ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send"), v.expected),
@@ -419,6 +446,45 @@ export const settingsRaised = transition("window_raise");
 export const settingsClosed = transition("window_close");
 
 const wait = { Wait: {} };
+type Controls = typeof controls.current;
+const isPriorityOne = (v: Controls) =>
+  v.waiting || v.trigger !== "" ||
+  v.screen === "unknown" || v.screen === "menu" || v.screen === "sheet";
+const readerRevisit = ["review", "walkthrough", "evidence", "history"];
+const scrollScreens = ["inbox", "settings", "chooser", "other"];
+
+function inboxGoals(v: Controls) {
+  const p = v.paths;
+  const needs = (phase: Phase) => !v.completed.includes(phase);
+  const names: string[] = [];
+  if (needs("search")) names.push("search");
+  if (needs("reset") && v.query === query) names.push("clear");
+  if (needs("to_answer") || needs("reference") || (v.scope !== "All" && needs("all")) ||
+      (needs("answered") && v.hasAnswers)) {
+    names.push("filters");
+  }
+  if (v.sawDisposable && needs("send")) names.push("disposable");
+  if (v.sawDisposable && !v.history && !needs("send")) names.push("history");
+  if (needs("done") || needs("expand")) names.push("evidence");
+  if (needs("menu_settings") || needs("window_raise") || needs("window_close")) {
+    names.push(p.app ? "app" : "settings");
+  } else if (!v.setup) {
+    names.push("settings");
+  }
+  const reading = names.some((k) => ["disposable", "history", "evidence"].includes(k));
+  if (needs("menu_inbox") && !reading) {
+    if (p.file) {
+      const reader = readerRevisit.find((k) => p[k] || v.offscreen[k]);
+      names.push(reader ?? "review");
+    } else if (!names.includes("settings")) {
+      names.push("settings");
+    }
+  }
+  return names;
+}
+
+const idle = (v: Controls) => !isPriorityOne(v) && inboxGoals(v).length === 0;
+
 const goals = actions((): ActionTemplate[] => {
   const v = controls.current;
   const p = v.paths;
@@ -431,27 +497,28 @@ const goals = actions((): ActionTemplate[] => {
     case "": break;
     default: return [press(p[v.trigger])];
   }
+  const needs = (phase: Phase) => !v.completed.includes(phase);
+  if (v.screen === "unknown") {
+    if (p.file && v.isTarget && (!v.open.length || needs("menu_inbox"))) return [press(p.file)];
+    return v.open.length ? v.open : [wait];
+  }
+  if (v.screen === "menu") return ["Escape"];
+  if (v.screen === "sheet") {
+    return p.web && v.webHeight
+      ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
+  }
   const choose = (name: string) => p[name] ? [press(p[name])] :
     v.offscreen[name] ? [scroll(v.offscreen[name])] : [wait];
-  const needs = (phase: Phase) => !v.completed.includes(phase);
   const back = needs("menu_inbox") && p.file ? "file" : "inbox";
   switch (v.screen) {
     case "inbox": {
       if (v.query) return p.clear ? choose("clear") : p.field ? [set(p.field, "")] : [wait];
       if (v.scope !== "All") return choose(needs("all") ? "filters" : "clear");
-      const names = [];
-      if (needs("search")) names.push("search");
-      if (needs("to_answer") || needs("reference") || (needs("answered") && v.hasAnswers)) {
-        names.push("filters");
-      }
-      if (needs("send")) names.push("disposable");
-      if (!v.history && !needs("send")) names.push("history");
-      if (needs("done")) names.push("evidence");
-      if (needs("menu_settings")) names.push("app");
-      if (!v.setup && !needs("window_close")) names.push("settings");
+      const names = inboxGoals(v);
       const options = names.filter((k) => p[k]).map((k) => press(p[k]));
+      if (options.length) return options;
       const hidden = names.find((k) => v.offscreen[k]);
-      return hidden ? [...options, scroll(v.offscreen[hidden])] : options;
+      return hidden ? [scroll(v.offscreen[hidden])] : [wait];
     }
     case "filters": return ["Escape"];
     case "settings": return choose("setup");
@@ -471,17 +538,16 @@ const goals = actions((): ActionTemplate[] => {
       if (!v.background && !v.backgroundOpen && (p.background || v.offscreen.background)) {
         return choose("background");
       }
-      if (v.offscreen.expand && v.inline && v.pictured && v.background) return choose("expand");
+      if (!v.background && v.offscreen.background) return [scroll(v.offscreen.background)];
+      if (v.offscreen.expand && (!v.inline || (v.pictured && v.background))) {
+        return choose("expand");
+      }
       return p.scroll && v.scrollHeight
         ? [scroll({ path: p.scroll, height: v.scrollHeight, up: !v.pictured })] : [wait];
-    case "sheet":
-      return p.web && v.webHeight
-        ? [scroll({ path: p.web, height: v.webHeight, up: false })] : [wait];
     default:
-      if (p.file && needs("menu_inbox") && v.isTarget) return choose("file");
       return v.open.length ? v.open : [wait];
   }
-});
+}).when(() => !idle(controls.current));
 
 const explore = actions((): ActionTemplate[] => {
   const v = controls.current;
@@ -499,11 +565,14 @@ const explore = actions((): ActionTemplate[] => {
       }
       if (v.isTarget) out.push(command("r"));
       break;
-    case "filters": add(...Object.keys(sections)); break;
+    case "filters":
+      add(...Object.keys(sections));
+      out.push("Escape");
+      break;
     case "settings": add("setup"); break;
     case "chooser": add("inbox", "other"); break;
     case "other": add("inbox", "back"); break;
-    case "evidence": add("inbox", "background"); break;
+    case "evidence": add("inbox"); break;
     case "disposable":
       if (!v.cobalt || v.completed.includes("send")) add("inbox");
       break;
@@ -512,13 +581,12 @@ const explore = actions((): ActionTemplate[] => {
     case "walkthrough":
     case "review": add("inbox"); break;
   }
-  for (const up of [true, false]) {
-    if (p.scroll && v.scrollHeight) {
+  if (scrollScreens.includes(v.screen) && p.scroll && v.scrollHeight) {
+    for (const up of [true, false]) {
       out.push(scroll({ path: p.scroll, height: v.scrollHeight, up }));
     }
-    if (p.web && v.webHeight) out.push(scroll({ path: p.web, height: v.webHeight, up }));
   }
-  return out;
+  return out.length ? out : [wait];
 });
 const queries = weighted([
   [1, string({ Regexp: "[[:alpha:]]+" })],
@@ -527,9 +595,6 @@ const queries = weighted([
   const path = controls.current.paths.field;
   return [{ SetValue: { path, value: text } }, { TypeText: { path, text } }];
 }).when(() => !!controls.current.paths.field);
-const exploration = weighted([[1, explore], [1, queries]]).when(() => {
-  const v = controls.current;
-  return !v.trigger && !v.waiting;
-});
+const exploration = weighted([[1, explore], [1, queries]]).when(() => idle(controls.current));
 
 export const meatboxMacActions = weighted([[4, goals], [1, exploration]]);

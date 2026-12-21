@@ -227,27 +227,38 @@ export function targets(root: AxNode | null) {
   const paths: Record<string, string> = {};
   const offscreen: Record<string, Viewport> = {};
   const areas = root ? tree(root).filter((n) => n.role === "AXScrollArea" && n.frame) : [];
-  function add(name: string, node?: AxNode) {
+  function add(name: string, node?: AxNode, above?: boolean) {
     if (!node?.path || node.enabled === false) return;
     let clip = root?.frame;
+    let hint: Viewport | undefined;
     for (const area of areas) {
       const f = area.frame;
       if (!area.path || !f || !node.path.startsWith(area.path + "/")) continue;
-      const frame = node.frame;
-      if (!frame || frame.width <= 0 || frame.height <= 0) return;
       const x = Math.max(f.x, clip?.x ?? f.x);
       const y = Math.max(f.y, clip?.y ?? f.y);
       const right = Math.min(f.x + f.width, clip ? clip.x + clip.width : Infinity);
       const bottom = Math.min(f.y + f.height, clip ? clip.y + clip.height : Infinity);
       const height = bottom - y;
+      if (height <= 0 || right <= x) return;
+      const frame = node.frame;
+      if (!frame || frame.width <= 0 || frame.height <= 0) {
+        if (above === undefined) return;
+        hint = { path: area.path, height, up: above, x: x + 1, y: y + height / 2 };
+        clip = { x, y, width: right - x, height };
+        continue;
+      }
       const cx = frame.x + frame.width / 2;
       const cy = frame.y + frame.height / 2;
-      if (height <= 0 || cx < x || cx >= right) return;
+      if (cx < x || cx >= right) return;
       if (cy < y || cy >= bottom) {
         offscreen[name] = { path: area.path, height, up: cy < y, x: x + 1, y: y + height / 2 };
         return;
       }
       clip = { x, y, width: right - x, height };
+    }
+    if (hint) {
+      offscreen[name] = hint;
+      return;
     }
     if (available(node)) paths[name] = node.path;
   }
