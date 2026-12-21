@@ -165,8 +165,7 @@ function observe(state: MacAppState) {
       const answered = (section || status) === "Answered" && (!status || status === "Answered");
       const name = !tag ? Object.entries(questions).find(([, q]) => matches(row, q))?.[0]
         : !answered ? "disposable" : tag === currentTag ? "history" : undefined;
-      if (tag && name === "disposable") currentTag = tag;
-      view.rows.push(name ?? "row:" + text);
+      view.rows.push(name ?? (answered ? "prior" : "row:" + text));
       if (section === "To answer") view.queue.push(name ?? "row:" + text);
       view.consistent &&= !!section && (!status || status === section) &&
         (!name || section === (name === "history" ? "Answered" : "To answer"));
