@@ -1853,3 +1853,496 @@ async fn mcp_revision_requires_binding_and_permission_confirmation() {
         true
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_contract() {
+    let f = Fixture::new(LOCAL).await;
+    let list = f
+        .post(
+            "/mcp",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )
+        .await;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "cancel")
+        .unwrap();
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["required"],
+        json!(["context", "requestId", "baseRevision", "reason"])
+    );
+    let props = &schema["properties"];
+    assert_eq!(props["context"]["additionalProperties"], false);
+    assert_eq!(props["requestId"]["type"], "string");
+    assert_eq!(props["baseRevision"]["type"], "integer");
+    assert_eq!(props["baseRevision"]["minimum"], 1);
+    assert_eq!(props["reason"]["type"], "string");
+    assert_eq!(props["replacementRequestId"]["type"], "string");
+    assert_eq!(props["handledElsewhere"]["type"], "boolean");
+
+    let valid = json!({
+        "context": f.context(),
+        "requestId": "req_demo",
+        "baseRevision": 1,
+        "reason": "Superseded by newer plan"
+    });
+    let mut bad_cases = Vec::new();
+    for missing in ["context", "requestId", "baseRevision", "reason"] {
+        let mut case = valid.clone();
+        case.as_object_mut().unwrap().remove(missing);
+        bad_cases.push(case);
+    }
+    for patch in [
+        json!({"reason": ""}),
+        json!({"reason": "   "}),
+        json!({"baseRevision": 0}),
+        json!({"handledElsewhere": "true"}),
+        json!({"handledElsewhere": Value::Null}),
+        json!({"replacementRequestId": Value::Null}),
+        json!({"unknownKey": "nope"}),
+    ] {
+        let mut case = valid.clone();
+        case.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        bad_cases.push(case);
+    }
+    for args in bad_cases {
+        let error = f
+            .post(
+                "/mcp",
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"cancel","arguments":args}}),
+            )
+            .await;
+        assert_eq!(error["error"]["code"], -32602, "{error} for {args}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_staged_request_stays_private() {
+    let f = Fixture::new(LOCAL).await;
+    let asked = f.ask("staged-cancel").await;
+    assert_eq!(asked["state"], "staged", "{asked}");
+    let rid = asked["requestId"].as_str().unwrap();
+    let binding = f.binding(&asked["requestId"], &asked["setup"]["outbound"], false);
+
+    let cancelled = f
+        .rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"No longer needed"}),
+        )
+        .await;
+    assert_eq!(cancelled["outcome"]["kind"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["request"]["revision"]["state"], "cancelled");
+    assert_eq!(cancelled["request"]["revision"]["revision"], 1);
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM request_revisions WHERE request_id='{rid}' AND published=1"
+        )),
+        0
+    );
+    assert_eq!(
+        f.number(&format!(
+            "SELECT published FROM active_requests WHERE request_id='{rid}'"
+        )),
+        0
+    );
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM notification_intents WHERE request_id='{rid}'"
+        )),
+        0
+    );
+
+    let replayed = f.ask("staged-cancel").await;
+    assert_eq!(replayed["replayed"], true, "{replayed}");
+    assert_eq!(replayed["published"], false);
+    assert_eq!(replayed["state"], "cancelled");
+    assert!(replayed.get("setup").is_none());
+
+    let connect = f.rpc("connect_return_route", binding).await;
+    assert_eq!(connect["code"], "forbidden", "{connect}");
+    assert_eq!(f.number("SELECT count(*) FROM t3_return_bindings"), 0);
+    assert_eq!(
+        f.number(&format!(
+            "SELECT published FROM active_requests WHERE request_id='{rid}'"
+        )),
+        0
+    );
+    let detail = f.rpc("get", json!({"requestId":rid})).await;
+    assert_eq!(detail["request"]["revision"]["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_open_and_handled_elsewhere() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM notification_intents WHERE request_id='{rid}'"
+        )),
+        1
+    );
+
+    let closed = f
+        .rpc(
+            "cancel",
+            json!({
+                "requestId": rid,
+                "baseRevision": 1,
+                "reason": "Decided in chat",
+                "handledElsewhere": true
+            }),
+        )
+        .await;
+    assert_eq!(closed["outcome"]["kind"], "handledElsewhere", "{closed}");
+    assert_eq!(closed["request"]["revision"]["state"], "handledElsewhere");
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM notification_intents WHERE request_id='{rid}'"
+        )),
+        0
+    );
+
+    let detail = f.rpc("get", json!({"requestId":rid})).await;
+    assert_eq!(detail["request"]["revision"]["state"], "handledElsewhere");
+    assert_eq!(detail["outcome"]["kind"], "handledElsewhere");
+
+    let repeat = f
+        .rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"Repeat"}),
+        )
+        .await;
+    assert_eq!(repeat["code"], "already_terminal", "{repeat}");
+    assert_eq!(repeat["currentRevision"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_supersedes_only_owned_requests() {
+    let f = Fixture::new(LOCAL).await;
+    let first = f.bind(false).await;
+    let second_resp = f.ask("second").await;
+    assert_eq!(second_resp["state"], "open", "{second_resp}");
+    let second = second_resp["requestId"].as_str().unwrap().to_owned();
+
+    let self_replace = f
+        .rpc(
+            "cancel",
+            json!({
+                "requestId": first,
+                "baseRevision": 1,
+                "reason": "Self replace",
+                "replacementRequestId": first
+            }),
+        )
+        .await;
+    assert_eq!(self_replace["code"], "invalid_request", "{self_replace}");
+
+    let conflicting = f
+        .rpc(
+            "cancel",
+            json!({
+                "requestId": first,
+                "baseRevision": 1,
+                "reason": "Both flags",
+                "replacementRequestId": second,
+                "handledElsewhere": true
+            }),
+        )
+        .await;
+    assert_eq!(conflicting["code"], "invalid_request", "{conflicting}");
+
+    let unchanged = f.rpc("get", json!({"requestId":first})).await;
+    assert_eq!(unchanged["request"]["revision"]["state"], "open");
+    assert!(unchanged["outcome"].is_null());
+
+    let superseded = f
+        .rpc(
+            "cancel",
+            json!({
+                "requestId": first,
+                "baseRevision": 1,
+                "reason": "Replaced by second request",
+                "replacementRequestId": second,
+                "handledElsewhere": false
+            }),
+        )
+        .await;
+    assert_eq!(superseded["outcome"]["kind"], "superseded", "{superseded}");
+    assert_eq!(superseded["request"]["revision"]["state"], "superseded");
+
+    let first_detail = f.rpc("get", json!({"requestId":first})).await;
+    assert_eq!(first_detail["request"]["revision"]["state"], "superseded");
+    assert_eq!(first_detail["replacementRequestId"], second);
+
+    let second_detail = f.rpc("get", json!({"requestId":second})).await;
+    assert_eq!(second_detail["request"]["revision"]["state"], "open");
+    assert!(second_detail["outcome"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_rejects_foreign_thread_and_replacement() {
+    let f = Fixture::new(LOCAL).await;
+    let owned = f.ask("owned").await;
+    let owned_id = owned["requestId"].as_str().unwrap();
+
+    let foreign_ctx = json!({"environmentId":LOCAL,"threadId":"other","projectId":PROJECT});
+    let foreign_ask = f
+        .post(
+            "/mcp",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask",
+                    "arguments": {
+                        "context": foreign_ctx,
+                        "idempotencyKey": "foreign",
+                        "manifest": {
+                            "presentation": {"title": "Other", "question": "Other?"},
+                            "evidence": {"attachments": []},
+                            "interaction": {"kind": "response"}
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(foreign_ask["result"]["isError"], false, "{foreign_ask}");
+    let foreign_id = foreign_ask["result"]["structuredContent"]["requestId"]
+        .as_str()
+        .unwrap();
+
+    let foreign_source = f
+        .rpc(
+            "cancel",
+            json!({"requestId":foreign_id,"baseRevision":1,"reason":"Not mine"}),
+        )
+        .await;
+    assert_eq!(foreign_source["code"], "forbidden", "{foreign_source}");
+
+    let foreign_replacement = f
+        .rpc(
+            "cancel",
+            json!({
+                "requestId": owned_id,
+                "baseRevision": 1,
+                "reason": "Cross thread",
+                "replacementRequestId": foreign_id
+            }),
+        )
+        .await;
+    assert_eq!(
+        foreign_replacement["code"], "forbidden",
+        "{foreign_replacement}"
+    );
+
+    let owned_detail = f.rpc("get", json!({"requestId":owned_id})).await;
+    assert_eq!(owned_detail["request"]["revision"]["state"], "staged");
+    assert!(owned_detail["replacementRequestId"].is_null());
+
+    let foreign_detail = f
+        .post(
+            "/mcp",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "get",
+                    "arguments": {"context": foreign_ctx, "requestId": foreign_id}
+                }
+            }),
+        )
+        .await;
+    assert_eq!(
+        foreign_detail["result"]["structuredContent"]["request"]["revision"]["state"],
+        "staged"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_retires_pending_clarification() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    let clarification = f
+        .post(
+            &format!("/v1/requests/{rid}/clarifications"),
+            json!({"requestId":rid,"baseRevision":1,"text":"Need detail?"}),
+        )
+        .await;
+    let eid = clarification["event"]["eventId"].as_str().unwrap();
+    wait(|| {
+        f.number(&format!(
+            "SELECT count(*) FROM delivery_events
+             WHERE event_id='{eid}' AND delivery='transportAccepted'"
+        )) == 1
+    })
+    .await;
+
+    let cancelled = f
+        .rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"Withdrawn during clarification"}),
+        )
+        .await;
+    assert_eq!(cancelled["outcome"]["kind"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["request"]["revision"]["state"], "cancelled");
+
+    let event = f.event(&rid, eid).await;
+    assert_eq!(event["delivery"], "retired", "{event}");
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM delivery_events
+             WHERE event_id='{eid}' AND lease_id IS NULL AND lease_until IS NULL"
+        )),
+        1
+    );
+    assert_eq!(
+        f.number(&format!(
+            "SELECT count(*) FROM delivery_events WHERE request_id='{rid}'"
+        )),
+        1
+    );
+
+    let late_ack = f.rpc("ack", json!({"eventId":eid})).await;
+    assert_eq!(late_ack["delivery"], "retired", "{late_ack}");
+    assert_eq!(f.event(&rid, eid).await["delivery"], "retired");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_preserves_revision_and_authority_checks() {
+    let f = Fixture::new(LOCAL).await;
+    let rid = f.bind(false).await;
+    let revised = f
+        .rpc(
+            "revise",
+            json!({
+                "requestId": rid,
+                "baseRevision": 1,
+                "manifest": {
+                    "presentation": {"title": "Test", "question": "Updated?"},
+                    "evidence": {"attachments": []},
+                    "interaction": {"kind": "response"},
+                    "changeSummary": "Clarify question."
+                }
+            }),
+        )
+        .await;
+    assert_eq!(revised["revision"], 2, "{revised}");
+
+    let stale = f
+        .rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":1,"reason":"Stale attempt"}),
+        )
+        .await;
+    assert_eq!(stale["code"], "stale_revision", "{stale}");
+    assert_eq!(stale["currentRevision"], 2);
+
+    let publisher = f
+        .post(
+            "/v1/credentials",
+            json!({
+                "credentialKind": "publisher",
+                "label": "other-cli",
+                "allowAllProjects": true,
+                "allowedOperations": ["publish"]
+            }),
+        )
+        .await;
+    let other_token = publisher["token"].as_str().unwrap();
+    let cancel_body = json!({"requestId":rid,"baseRevision":2,"reason":"Unauthorized"}).to_string();
+    let cancel_path = format!("/v1/requests/{rid}/cancel");
+
+    let (pub_status, pub_body) = f
+        .send(other_token, "POST", &cancel_path, cancel_body.clone())
+        .await;
+    assert_eq!(pub_status, StatusCode::FORBIDDEN, "{pub_body}");
+
+    let (install_status, install_body) = f.send(&f.agent, "POST", &cancel_path, cancel_body).await;
+    assert_eq!(install_status, StatusCode::FORBIDDEN, "{install_body}");
+
+    let closed = f
+        .rpc(
+            "cancel",
+            json!({"requestId":rid,"baseRevision":2,"reason":"Closed at current revision"}),
+        )
+        .await;
+    assert_eq!(closed["outcome"]["kind"], "cancelled", "{closed}");
+    assert_eq!(closed["request"]["revision"]["state"], "cancelled");
+    assert_eq!(closed["request"]["revision"]["revision"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_cancel_reference_and_expired_requests() {
+    let f = Fixture::new(LOCAL).await;
+    let artifact = f
+        .rpc(
+            "ask",
+            json!({
+                "idempotencyKey": "artifact-cancel",
+                "manifest": {
+                    "interaction": {"kind": "artifact", "whatChanged": "Added preview."},
+                    "presentation": {"question": "Proof preview"},
+                    "evidence": {"attachments": []}
+                }
+            }),
+        )
+        .await;
+    assert_eq!(artifact["state"], "reference", "{artifact}");
+    let art_id = artifact["requestId"].as_str().unwrap();
+
+    let withdrawn = f
+        .rpc(
+            "cancel",
+            json!({"requestId":art_id,"baseRevision":1,"reason":"Withdrawn preview"}),
+        )
+        .await;
+    assert_eq!(withdrawn["outcome"]["kind"], "cancelled", "{withdrawn}");
+    assert_eq!(withdrawn["request"]["revision"]["state"], "cancelled");
+    let art_detail = f.rpc("get", json!({"requestId":art_id})).await;
+    assert_eq!(art_detail["request"]["revision"]["state"], "cancelled");
+
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::seconds(2);
+    let at = expires
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let expiring = f
+        .rpc(
+            "ask",
+            json!({
+                "idempotencyKey": "expiring-cancel",
+                "manifest": {
+                    "presentation": {"title": "Short", "question": "Still relevant?"},
+                    "evidence": {"attachments": []},
+                    "interaction": {"kind": "response"},
+                    "expiresAt": at
+                }
+            }),
+        )
+        .await;
+    assert_eq!(expiring["state"], "staged", "{expiring}");
+    let exp_id = expiring["requestId"].as_str().unwrap();
+
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let expired = f
+        .rpc(
+            "cancel",
+            json!({"requestId":exp_id,"baseRevision":1,"reason":"Too late"}),
+        )
+        .await;
+    assert_eq!(expired["code"], "expired", "{expired}");
+    assert_eq!(expired["currentRevision"], 1);
+
+    let exp_detail = f.rpc("get", json!({"requestId":exp_id})).await;
+    assert_eq!(exp_detail["request"]["revision"]["state"], "staged");
+    assert!(exp_detail["outcome"].is_null());
+}

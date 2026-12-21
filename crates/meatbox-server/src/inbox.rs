@@ -913,40 +913,50 @@ struct Cancel {
 
 async fn cancel(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
-        let command: Cancel = core::decode_write(&input).map_err(Error::validation)?;
-        check_request(&rid, &command.request.request_id)?;
-        let mut r = load(conn, account, caller, &rid)?;
-        if caller.require_owner().is_err() {
-            caller.publisher(&r)?
-        }
-        check_revision(&r, command.request.base_revision)?;
-        text(&json!(command.request.reason))?;
-        r.cancel(&command.request, clock()?)
-            .map_err(Error::validation)?;
-        if let Some(replacement) = &command.replacement_request_id {
-            if replacement.as_str() == rid
-                || load(conn, account, caller, replacement.as_str())?
-                    .identity
-                    .project_id
-                    != r.identity.project_id
-            {
-                return Err(INVALID);
-            }
-            conn.execute(
-                "UPDATE requests SET replacement_request_id=? WHERE request_id=?",
-                params![replacement.as_str(), rid],
-            )?;
-            r.outcome = Some(TerminalOutcome::Superseded);
-            r.revision.state = RequestState::Superseded;
-        } else if command.handled_elsewhere {
-            r.outcome = Some(TerminalOutcome::HandledElsewhere);
-            r.revision.state = RequestState::HandledElsewhere;
-        }
-        events::retire(conn, &rid, None)?;
-        save(conn, &r)?;
-        Ok(Json(json!({"request":r,"outcome":r.outcome})).into_response())
+        Ok(Json(cancel_request(conn, account, caller, &rid, &input)?).into_response())
     })
     .await
+}
+
+pub(super) fn cancel_request(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    rid: &str,
+    input: &Value,
+) -> Result<Value> {
+    let command: Cancel = core::decode_write(input).map_err(Error::validation)?;
+    check_request(rid, &command.request.request_id)?;
+    let mut r = load(conn, account, caller, rid)?;
+    if caller.require_owner().is_err() {
+        caller.publisher(&r)?
+    }
+    check_revision(&r, command.request.base_revision)?;
+    text(&json!(command.request.reason))?;
+    r.cancel(&command.request, clock()?)
+        .map_err(Error::validation)?;
+    if let Some(replacement) = &command.replacement_request_id {
+        if replacement.as_str() == rid
+            || load(conn, account, caller, replacement.as_str())?
+                .identity
+                .project_id
+                != r.identity.project_id
+        {
+            return Err(INVALID);
+        }
+        conn.execute(
+            "UPDATE requests SET replacement_request_id=? WHERE request_id=?",
+            params![replacement.as_str(), rid],
+        )?;
+        r.outcome = Some(TerminalOutcome::Superseded);
+        r.revision.state = RequestState::Superseded;
+    } else if command.handled_elsewhere {
+        r.outcome = Some(TerminalOutcome::HandledElsewhere);
+        r.revision.state = RequestState::HandledElsewhere;
+    }
+    events::retire(conn, rid, None)?;
+    save(conn, &r)?;
+    Ok(json!({"request":r,"outcome":r.outcome}))
 }
 
 async fn answer(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {

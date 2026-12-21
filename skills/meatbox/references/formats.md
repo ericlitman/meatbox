@@ -68,6 +68,15 @@ after a stale response. A staged revision stays private. Use its new revision an
 details to connect the return route. The CLI equivalent is
 `meatbox revise <id> --expected-revision <n> --file update.json [--reply-to-event <id>]`.
 
+For `cancel`, pass the original `context`, `requestId`, the current `baseRevision` and a
+nonblank `reason`. Optionally pass `replacementRequestId` to mark the request `superseded`
+with an owned replacement in the same thread and project, or set `handledElsewhere` to true
+when the decision was made outside Meatbox. Do not combine `replacementRequestId` with
+`handledElsewhere: true`. Cancelling retires pending delivery events and leaves staged
+requests unpublished. Fetch the latest revision with `get` after a `stale_revision` response.
+The CLI equivalent is
+`meatbox cancel <id> --base-revision <n> --reason <text> [--replacement <id> | --handled-elsewhere]`.
+
 ## HTTP requests
 
 `POST /v1/requests` takes `mode` (`publish` or `staged`), `idempotencyKey`, `presentation`,
