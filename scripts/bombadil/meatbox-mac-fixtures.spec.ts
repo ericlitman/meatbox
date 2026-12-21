@@ -61,6 +61,8 @@ function observe(state: MacAppState) {
   const headings = nodes.filter((n) => n.role === "AXHeading").flatMap(nodeTexts);
   const reader = Object.keys(questions).find((k) => headings.includes(questions[k]));
   const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
+  const header = nodes.some((n) => ["AXStaticText", "AXHeading"].includes(n.role ?? "") &&
+    nodeTexts(n).includes("Meatbox"));
   let card = reader ?? "unknown";
   if (modal) {
     if (texts.includes("Upgrade to support schema version 2.")) card = "unsupported";
@@ -74,7 +76,7 @@ function observe(state: MacAppState) {
       inspected = true;
     } else card = "unknown";
   } else if (menu) card = "menu";
-  else if (!reader && texts.includes("Inbox") && !button("Inbox")) card = "inbox";
+  else if (!reader && header && !button("Inbox")) card = "inbox";
 
   const receipt = headings.includes("Your answer") && texts.includes("Agent received");
   const section = texts.slice(texts.indexOf("Your answer")).filter((t) => t !== "Your answer");

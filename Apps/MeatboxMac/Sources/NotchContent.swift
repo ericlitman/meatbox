@@ -123,7 +123,8 @@ struct NotchContent: View {
     private var chrome: some View {
         HStack(spacing: 0) {
             if !surface.detached, surface.page == .inbox {
-                Text("Inbox").font(Appearance.inbox).foregroundStyle(ReaderPalette.attached.text)
+                Text(MeatboxRuntime.appName).font(Appearance.inbox)
+                    .foregroundStyle(ReaderPalette.attached.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 dragHandle
                 HStack(spacing: 6) {
