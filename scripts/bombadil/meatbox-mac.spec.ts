@@ -56,7 +56,7 @@ function observe(state: MacAppState) {
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
     listFocused: false,
     seededSelection: false, rows: [] as string[], queue: [] as string[], headings: [] as string[],
-    scope: "", tag: "",
+    scope: "", tag: "", question: "",
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
@@ -124,6 +124,10 @@ function observe(state: MacAppState) {
   const inbox = !!filter || (!!search && texts.includes("Inbox") && !button("Inbox"));
   const settings = root.title === "Settings";
   const reader = button("Inbox") && readers.length > 0;
+  const heading = nodes.find((n) => n.role === "AXHeading");
+  const unseeded = !settings && !chooser && !other && !inbox && readers.length === 0 &&
+    !!button("Inbox") && !!heading && !texts.includes("Request unavailable") &&
+    !visible.includes("Your answer");
   if ([settings, chooser, other, inbox, reader].filter(Boolean).length > 1) return view;
   if (settings) {
     view.screen = "settings";
@@ -220,6 +224,10 @@ function observe(state: MacAppState) {
           n.role === "AXButton" && label(n) === "Expand"));
       }
     }
+  } else if (unseeded) {
+    view.screen = "unseeded";
+    view.question = typeof heading.value === "string" ? heading.value.trim() : "";
+    target("inbox", button("Inbox"));
   } else if (!reader) {
     view.open = openInbox(state, nodes);
   }
@@ -234,9 +242,11 @@ type View = ReturnType<typeof observe>;
 function facts(
   v: View, baseline: string[], baselineHeadings: string[], sent: boolean, expected: string | null,
 ) {
+  const arrived = v.screen === "unseeded" && !!v.question && !!expected &&
+    (expected === "row:" + v.question || expected.startsWith("row:" + v.question + ", "));
   return {
     baseline, baselineHeadings, sent, expected,
-    screen: v.screen, empty: !v.query, searched: v.query === query,
+    screen: arrived ? expected : v.screen, empty: !v.query, searched: v.query === query,
     rows: v.rows,
     noMatches: v.noMatches, scope: v.scope, headings: v.headings,
     consistent: v.consistent,
@@ -266,7 +276,8 @@ const results = {
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
   send: (s: Facts) => (s.screen === "receipt" && s.cobalt) || (s.expected
     ? s.screen === s.expected
-    : s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
+    : s.screen === "inbox" && !s.rows.includes("disposable") &&
+      (s.scope === "To answer" || s.rows.includes("history"))),
   expand: (s: Facts) => s.screen === "sheet",
   done: (s: Facts) => s.screen === "evidence",
   menu_inbox: (s: Facts) => s.screen === "inbox",
@@ -282,6 +293,7 @@ let hasAnswers = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
+let sentExpected: string | null = null;
 let menuOrigin = "";
 let background = false;
 let pictured = false;
@@ -340,9 +352,8 @@ const controls = extract((raw: JSON) => {
     view.consistent &&= view.headings.every((h) => h === view.scope) &&
       !(completed.has("send") && view.rows.includes("disposable"));
   }
-  if (screen === "inbox" && !view.query && ["All", "To answer"].includes(view.scope) &&
-      view.queue.includes("disposable")) openQueue = view.queue;
-  const expected = expectedNext(openQueue, "disposable");
+  if (screen === "inbox" && view.queue.includes("disposable")) openQueue = view.queue;
+  const expected = pending === "send" ? sentExpected : expectedNext(openQueue, "disposable");
   const state = facts(view, baseline, baselineHeadings, completed.has("send"), expected);
   if (pending && results[pending](state)) {
     completed.add(pending);
@@ -368,6 +379,7 @@ const controls = extract((raw: JSON) => {
   previous = view;
   const moving = view.moving && screen !== "unknown" && screen !== "menu";
   const trigger = pending || moving ? "" : triggerFor(view);
+  if (trigger === "send") sentExpected = expected;
   const waiting = !!pending || moving;
   pending ||= trigger;
   return { ...view, baseline, baselineHeadings, expected, trigger, waiting,
@@ -449,6 +461,7 @@ const goals = actions((): ActionTemplate[] => {
       if (v.cobalt) return choose(needs("cobalt") ? "cobalt" : "send");
       return v.offscreen.cobalt ? choose("cobalt") : [wait];
     case "receipt":
+    case "unseeded":
     case "walkthrough":
     case "review": return choose(back);
     case "evidence":
@@ -494,6 +507,7 @@ const explore = actions((): ActionTemplate[] => {
       if (!v.cobalt || v.completed.includes("send")) add("inbox");
       break;
     case "receipt":
+    case "unseeded":
     case "walkthrough":
     case "review": add("inbox"); break;
   }

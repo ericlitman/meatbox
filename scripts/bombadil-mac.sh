@@ -757,10 +757,6 @@ coverage = dict.fromkeys((
     *("filter_" + key for key in sections),
 ), False)
 
-def expected_next(queue, answered):
-    at = queue.index(answered) + 1 if answered in queue else 0
-    return next((key for key in queue[at:] + queue[:at] if key != answered), None)
-
 def readback_matches():
     ids = json.loads((out / "seed-ids.json").read_bytes())
     cards = json.loads((out / "post-run-readback.json").read_bytes())
@@ -806,7 +802,6 @@ for path in paths:
     stepped = None
     background = opening_bg = inline_web = scrolled = expanded = False
     selected = sent = raised = False
-    open_queue = []
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -878,10 +873,6 @@ for path in paths:
                     pending = None
             else:
                 screen = after["screen"]
-                if (screen == "inbox" and not after["query"]
-                        and after["scope"] in ("All", "To answer")
-                        and "disposable" in after["queue"]):
-                    open_queue = after["queue"]
                 coverage["inbox"] |= screen == "inbox"
                 coverage["settings"] |= screen == "settings"
                 coverage["attachment"] |= screen == "evidence" and after["image"]
@@ -970,10 +961,11 @@ for path in paths:
                             and origin["tag"] == seed_tag):
                         receipt = (screen == "receipt" and after["cobalt"]
                                    and after["tag"] == seed_tag)
-                        expected = expected_next(open_queue, "disposable")
+                        expected = origin["expected"]
                         if (receipt or (screen == expected if expected else (
-                                screen == "inbox" and "history" in after["rows"]
-                                and "disposable" not in after["rows"]))):
+                                screen == "inbox" and "disposable" not in after["rows"]
+                                and (after["scope"] == "To answer"
+                                     or "history" in after["rows"])))):
                             sent = coverage["card_submission"] = True
                             coverage["send_receipt"] |= receipt
                     if (kind == "Press" and screen != source and screen != "unknown"

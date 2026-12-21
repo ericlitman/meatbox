@@ -190,11 +190,11 @@ def summarize(bombadil, out):
                     if tag == "Hover":
                         if (target and target == before["paths"].get("pill")
                                 and not source["peek"]):
-                            pending = (source, tag)
+                            pending = (source, tag, [], [])
                     elif (target and target == before["paths"].get("window")
                           and before["title"] == "Meatbox" and source["detached"]
                           and source["card"] == "artifact"):
-                        pending = (source, tag)
+                        pending = (source, tag, [], [])
                 elif tag in ("Press", "TypeText", "SetValue"):
                     args = action[tag]
                     key = next((k for k, v in before["paths"].items() if v == args["path"]), None)
@@ -206,7 +206,8 @@ def summarize(bombadil, out):
                             edited.add((after["card"], value))
                         pending = None
                     else:
-                        pending = (source, key) if key else None
+                        pending = ((source, key, list(open_queue), before["settled"])
+                                   if key else None)
                 elif tag != "Wait":
                     pending = None
                 if before and before["semantic"]["card"] == "inbox":
@@ -217,7 +218,7 @@ def summarize(bombadil, out):
                     open_queue = controls["queue"]
                 if not pending:
                     continue
-                source, key = pending
+                source, key, frozen_queue, frozen_settled = pending
                 origin = source["card"]
                 if key == "Hover":
                     coverage["hover"] |= after["peek"]
@@ -230,7 +231,7 @@ def summarize(bombadil, out):
                     raised = False
                 entered = origin == "inbox" and key == card
                 successor = expected_next(
-                    [k for k in open_queue if k == origin or k not in ready], origin)
+                    [k for k in frozen_queue if k == origin or k not in ready], origin)
                 if (key == "submit" and origin in writable and opened in (origin, card)
                         and source["canSubmit"] and not source["receipt"]
                         and not source["correcting"]
@@ -301,7 +302,8 @@ def summarize(bombadil, out):
                                                and (card, "Sunrise") in edited)
                 if (ready.get(card) and after["receipt"]
                         and ((key == "submit" and origin == card and not source["correcting"])
-                             or (origin == "inbox" and key == card))):
+                             or (origin == "inbox" and key == card
+                                 and card in frozen_settled))):
                     answer = after["answer"]
                     matched = {
                         "choice": answer == "Approve",
