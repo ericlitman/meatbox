@@ -136,7 +136,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   let previous = 0
   function play(now: number) {
     const elapsed = (now - previous) / 1000
-    if (previous) simulate(elapsed > 0.25 ? dt : elapsed)
+    if (previous) simulate(Math.min(elapsed, 0.25))
     previous = now
     render()
   }

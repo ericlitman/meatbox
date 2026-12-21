@@ -13,9 +13,12 @@ You need macOS 15 or later. Download the signed, notarized universal disk image:
 brew install --cask ericlitman/tap/meatbox
 ```
 
-On first launch, Meatbox starts a local server on port `7420`, installs the bundled agent skill,
-and places the `meatbox` CLI at `~/.local/share/meatbox/bin/meatbox` (linked into `~/.local/bin`
-when on `PATH`; Homebrew also links `meatbox` on your `PATH`).
+If first launch finds no existing Meatbox server on your network, through T3 Code, or synced
+from another device, Meatbox starts a local server on port `7420`, installs the bundled agent
+skill, and places the `meatbox` CLI at `~/.local/share/meatbox/bin/meatbox` (linked into
+`~/.local/bin` when on `PATH`; Homebrew also links `meatbox` on your `PATH`). If the Mac app
+connects to an existing server instead, it skips local setup. Use the prebuilt CLI below if you
+also want the CLI on this Mac.
 
 ## Prebuilt CLI on macOS or Linux (no Rust required)
 

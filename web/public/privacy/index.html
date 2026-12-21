@@ -134,18 +134,50 @@
       <p>
         You run your own Meatbox server on your Mac or another machine you control. When you pair
         the Meatbox app with your server, the app communicates directly with the server address you
-        supply. Your requests, answers, unsent drafts, and attachments stay on your server and on
-        devices you pair with it, except when a publisher configures a webhook return route. Your
-        server then delivers response event notifications, including the selected choice and the
-        thread link when present, to that publisher's endpoint.
+        supply. A local Meatbox server advertises its address on your local network over Bonjour.
       </p>
+
+      <h2>Where your data goes</h2>
+      <p>Your inbox data leaves your server only to:</p>
+      <ul>
+        <li>
+          <strong>Your paired devices and authorized agents or publishers:</strong> Devices you
+          pair, and agents or publishers holding credentials you issue, read requests, answers, and
+          attachment files over MCP, the CLI, or the HTTP API.
+        </li>
+        <li>
+          <strong>Webhook endpoints a publisher configures:</strong> They receive the full response
+          event: your selected choice, any text, notes, pins, or feedback you write, and attachment
+          filenames, media types, sizes, and digests (not the attachment files). Each event also
+          carries request and event identifiers and the thread link. Clarification replies,
+          cancellations, and revision updates are delivered the same way.
+        </li>
+        <li>
+          <strong>T3 Code installations you connect:</strong> The Mac app writes Meatbox's MCP
+          server configuration, including an access credential, into T3 Code. Your server sends T3
+          a wake message containing the account ID, request ID, response event ID, and thread
+          link, either directly or through T3's relay at <code>relay.t3.codes</code> or loopback.
+        </li>
+        <li>
+          <strong>Apple Push Notification service (APNs), if you allow notifications:</strong>
+          Apple receives your device token, account ID, request ID, revision, event sequence
+          number, update time, badge count, and a generic alert ("Meatbox" with "New decision
+          waiting" or "New update ready"). Apple never receives request text or answer content.
+        </li>
+        <li>
+          <strong>iCloud Keychain, if enabled:</strong> Stores and synchronizes your server
+          address, account name, public key, and access credentials, including credentials
+          obtained during device pairing, across your Apple devices.
+        </li>
+      </ul>
 
       <h2>Data stored on your device</h2>
       <ul>
         <li>
-          <strong>Credentials and keys:</strong> Owner enrollment credentials are stored in Apple
-          Keychain and synchronize across your Apple devices through iCloud Keychain when iCloud
-          Keychain is on. Device pairing tokens stay in the local Keychain on each device.
+          <strong>Credentials and keys:</strong> Server access credentials, including owner
+          enrollment credentials and credentials obtained during device pairing, are stored in
+          Apple Keychain. They synchronize across your Apple devices through iCloud Keychain when
+          iCloud Keychain is on.
         </li>
         <li>
           <strong>Cached inbox state:</strong> Cached decisions, attachments, and unsent drafts
@@ -170,7 +202,7 @@
         <li>
           <strong>Push notifications:</strong> Optional. If you allow notifications, Meatbox sends
           your Apple Push Notification device token to your paired Meatbox server so your server can
-          deliver alerts through Apple Push Notification service (APNs).
+          deliver alerts through APNs. Alerts carry only the metadata listed above.
         </li>
         <li>
           <strong>Local network:</strong> Optional. Used to discover a Meatbox server you run on
@@ -181,7 +213,7 @@
       <h2>Analytics, advertising, and third-party tracking</h2>
       <p>
         Meatbox includes no third-party analytics SDKs, no crash-reporting services, no advertising
-        SDKs, and no cross-app tracking. We do not sell, rent, or share user data.
+        SDKs, and no cross-app tracking. We never receive, sell, or rent your data.
       </p>
 
       <h2>Website hosting</h2>

@@ -126,9 +126,8 @@ button[hidden],
 }
 
 main {
-  position: absolute;
-  top: 47%;
-  transform: translateY(-50%);
+  margin-block: auto;
+  padding-bottom: 6dvh;
   font-size: clamp(1rem, 1.65vw, 1.75rem);
   letter-spacing: -0.025em;
 }
@@ -165,8 +164,8 @@ footer {
       radial-gradient(ellipse 55% 36% at 8% 20%, #f3f3f571 48%, transparent 88%), var(--floor);
   }
   main {
-    top: max(64px, 14%);
-    transform: none;
+    margin: clamp(8px, 6dvh, 48px) 0 auto;
+    padding-bottom: 0;
   }
   h1 {
     font-size: clamp(3rem, min(15vw, 10vh), 5rem);
@@ -197,8 +196,8 @@ footer {
   }
   main {
     font-size: min(2.25vw, 0.875rem);
-    top: 46%;
-    transform: translateY(-50%);
+    margin-block: auto;
+    padding-bottom: 0;
   }
   h1 {
     font-size: 7.2vw;
@@ -219,10 +218,6 @@ footer {
 }
 
 @media (max-height: 700px) and (max-aspect-ratio: 6/5) {
-  main {
-    top: 64px;
-    transform: none;
-  }
   h1 {
     margin-bottom: 8px;
   }
@@ -249,26 +244,13 @@ footer {
 .pov-active .overlay::before {
   opacity: 0;
 }
-.pov-active :is(main, footer) {
+.pov-active :is(nav, main, footer) {
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.36s ease, visibility 0s 0.36s;
 }
-.pov-active :is(main, footer) a {
+.pov-active :is(nav, main, footer) :is(a, button) {
   pointer-events: none;
-}
-.pov-active nav:not(:hover, :focus-within) {
-  opacity: 0;
-}
-@media (hover: none) {
-  .pov-active nav:not(:focus-within) :is(a, button) {
-    pointer-events: none;
-  }
-}
-.pov-active nav:is(:hover, :focus-within) {
-  color: white;
-  text-shadow: 0 1px 3px var(--ink);
-  filter: drop-shadow(0 0 2px var(--ink));
 }
 .eyelids {
   position: fixed;
