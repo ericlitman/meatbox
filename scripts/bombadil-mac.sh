@@ -413,13 +413,6 @@ stop_pid() {
   local pid="$1"
   [ -n "$pid" ] || return 0
   kill -TERM "$pid" 2>/dev/null || true
-  local deadline=$((SECONDS + 10))
-  while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
-    sleep 0.25
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL "$pid" 2>/dev/null || true
-  fi
   wait "$pid" 2>/dev/null || true
 }
 
@@ -657,7 +650,10 @@ PY
 }
 
 readback() {
-  require_local_active_account || die "refusing to read outside the local server"
+  if ! require_local_active_account; then
+    printf 'bombadil-mac.sh: refusing to read outside the local server\n' >&2
+    return 1
+  fi
   python3 - "$HELPER_BIN" "$OUT_DIR" <<'PY'
 import json
 import subprocess
@@ -683,7 +679,7 @@ with_seed_helper() {
   if [ "$rc" -eq 0 ]; then
     "$1" || rc=1
   fi
-  exec 3>&- 2>/dev/null || true
+  exec 3>&-
   SEED_FIFO_OPEN=0
   stop_pid "$SEED_HELPER_PID"
   SEED_HELPER_PID=""

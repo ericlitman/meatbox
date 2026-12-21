@@ -231,6 +231,8 @@ function observe(state: MacAppState) {
     target("inbox", button("Inbox"));
   } else if (!reader) {
     view.open = openInbox(state, nodes);
+    const peek = buttons.find((n) => available(n) && matches(n, "Open Inbox"));
+    if (!view.open.length && peek?.path) view.open = [press(peek.path)];
   }
   const area = controls.find((n) => n.role === "AXScrollArea");
   target("scroll", area);
@@ -298,6 +300,11 @@ let lastScreen = "";
 let hasAnswers = false;
 let sawDisposable = false;
 let exploring = false;
+let inboxKey = "";
+let stale = 0;
+let scanUp = false;
+let sawTop = false;
+let scannedOpen = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
@@ -392,16 +399,44 @@ const controls = extract((raw: JSON) => {
   if (trigger === "send") sentExpected = expected;
   const waiting = !!pending || moving;
   pending ||= trigger;
+  const cleanInbox = screen === "inbox" && !view.query && view.scope === "All";
+  if (cleanInbox) {
+    if (!view.paths.scroll || !view.scrollHeight) {
+      sawTop = true;
+      scannedOpen = true;
+    }
+    const key = JSON.stringify([view.headings, view.rows, Object.keys(view.paths).sort()]);
+    if (!inboxKey) scanUp = !view.headings.includes("To answer");
+    if (!pending && !view.moving && !exploring && inboxKey && key === inboxKey) {
+      stale += 1;
+      if (stale >= 2) {
+        if (scanUp) sawTop = true;
+        else if (sawTop) scannedOpen = true;
+        scanUp = !scanUp;
+        stale = 0;
+      }
+    } else {
+      stale = 0;
+    }
+    if (view.headings.includes("To answer")) sawTop = true;
+    if (sawTop && view.headings.includes("Answered")) scannedOpen = true;
+    inboxKey = key;
+  } else {
+    inboxKey = "";
+    stale = 0;
+    if (!scannedOpen) sawTop = false;
+  }
   const goalsDone = requiredPhases.every((phase) => completed.has(phase)) &&
     setup &&
+    (sawDisposable || scannedOpen) &&
     (!sawDisposable || (completed.has("send") && history)) &&
     (!(hasAnswers || sawDisposable) || completed.has("answered"));
-  exploring ||= screen === "inbox" && !view.query && view.scope === "All" && goalsDone;
+  exploring = (exploring || cleanInbox) && goalsDone;
   return {
     ...view, baseline, baselineHeadings, expected, trigger, waiting,
     completed: [...completed],
     background, pictured, inline, hasAnswers, history, returning, setup,
-    sawDisposable, exploring,
+    sawDisposable, exploring, scanUp, sawTop, scannedOpen,
   };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
@@ -436,6 +471,8 @@ export const settingsRaised = transition("window_raise");
 export const settingsClosed = transition("window_close");
 
 const wait = { Wait: {} };
+const pageScroll = (path: string, height: number, up: boolean) =>
+  ({ Scroll: { path, deltaY: up ? height : -height } });
 const isPriorityOne = (v: typeof controls.current) =>
   v.waiting || v.trigger !== "" ||
   v.screen === "unknown" || v.screen === "menu" || v.screen === "sheet";
@@ -455,7 +492,11 @@ const goals = actions((): ActionTemplate[] => {
     case "": break;
     default: return [press(p[v.trigger])];
   }
-  if (v.screen === "unknown") return v.open.length ? v.open : [wait];
+  const needs = (phase: Phase) => !v.completed.includes(phase);
+  if (v.screen === "unknown") {
+    if (p.file && v.isTarget && (!v.open.length || needs("menu_inbox"))) return [press(p.file)];
+    return v.open.length ? v.open : [wait];
+  }
   if (v.screen === "menu") return ["Escape"];
   if (v.screen === "sheet") {
     return p.web && v.webHeight
@@ -463,7 +504,6 @@ const goals = actions((): ActionTemplate[] => {
   }
   const choose = (name: string) => p[name] ? [press(p[name])] :
     v.offscreen[name] ? [scroll(v.offscreen[name])] : [wait];
-  const needs = (phase: Phase) => !v.completed.includes(phase);
   const back = needs("menu_inbox") && p.file ? "file" : "inbox";
   switch (v.screen) {
     case "inbox": {
@@ -489,7 +529,10 @@ const goals = actions((): ActionTemplate[] => {
       const hidden = names.find((k) => v.offscreen[k]);
       if (hidden) return [scroll(v.offscreen[hidden])];
       if (names.some((k) => rowGoals.includes(k)) && p.scroll && v.scrollHeight) {
-        return [scroll({ path: p.scroll, height: v.scrollHeight, up: false })];
+        return [pageScroll(p.scroll, v.scrollHeight, v.scanUp)];
+      }
+      if (!names.length && !v.sawDisposable && !v.scannedOpen && p.scroll && v.scrollHeight) {
+        return [pageScroll(p.scroll, v.scrollHeight, !v.sawTop)];
       }
       return [wait];
     }
