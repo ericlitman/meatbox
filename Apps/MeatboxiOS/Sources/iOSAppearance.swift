@@ -40,5 +40,6 @@ enum Appearance {
     static let effect = Font.subheadline
     static let metadata = Font.footnote.weight(.medium)
     static let action = Font.body.weight(.semibold)
+    static let headings = [question, subject, section]
     static let leading: CGFloat = 3
 }

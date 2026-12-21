@@ -12,7 +12,11 @@ description: >-
 2. Pick a [creation example](references/examples.md) that fits the decision. Use a permission
    for spending, a choice for advice and a response for wording or facts.
 3. Ask one direct question that names the action and its subject. Put the deciding observation
-   in `lead`. Add the source, date and supporting facts in `context`.
+   in `lead`. Give the source, date and supporting facts in `context`. Keep it short. Use
+   Markdown paragraphs, `#` headings or lists starting with `-` or `1.`. Avoid one long block.
+   Rust warns with `unstructured_context` when trimmed context exceeds 240 Unicode scalar
+   values without structure. Put multi-item breakdowns, tables and long context in an
+   [HTML brief](references/formats.md#html-briefs).
 4. Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
    comparisons neutral. For consequential actions, write the risk and how to recover.
 5. Name each attachment and describe what it shows. For before/after pairs, competing designs

@@ -73,10 +73,12 @@ private struct SampleContent: View {
                         BriefEvidence(request: source.request, item: transcript.attachment,
                                       files: store)
                     }
+                    .fullRowDisclosure()
                 } else if let transcript, transcript.source == sample.transcript {
                     DisclosureGroup("Transcript") {
                         Text(verbatim: transcript.text).readingText()
                     }
+                    .fullRowDisclosure()
                 }
                 if sample.presentation == .brief || ready || content != nil || still != nil {
                     notes

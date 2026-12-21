@@ -203,6 +203,7 @@ struct SetupProjectPicker: View {
                         .foregroundStyle(palette.metadata)
                 }
             }
+            .fullRowDisclosure()
             .font(Appearance.metadata).padding(.horizontal, 18).padding(.vertical, 8)
             ReaderDivider()
             if let problem = session.problem {

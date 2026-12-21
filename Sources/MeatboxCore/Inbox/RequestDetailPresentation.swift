@@ -217,48 +217,6 @@ public extension Choice {
     }
 }
 
-public enum BackgroundRun: Equatable, Sendable {
-    case text(String)
-    case code(String)
-    case strong(String)
-    case emphasis(String)
-
-    public static func runs(in source: String) throws -> [BackgroundRun] {
-        let inline = try NSRegularExpression(pattern: #"`([^`\n]+)`|"#
-            + #"(?<![\w*/])\*\*(?=[^\s*/])([^\n]+?)(?<=[^\s*/])\*\*(?![\w*/])|"#
-            + #"(?<![\w*/])\*(?=[^\s*/])([^*\n]+?)(?<=[^\s*/])\*(?![\w*/])"#)
-        let kinds = [code, strong, emphasis]
-        var runs: [BackgroundRun] = []
-        func append(_ text: String) {
-            if case let .text(last)? = runs.last {
-                runs[runs.count - 1] = .text(last + text)
-            } else if !text.isEmpty {
-                runs.append(.text(text))
-            }
-        }
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
-        for (index, line) in lines.enumerated() {
-            append(index > 0 ? "\n" : "")
-            var rest = line
-            if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
-                append("• ")
-                rest = rest.dropFirst(2)
-            }
-            let text = String(rest) as NSString
-            var cursor = 0
-            for match in inline.matches(in: text as String, range: NSRange(0 ..< text.length)) {
-                append(text.substring(with: NSRange(cursor ..< match.range.location)))
-                for (group, kind) in zip(1..., kinds) where match.range(at: group).length > 0 {
-                    runs.append(kind(text.substring(with: match.range(at: group))))
-                }
-                cursor = NSMaxRange(match.range)
-            }
-            append(text.substring(from: cursor))
-        }
-        return runs
-    }
-}
-
 public extension Attachment {
     var isHTML: Bool {
         BlindMetadataSanitizer.mimeType(mediaType) == "text/html"

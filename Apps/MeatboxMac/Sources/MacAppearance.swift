@@ -42,6 +42,7 @@ enum Appearance {
     static let effect = Font.system(size: 13.5)
     static let metadata = Font.system(size: DesignTokens.metadata, weight: .medium)
     static let action = Font.system(size: DesignTokens.body, weight: .semibold)
+    static let headings = [subject, action, section]
     static let leading: CGFloat = 3.5
 
     static func comparisonHeight(_ available: CGFloat) -> CGFloat {
