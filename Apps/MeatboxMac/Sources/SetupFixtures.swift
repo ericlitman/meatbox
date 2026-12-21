@@ -31,7 +31,7 @@ enum SetupFixtures {
                 case "device":
                     session.step = .deviceApproval
                     session.code = "1ABC-2345"
-                    session.approving = "Office Mac"
+                    session.approving = office.account
                 case "other-host":
                     session.step = .otherHost
                     session.linkedHosts = [

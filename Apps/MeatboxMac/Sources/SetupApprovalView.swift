@@ -30,24 +30,30 @@ struct SetupApprovalView: View {
                         .buttonStyle(ReaderButton(primary: true))
                 }
             }
-        } else if let offer = session.offer {
-            Text("Connect to \(offer.accountDisplayName)?").font(Appearance.subject)
-            Text(offer.publicUrl.serverAddress).foregroundStyle(palette.detail)
-            Button("Connect", action: session.join)
-                .buttonStyle(ReaderButton(primary: true)).disabled(session.busy)
-        } else if let code = session.code {
-            Text("Approve on \(session.approving)").font(Appearance.subject)
-            Text("Check that the code on the other device matches this one.")
+        } else if session.step == .deviceApproval {
+            Text("Approve on \(session.approving?.name ?? "")").font(Appearance.subject)
+            Text("Approve this Mac in Meatbox on a paired device if the codes match.")
                 .foregroundStyle(palette.detail)
-            Text(code).font(.title.monospaced()).frame(maxWidth: .infinity)
+            if let code = session.code {
+                Text(code).font(.title.monospaced()).frame(maxWidth: .infinity)
+                HStack {
+                    spinner
+                    Text("Waiting for approval…").font(Appearance.metadata)
+                }
+            } else if session.busy {
+                HStack {
+                    spinner
+                    Text("Requesting approval…").font(Appearance.metadata)
+                }
+            }
             HStack {
-                spinner
-                Text("Waiting for approval…").font(Appearance.metadata)
+                if let account = session.approving {
+                    Button("Use a pairing code instead") { session.useCode(account) }
+                        .buttonStyle(ReaderButton.quiet)
+                }
                 Spacer()
                 Button("Cancel", action: session.back).buttonStyle(ReaderButton())
             }
-        } else if session.busy {
-            ProgressView("Requesting approval…")
         }
     }
 }

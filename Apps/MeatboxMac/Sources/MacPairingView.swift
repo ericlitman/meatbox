@@ -6,13 +6,15 @@ struct MacPairingView: View {
     let surface: MacSurface
 
     var body: some View {
-        PairingForm(link: $workspace.pairingLink, server: workspace.current?.endpoint,
+        PairingForm(link: $workspace.pairingLink, draft: $workspace.pairingDraft,
+                    server: workspace.current?.endpoint,
                     localAvailable: workspace.health != nil, device: "Meatbox for Mac",
                     servers: workspace.discoveredServers.filter { server in
                         !workspace.accounts.contains { $0.id == server.account.id }
                     },
                     requestApproval: { account, display in
                         try await workspace.requestApproval(account, display: display)
+                        workspace.pairingDraft = PairingDraft()
                     },
                     cancel: nil,
                     verify: workspace.verify, join: { link, offer, device in

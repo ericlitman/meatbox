@@ -36,6 +36,7 @@ final class MacWorkspace {
     private(set) var manualRefreshes = 0
     var message: String?
     var pairingLink = ""
+    var pairingDraft = PairingDraft()
     private(set) var reviews: [RequestId: MacReview] = [:]
     private var requested: SavedAccount?
     private(set) var joining = false
@@ -354,6 +355,7 @@ extension MacWorkspace {
             coordinator?.resetSurfaces()
         }
         confirmation = nil
+        pairingDraft = PairingDraft()
         reviews.removeAll()
         current = nil
         media = nil
