@@ -45,7 +45,7 @@ private struct NotificationModel {
         }
     }
 
-    mutating func verify(_ command: Int, context: PropertyContext) async throws {
+    mutating func verify(_ command: Int, context: PropertyContext) throws {
         let event = events[command >= 9 ? command % events.count : events.count - 1]
         let account = original.authority.recipientId
         let active = switched ? other : account
@@ -74,12 +74,9 @@ private struct NotificationModel {
         )
         try context.assert(changes.badge == (eligible ? 1 : 0))
         try context.assert(changes.remove.isEmpty == (eligible && current))
-        let server = PushFixture(live, account: account)
-        let route = await NotificationRouteResolver.resolve(
-            event, transport: server, activeAccountId: { active }, now: { now }
+        let route = NotificationRouteResolver.resolve(
+            event, in: cache, activeAccountId: active, now: now
         )
-        let refreshes = await server.refreshes
-        try context.assert(refreshes == (switched ? 0 : 1))
         let expectedRoute: NotificationRoute = switch (switched, request.revision.state) {
         case (true, _): .unavailable(.wrongAccount)
         case (_, .answered): .receipt(event.requestId, revision: request.revision.revision,
@@ -92,38 +89,23 @@ private struct NotificationModel {
     }
 }
 
-@Test func notificationPolicyModel() async throws {
+@Test func notificationPolicyModel() throws {
     let base = try mixedRequests()[1]
     let commands = Gen.array(Gen.int(in: 0 ... 16), minLength: 3, maxLength: 36)
-    try await checkPropertyAsync(commands, seed: 1717, maxRuns: 64) { context, actions in
+    try checkProperty(commands, seed: 1717, maxRuns: 64) { context, actions in
         var model = try NotificationModel(base)
         for action in actions {
             try model.step(action)
-            try await model.verify(action, context: context)
+            try model.verify(action, context: context)
         }
     }
 }
 
-@Test @MainActor func notificationRoutesAndPrivacy() async throws {
+@Test func notificationPrivacy() throws {
     let requests = try mixedRequests()
     let base = requests[1]
     let event = NotificationEvent(request: base, eventSeq: 2)
     let account = event.accountId
-    let server = PushFixture(snapshot([base]), account: account)
-    func resolve() async -> NotificationRoute {
-        await NotificationRouteResolver.resolve(event, transport: server,
-                                                activeAccountId: { account })
-    }
-    #expect(await resolve() == .unavailable(.refreshFailed))
-    let replacement = try altered(base, field: "identity", key: "requestId",
-                                  value: .string("replacement"))
-    await server.update(snapshot([base.updating(.superseded), replacement], cursor: 4),
-                        replacement: replacement.identity.requestId)
-    #expect(await resolve() == .receipt(event.requestId, revision: event.revision,
-                                        state: .superseded))
-    await server.update(snapshot([base.updating(.expired)], cursor: 5))
-    #expect(await resolve() == .receipt(event.requestId, revision: event.revision,
-                                        state: .expired))
     let artifact = try #require(requests.first { InteractionKind($0.interaction) == .artifact })
     var cache = InboxCache()
     try cache.reset(snapshot([artifact, base], cursor: 5), account: account)
@@ -141,17 +123,9 @@ private struct NotificationModel {
 }
 
 @Test @MainActor func registrationAndReconciliation() async throws {
-    let request = try mixedRequests()[1]
-    let account = request.authority.recipientId
-    let server = PushFixture(snapshot([request]), account: account)
-    let center = NotificationFixture()
-    let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
-    defer { defaults.removePersistentDomain(forName: name) }
-    let controller = try NotificationController(
-        transport: server, center: center, deviceId: DeviceId("test"),
-        platform: .ios, environment: .sandbox, foreground: { true }, preferences: defaults
-    )
+    let harness = try ControllerHarness()
+    let request = harness.request
+    let (center, server, controller) = (harness.center, harness.server, harness.controller)
     await controller.reconnect()
     controller.registrationFailed(NSError(domain: NSCocoaErrorDomain, code: 3000))
     #expect(controller.state.registration == .missingEntitlement)
@@ -162,26 +136,30 @@ private struct NotificationModel {
     #expect(await server.tokens == ["00ff", "01"])
     #expect(controller.state.serverAcceptedAt != nil && controller.state.clientObservedAt == nil)
     let event = NotificationEvent(request: request, eventSeq: 1)
-    var cache = InboxCache()
-    try cache.reset(snapshot([request]), account: account)
+    #expect(await harness.refresh())
+    let cache = harness.store.cache
     let change = SyncChange(seq: 1, request: .supported(request), deliveryState: nil, draft: nil)
     await controller.foregroundSync(change, cache: cache)
     #expect(center.alerts.count == 1)
     #expect(await !controller.foregroundPush(event, title: "Atelier",
                                              body: "What would you change?"))
     center.events = ["one": event]
-    await controller.reconnect()
+    #expect(await harness.refresh())
     #expect(center.badge == 1 && controller.state.clientObservedAt != nil)
     let surface = UUID()
     await controller.setActiveReview(event.requestId, surface: surface)
     await controller.readerDismissed(surface: surface)
     #expect(await server.leases == [event.requestId, nil])
-    await server.update(snapshot([request.updating(.answered)], cursor: 2))
-    await controller.reconnect()
+    await server.publish(request.updating(.answered), seq: 2)
+    #expect(await harness.refresh())
     #expect(center.badge == 0 && center.events.isEmpty)
     await controller.tapped(event)
     #expect(controller.route == .receipt(event.requestId, revision: event.revision,
                                          state: .answered))
+    await server.waitForChangeCall(4)
+    while harness.store.refreshing {
+        await Task.yield()
+    }
     center.allowed = false
     await controller.reconnect()
     #expect(controller.state.permission == .denied)

@@ -5,12 +5,16 @@ actor PushFixture: PushInboxTransport {
     nonisolated let accountId: AccountId?
     var current: SyncSnapshot
     var replacement: RequestId?
-    private(set) var refreshes = 0
+    private(set) var snapshots = 0
+    private(set) var changes = 0
+    private var log: [SyncChange] = []
+    private var holdingChanges = false
+    private var failingChanges = false
+    private var changeWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var leases: [RequestId?] = []
     private(set) var registrations: [PushRegistration] = []
     private(set) var deletedDevices: [DeviceId] = []
     private var holdingRegistrations = false
-    private var holdingSnapshot = false
     private var holdingDeletes = false
     private var failingDeletes = false
     private var failingRegistrations = false
@@ -46,8 +50,29 @@ actor PushFixture: PushInboxTransport {
         holdingRegistrations = true
     }
 
-    func holdNextSnapshot() {
-        holdingSnapshot = true
+    func publish(_ request: DecisionRequest, seq: UInt64) {
+        log.append(SyncChange(seq: seq, request: .supported(request), deliveryState: nil,
+                              draft: nil))
+        let others = current.requests.compactMap { row -> DecisionRequest? in
+            guard case let .supported(other) = row,
+                  other.identity.requestId != request.identity.requestId else { return nil }
+            return other
+        }
+        current = MeatboxCoreTests.snapshot(others + [request], cursor: seq)
+    }
+
+    func holdNextChanges() {
+        holdingChanges = true
+    }
+
+    func waitForChangeCall(_ count: Int) async {
+        while changes < count {
+            await withCheckedContinuation { changeWaiters.append($0) }
+        }
+    }
+
+    func failChanges(_ failing: Bool) {
+        failingChanges = failing
     }
 
     func holdDeletes() {
@@ -79,14 +104,9 @@ actor PushFixture: PushInboxTransport {
         await withCheckedContinuation { held.append($0) }
     }
 
-    func snapshot() async -> SyncSnapshot {
-        refreshes += 1
-        let captured = current
-        if holdingSnapshot {
-            holdingSnapshot = false
-            await hold()
-        }
-        return captured
+    func snapshot() -> SyncSnapshot {
+        snapshots += 1
+        return current
     }
 
     func replacementRequestId(for _: RequestId) -> RequestId? {
@@ -129,8 +149,24 @@ actor PushFixture: PushInboxTransport {
         return try JSONDecoder().decode(PushStatus.self, from: data)
     }
 
-    func changes(cursor _: UInt64) throws -> SyncPage {
-        throw InboxError.invalidCursor
+    func changes(cursor: UInt64) async throws -> SyncPage {
+        changes += 1
+        for waiter in changeWaiters {
+            waiter.resume()
+        }
+        changeWaiters = []
+        let page = SyncPage(cursor: current.cursor, hasMore: false,
+                            configVersion: current.configVersion,
+                            changes: log.filter { $0.seq > cursor })
+        let fails = failingChanges
+        if holdingChanges {
+            holdingChanges = false
+            await hold()
+        }
+        if fails {
+            throw URLError(.notConnectedToInternet)
+        }
+        return page
     }
 
     func config(etag _: String?) -> (config: InboxConfig, etag: String)? {
@@ -149,9 +185,16 @@ final class NotificationFixture: NotificationCenterClient {
     var badge: Int?
     var foreground = true
     var allowed = true
-    func attach(_: NotificationController) {}
+    var refreshCalls = 0
+    weak var controller: NotificationController?
+    func attach(_ controller: NotificationController) {
+        self.controller = controller
+    }
+
     var determined = true
     var prompts = 0
+    private(set) var permissionChecks = 0
+    private var permissionWaiters: [CheckedContinuation<Void, Never>] = []
     var registrations = 0
     var holdingBadges = false
     private(set) var heldBadge: CheckedContinuation<Void, Never>?
@@ -177,7 +220,18 @@ final class NotificationFixture: NotificationCenterClient {
         heldBadge = nil
     }
 
+    func checkedPermission(_ count: Int) async {
+        while permissionChecks < count {
+            await withCheckedContinuation { permissionWaiters.append($0) }
+        }
+    }
+
     func permission(request: Bool) -> NotificationPermission {
+        permissionChecks += 1
+        for waiter in permissionWaiters {
+            waiter.resume()
+        }
+        permissionWaiters = []
         if request {
             prompts += 1
             determined = true

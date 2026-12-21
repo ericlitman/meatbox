@@ -5,6 +5,9 @@ import Observation
 open class NotificationController: NSObject {
     public internal(set) var state = NotificationState()
     public internal(set) var route: NotificationRoute?
+    let store: InboxStore?
+    let refreshStore: (@MainActor (NotificationEvent?) async -> Bool)?
+    let now: @MainActor () -> Date
     let transport: any PushInboxTransport
     private let transportFor: @MainActor (AccountId) -> (any PushInboxTransport)?
     let center: any NotificationCenterClient
@@ -36,8 +39,13 @@ open class NotificationController: NSObject {
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
         foreground: @escaping @MainActor () -> Bool, preferences: UserDefaults = .standard,
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil },
-        leaseRenewal: Duration = .seconds(60)
+        leaseRenewal: Duration = .seconds(60), store: InboxStore? = nil,
+        refreshInbox: (@MainActor (NotificationEvent?) async -> Bool)? = nil,
+        now: @escaping @MainActor () -> Date = Date.init
     ) {
+        self.store = store
+        refreshStore = refreshInbox
+        self.now = now
         self.transport = transport
         self.transportFor = transportFor
         self.center = center
@@ -266,7 +274,5 @@ public extension NotificationController {
             guard generation == registrationGeneration else { return }
             state.capability = status
         }
-        guard let refreshed = await refreshedCache() else { return }
-        await reconcile(refreshed, freshness: .live)
     }
 }

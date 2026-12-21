@@ -16,7 +16,7 @@ public protocol NotificationCenterClient: AnyObject {
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
-    private let received: @MainActor () -> Void
+    private let received: @MainActor (NotificationEvent) async -> Bool
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
     private var generation = 0
@@ -24,7 +24,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 
     public init(
         _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void,
-        received: @escaping @MainActor () -> Void
+        received: @escaping @MainActor (NotificationEvent) async -> Bool
     ) {
         self.center = center
         startRegistration = register
@@ -124,8 +124,13 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 }
 
 extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
-    private func receivedPush() {
-        received()
+    private func presentRemotePush(
+        _ event: NotificationEvent, title: String, body: String
+    ) async -> Bool {
+        guard let current = controller, current.accepts(event) else { return false }
+        let refreshed = await received(event)
+        guard refreshed, controller === current, current.accepts(event) else { return false }
+        return await current.foregroundPush(event, title: title, body: body)
     }
 
     public nonisolated func userNotificationCenter(
@@ -133,12 +138,11 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
         guard let event = NotificationEvent(userInfo: content.userInfo) else { return [] }
-        guard await controller?.accepts(event) == true else { return [] }
         if notification.request.trigger is UNPushNotificationTrigger {
-            await receivedPush()
-            let (title, body) = (content.title, content.body)
-            guard await controller?.foregroundPush(event, title: title, body: body) == true
+            guard await presentRemotePush(event, title: content.title, body: content.body)
             else { return [] }
+        } else if await controller?.accepts(event) != true {
+            return []
         }
         return [.banner, .list]
     }

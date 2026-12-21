@@ -10,33 +10,46 @@ public enum NotificationRoute: Equatable, Sendable {
     }
 }
 
+extension DecisionRequest {
+    func coversVersion(of event: NotificationEvent) -> Bool {
+        revision.revision > event.revision ||
+            (revision.revision == event.revision && revision.updatedAt >= event.updatedAt)
+    }
+}
+
+extension InboxCache {
+    func coversCursorAndVersion(of event: NotificationEvent) -> Bool {
+        guard let cursor, cursor >= event.eventSeq else { return false }
+        guard let request = requests[event.requestId] else { return true }
+        return request.revision.state != .staged && request.coversVersion(of: event)
+    }
+
+    func coveredRequest(for event: NotificationEvent, accountId: AccountId?) -> DecisionRequest? {
+        guard event.accountId == accountId, coversCursorAndVersion(of: event),
+              let request = requests[event.requestId],
+              request.authority.recipientId == event.accountId else { return nil }
+        return request
+    }
+}
+
 public enum NotificationRouteResolver {
-    @MainActor
     public static func resolve(
-        _ event: NotificationEvent, transport: any PushInboxTransport,
-        activeAccountId: () -> AccountId?, now: () -> Date = Date.init
-    ) async -> NotificationRoute {
-        guard event.accountId == activeAccountId(), transport.accountId == event.accountId
-        else { return .unavailable(.wrongAccount) }
-        do {
-            let snapshot = try await transport.snapshot()
-            guard event.accountId == activeAccountId() else { return .unavailable(.wrongAccount) }
-            guard snapshot.cursor >= event.eventSeq else { return .unavailable(.refreshFailed) }
-            var cache = InboxCache()
-            try cache.reset(snapshot, account: event.accountId)
-            guard let request = cache.requests[event.requestId],
-                  request.revision.state != .staged else { return .unavailable(.noLongerActive) }
-            guard request.revision.revision >= event.revision else {
-                return .unavailable(.refreshFailed)
-            }
-            let detail = RequestDetailPresentation(request, cache: cache, now: now())
-            let revision = request.revision.revision
-            return detail.status.editable
-                ? .review(event.requestId, revision: revision)
-                : .receipt(event.requestId, revision: revision, state: request.revision.state)
-        } catch {
+        _ event: NotificationEvent, in cache: InboxCache,
+        activeAccountId: AccountId?, now: Date = Date()
+    ) -> NotificationRoute {
+        guard event.accountId == activeAccountId else { return .unavailable(.wrongAccount) }
+        guard let cursor = cache.cursor, cursor >= event.eventSeq else {
             return .unavailable(.refreshFailed)
         }
+        guard let request = cache.requests[event.requestId],
+              request.authority.recipientId == event.accountId,
+              request.revision.state != .staged else { return .unavailable(.noLongerActive) }
+        guard request.coversVersion(of: event) else { return .unavailable(.refreshFailed) }
+        let detail = RequestDetailPresentation(request, cache: cache, now: now)
+        let revision = request.revision.revision
+        return detail.status.editable
+            ? .review(event.requestId, revision: revision)
+            : .receipt(event.requestId, revision: revision, state: request.revision.state)
     }
 
     public static func replacement(

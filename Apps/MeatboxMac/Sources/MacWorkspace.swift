@@ -117,26 +117,30 @@ final class MacWorkspace {
         await refresh()
     }
 
-    func refresh() async {
-        guard !switching else { return }
+    @discardableResult func refresh(for event: NotificationEvent? = nil) async -> Bool {
+        guard !switching else { return false }
+        var refreshed = false
         if let store {
             do {
-                try await store.refresh()
+                try await store.refresh(for: event)
+                refreshed = true
             } catch {
-                guard self.store === store else { return }
-                if store.failure == nil {
+                if self.store === store, store.failure == nil {
                     report(error)
                 }
             }
-            guard self.store === store else { return }
+            guard self.store === store else { return false }
             await reconcileEndpoint()
+            guard self.store === store else { return false }
             do { try reloadReviews() } catch { report(error) }
             await notifications?.reconcile(store.cache, freshness: store.freshness)
+            guard self.store === store else { return false }
         } else {
             await checkLocalHealth()
         }
         monitorApprovals()
         coordinator?.updateAttention()
+        return refreshed
     }
 
     func reloadReviews() throws {
@@ -144,11 +148,7 @@ final class MacWorkspace {
         reviews = reviews.filter { requests[$0.key] != nil }
         var firstError: Error?
         for review in reviews.values {
-            do {
-                try review.reload()
-            } catch {
-                firstError = firstError ?? error
-            }
+            do { try review.reload() } catch { firstError = firstError ?? error }
         }
         if let firstError {
             throw firstError
@@ -274,22 +274,24 @@ extension MacWorkspace {
         current = account
         Task {
             await verifyOwner()
-            if current == account {
-                await updateT3(.refresh)
-            }
+            guard current == account else { return }
+            await updateT3(.refresh)
         }
         store = sessions.inbox
         media = attachments
-        notifications = try sessions.transport.flatMap { transport in
-            try alerts.map { client in
-                try MacNotificationController(
-                    client: client, transport: transport, deviceId: .installed(),
-                    foreground: { [weak self] in
-                        NSApp.isActive || self?.coordinator?.panel.active == true
-                    },
-                    transportFor: { [weak self] in self?.pushTransport(for: $0) }
-                )
-            }
+        if let transport = sessions.transport, let alerts {
+            notifications = try MacNotificationController(
+                client: alerts, transport: transport, deviceId: .installed(),
+                foreground: { [weak self] in
+                    NSApp.isActive || self?.coordinator?.panel.active == true
+                },
+                transportFor: { [weak self] in self?.pushTransport(for: $0) },
+                store: sessions.inbox,
+                refreshInbox: { [weak self, weak inbox = sessions.inbox] event in
+                    guard let self, let inbox, store === inbox else { return false }
+                    return await refresh(for: event)
+                }
+            )
         }
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }

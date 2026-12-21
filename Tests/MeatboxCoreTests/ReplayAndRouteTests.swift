@@ -239,6 +239,59 @@ func desktopBriefRequest(_ html: Data) throws -> DecisionRequest {
                                               revision: request.revision.revision, state: state)
         var cache = InboxCache()
         try cache.reset(snapshot([request.updating(state)]), account: request.authority.recipientId)
+        let event = NotificationEvent(request: request, eventSeq: 1)
+        #expect(NotificationRouteResolver.resolve(event, in: cache,
+                                                  activeAccountId: event.accountId) == route)
         #expect(route.confirmed(by: cache) == route)
     }
+}
+
+@Test func notificationRouteRequiresCursorVersionAndRecipient() throws {
+    let request = try mixedRequests()[1]
+    let event = NotificationEvent(request: request, eventSeq: 2)
+    let newer = try altered(request, field: "revision", key: "revision",
+                            value: .number(Decimal(event.revision + 1)))
+    let later = try request.updating(.open, updatedAt: Timestamp("2099-01-01T00:00:00Z"))
+    let failed = NotificationRoute.unavailable(.refreshFailed)
+    let missing = NotificationRoute.unavailable(.noLongerActive)
+    let review = NotificationRoute.review(event.requestId, revision: event.revision)
+    let rows = [
+        ([request], 1, event, failed),
+        ([], 2, event, missing),
+        ([request.updating(.staged)], 2, event, missing),
+        ([request], 2, NotificationEvent(request: newer, eventSeq: 2), failed),
+        ([request], 2, NotificationEvent(request: later, eventSeq: 2), failed),
+        ([request], 2, event, review),
+        ([later], 2, event, review),
+        (
+            [newer],
+            2,
+            event,
+            NotificationRoute.review(event.requestId, revision: event.revision + 1)
+        ),
+    ]
+    for (requests, cursor, tap, expected) in rows {
+        var cache = InboxCache()
+        try cache.reset(snapshot(requests, cursor: UInt64(cursor)), account: event.accountId)
+        #expect(NotificationRouteResolver.resolve(tap, in: cache,
+                                                  activeAccountId: event.accountId) == expected)
+        #expect(NotificationRouteResolver.resolve(tap, in: cache, activeAccountId: nil)
+            == .unavailable(.wrongAccount))
+    }
+}
+
+@Test func pendingAnswerOpensReceiptFromNotification() throws {
+    let request = try mixedRequests()[1]
+    let event = NotificationEvent(request: request, eventSeq: 1)
+    var cache = InboxCache()
+    try cache.reset(snapshot([request]), account: event.accountId)
+    let answer = try AnswerSubmission.checked(.respond("Done"), for: request)
+    cache.journal = [PendingSubmission(operation: .answer(answer))]
+    let route = NotificationRouteResolver.resolve(
+        event,
+        in: cache,
+        activeAccountId: event.accountId
+    )
+    #expect(route == .receipt(event.requestId, revision: event.revision, state: .open))
+    #expect(route.confirmed(by: cache) == route)
 }

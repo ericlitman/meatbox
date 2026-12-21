@@ -6,7 +6,7 @@
     public final class InboxStore {
         public private(set) var cache = InboxCache()
         public private(set) var lastRefresh: Date?
-        private var activeRefreshes = 0
+        private var activeRefresh: Task<Void, Error>?
         public private(set) var failure: SyncFailure?
         public private(set) var freshness = SyncFreshness.unavailable
         public private(set) var unsynced: Set<RequestId> = []
@@ -160,12 +160,16 @@
             try await reload()
             committed()
             if !cache.journal.isEmpty {
+                let joined = refreshing
                 try await refresh()
+                if joined, !cache.journal.isEmpty {
+                    try await refresh()
+                }
             }
         }
 
         public var refreshing: Bool {
-            activeRefreshes > 0
+            activeRefresh != nil
         }
 
         public func ensureConversation(for requestId: RequestId) async throws -> URL {
@@ -177,22 +181,54 @@
             return url
         }
 
-        public func refresh() async throws {
-            activeRefreshes += 1
-            defer { activeRefreshes -= 1 }
-            do {
-                try await engine.synchronize()
-            } catch {
-                try await reload()
-                throw error
+        public func refresh(for event: NotificationEvent? = nil) async throws {
+            guard active else { throw CancellationError() }
+            if let task = activeRefresh {
+                let result = await task.result
+                guard active else { throw CancellationError() }
+                if let event, needsCatchUp(for: event, after: result) {
+                    return try await startOrJoinRefresh()
+                }
+                return try result.get()
             }
-            try await reload()
-            lastRefresh = Date()
+            try await startOrJoinRefresh()
+        }
+
+        private func needsCatchUp(
+            for event: NotificationEvent, after result: Result<Void, Error>
+        ) -> Bool {
+            guard event.accountId == engine.drafts.account.accountId else { return false }
+            if case .failure = result {
+                return true
+            }
+            return freshness != .live || !cache.coversCursorAndVersion(of: event)
+        }
+
+        private func startOrJoinRefresh() async throws {
+            guard active else { throw CancellationError() }
+            if let activeRefresh {
+                return try await activeRefresh.value
+            }
+            let task = Task { @MainActor in
+                defer { activeRefresh = nil }
+                do {
+                    try await engine.synchronize()
+                } catch {
+                    try await reload()
+                    throw error
+                }
+                try await reload()
+                lastRefresh = Date()
+            }
+            activeRefresh = task
+            try await task.value
         }
 
         public func close() throws {
             engine.drafts.close()
             active = false
+            activeRefresh?.cancel()
+            activeRefresh = nil
             deadlineTask?.cancel()
             cache = InboxCache()
             freshness = .unavailable
