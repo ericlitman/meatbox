@@ -1,7 +1,8 @@
 import { always, extract, type JSON } from "@antithesishq/bombadil";
 import { actions, type ActionTemplate } from "@antithesishq/bombadil/external";
 import {
-  activeWindow, available, label, matches, nodeTexts, openInbox, press, scroll, set, targets, tree,
+  activeWindow, available, command, discoverChaosControls, focusRecovers as checkFocus, label,
+  matches, needsActivation, nodeTexts, openInbox, press, recoverFocus, scroll, set, targets, tree,
   visibleWindows, type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
@@ -44,13 +45,16 @@ let sampleA = false;
 let played = false;
 const hoverWaitLimit = 4;
 const hoverAttemptLimit = 2;
-let hover: "park" | "close" | "settle" | "enter" | "wait" | "done" = "park";
+let hover: "park" | "close" | "settle" | "enter" | "wait" | "done" | "missed" = "park";
 let hoverWaits = 0;
 let hoverAttempts = 0;
 let raising = false;
 let closing = false;
+let talkTriggered = false;
+let exploring = false;
 
 function observe(state: MacAppState) {
+  const isTarget = state.foregroundApp?.isTarget ?? null;
   const windows = visibleWindows(state);
   const all = windows.flatMap(tree);
   const { root, modal } = activeWindow(state);
@@ -66,7 +70,10 @@ function observe(state: MacAppState) {
     nodeTexts(n).includes("Meatbox"));
   let card = reader ?? "unknown";
   if (modal) {
-    if (texts.includes("Upgrade to support schema version 2.")) card = "unsupported";
+    if (texts.includes("Couldn’t open the conversation") ||
+        state.alert?.title === "Couldn’t open the conversation") {
+      card = "conversation_unavailable";
+    } else if (texts.includes("Upgrade to support schema version 2.")) card = "unsupported";
     else if (button("Send Question")) card = "question";
     else if (button("Cancel") && buttons.some((n) => label(n).startsWith("Authorize"))) {
       card = "confirm";
@@ -103,7 +110,9 @@ function observe(state: MacAppState) {
     typeof n.value === "string" && n.value.trim() !== "");
   const incomplete = !receipt && (
     (["choice", "legacy", "clarify"].includes(card) && !asked && !selected && !value) ||
-    (card === "cover" && !value && !buttons.some((n) => n.value === "Your choice")) ||
+    (card === "cover" && !value && !buttons.some((n) =>
+      n.value === "Your choice" ||
+      (n.selected === true && ["Coastal Light", "Orchard", "Night ferry"].some((c) => matches(n, c))))) ||
     (card === "response" && (!value || (correcting && value === "Dawn"))) ||
     (card === "question" && !value) ||
     (card === "build_check" && (value !== "12.4" || !passed)) ||
@@ -138,11 +147,15 @@ function observe(state: MacAppState) {
   const playing = !!button("Pause");
   sampleA ||= card === "rank" && sample === "A";
   played ||= card === "rate" && playing;
-  if ((receipt && (card !== "response" || corrected)) || (card === "clarify" && asked && attached)
-      || (card === "legacy" && table)
+  if ((receipt && card !== "legacy" && (card !== "response" || corrected))
+      || (card === "clarify" && asked && attached)
       || (card === "cover" && inspected) || card === "unsupported") finished.add(card);
 
   const { paths, offscreen, add } = targets(root);
+  if (card === "legacy" && table && !talkTriggered) {
+    add("Talk it through", buttons.find((n) =>
+      [n.title, n.description, n.help].includes("Talk it through")));
+  }
   if (pill) add("pill", pill);
   add("peek", peek);
   const area = card === "inbox"
@@ -192,9 +205,9 @@ function observe(state: MacAppState) {
   const hoverStep = hover;
   if (hoverStep === "wait") {
     hoverWaits -= 1;
-    if (hoverWaits <= 0) hover = hoverAttempts < hoverAttemptLimit ? "park" : "done";
+    if (hoverWaits <= 0) hover = hoverAttempts < hoverAttemptLimit ? "park" : "missed";
   }
-  if (!moving && card === "inbox" && paths.Close && area?.path && hover === "park") {
+  if (isTarget && !moving && card === "inbox" && paths.Close && area?.path && hover === "park") {
     hover = "close";
   }
   if (!moving && paths.pill) {
@@ -205,7 +218,21 @@ function observe(state: MacAppState) {
       hoverAttempts += 1;
     }
   }
+  const hovering = ["close", "settle", "enter", "wait"].includes(hoverStep);
+  const unexpectedFocusLoss = needsActivation(state, hovering);
+  const dismissed = !modal && !moving && (!!pill || !!peek || state.windows?.length === 0);
+  const usable = !modal && !moving && (card === "inbox" || (!!reader && (!!paths.Inbox || raised)));
+  if (talkTriggered && (isTarget === false || dismissed || card === "conversation_unavailable")) {
+    finished.add("legacy");
+  }
+  talkTriggered ||= isTarget === true && !moving && card === "legacy" && !!paths["Talk it through"];
+  const allDone = hover === "done" && talkTriggered &&
+    Object.keys(rows).every((key) => finished.has(key));
+  exploring ||= allDone && isTarget === true && !moving && card === "inbox";
+  const chaosControls = exploring && !moving ? discoverChaosControls(state) : [];
   const semantic = {
+    isTarget, foregroundBundleId: state.foregroundApp?.bundleId ?? "", unexpectedFocusLoss,
+    talkTriggered, dismissed, usable, exploring, allDone,
     card, receipt, corrected, asked, correcting, selected, chosen, passed, ranked, rated,
     incomplete, disabled: submit?.enabled === false, canSubmit: enabled(submit), anySubmitEnabled,
     unsafe: ["artifact", "unsupported"].includes(card) && buttons.some((n) =>
@@ -224,13 +251,14 @@ function observe(state: MacAppState) {
     value, finished: [...finished].sort(),
   };
   return {
-    moving,
+    moving, exploring, chaosControls,
     paths, offscreen, semantic, modal, raise, hoverStep, settled,
     queue: listed ? unanswered : null,
     list: area?.path && area.frame
       ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",
     root: root?.path ?? "", windows: windows.map((w) => w.title ?? ""),
+    recover: unexpectedFocusLoss ? recoverFocus(state) : [],
     open: !modal && card === "unknown" ? openInbox(state, nodes) : [],
   };
 }
@@ -239,6 +267,7 @@ const controls = extract((raw: JSON) => observe(raw as MacAppState))
   .named("fixtureControls").setStateKeyBehavior("excluded");
 const fixture = controls.map((view) => view.semantic).named("fixture");
 
+export const focusRecovers = checkFocus(() => fixture.current.unexpectedFocusLoss);
 export const noInboxLoadError = always(() => !fixture.current.loadError);
 export const readOnlyNeverSubmits = always(() => !fixture.current.unsafe);
 export const incompleteCannotSubmit = always(() =>
@@ -255,7 +284,15 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     offscreen[name] ? [scroll(offscreen[name])] : wait;
   const type = (text: string) => p.field
     ? [{ TypeText: { path: p.field, text } }] : choose("field");
+  if (v.unexpectedFocusLoss) return controls.current.recover;
   if (controls.current.moving) return wait;
+  if (v.exploring) {
+    const out: ActionTemplate[] = controls.current.chaosControls.map((c) => press(c.path));
+    if (controls.current.modal || v.card === "menu") out.push("Escape");
+    if (controls.current.title === "Settings") out.push(command("w"));
+    if (out.length) return out;
+    return open.length ? open : ["Escape"];
+  }
   if (hoverStep === "wait") return [{ Wait: { ms: 500 } }];
   if (v.card === "inbox" && p.Close) {
     if (hoverStep === "park" && list) return [{ Hover: { path: list.path } }];
@@ -266,6 +303,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     if (hoverStep === "settle") return [{ Wait: { ms: 500 } }];
     if (hoverStep === "enter") return [{ Hover: { path: p.pill } }];
   }
+  if (v.card === "conversation_unavailable") return choose("Cancel");
   if (v.card === "inbox") {
     const unfinished = Object.keys(rows).filter((k) => !v.finished.includes(k));
     const reopen = unfinished.filter((k) => settled.includes(k) && (p[k] || offscreen[k]));
@@ -275,8 +313,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     const next = todo.find((k) => offscreen[k]);
     if (next) return choose(next);
     if (list && todo.length) return [scroll(list)];
-    const explore = Object.keys(rows).filter((k) => p[k]);
-    return explore.length ? explore.map((k) => press(p[k])) : wait;
+    return wait;
   }
   if (v.card === "unsupported" || v.card === "inspect") return choose("Done");
   if (v.card === "confirm") return choose("Cancel");
@@ -288,7 +325,7 @@ export const fixtureActions = actions((): ActionTemplate[] => {
   if (v.finished.includes(v.card)) return choose("Inbox");
   switch (v.card) {
     case "cover": return choose("Inspect");
-    case "legacy": return wait;
+    case "legacy": return v.table ? choose("Talk it through") : wait;
     case "artifact":
       if (p.window) {
         if (raise) return [{ RaiseWindow: { path: p.window } }];

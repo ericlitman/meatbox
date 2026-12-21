@@ -47,6 +47,15 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
   archival print table, literal HTML markup, image inspection, Play changing to Pause and both
   blind samples. `ask_back`, `correction`, `detach` and `reattach` cover the clarification, updated
   response and return from the titled review window.
+- `talk_it_through` and `focus_recovered` require pressing Talk it through on the archival table,
+  observing another app take focus or the panel close, then seeing a usable foreground Meatbox
+  window in the same trace. Only waits, activation and reopening Inbox may intervene. Cancel
+  dismisses the unavailable conversation sheet without earning coverage. A later failed recovery
+  fails the run. `focusRecovers` allows five seconds to regain focus outside the collapsed hover.
+- `chaos_press` requires an applied press after all 12 cards, hover and the conversation step.
+  Chaos Monkey discovers enabled controls inside the active window and scroll viewports.
+  An open menu limits discovery to its items. Exploration skips submissions, external links,
+  destructive actions and preference changes.
 - `hover` requires an applied Hover on the collapsed Open Meatbox button followed by the
   Open Inbox peek button. The pill must be visible and Preview on hover enabled. The test leaves
   preferences alone. A peek already visible at launch cannot prove the transition.
@@ -141,10 +150,15 @@ All three specifications check the following properties.
 
 Healthy runs also fail on either spelling of “Couldn’t load inbox” or “Server update required” (`noInboxLoadError`). Recovery expects “Server update required” with the recovery sentence and an enabled `Try Again`. It rejects either spelling of “Couldn’t load inbox” and raw `serverUpdateRequired` (`noRawInboxLoadError`).
 
-Only healthy runs request the main menu. Each temporal check pairs a source state with one
-action and waits up to five seconds for the result. The reducer checks the applied action,
-target and later state in the same trace. Only Wait actions may intervene.
+Only healthy runs request the main menu. The reducer checks each scripted transition against
+the applied action, target and later state in the same trace. Only Wait actions may intervene.
 
+- `focusRecovers` requires Meatbox to regain foreground focus within five seconds. Recovery
+  presses the collapsed pill or peek button when visible and falls back to Activate otherwise.
+- `chaos_press` requires a successful exploration press on a path in the preceding
+  `controls.chaosControls` snapshot. Healthy runs use the same Chaos Monkey discovery as
+  fixtures and also exclude Record cobalt and Record amber. Both summaries list pressed roles
+  and labels.
 - `searchFilters` and `searchResets` check a no-match query and restored rows. Exploration
   uses TypeText and SetValue with generated text and boundary values.
 - `toAnswerIsolated`, `answeredIsolated`, `referenceIsolated` and `allSectionsRestored` check

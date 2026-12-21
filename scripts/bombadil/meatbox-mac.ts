@@ -1,4 +1,4 @@
-import { always, extract, next, now, type JSON } from "@antithesishq/bombadil";
+import { always, eventually, extract, next, now, type JSON } from "@antithesishq/bombadil";
 import { integer, type ActionTemplate } from "@antithesishq/bombadil/external";
 
 type AxFrame = {
@@ -223,46 +223,119 @@ export function scroll({ height, up, ...target }: Viewport) {
   return { Scroll: { ...target, deltaY: up ? integer([1, height]) : -height } };
 }
 
-export function targets(root: AxNode | null) {
-  const paths: Record<string, string> = {};
-  const offscreen: Record<string, Viewport> = {};
-  const areas = root ? tree(root).filter((n) => n.role === "AXScrollArea" && n.frame) : [];
-  function add(name: string, node?: AxNode, above?: boolean) {
-    if (!node?.path || node.enabled === false) return;
+function viewport(root: AxNode | null) {
+  const areas = (root ? tree(root) : []).filter((n) => n.role === "AXScrollArea" && n.frame)
+    .map((area) => ({ area, descendants: new Set(tree(area)) }));
+  return (node: AxNode, above?: boolean): Viewport | true | undefined => {
     let clip = root?.frame;
     let hint: Viewport | undefined;
-    for (const area of areas) {
+    for (const { area, descendants } of areas) {
       const f = area.frame;
-      if (!area.path || !f || !node.path.startsWith(area.path + "/")) continue;
+      if (!f || area === node || !descendants.has(node)) continue;
       const x = Math.max(f.x, clip?.x ?? f.x);
       const y = Math.max(f.y, clip?.y ?? f.y);
       const right = Math.min(f.x + f.width, clip ? clip.x + clip.width : Infinity);
       const bottom = Math.min(f.y + f.height, clip ? clip.y + clip.height : Infinity);
       const height = bottom - y;
       if (height <= 0 || right <= x) return;
+      clip = { x, y, width: right - x, height };
       const frame = node.frame;
       if (!frame || frame.width <= 0 || frame.height <= 0) {
-        if (above === undefined) return;
+        if (above === undefined || !area.path) return;
         hint = { path: area.path, height, up: above, x: x + 1, y: y + height / 2 };
-        clip = { x, y, width: right - x, height };
         continue;
       }
       const cx = frame.x + frame.width / 2;
       const cy = frame.y + frame.height / 2;
       if (cx < x || cx >= right) return;
       if (cy < y || cy >= bottom) {
-        offscreen[name] = { path: area.path, height, up: cy < y, x: x + 1, y: y + height / 2 };
-        return;
+        if (!area.path) return;
+        return { path: area.path, height, up: cy < y, x: x + 1, y: y + height / 2 };
       }
-      clip = { x, y, width: right - x, height };
     }
-    if (hint) {
-      offscreen[name] = hint;
-      return;
-    }
-    if (available(node)) paths[name] = node.path;
+    return hint ?? true;
+  };
+}
+
+export function targets(root: AxNode | null) {
+  const paths: Record<string, string> = {};
+  const offscreen: Record<string, Viewport> = {};
+  const locate = viewport(root);
+  function add(name: string, node?: AxNode, above?: boolean) {
+    if (!node?.path || node.enabled === false) return;
+    const position = locate(node, above);
+    if (position === true) {
+      if (available(node)) paths[name] = node.path;
+    } else if (position) offscreen[name] = position;
   }
   return { paths, offscreen, add };
+}
+
+const pressable = new Set([
+  "AXButton", "AXCheckBox", "AXRadioButton", "AXDisclosureTriangle", "AXMenuButton",
+  "AXPopUpButton",
+]);
+const chrome = new Set(["AXCloseButton", "AXMinimizeButton", "AXFullScreenButton", "AXZoomButton"]);
+const unsafeActions = [
+  "quit meatbox", "hide meatbox", "send", "clear recent history", "undo", "snooze for one hour",
+  "end snooze", "mute project", "unmute project", "attach files", "share", "open build",
+  "open file", "copy", "paste", "talk it through", "remove", "update answer", "decline",
+  "review & authorize", "recheck selection", "approve build", "request changes", "reject build",
+  "submit as later", "stop early with feedback", "change answer", "authorize", "edit here",
+  "use this draft", "start from latest answer", "replace latest answer", "retry replacement",
+  "add account", "add device", "pair again", "use https", "set up tailscale https",
+  "uninstall", "connect", "edit projects", "open system settings", "configure server",
+  "continue setup", "install", "new code", "request approval", "codes match", "use a code",
+  "approve once", "approve https and install", "cut", "stay on top",
+];
+const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ")
+  .replace(/(?:…|\.\.\.)$/, "");
+
+export function discoverChaosControls(
+  state: MacAppState,
+  options: { excludeLabels?: string[]; excludePaths?: string[] } = {},
+) {
+  const controls: { path: string; role: string; label: string }[] = [];
+  const { root, modal } = activeWindow(state);
+  if (!root?.frame || needsActivation(state)) {
+    return controls;
+  }
+  const nodes = tree(root);
+  if (nodes.some((n) => n.role === "AXAlert" && n.onScreen !== false)) return controls;
+  const menu = nodes.find((n) => n.role === "AXMenu" && n.onScreen !== false);
+  const settings = root.title === "Settings";
+  const setup = modal || nodes.flatMap(nodeTexts).some((t) =>
+    /^(Set up Meatbox|Choose your Meatbox server|Server on another host|Servers found)/i.test(t) ||
+    /^(Device approval|Connect your inbox|Pairing|Approval|Approve access)/i.test(t) ||
+    /^(Allow .* to join|Approve (workflow )?publisher)/i.test(t));
+  const deny = [...unsafeActions, ...(options.excludeLabels ?? []).map(normalize)];
+  if (settings) deny.push("switch to", "start", "stop", "retry", "cancel");
+  if (setup) deny.push("approve", "deny", "allow", "continue");
+  const seen = new Set(options.excludePaths);
+  const locate = viewport(root);
+  const bounds = root.frame;
+  for (const node of menu ? tree(menu) : nodes) {
+    const { path, role, frame } = node;
+    if (!path?.trim() || seen.has(path) || !role || chrome.has(node.subrole ?? "") ||
+        node.enabled !== true || node.onScreen !== true ||
+        (menu ? role !== "AXMenuItem" : !pressable.has(role))) continue;
+    if (settings && (role === "AXCheckBox" || role === "AXPopUpButton" ||
+        node.subrole === "AXSwitch")) continue;
+    if (!frame || !(frame.width > 0 && frame.height > 0)) continue;
+    const cx = frame.x + frame.width / 2;
+    const cy = frame.y + frame.height / 2;
+    if (!(cx >= bounds.x && cx < bounds.x + bounds.width &&
+          cy >= bounds.y && cy < bounds.y + bounds.height) || locate(node) !== true) continue;
+    const labels = [node.title, node.description, node.help].map((s) => s?.trim() ?? "");
+    if (labels.map(normalize).some((text) =>
+      deny.some((key) => text === key || text.startsWith(key + " ") ||
+        text.startsWith(key + ",")) ||
+      /^open (?!inbox\b|meatbox\b)/.test(text) ||
+      (menu && /:\/\/|\b[\w-]+\.[a-z]{2,}\b|^[\w-]+-\d+\b|#\d+\b/.test(text)))) continue;
+    seen.add(path);
+    controls.push({ path, role, label: labels.find(Boolean) ?? "" });
+  }
+  return controls;
 }
 
 export function menuItem(state: MacAppState, title: string, item: string) {
@@ -278,11 +351,38 @@ export const set = (path: string, value: string) => ({ SetValue: { path, value }
 export const press = (path: string) => ({ Press: { path } });
 export const command = (key: string) => ({ Key: { key, modifiers: ["command"] } });
 
+export function needsActivation(state: MacAppState, hovering = false) {
+  return !hovering && state.foregroundApp?.isTarget !== true;
+}
+
+export function focusRecovers(unexpectedLoss: () => boolean) {
+  return always(now(unexpectedLoss).implies(
+    next(eventually(() => !unexpectedLoss()).within(5, "seconds")),
+  ));
+}
+
 export function openInbox(state: MacAppState, nodes: AxNode[]): ActionTemplate[] {
   const open = nodes.find((n) => available(n) && n.role === "AXButton" &&
-    (n.help === "Open Meatbox" || label(n) === "Open Meatbox"));
+    (n.help === "Open Meatbox" || label(n) === "Open Meatbox" ||
+      label(n).startsWith("Open Inbox, ")));
   if (open?.path) return [press(open.path)];
   if (state.foregroundApp?.isTarget !== true) return ["Activate"];
   return visibleWindows(state).every((w) => !w.title && !w.children?.length)
     ? [command("n")] : [];
+}
+
+export function recoverFocus(state: MacAppState): ActionTemplate[] {
+  const windows = visibleWindows(state);
+  const nodes = windows.flatMap(tree);
+  const open = nodes.find((n) => available(n) && n.role === "AXButton" &&
+    (n.help === "Open Meatbox" || label(n) === "Open Meatbox" ||
+      label(n).startsWith("Open Inbox, ")));
+  if (open?.path) return [press(open.path)];
+  const { root, modal } = activeWindow(state);
+  if (!modal && root && !windows.some((w) => w.subrole === "AXStandardWindow")) {
+    const close = tree(root).find((n) =>
+      available(n) && n.role === "AXButton" && label(n) === "Close");
+    if (close?.path) return [press(close.path)];
+  }
+  return ["Activate"];
 }
