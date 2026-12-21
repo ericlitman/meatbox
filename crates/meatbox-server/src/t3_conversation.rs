@@ -226,14 +226,21 @@ fn launch(
         .unwrap_or(&p.question);
     let title: String = format!("{project} · {subject}").chars().take(100).collect();
     let mut card = json!({"project":project, "title":p.title, "question":p.question,
-        "lead":p.lead,"context":p.context,
+        "summary":p.summary,"lead":p.lead,"context":p.context,
         "cardUrl":card_url(&request.authority.recipient_id, &request.identity.request_id)});
-    if let InteractionSpec::Choice(choice) = &request.interaction {
-        card["choices"] = choice
-            .choices
-            .iter()
-            .map(|c| json!({"label":c.label,"effect":c.effect}))
-            .collect();
+    match &request.interaction {
+        InteractionSpec::Choice(choice) => {
+            card["choices"] = choice
+                .choices
+                .iter()
+                .map(|c| json!({"label":c.label,"effect":c.effect}))
+                .collect();
+        }
+        InteractionSpec::Artifact(artifact) => {
+            card["whatChanged"] = json!(artifact.what_changed);
+            card["sourceSummary"] = json!(artifact.source_summary);
+        }
+        _ => {}
     }
     let message = format!(
         "This is a read-only discussion opened from Meatbox. \
@@ -242,7 +249,7 @@ fn launch(
     );
     let mut args = json!({"environmentId":env,"title":title,"message":message,
         "clientRequestId":format!("meatbox-conversation-{}",request.identity.request_id.as_str()),
-        "modelSelection":selection});
+        "modelSelection":selection,"runtimeMode":"approval-required"});
     if let Some(project) = &target.project {
         args["projectId"] = json!(project);
     } else {

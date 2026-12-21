@@ -419,8 +419,10 @@ impl Fixture {
                 "/v1/requests",
                 json!({
                     "project":"demo","mode":"publish","idempotencyKey":"reference",
-                    "presentation":{"question":"Report","context":"Weekly results"},
-                    "interaction":{"kind":"artifact","whatChanged":"New totals"},
+                    "presentation":{"question":"Report","summary":"Signing failed",
+                        "context":"Weekly results"},
+                    "interaction":{"kind":"artifact","whatChanged":"New totals",
+                        "sourceSummary":"Nightly build"},
                     "evidence":{"attachments":[]}
                 }),
             )
@@ -2609,7 +2611,16 @@ async fn conversation_launch_uses_the_mapped_environment_or_scratch() {
             format!("t3-thread://v2/{env}/new%3Athread")
         );
         let message = args["message"].as_str().unwrap();
-        assert!(message.contains("Weekly results") && message.contains("meatbox://request"));
+        for detail in [
+            "Weekly results",
+            "Signing failed",
+            "New totals",
+            "Nightly build",
+            "meatbox://request",
+        ] {
+            assert!(message.contains(detail), "{detail}: {message}");
+        }
+        assert_eq!(args["runtimeMode"], "approval-required");
         assert!(!message.contains("returnRoute") && !message.contains(BEARER));
     }
 }

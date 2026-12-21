@@ -25,6 +25,7 @@ actions so it does not add `missing_conversation_link`.
 An owner can send `POST /v1/requests/{id}/conversation` with `{}` for a published card.
 The server returns `{"threadUrl":"…"}` immediately for an existing link. Otherwise it starts
 a read-only discussion in the mapped T3 project or uses scratch for an unmapped project.
+The thread starts in T3's `approval-required` mode.
 Ambiguous mappings and unavailable recorded projects fail. The server saves the link as
 navigation metadata and syncs it without changing the revision, timestamp, content digest,
 answer or return route.
