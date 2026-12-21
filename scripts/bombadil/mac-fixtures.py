@@ -67,6 +67,7 @@ def assemble(repo, out):
         originals[k] for k in ("cover", "legacy", "response", "record", "build")
     ]
     literal, ask = copy.deepcopy(legacy), copy.deepcopy(legacy)
+    legacy["presentation"]["threadUrl"] = "https://example.invalid/bombadil/legacy"
     for request, name, question in (
         (literal, "literal", "Check the literal HTML source?"),
         (ask, "clarify", "Clarify the print deadline?"),
@@ -138,7 +139,8 @@ def summarize(bombadil, out):
         *writable, "artifact", "unsupported", "legacy_static", "html_source", "comparison",
         "media_playback", "blind_study", "ask_back", "correction", "detach", "reattach",
         "artifact_read_only", "unsupported_read_only", "incomplete_disabled",
-        "hover", "window_raise", "window_close",
+        "hover", "window_raise", "window_close", "talk_it_through", "focus_recovered",
+        "chaos_press",
         *(kind + "_receipt" for kind in writable),
     ), False)
     actions = collections.Counter()
@@ -146,9 +148,13 @@ def summarize(bombadil, out):
     paths = sorted(out.glob("meatbox-mac-fixtures*.bin"))
     states = windows = 0
     errors = []
+    chaos = set()
+    bundles = set()
+    unavailable = failed_recoveries = 0
 
     for path in paths:
         before = pending = None
+        conversation = ""
         opened = detached = ""
         raised = False
         edited = set()
@@ -172,6 +178,7 @@ def summarize(bombadil, out):
                 controls = snapshots.get("fixtureControls")
                 if not after or not controls:
                     errors.append(f"Missing fixture snapshots in {path}")
+                    conversation = ""
                     before = pending = None
                     continue
                 states += 1
@@ -181,11 +188,57 @@ def summarize(bombadil, out):
                 tag = next(iter(action)) if isinstance(action, dict) else action
                 if tag:
                     actions[tag] += 1
-                if not before or meta.get("not_applied") is not None or state.get("actionError"):
+                applied = (before is not None and action is not None
+                           and meta.get("not_applied") is None and not state.get("actionError"))
+                args = action[tag] if applied and isinstance(action, dict) else {}
+                target = args.get("path")
+                card = after["card"]
+                if applied and tag == "Press" and target and before.get("exploring") is True:
+                    for control in before["chaosControls"]:
+                        if target == control["path"]:
+                            chaos.add(f'{control["role"]} {control["label"]}'.strip())
+                            coverage["chaos_press"] = True
+                if conversation:
+                    paths_before = before["paths"]
+                    offered = [a["Press"]["path"] for a in before["recover"] + before["open"]
+                               if isinstance(a, dict) and "Press" in a]
+                    reopen = (tag == "Press" and target and target in
+                              (paths_before.get("pill"), paths_before.get("peek"), *offered)) or (
+                        tag == "Key" and args.get("key") == "n"
+                        and args.get("modifiers") == ["command"]
+                    )
+                    if (applied and conversation == "unavailable" and tag == "Press"
+                            and target and target == paths_before.get("Cancel")):
+                        conversation = "cancelled"
+                    elif not applied or (tag not in ("Wait", "Activate") and not reopen):
+                        failed_recoveries += 1
+                        conversation = ""
+                if (applied and tag == "Press" and target
+                        and target == before["paths"].get("Talk it through")
+                        and before["semantic"]["card"] == "legacy"
+                        and before["semantic"]["table"] is True
+                        and before["semantic"]["isTarget"] is True):
+                    conversation = "pressed"
+                if conversation in ("pressed", "handoff"):
+                    if card == "conversation_unavailable":
+                        unavailable += 1
+                        conversation = "unavailable"
+                    elif after["isTarget"] is False:
+                        conversation = "handoff"
+                        if after.get("foregroundBundleId"):
+                            bundles.add(after["foregroundBundleId"])
+                    elif after["dismissed"]:
+                        conversation = "handoff"
+                    if (conversation == "handoff" and after["isTarget"] is True
+                            and after["usable"]):
+                        coverage["talk_it_through"] = coverage["focus_recovered"] = True
+                        conversation = ""
+                elif conversation == "cancelled" and card == "legacy":
+                    conversation = ""
+                if not applied:
                     pending = None
                 elif tag in ("Hover", "RaiseWindow", "CloseWindow"):
                     pending = None
-                    target = action[tag].get("path")
                     source = before["semantic"]
                     if tag == "Hover":
                         if (target and target == before["paths"].get("pill")
@@ -196,7 +249,6 @@ def summarize(bombadil, out):
                           and source["card"] == "artifact"):
                         pending = (source, tag, [], [])
                 elif tag in ("Press", "TypeText", "SetValue"):
-                    args = action[tag]
                     key = next((k for k, v in before["paths"].items() if v == args["path"]), None)
                     source = before["semantic"]
                     if tag != "Press":
@@ -213,7 +265,6 @@ def summarize(bombadil, out):
                 if before and before["semantic"]["card"] == "inbox":
                     opened = ""
                 before = controls
-                card = after["card"]
                 if card == "inbox" and controls.get("queue") is not None:
                     open_queue = controls["queue"]
                 if not pending:
@@ -317,16 +368,22 @@ def summarize(bombadil, out):
                     }[card]
                     coverage[card + "_receipt"] |= matched
                     answered |= card == "response" and matched
+            if conversation:
+                failed_recoveries += 1
             if trace.wait() or before is None:
                 errors.append(f"Missing or unreadable states in {path}")
 
     coverage["incomplete_disabled"] = incomplete <= disabled
+    coverage["focus_recovered"] &= failed_recoveries == 0
     lines = [
         f"Trace output directory: {out}", f"Runs: {len(paths)}", f"States: {states}",
         f"Steps: {sum(actions.values())}", f"Max visible windows: {windows}",
         f"Violations: {sum(violations.values())}"
         + (f" ({dict(violations)})" if violations else ""),
         f"Actions: {dict(actions.most_common())}",
+        "Chaos presses: " + (", ".join(sorted(chaos)) or "none"),
+        "Handoff apps: " + (", ".join(sorted(bundles)) or "none")
+        + f" (conversation unavailable: {unavailable}, failed recoveries: {failed_recoveries})",
         "Coverage: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in coverage.items()),
         *errors,
     ]

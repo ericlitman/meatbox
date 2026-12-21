@@ -766,13 +766,14 @@ runs = len(paths)
 total_states = total_steps = max_visible_windows = 0
 action_counts = collections.Counter()
 violation_counts = collections.Counter()
+chaos = set()
 sections = dict(to_answer="To answer", answered="Answered", reference="Reference", all="All")
 coverage = dict.fromkeys((
     "inbox", "settings", "search", "filters", "decision_card", "html_brief", "attachment",
     "card_submission", "answered_history", "setup", "error_recovery", "retry_banner",
     "type_text", "search_reset", "cobalt_enables_send", "send_receipt", "brief_expand",
     "brief_done", "menu_inbox", "menu_settings", "window_raise", "window_close",
-    *("filter_" + key for key in sections),
+    *("filter_" + key for key in sections), "chaos_press",
 ), False)
 
 def readback_matches():
@@ -875,6 +876,11 @@ for path in paths:
                             and target and target == before["path"]):
                         pending = previous_time
                 else:
+                    if tag == "Press" and target and before.get("exploring") is True:
+                        for item in before["chaosControls"]:
+                            if item["path"] == target:
+                                chaos.add(f'{item["role"]} {item["label"]}'.strip())
+                                coverage["chaos_press"] = True
                     control = next((key for key, p in before["paths"].items() if p == target), None)
                     if tag != "CloseWindow":
                         raised = False
@@ -1020,6 +1026,7 @@ lines = [
         f" ({dict(violation_counts)})" if violation_counts else ""
     ),
     f"Actions: {dict(action_counts.most_common())}",
+    "Chaos presses: " + (", ".join(sorted(chaos)) or "none"),
     "Coverage: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in coverage.items()),
 ]
 summary = "\n".join(lines) + "\n"
