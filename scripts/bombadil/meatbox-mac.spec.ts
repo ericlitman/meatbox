@@ -16,8 +16,8 @@ const questions = {
   walkthrough: "Should we label the bars in the sample chart?",
   review: "Review the synthetic release checklist before publishing?",
   evidence: "Inspect the synthetic layout proof?",
-  disposable: "Record the disposable Bombadil answer?",
 };
+const tagged = /^Record the disposable Bombadil answer\? \[(bmb-[0-9a-f]{8})\](?:, |$)/;
 const sections = {
   to_answer: "To answer", answered: "Answered", reference: "Reference", all: "All sections",
 };
@@ -25,6 +25,12 @@ const query = "zzmeatboxnomatch";
 const image = "Bombadil evidence image with three blue bars";
 const syncError = /couldn['’]t|server update required|offline|can’t reach|disconnected|try again/i;
 const answerError = /not sent|failed|error|read only|update answer|changed while sending/i;
+let currentTag = "";
+
+function expectedNext(queue: string[], answered: string) {
+  const at = queue.indexOf(answered) + 1;
+  return [...queue.slice(at), ...queue.slice(0, at)].find((key) => key !== answered) ?? null;
+}
 
 function webPosition(web: AxNode, viewport: AxNode = web) {
   return tree(web).flatMap((node) => {
@@ -49,7 +55,8 @@ function observe(state: MacAppState) {
     screen: "unknown", paths, offscreen, query: "", token: false, backgroundOpen: false,
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
     listFocused: false,
-    seededSelection: false, rows: [] as string[], headings: [] as string[], scope: "",
+    seededSelection: false, rows: [] as string[], queue: [] as string[], headings: [] as string[],
+    scope: "", tag: "",
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
@@ -103,10 +110,11 @@ function observe(state: MacAppState) {
 
   const chooser = texts.includes("Set up Meatbox") || texts.includes("Choose your Meatbox server");
   const other = texts.includes("Server on another host") || texts.includes("Servers found");
-  const readers = Object.entries(questions).filter(([, q]) =>
-    nodes.some((n) => ["AXStaticText", "AXHeading"].includes(n.role ?? "") &&
-      nodeTexts(n).includes(q)),
-  );
+  const asked = nodes.filter((n) => ["AXStaticText", "AXHeading"].includes(n.role ?? ""))
+    .flatMap(nodeTexts);
+  const readers = Object.entries(questions).filter(([, q]) => asked.includes(q));
+  const readerTag = asked.map((t) => t.match(tagged)?.[1]).find(Boolean);
+  if (readerTag) readers.push(["disposable", readerTag]);
   const filter = controls.find((n) =>
     ["AXMenuButton", "AXPopUpButton", "AXButton"].includes(n.role ?? "") &&
     (label(n) === "Filters" || n.help?.startsWith("Filters:")),
@@ -146,16 +154,18 @@ function observe(state: MacAppState) {
       if (n.role !== "AXRow") continue;
       const row = tree(n).find((child) => child.role === "AXButton");
       if (!row) continue;
-      const key = Object.entries(questions).find(([, q]) => matches(row, q))?.[0];
       const text = label(row);
+      const tag = text.match(tagged)?.[1];
       const status = text.match(/, (To answer|Answered|Reference)(?:, |$)/)?.[1] ??
         (text.includes("Saved · Waiting for agent") ? "Answered" : "");
-      const history = key === "disposable" && (section || status) === "Answered" &&
-        (!status || status === "Answered");
-      const name = history ? "history" : key;
+      const answered = (section || status) === "Answered" && (!status || status === "Answered");
+      const name = !tag ? Object.entries(questions).find(([, q]) => matches(row, q))?.[0]
+        : !answered ? "disposable" : tag === currentTag ? "history" : undefined;
+      if (tag && name === "disposable") currentTag = tag;
       view.rows.push(name ?? "row:" + text);
+      if (section === "To answer") view.queue.push(name ?? "row:" + text);
       view.consistent &&= !!section && (!status || status === section) &&
-        (!key || section === (history ? "Answered" : "To answer"));
+        (!name || section === (name === "history" ? "Answered" : "To answer"));
       if (name) {
         if (!paths[name] && !offscreen[name]) target(name, row);
         view.seededSelection ||= !!row.selected || !!n.selected;
@@ -174,15 +184,18 @@ function observe(state: MacAppState) {
     if (view.screen === "disposable") {
       const cobalt = buttons.find((n) => matches(n, "Record cobalt"));
       const amber = buttons.find((n) => matches(n, "Record amber"));
+      view.tag = readerTag ?? "";
       if (visible.includes("Your answer")) {
         view.screen = "receipt";
         const answer = visible.slice(visible.indexOf("Your answer") + 1);
         const options = answer.indexOf("Options");
         const chosen = options < 0 ? answer : answer.slice(0, options);
-        view.cobalt = chosen.includes("Record cobalt") && !chosen.includes("Record amber");
+        view.cobalt = view.tag === currentTag && chosen.includes("Record cobalt") &&
+          !chosen.includes("Record amber");
       } else if (cobalt && amber && !nodes.some((n) => n.role === "AXAlert")
           && !texts.some((t) => syncError.test(t) || answerError.test(t))
           && !state.actionError && !state.systemAlerts?.length) {
+        currentTag = view.tag;
         target("cobalt", cobalt);
         view.amber = amber.selected === true;
         view.cobalt = cobalt.selected === true && !view.amber;
@@ -218,9 +231,11 @@ function observe(state: MacAppState) {
 
 type View = ReturnType<typeof observe>;
 
-function facts(v: View, baseline: string[], baselineHeadings: string[], sent: boolean) {
+function facts(
+  v: View, baseline: string[], baselineHeadings: string[], sent: boolean, expected: string | null,
+) {
   return {
-    baseline, baselineHeadings, sent,
+    baseline, baselineHeadings, sent, expected,
     screen: v.screen, empty: !v.query, searched: v.query === query,
     rows: v.rows,
     noMatches: v.noMatches, scope: v.scope, headings: v.headings,
@@ -249,9 +264,9 @@ const results = {
     s.baseline.every((row) => s.rows.includes(row) ||
       (row === "disposable" && s.sent && s.rows.includes("history"))),
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
-  send: (s: Facts) => ["evidence", "review", "walkthrough"].includes(s.screen) ||
-    (s.screen === "receipt" && s.cobalt) ||
-    (s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
+  send: (s: Facts) => (s.screen === "receipt" && s.cobalt) || (s.expected
+    ? s.screen === s.expected
+    : s.screen === "inbox" && s.rows.includes("history") && !s.rows.includes("disposable")),
   expand: (s: Facts) => s.screen === "sheet",
   done: (s: Facts) => s.screen === "evidence",
   menu_inbox: (s: Facts) => s.screen === "inbox",
@@ -266,6 +281,7 @@ let previous: View | undefined;
 let hasAnswers = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
+let openQueue: string[] = [];
 let menuOrigin = "";
 let background = false;
 let pictured = false;
@@ -324,7 +340,10 @@ const controls = extract((raw: JSON) => {
     view.consistent &&= view.headings.every((h) => h === view.scope) &&
       !(completed.has("send") && view.rows.includes("disposable"));
   }
-  const state = facts(view, baseline, baselineHeadings, completed.has("send"));
+  if (screen === "inbox" && !view.query && ["All", "To answer"].includes(view.scope) &&
+      view.queue.includes("disposable")) openQueue = view.queue;
+  const expected = expectedNext(openQueue, "disposable");
+  const state = facts(view, baseline, baselineHeadings, completed.has("send"), expected);
   if (pending && results[pending](state)) {
     completed.add(pending);
     pending = "";
@@ -351,11 +370,13 @@ const controls = extract((raw: JSON) => {
   const trigger = pending || moving ? "" : triggerFor(view);
   const waiting = !!pending || moving;
   pending ||= trigger;
-  return { ...view, baseline, baselineHeadings, trigger, waiting, completed: [...completed],
+  return { ...view, baseline, baselineHeadings, expected, trigger, waiting,
+    completed: [...completed],
     background, pictured, inline, hasAnswers, history, returning, setup };
 }).named("controls").setStateKeyBehavior("excluded");
 const surface = controls.map((v) => ({
-  ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send")), trigger: v.trigger,
+  ...facts(v, v.baseline, v.baselineHeadings, v.completed.includes("send"), v.expected),
+  trigger: v.trigger,
 })).named("surface");
 
 function transition(phase: Phase) {

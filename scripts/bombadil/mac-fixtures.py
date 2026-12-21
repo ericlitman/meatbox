@@ -125,6 +125,11 @@ def assemble(repo, out):
     (out / "inbox.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")
 
 
+def expected_next(queue, answered):
+    at = queue.index(answered) + 1 if answered in queue else 0
+    return next((key for key in queue[at:] + queue[:at] if key != answered), None)
+
+
 def summarize(bombadil, out):
     writable = ("choice", "response", "permission", "subset", "rank", "rate", "build_check")
     incomplete = {"choice", "response", "build_check", "rank", "rate", "question", "cover"}
@@ -148,6 +153,7 @@ def summarize(bombadil, out):
         raised = False
         edited = set()
         ready = {}
+        open_queue = []
         inspecting = reviewing = cancelled = editing = answered = False
         asking = question = first_sample = False
         with subprocess.Popen([bombadil, "trace", "--json", path],
@@ -203,8 +209,12 @@ def summarize(bombadil, out):
                         pending = (source, key) if key else None
                 elif tag != "Wait":
                     pending = None
+                if before and before["semantic"]["card"] == "inbox":
+                    opened = ""
                 before = controls
                 card = after["card"]
+                if card == "inbox" and controls.get("queue") is not None:
+                    open_queue = controls["queue"]
                 if not pending:
                     continue
                 source, key = pending
@@ -219,11 +229,13 @@ def summarize(bombadil, out):
                     coverage["window_close"] = True
                     raised = False
                 entered = origin == "inbox" and key == card
+                successor = expected_next(
+                    [k for k in open_queue if k == origin or k not in ready], origin)
                 if (key == "submit" and origin in writable and opened in (origin, card)
                         and source["canSubmit"] and not source["receipt"]
                         and not source["correcting"]
                         and ((card == origin and after["receipt"])
-                             or card not in (origin, "unknown"))):
+                             or card == (successor or "inbox"))):
                     ready[origin] = {
                         "choice": source["selected"],
                         "response": (origin, "Dawn") in edited,
@@ -233,7 +245,7 @@ def summarize(bombadil, out):
                         "rate": source["rated"],
                         "build_check": source["passed"] and (origin, "12.4") in edited,
                     }[origin]
-                    entered = card not in (origin, "inbox")
+                    entered = card == successor
                 if entered:
                     opened = card
                     if card in writable:
@@ -287,7 +299,9 @@ def summarize(bombadil, out):
                         and not source["receipt"] and after["receipt"]):
                     coverage["correction"] |= (editing and after["corrected"]
                                                and (card, "Sunrise") in edited)
-                if card == opened and ready.get(card) and after["receipt"]:
+                if (ready.get(card) and after["receipt"]
+                        and ((key == "submit" and origin == card and not source["correcting"])
+                             or (origin == "inbox" and key == card))):
                     answer = after["answer"]
                     matched = {
                         "choice": answer == "Approve",

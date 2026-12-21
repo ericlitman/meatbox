@@ -37,9 +37,9 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
 
 - `choice`, `response`, `permission`, `subset`, `rank`, `rate`, `build_check` and each corresponding
   `_receipt` flag require opening the reader, submitting an answer and seeing a matching receipt.
-  Submitting opens the next open card in queue order, or Inbox when none remain. The run then
-  reopens the answered row from Inbox to see its receipt. Permission review cancels
-  authorization before declining.
+  Submitting must open the next open card in To answer order, Inbox when none remain, or the
+  card's own receipt. The receipt counts only on that submit or when the run reopens the card's
+  own row from Inbox. Permission review cancels authorization before declining.
 - `artifact`, `unsupported`, `artifact_read_only` and `unsupported_read_only` cover the reference
   image and the schema-2 sheet. `incomplete_disabled` covers the choice, response, build, ranking,
   rating and Ask back forms. The clip requires a rating. An empty subset is valid.
@@ -101,7 +101,7 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 - The script unsets `MEATBOX_STATE_DIR`, `MEATBOX_URL`, and `MEATBOX_TOKEN` at startup, so the app, its helper, and the seeding CLI share `~/.meatbox`.
 - Omit `--app` to build `cargo build --release -p meatbox-cli` (the build embeds `target/release/meatbox` before `target/debug/meatbox`) and an unsigned `MeatboxMac` (`CODE_SIGNING_ALLOWED=NO`, isolated temp `DerivedData`, no local signing overrides) and verify both `Contents/Helpers/meatbox` and `Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox` exist. Pass `--app <path>` to test a prebuilt `Meatbox.app`.
 - On first launch the app initializes the disposable server and CLI profile. Before seeding or reading back requests, the script checks that the CLI profile and the first saved Mac account share the managed account ID and `http://127.0.0.1:7420` endpoint.
-- The CLI reuses open synthetic requests in project `local` and creates missing ones. The chart, checklist and layout proof stay open. Only the disposable question accepts an automated answer. Each successful campaign adds one answered request to history.
+- The CLI reuses open synthetic requests in project `local` and creates missing ones. The chart, checklist and layout proof stay open. The disposable question ends with a campaign tag such as `[bmb-1a2b3c4d]`, and only that question accepts an automated answer. An open tagged request is reused, otherwise a new tag is drawn. Each successful campaign adds one answered request to history.
 - The bootstrap app or seed helper stops before fuzzing. During healthy runs the app owns its foreground helper. After clean shutdown, the script starts the helper briefly for CLI readback and stops it before binding the recovery stub.
 
 ## Drive the local service
@@ -150,9 +150,12 @@ target and later state in the same trace. Only Wait actions may intervene.
 - `toAnswerIsolated`, `answeredIsolated`, `referenceIsolated` and `allSectionsRestored` check
   section headings and filter scope. Reference can be empty.
 - `cobaltEnablesSend` requires selected Cobalt, no selected Amber and enabled Send.
-  `sendShowsReceipt` requires `Send` to open the next open seeded card, Inbox without the
-  disposable row, or a Cobalt receipt. `send_receipt` then needs the answered row reopened from
-  Inbox with a Cobalt receipt in the same trace. CLI readback also checks the seeded request ID.
+  `sendShowsReceipt` requires `Send` to open the next open card in To answer order, Inbox
+  without the disposable row when no open cards remain, or a Cobalt receipt for the current
+  seeded request. `send_receipt` passes on that Cobalt receipt, or when reopening the current
+  seeded answered row from Inbox shows its Cobalt receipt in the same trace. `answered_history`
+  requires that reopen. Rows and receipts from earlier campaign tags never count. CLI readback
+  also checks the seeded request ID.
 - `expandShowsBrief` and `doneReturnsToCard` check the HTML sheet and return to the reader.
 - `menuOpensInbox` and `menuOpensSettings` exercise File → Open Inbox and Meatbox → Settings….
   `settingsRaised` and `settingsClosed` check the titled Settings window.

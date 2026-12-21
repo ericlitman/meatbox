@@ -147,18 +147,23 @@ function observe(state: MacAppState) {
     ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
   const settled: string[] = [];
+  const unanswered: string[] = [];
+  let listed = false;
   if (card === "inbox") {
     add("Close", button("Close"));
     for (const [key, title] of Object.entries(rows)) {
       add(key, buttons.find((n) => matches(n, title)));
     }
-    let history = false;
+    let section = "";
     for (const n of nodes) {
-      if (n.role === "AXHeading" && sections.some((s) => matches(n, s))) {
-        history = matches(n, "Answered");
+      if (n.role === "AXHeading") {
+        const next = sections.find((s) => matches(n, s));
+        listed ||= !!next && section === "To answer";
+        section = next ?? section;
       }
       const key = Object.keys(rows).find((k) => n.role === "AXButton" && matches(n, rows[k]));
-      if (key && history) settled.push(key);
+      if (key && section === "Answered") settled.push(key);
+      if (key && section === "To answer") unanswered.push(key);
     }
   } else if (menu) {
     for (const item of tree(menu)) {
@@ -219,6 +224,7 @@ function observe(state: MacAppState) {
   return {
     moving,
     paths, offscreen, semantic, modal, raise, hoverStep, settled,
+    queue: listed ? unanswered : null,
     list: area?.path && area.frame
       ? { path: area.path, height: area.frame.height, up: false } : null,
     title: root?.title ?? "", role: root?.role ?? "",

@@ -553,6 +553,8 @@ seed_requests() {
   require_local_active_account || die "refusing to seed outside the local server"
   python3 - "$HELPER_BIN" "$WALKTHROUGH_MANIFEST" "$WORK_TMP" "$OUT_DIR" <<'PY'
 import json
+import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -595,11 +597,14 @@ evidence = manifest("evidence", "Inspect the synthetic layout proof?", [
     {"id": "bars", "path": str(chart.with_name("bars.png")), "widthPx": 240, "heightPx": 120,
      "accessibleDescription": "Bombadil evidence image with three blue bars"},
 ])
-disposable = manifest("disposable", "Record the disposable Bombadil answer?", [
+opened = cli("list", "--state", "open", "-p", "local")["requests"]
+tagged = re.compile(r"Record the disposable Bombadil answer\? \[bmb-[0-9a-f]{8}\]")
+disposable = manifest("disposable", next(
+    (row["question"] for row in opened if tagged.fullmatch(row["question"])),
+    f"Record the disposable Bombadil answer? [bmb-{secrets.token_hex(4)}]"), [
     ("cobalt", "Record cobalt", "Record cobalt", []),
     ("amber", "Record amber", "Record amber", []),
 ])
-opened = cli("list", "--state", "open", "-p", "local")["requests"]
 ids = {}
 for name, path in dict(walkthrough=chart, review=review, evidence=evidence,
                        disposable=disposable).items():
@@ -723,12 +728,19 @@ summarize_traces() {
   python3 - "$BOMBADIL_BIN" "$OUT_DIR" <<'PY'
 import collections
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 bombadil_bin, out_dir = sys.argv[1:]
 out = Path(out_dir)
+seeded = json.loads((out / "seed-disposable.json").read_bytes())
+seeded = re.fullmatch(r"Record the disposable Bombadil answer\? \[(bmb-[0-9a-f]{8})\]",
+                      seeded["request"]["presentation"]["question"])
+if not seeded:
+    sys.exit("Unexpected seeded disposable question")
+seed_tag = seeded[1]
 recovery = out / "meatbox-mac-recovery.bin"
 healthy = sorted(set(out.glob("meatbox-mac*.bin")) - {recovery})
 paths = healthy + ([recovery] if recovery.exists() else [])
@@ -744,6 +756,10 @@ coverage = dict.fromkeys((
     "brief_done", "menu_inbox", "menu_settings", "window_raise", "window_close",
     *("filter_" + key for key in sections),
 ), False)
+
+def expected_next(queue, answered):
+    at = queue.index(answered) + 1 if answered in queue else 0
+    return next((key for key in queue[at:] + queue[:at] if key != answered), None)
 
 def readback_matches():
     ids = json.loads((out / "seed-ids.json").read_bytes())
@@ -790,6 +806,7 @@ for path in paths:
     stepped = None
     background = opening_bg = inline_web = scrolled = expanded = False
     selected = sent = raised = False
+    open_queue = []
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -861,6 +878,10 @@ for path in paths:
                     pending = None
             else:
                 screen = after["screen"]
+                if (screen == "inbox" and not after["query"]
+                        and after["scope"] in ("All", "To answer")
+                        and "disposable" in after["queue"]):
+                    open_queue = after["queue"]
                 coverage["inbox"] |= screen == "inbox"
                 coverage["settings"] |= screen == "settings"
                 coverage["attachment"] |= screen == "evidence" and after["image"]
@@ -890,7 +911,7 @@ for path in paths:
                         if pressed in ("evidence", "walkthrough", "review", "disposable"):
                             coverage["decision_card"] |= screen == pressed
                         if (sent and pressed == "history" and screen == "receipt"
-                                and after["cobalt"]):
+                                and after["cobalt"] and after["tag"] == seed_tag):
                             coverage["answered_history"] = coverage["send_receipt"] = True
                     if (source == "filters" and screen == "inbox" and pressed == trigger
                             and pressed in sections and after["scope"] == sections[pressed]):
@@ -941,14 +962,18 @@ for path in paths:
                         coverage["html_brief"] |= background and inline_web and expanded and scrolled
                     if (source == screen == "disposable" and pressed == trigger == "cobalt"
                             and not origin["cobalt"] and not origin["amber"] and after["cobalt"]
-                            and not after["amber"] and after["send"]):
+                            and not after["amber"] and after["send"]
+                            and after["tag"] == seed_tag):
                         selected = coverage["cobalt_enables_send"] = True
                     if (source == "disposable" and pressed == trigger == "send" and selected
-                            and origin["cobalt"] and not origin["amber"]):
-                        receipt = screen == "receipt" and after["cobalt"]
-                        if (receipt or screen in ("evidence", "review", "walkthrough")
-                                or (screen == "inbox" and "history" in after["rows"]
-                                    and "disposable" not in after["rows"])):
+                            and origin["cobalt"] and not origin["amber"]
+                            and origin["tag"] == seed_tag):
+                        receipt = (screen == "receipt" and after["cobalt"]
+                                   and after["tag"] == seed_tag)
+                        expected = expected_next(open_queue, "disposable")
+                        if (receipt or (screen == expected if expected else (
+                                screen == "inbox" and "history" in after["rows"]
+                                and "disposable" not in after["rows"]))):
                             sent = coverage["card_submission"] = True
                             coverage["send_receipt"] |= receipt
                     if (kind == "Press" and screen != source and screen != "unknown"
