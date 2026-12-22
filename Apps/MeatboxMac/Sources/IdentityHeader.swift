@@ -348,7 +348,7 @@ private func styled(_ text: String, _ font: Font) -> AttributedString {
 
 struct ProjectLine: View {
     let request: DecisionRequest
-    let draft: Bool
+    let draft: DraftNotice?
     let conversation: ConversationLink
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var size
@@ -378,21 +378,20 @@ struct ProjectLine: View {
 
     @ViewBuilder private var metadata: some View {
         let timestamp = Text(request.revision.receivedAt.date.inboxTimestamp).monospacedDigit()
-        if draft {
-            let label = Label("Draft on this device", systemImage: "icloud.slash")
+        if let draft {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { timestamp; label }.fixedSize()
-                HStack(spacing: 8) {
-                    timestamp
-                    Image(systemName: "icloud.slash").accessibilityLabel("Draft on this device")
-                    #if os(macOS)
-                        .help("Draft on this device")
-                    #endif
-                }.fixedSize()
-                VStack(alignment: .leading, spacing: 2) { timestamp; label }
+                HStack(spacing: 8) { timestamp; notice(draft) }.fixedSize()
+                VStack(alignment: .leading, spacing: 2) { timestamp; notice(draft) }
             }
         } else {
             timestamp
+        }
+    }
+
+    @ViewBuilder private func notice(_ draft: DraftNotice) -> some View {
+        switch draft {
+        case .unsynced: Label(draft.label, systemImage: "icloud.slash")
+        case .attachmentsOnly: Text(draft.label)
         }
     }
 }

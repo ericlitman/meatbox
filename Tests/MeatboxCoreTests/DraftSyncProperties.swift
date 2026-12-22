@@ -1,0 +1,190 @@
+import Foundation
+@testable import MeatboxCore
+import Testing
+
+struct DraftClock: Sendable {
+    let ticks = AsyncStream<AsyncStream<Void>.Continuation>.makeStream()
+
+    func sleep(_ delay: Duration) async throws {
+        #expect(delay == .seconds(1))
+        let gate = AsyncStream<Void>.makeStream()
+        ticks.continuation.yield(gate.continuation)
+        for await _ in gate.stream {
+            break
+        }
+        try Task.checkCancellation()
+    }
+
+    func timer() async throws -> AsyncStream<Void>.Continuation {
+        try await ticks.stream.nextValue()
+    }
+}
+
+extension AsyncStream {
+    func nextValue() async throws -> Element {
+        var iterator = makeAsyncIterator()
+        return try #require(await iterator.next())
+    }
+}
+
+actor DraftServer: InboxTransport, DraftTransport {
+    private(set) var puts: [DraftDocument] = []
+    private var rejection: RequestId?
+    private var pause: AsyncStream<Void>?
+    let started = AsyncStream<DraftDocument>.makeStream()
+
+    init(_ requests: [DecisionRequest], drops: Int = 0) {
+        base = ReplayTransport(MeatboxCoreTests.snapshot(requests), drops: drops)
+    }
+
+    func rejectNext(_ id: RequestId) {
+        rejection = id
+    }
+
+    func pauseNext() -> AsyncStream<Void>.Continuation {
+        let gate = AsyncStream<Void>.makeStream()
+        pause = gate.stream
+        return gate.continuation
+    }
+
+    let base: ReplayTransport
+    nonisolated var accountId: AccountId? {
+        base.accountId
+    }
+
+    func snapshot() async -> SyncSnapshot {
+        await base.snapshot()
+    }
+
+    func changes(cursor: UInt64) async throws -> SyncPage {
+        try await base.changes(cursor: cursor)
+    }
+
+    func config(etag: String?) async throws -> (config: InboxConfig, etag: String)? {
+        try await base.config(etag: etag)
+    }
+
+    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
+        try await base.submit(pending)
+    }
+
+    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft {
+        puts.append(draft.synced)
+        let gate = pause
+        pause = nil
+        started.continuation.yield(draft)
+        if let gate {
+            for await _ in gate {
+                break
+            }
+        }
+        if rejection == draft.requestId {
+            rejection = nil
+            throw InboxError.rejected(404, "not_found")
+        }
+        return RemoteDraft(draftVersion: expectedVersion + 1, draft: draft.synced,
+                           conflictBranches: [])
+    }
+}
+
+@MainActor @Test(arguments: [true, false], [0, 1])
+func queuedActionDrainsLatestDraft(asking: Bool, drops: Int) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = DraftServer([request], drops: drops)
+    let clock = DraftClock()
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: clock.sleep)
+    let store = InboxStore(engine: engine)
+    try await store.refresh()
+    let surface = UUID()
+    store.editHere(id, surface: surface)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(draft, viewport: DraftViewport(), surface: surface) {
+        $0.generalNote = "keep"
+        if asking {
+            $0.askBackDraft = "Which scale?"
+        }
+    }
+    let timer = try await clock.timer()
+    #expect(store.draftNotice(for: id) == nil)
+    do {
+        try await store.perform {
+            if asking {
+                try await $0.askBack(AskBackComposerModel(text: "Which scale?"), for: request)
+            } else {
+                try await $0.answer(.respond("answer"), for: request)
+            }
+        }
+        #expect(drops == 0)
+    } catch URLError.networkConnectionLost {
+        #expect(drops == 1)
+        #expect(store.cache.journal.count == 1 && store.freshness == .stale)
+        #expect(store.draftNotice(for: id) == .unsynced)
+        #expect(await server.puts.isEmpty)
+        try await store.refresh()
+    }
+    timer.finish()
+    try await store.refresh()
+    #expect(store.cache.journal.isEmpty && store.draftNotices.isEmpty)
+    #expect(await server.puts.map(\.generalNote) == ["keep"])
+    #expect(await server.puts.first?.askBackDraft == nil)
+    #expect(try engine.drafts.localState(id, revision: draft.baseRevision) == .none)
+}
+
+@MainActor @Test(arguments: [SyncFreshness.stale, .unavailable])
+func offlineEditsAndAccountClose(freshness: SyncFreshness) async throws {
+    let requests = try Array(mixedRequests().prefix(2))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: requests[0].authority.recipientId)
+    let server = DraftServer(requests)
+    let clock = DraftClock()
+    var cache = InboxCache()
+    try cache.reset(snapshot(requests), account: account.accountId)
+    guard case var .object(saved) = try JSONValue(encoding: cache) else {
+        throw InboxError.invalidMedia
+    }
+    if freshness == .unavailable {
+        saved["cursor"] = nil
+    }
+    try account.write(
+        JSONValue.object(saved),
+        to: account.directory.appending(component: "inbox.json")
+    )
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: clock.sleep)
+    let store = InboxStore(engine: engine)
+    try await store.reload()
+    #expect(store.freshness == freshness)
+    let session = try DraftSession(
+        request: requests[0],
+        store: engine.drafts,
+        sync: engine.draftSync
+    )
+    session.update { $0.generalNote = "offline" }
+    let first = try await clock.timer()
+    let id = requests[1].identity.requestId
+    let surface = UUID()
+    store.editHere(id, surface: surface)
+    let draft = DraftDocument(request: requests[1], updatedAt: requests[1].revision.updatedAt)
+    try store.edit(draft, viewport: DraftViewport(), surface: surface) { $0.generalNote = "local" }
+    let second = try await clock.timer()
+    #expect(store.draftNotices == [requests[0].identity.requestId: .unsynced, id: .unsynced])
+    let cancelled = AsyncStream<Void>.makeStream()
+    for timer in [first, second] {
+        timer.onTermination = { result in
+            if case .cancelled = result {
+                cancelled.continuation.yield()
+            }
+        }
+    }
+    try store.close()
+    try await cancelled.stream.nextValue()
+    try await cancelled.stream.nextValue()
+    #expect(store.draftNotices.isEmpty && store.draftRevisions.isEmpty)
+    #expect(await server.puts.isEmpty)
+}

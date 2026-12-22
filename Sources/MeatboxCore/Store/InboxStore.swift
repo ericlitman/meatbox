@@ -9,7 +9,10 @@
         private var activeRefresh: Task<Void, Error>?
         public private(set) var failure: SyncFailure?
         public private(set) var freshness = SyncFreshness.unavailable
-        public private(set) var unsynced: Set<RequestId> = []
+        public private(set) var draftNotices: [RequestId: DraftNotice] = [:]
+        public private(set) var draftRevisions: [RequestId: UInt64] = [:]
+        private var failedDrafts: Set<DraftKey> = []
+        private var lastSyncSeq: [DraftKey: UInt64] = [:]
         public var filter = InboxFilter()
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
@@ -33,17 +36,23 @@
             self.engine = engine
             self.persistSummaries = persistSummaries
             savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
+            engine.drafts.observe(self)
+            Task { [weak self] in
+                await engine.draftSync?.setUpdateHandler { [weak self] update in
+                    Task { @MainActor in self?.draftSynced(update) }
+                }
+            }
         }
 
         public var projection: InboxProjection {
             access(keyPath: \.projection)
             return InboxOrdering.project(cache, freshness: freshness, filter: filter,
-                                         unsynced: unsynced)
+                                         draftNotices: draftNotices)
         }
 
         public var unfilteredProjection: InboxProjection {
             access(keyPath: \.projection)
-            return InboxOrdering.project(cache, freshness: freshness, unsynced: unsynced)
+            return InboxOrdering.project(cache, freshness: freshness, draftNotices: draftNotices)
         }
 
         public var canUndoClearRecentHistory: Bool {
@@ -53,7 +62,7 @@
         public func recentAnswered(now: Date = Date()) -> RecentAnsweredHistory {
             access(keyPath: \.projection)
             let rows = InboxOrdering.project(cache, freshness: freshness, filter: filter,
-                                             now: now, unsynced: unsynced)
+                                             now: now, draftNotices: draftNotices)
             return InboxOrdering.recentAnswered(rows, cache: cache, now: now)
         }
 
@@ -123,27 +132,29 @@
             guard editOwners[base.requestId] == surface else {
                 throw InboxError.invalidAction("read only")
             }
-            let record = try engine.drafts.edit(base, viewport: viewport, change: change)
-            if try engine.drafts.holdsLocalState(base.requestId, revision: base.baseRevision) {
-                unsynced.insert(base.requestId)
-            } else {
-                unsynced.remove(base.requestId)
-            }
-            return record.draft
+            return try engine.drafts.edit(base, viewport: viewport, change: change).draft
         }
 
         public func reload() async throws {
             let state = try await engine.inboxState()
+            let snapshot = await engine.draftSync?.failureSnapshot()
             guard active else { throw CancellationError() }
             cache = state.cache
             scheduleDeadline()
             freshness = state.freshness
             failure = state.failure
-            unsynced = try Set(cache.requests.values.compactMap { request in
-                let id = request.identity.requestId
-                return try engine.drafts.holdsLocalState(id, revision: request.revision.revision)
-                    ? id : nil
-            })
+            if let snapshot {
+                for key in failedDrafts.union(snapshot.failed) {
+                    guard lastSyncSeq[key, default: 0] <= snapshot.seq else { continue }
+                    setFailure(snapshot.failed.contains(key), for: key)
+                }
+            }
+            var notices: [RequestId: DraftNotice] = [:]
+            for (id, request) in cache.requests where request.revision.state == .open {
+                let key = DraftKey(requestId: id, revision: request.revision.revision)
+                notices[id] = try notice(key)
+            }
+            draftNotices = notices
         }
 
         public func perform(
@@ -228,9 +239,64 @@
             cache = InboxCache()
             freshness = .unavailable
             failure = nil
-            unsynced.removeAll()
+            Task { [engine] in await engine.draftSync?.cancelAll() }
+            draftNotices.removeAll()
+            draftRevisions.removeAll()
+            failedDrafts.removeAll()
+            lastSyncSeq.removeAll()
             editOwners.removeAll()
             filter = InboxFilter()
+        }
+    }
+
+    extension InboxStore {
+        public func draftNotice(for id: RequestId) -> DraftNotice? {
+            draftNotices[id]
+        }
+
+        private func notice(_ key: DraftKey) throws -> DraftNotice? {
+            switch try engine.drafts.localState(key.requestId, revision: key.revision) {
+            case .none: nil
+            case .unsynced: freshness != .live || failedDrafts.contains(key) ? .unsynced : nil
+            case .attachmentsOnly: .attachmentsOnly
+            }
+        }
+
+        func draftEdited(_ key: DraftKey) {
+            guard let request = cache.requests[key.requestId], request.revision.state == .open,
+                  request.revision.revision == key.revision else { return }
+            let next = try? notice(key)
+            if draftNotices[key.requestId] != next {
+                draftNotices[key.requestId] = next
+            }
+        }
+
+        private func setFailure(_ failed: Bool, for key: DraftKey) {
+            if failed {
+                failedDrafts.insert(key)
+            } else {
+                failedDrafts.remove(key)
+            }
+        }
+
+        private func draftSynced(_ update: DraftSyncUpdate) {
+            let key = update.key
+            guard active, update.seq > lastSyncSeq[key, default: 0] else { return }
+            lastSyncSeq[key] = update.seq
+            setFailure(update.failed, for: key)
+            guard cache.requests[key.requestId]?.revision.revision == key.revision else { return }
+            if update.synced {
+                draftRevisions[key.requestId, default: 0] &+= 1
+            }
+            draftEdited(key)
+        }
+
+        public func flushDraft(_ id: RequestId, revision: UInt32) {
+            Task { [engine] in await engine.draftSync?.flushPending(id, revision: revision) }
+        }
+
+        public func flushPendingDrafts() {
+            Task { [engine] in await engine.draftSync?.flushAllPending() }
         }
     }
 

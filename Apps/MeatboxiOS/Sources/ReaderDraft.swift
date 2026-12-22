@@ -70,7 +70,9 @@ final class ReaderDraft {
             let revision = document.baseRevision
             let saved = try drafts.load(document.requestId, revision: revision)
             if let saved {
-                document = saved.draft
+                if document != saved.draft {
+                    document = saved.draft
+                }
                 viewport = saved.viewport
             }
             recovered = try drafts.recovered(document.requestId, below: revision, saved: saved)
@@ -85,11 +87,7 @@ final class ReaderDraft {
             return
         }
         store.release(document.requestId, surface: surface)
-        let draft = document
-        Task {
-            try? await store.engine.draftSync?.sync(draft.requestId, revision: draft.baseRevision)
-            try? await store.reload()
-        }
+        store.flushDraft(document.requestId, revision: document.baseRevision)
     }
 
     func edit(_ change: (inout DraftDocument) throws -> Void) {

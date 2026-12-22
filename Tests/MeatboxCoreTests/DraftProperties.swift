@@ -288,3 +288,75 @@ private struct FailingUpload: DraftTransport {
     }
     #expect(try store.load(id, revision: 1) == saved)
 }
+
+@Test(arguments: [true, false])
+func settledEditSurvivesEarlierUpload(fails: Bool) async throws {
+    let request = try mixedRequests()[1]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let store = DraftFileStore(account: account)
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+    let updates = AsyncStream<DraftSyncUpdate>.makeStream()
+    await sync.setUpdateHandler { updates.continuation.yield($0) }
+    let release = await server.pauseNext()
+    if fails {
+        await server.rejectNext(request.identity.requestId)
+    }
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(draft) { $0.generalNote = "first" }
+    try await clock.timer().finish()
+    _ = try await server.started.stream.nextValue()
+    try store.edit(draft) { $0.generalNote = "second" }
+    let timer = try await clock.timer()
+    if fails {
+        timer.finish()
+    }
+    release.finish()
+    let first = try await updates.stream.nextValue()
+    #expect(first.failed == fails)
+    if !fails {
+        #expect(await server.puts.count == 1)
+        timer.finish()
+    }
+    let second = try await updates.stream.nextValue()
+    #expect(second.synced && !second.failed && second.seq > first.seq)
+    #expect(await server.puts.map(\.generalNote) == ["first", "second"])
+    #expect(try store.localState(draft.requestId, revision: draft.baseRevision) == .none)
+}
+
+@Test func independentDraftDeadlines() async throws {
+    let requests = try Array(mixedRequests().prefix(2))
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: requests[0].authority.recipientId)
+    let clock = DraftClock()
+    let server = DraftServer(requests)
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: clock.sleep)
+    try await engine.synchronize()
+    let drafts = requests.map { DraftDocument(request: $0, updatedAt: $0.revision.updatedAt) }
+    try engine.drafts.edit(drafts[0]) { $0.generalNote = "a" }
+    let cancelled = try await clock.timer()
+    try engine.drafts.edit(drafts[1]) { $0.generalNote = "b" }
+    let independent = try await clock.timer()
+    try engine.drafts.edit(drafts[0]) { $0.generalNote = "abc" }
+    let last = try await clock.timer()
+    cancelled.finish()
+    try await engine.synchronize()
+    #expect(await server.puts.isEmpty)
+    independent.finish()
+    #expect(try await server.started.stream.nextValue().generalNote == "b")
+    let release = await server.pauseNext()
+    let flush = Task { await engine.draftSync?.flushAllPending() }
+    #expect(try await server.started.stream.nextValue().generalNote == "abc")
+    last.finish()
+    async let refresh: Void = engine.synchronize()
+    await engine.draftSync?.flushPending(drafts[0].requestId, revision: drafts[0].baseRevision)
+    release.finish()
+    await flush.value
+    try await refresh
+    #expect(await server.puts.map(\.generalNote) == ["b", "abc"])
+}
