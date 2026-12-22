@@ -217,7 +217,9 @@ public struct NotificationServiceProcessor {
                                               badge: badge, keepSound: true)
         }
         let request = cache.requests[event.requestId]
-        let title = request?.presentation.notificationCopy(artifact: false).title ?? "Meatbox"
+        let copy = request.map {
+            $0.presentation.notificationCopy(artifact: $0.revision.state == .reference)
+        }
         let body = switch request?.revision.state {
         case .answered: "Already answered"
         case .expired: "Decision expired"
@@ -228,11 +230,14 @@ public struct NotificationServiceProcessor {
                 "Decision expired"
             } else if let request, request.isUpdate(to: event) {
                 "Decision updated"
+            } else if cache.journal.contains(where: { $0.requestId == event.requestId }) {
+                "Already answered"
             } else {
-                "No longer active"
+                copy?.body ?? "No longer active"
             }
         }
-        return NotificationServiceContent(title: title, body: body, badge: badge, keepSound: false)
+        return NotificationServiceContent(title: copy?.title ?? "Meatbox", body: body,
+                                          badge: badge, keepSound: false)
     }
 }
 

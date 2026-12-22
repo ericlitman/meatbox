@@ -191,7 +191,9 @@ struct NotificationServiceTests {
         default: try await InboxActionController(engine: app).answer(.respond("wait"), for: request)
         }
         let result = try #require(await fixture.process(fixture.event, probes: noProbes).content)
-        #expect(!result.keepSound && result.body == "No longer active")
+        let original = request.presentation.notificationCopy(artifact: false).body
+        #expect(result.body == (scenario == "queued" ? "Already answered" : original))
+        #expect(!result.keepSound)
         #expect(await fixture.transport.calls == ["snapshot", "changes", "changes"])
         try await app.reloadFromDisk()
         let cache = try await app.current().0
