@@ -59,6 +59,7 @@ import Testing
     let harness = try ControllerHarness()
     let controller = harness.controller
     await controller.reconnect()
+    #expect(await harness.refresh())
     await harness.server.holdRegistrations()
     let registering = Task { await controller.didRegister(Data([1])) }
     while await harness.server.tokens.isEmpty {
@@ -126,9 +127,7 @@ import Testing
     await controller.reconnect()
     await harness.server.release()
     await removal.value
-    while await harness.server.refreshes < 3 {
-        await Task.yield()
-    }
+    await harness.center.checkedPermission(3)
     #expect(harness.center.registrations == 1)
     #expect(await harness.server.registrations.count == 1)
     #expect(await harness.server.deletes == 1)

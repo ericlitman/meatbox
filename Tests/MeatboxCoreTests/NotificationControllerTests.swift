@@ -3,27 +3,58 @@ import Foundation
 import Testing
 
 @MainActor
-struct ControllerHarness {
+final class ControllerHarness {
     let request: DecisionRequest
     let server: PushFixture
     let center = NotificationFixture()
     let defaults: UserDefaults
     let removals: PushRemovalRegistry
     let controller: NotificationController
+    let store: InboxStore
+    private let root = testDirectory()
 
-    init(_ requests: [DecisionRequest] = [], cursor: UInt64 = 1) throws {
+    init(
+        _ requests: [DecisionRequest] = [], cursor: UInt64 = 1,
+        now: @escaping @MainActor () -> Date = Date.init
+    ) throws {
         request = try mixedRequests()[1]
         let account = request.authority.recipientId
         server = PushFixture(snapshot(requests.isEmpty ? [request] : requests, cursor: cursor),
                              account: account)
+        let directory = AccountDirectory(root: root, accountId: account)
+        store = try InboxStore(engine: SyncEngine(account: directory, transport: server))
         let name = UUID().uuidString
         defaults = try #require(UserDefaults(suiteName: name))
         removals = try PushRemovalRegistry(preferences: defaults, deviceId: DeviceId("test"))
         controller = try NotificationController(
             transport: server, center: center, deviceId: DeviceId("test"),
             platform: .ios, environment: .sandbox, foreground: { [center] in center.foreground },
-            preferences: defaults
+            preferences: defaults, store: store, refreshInbox: { [weak center, weak store] event in
+                guard let center, let store else { return false }
+                return await Self.refresh(store, center: center, for: event)
+            }, now: now
         )
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private static func refresh(
+        _ store: InboxStore, center: NotificationFixture, for event: NotificationEvent?
+    ) async -> Bool {
+        guard let controller = center.controller, controller.store === store else { return false }
+        center.refreshCalls += 1
+        do {
+            try await store.refresh(for: event)
+        } catch { return false }
+        guard center.controller === controller else { return false }
+        await controller.reconcile(store.cache, freshness: store.freshness)
+        return center.controller === controller
+    }
+
+    @discardableResult func refresh(for event: NotificationEvent? = nil) async -> Bool {
+        await Self.refresh(store, center: center, for: event)
     }
 
     func register() async {
@@ -120,52 +151,34 @@ private func liveState() -> NotificationState {
     await harness.register()
     harness.center.events = ["stale": NotificationEvent(request: other, eventSeq: 2)]
     let event = NotificationEvent(request: request, eventSeq: 3)
+    #expect(await harness.refresh(for: event))
     #expect(await harness.controller.foregroundPush(event, title: "Atelier",
                                                     body: "What would you change?"))
     #expect(harness.center.events.isEmpty)
     #expect(harness.center.badge == 1)
 }
 
-@Test @MainActor func slowTapCannotOverwriteNewerRoute() async throws {
-    let harness = try ControllerHarness()
-    let controller = harness.controller
-    let event = NotificationEvent(request: harness.request, eventSeq: 1)
-    await harness.server.holdNextSnapshot()
-    let slow = Task { await controller.tapped(event) }
-    while await harness.server.refreshes == 0 {
-        await Task.yield()
-    }
-    await harness.server.update(snapshot([harness.request.updating(.answered)], cursor: 2))
-    await controller.tapped(event)
-    #expect(controller.route == .receipt(
-        event.requestId,
-        revision: event.revision,
-        state: .answered
-    ))
-    await harness.server.release()
-    await slow.value
-    #expect(controller.route == .receipt(
-        event.requestId,
-        revision: event.revision,
-        state: .answered
-    ))
-}
-
 @Test @MainActor func currentDecisionReplacesGenericRemoteAlert() async throws {
-    let harness = try ControllerHarness(cursor: 2)
+    let harness = try ControllerHarness()
     let controller = harness.controller
     await harness.register()
     let event = NotificationEvent(request: harness.request, eventSeq: 1)
+    #expect(await harness.refresh(for: event))
     #expect(await !controller.foregroundPush(event, title: "Meatbox",
                                              body: "New decision waiting"))
     #expect(harness.center.alerts.map(\.title) == ["Atelier"])
     #expect(harness.center.alerts.map(\.body) == ["What would you change?"])
     let replied = try harness.request.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
-    await harness.server.update(snapshot([replied], cursor: 2))
+    await harness.server.publish(replied, seq: 2)
     let updated = NotificationEvent(request: replied, eventSeq: 2)
+    #expect(await harness.refresh(for: updated))
     #expect(await controller.foregroundPush(updated, title: "Atelier",
                                             body: "What would you change?"))
+    #expect(await !controller.foregroundPush(updated, title: "Atelier",
+                                             body: "What would you change?"))
     #expect(harness.center.alerts.count == 1)
+    #expect(await harness.server.snapshots == 1)
+    #expect(await harness.server.changes == 2)
 }
 
 private func change(_ request: DecisionRequest, seq: UInt64) -> SyncChange {
@@ -218,34 +231,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(harness.center.alerts.count == 2)
 }
 
-@Test @MainActor func deadlinePassingDuringRefreshExpiresTheRoute() async throws {
-    let base = try mixedRequests()[1]
-    let formatter = ISO8601DateFormatter()
-    let expiring = try altered(base, field: "revision", key: "expiresAt",
-                               value: .string(formatter.string(from: Date().addingTimeInterval(2))))
-    let deadline = try #require(expiring.revision.expiresAt?.date)
-    let server = PushFixture(snapshot([expiring]), account: base.authority.recipientId)
-    await server.holdNextSnapshot()
-    let event = NotificationEvent(request: expiring, eventSeq: 1)
-    let resolving = Task {
-        await NotificationRouteResolver.resolve(event, transport: server,
-                                                activeAccountId: { event.accountId })
-    }
-    while await server.refreshes == 0 {
-        await Task.yield()
-    }
-    while Date() <= deadline {
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    await server.release()
-    #expect(await resolving.value == .receipt(
-        event.requestId,
-        revision: event.revision,
-        state: .open
-    ))
-}
-
-@Test @MainActor func unmutedReferenceArtifactAlertsAndRoutes() async throws {
+@Test @MainActor func unmutedReferenceArtifactAlertsAndRoutes() throws {
     let artifact = try #require(try mixedRequests().first {
         InteractionKind($0.interaction) == .artifact
     }).updating(.reference)
@@ -259,9 +245,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     let alert = policy.alert(for: event, activeAccountId: account, cache: current, state: state)
     #expect(alert?.title == "Fieldwork")
     #expect(alert?.body == "What changed in the field notes?")
-    let server = PushFixture(snapshot([artifact]), account: account)
-    let route = await NotificationRouteResolver.resolve(event, transport: server,
-                                                        activeAccountId: { account })
+    let route = NotificationRouteResolver.resolve(event, in: current, activeAccountId: account)
     #expect(route == .receipt(event.requestId, revision: event.revision, state: .reference))
     let kept = NotificationPolicyEngine.reconciliation(
         cache: current, freshness: .live, accountId: account, delivered: ["artifact": event]

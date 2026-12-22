@@ -16,7 +16,7 @@ public protocol NotificationCenterClient: AnyObject {
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
-    private let received: @MainActor () -> Void
+    private let received: @MainActor (NotificationEvent) async -> Bool
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
     private var generation = 0
@@ -24,7 +24,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 
     public init(
         _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void,
-        received: @escaping @MainActor () -> Void
+        received: @escaping @MainActor (NotificationEvent) async -> Bool
     ) {
         self.center = center
         startRegistration = register
@@ -124,32 +124,54 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 }
 
 extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
-    private func receivedPush() {
-        received()
+    private func presentRemotePush(
+        _ event: NotificationEvent, title: String, body: String
+    ) async -> Bool {
+        guard let current = controller, current.accepts(event) else { return false }
+        let refreshed = await received(event)
+        guard refreshed, controller === current, current.accepts(event) else { return false }
+        return await current.foregroundPush(event, title: title, body: body)
     }
 
-    public nonisolated func userNotificationCenter(
-        _: UNUserNotificationCenter, willPresent notification: UNNotification
+    private func presentationOptions(
+        for event: NotificationEvent, title: String, body: String, remote: Bool
     ) async -> UNNotificationPresentationOptions {
+        let presents = remote ? await presentRemotePush(event, title: title, body: body)
+            : controller?.accepts(event) == true
+        return presents ? [.banner, .list] : []
+    }
+
+    /// UIKit aborts unless these handlers complete on the main thread, and the async
+    /// delegate methods complete off it.
+    public nonisolated func userNotificationCenter(
+        _: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler:
+        @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let content = notification.request.content
-        guard let event = NotificationEvent(userInfo: content.userInfo) else { return [] }
-        guard await controller?.accepts(event) == true else { return [] }
-        if notification.request.trigger is UNPushNotificationTrigger {
-            await receivedPush()
-            let (title, body) = (content.title, content.body)
-            guard await controller?.foregroundPush(event, title: title, body: body) == true
-            else { return [] }
+        let event = NotificationEvent(userInfo: content.userInfo)
+        let (title, body) = (content.title, content.body)
+        let remote = notification.request.trigger is UNPushNotificationTrigger
+        nonisolated(unsafe) let complete = completionHandler
+        Task { @MainActor in
+            guard let event else { return complete([]) }
+            await complete(presentationOptions(for: event, title: title, body: body,
+                                               remote: remote))
         }
-        return [.banner, .list]
     }
 
     public nonisolated func userNotificationCenter(
-        _: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-    ) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let event = NotificationEvent(userInfo: response.notification.request.content
-                  .userInfo)
-        else { return }
-        await deliver(event)
+        _: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let event = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            ? NotificationEvent(userInfo: response.notification.request.content.userInfo) : nil
+        nonisolated(unsafe) let complete = completionHandler
+        Task { @MainActor in
+            if let event {
+                await deliver(event)
+            }
+            complete()
+        }
     }
 }

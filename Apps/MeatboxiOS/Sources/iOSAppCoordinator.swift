@@ -15,7 +15,7 @@ final class IOSAppCoordinator {
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
         UNUserNotificationCenter.current(),
         register: { UIApplication.shared.registerForRemoteNotifications() },
-        received: { [weak self] in Task { await self?.refresh() } }
+        received: { [weak self] event in await self?.refresh(for: event) ?? false }
     )
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
@@ -34,7 +34,6 @@ final class IOSAppCoordinator {
     private var queuedLink: URL?
     var accountEpoch: UInt64 = 0
     private var launchTap: NotificationEvent?
-    private var followingRoutes = false
     let readerSurface = UUID()
     var path: [RequestId] = []
     var settings = false
@@ -83,9 +82,13 @@ final class IOSAppCoordinator {
                 }
                 try Task.checkCancellation()
                 if let url {
+                    launchTap = nil
                     try await route(url)
-                } else if let inbox {
-                    try? await inbox.refresh()
+                } else if let tap = launchTap, let notifications {
+                    launchTap = nil
+                    await notifications.tapped(tap)
+                } else if inbox != nil {
+                    await refresh()
                 }
             } catch where !Task.isCancelled {
                 self.error = url == nil ? "Couldn’t load this inbox." :
@@ -116,7 +119,7 @@ final class IOSAppCoordinator {
             epoch = try await switchAccount(matching)
         }
         guard let inbox, accountId == target.accountId else { throw InboxError.wrongAccount }
-        try? await inbox.refresh()
+        await refresh()
         guard !Task.isCancelled, epoch == accountEpoch, accountId == target.accountId,
               inbox === self.inbox, let request = inbox.cache.requests[target.requestId],
               request.authority.recipientId == target.accountId, request.revision.state != .staged
@@ -205,20 +208,21 @@ extension IOSAppCoordinator {
         pairing = true
     }
 
-    @discardableResult func refresh() async -> Bool {
+    @discardableResult func refresh(for event: NotificationEvent? = nil) async -> Bool {
         guard let inbox else { return false }
         do {
-            try await inbox.refresh()
+            try await inbox.refresh(for: event)
         } catch { return false }
+        guard self.inbox === inbox else { return false }
         await synced(inbox)
-        return true
+        return self.inbox === inbox
     }
 
     func select(_ account: InboxAccount) async throws {
         guard !joining else { return }
         cancelForeground()
         _ = try await switchAccount(account)
-        try? await inbox?.refresh()
+        await refresh()
     }
 
     private func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
@@ -259,17 +263,16 @@ extension IOSAppCoordinator {
         notifications = try sessions.transport.flatMap { transport in
             try IOSNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
-                transportFor: { [weak self] in self?.pushTransport(for: $0) }
+                transportFor: { [weak self] in self?.pushTransport(for: $0) },
+                store: sessions.inbox,
+                refreshInbox: { [weak self, weak inbox = sessions.inbox] event in
+                    guard let self, let inbox, self.inbox === inbox else { return false }
+                    return await refresh(for: event)
+                }
             )
         }
         monitorApprovals()
-        if let notifications {
-            Task { await notifications.reconnect() }
-        }
-        if let notifications, let tap = launchTap {
-            launchTap = nil
-            await notifications.tapped(tap)
-        }
+        Task { [notifications] in await notifications?.reconnect() }
     }
 
     func launched(from tap: NotificationEvent) {
@@ -303,21 +306,16 @@ extension IOSAppCoordinator {
         }
     }
 
-    func followRoutes() async {
-        guard !followingRoutes else { return }
-        followingRoutes = true
-        defer { followingRoutes = false }
+    func followRoutes() {
         while let route = notifications?.consumeRoute() {
-            await follow(route)
+            follow(route)
         }
     }
 
-    private func follow(_ route: NotificationRoute) async {
+    private func follow(_ route: NotificationRoute) {
         guard case .unavailable = route else {
-            let inbox = inbox
-            try? await inbox?.refresh()
-            guard let inbox, inbox === self.inbox else { return }
-            return show(route.confirmed(by: inbox.cache))
+            guard inbox != nil else { return }
+            return show(route)
         }
         show(route)
     }

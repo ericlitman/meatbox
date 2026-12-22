@@ -30,8 +30,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         if Bundle.main.bundleURL.pathExtension == "app" {
             workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
                 NSApplication.shared.registerForRemoteNotifications()
-            } received: { [weak self] in
-                Task { await self?.workspace.refresh() }
+            } received: { [weak self] event in
+                await self?.workspace.refresh(for: event) ?? false
             }
         }
         workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
@@ -99,22 +99,19 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 while let route = self.workspace.notifications?.consumeRoute() {
-                    await self.follow(route)
+                    self.follow(route)
                 }
                 self.followRoutes()
             }
         }
     }
 
-    private func follow(_ route: NotificationRoute) async {
+    private func follow(_ route: NotificationRoute) {
         routing += 1
-        let generation = routing
         switch route {
         case .review, .receipt:
-            let store = workspace.store
-            await workspace.refresh()
-            guard routing == generation, let store, workspace.store === store else { return }
-            show(route.confirmed(by: store.cache))
+            guard workspace.store != nil else { return }
+            show(route)
         case .unavailable:
             show(route)
         }
@@ -330,7 +327,11 @@ extension MacAppCoordinator {
         Task { await workspace.helper.reconcile(); await workspace.updateT3(.refresh) }
         workspace.monitorApprovals()
         panel.visibilityChanged()
-        if !workspace.joining, let controller = workspace.notifications {
+        guard !workspace.joining else { return }
+        if restored, workspace.store?.refreshing != true {
+            Task { await workspace.refresh() }
+        }
+        if let controller = workspace.notifications {
             Task { await controller.reconnect() }
         }
     }
