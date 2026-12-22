@@ -170,6 +170,9 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
         let remote = notification.request.trigger is UNPushNotificationTrigger
         nonisolated(unsafe) let complete = completionHandler
         Task { @MainActor in
+            if remote, title.isEmpty, body.isEmpty {
+                return complete([])
+            }
             guard let event else { return complete([]) }
             await complete(presentationOptions(for: event, title: title, body: body,
                                                remote: remote))

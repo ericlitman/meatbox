@@ -171,6 +171,9 @@ fn check_revision(r: &DecisionRequest, revision: u32) -> Result<()> {
     if revision != r.revision.revision {
         return Err(conflict("stale_revision", r));
     }
+    if r.revision.state == RequestState::Expired {
+        return Err(conflict("expired", r));
+    }
     if r.revision.state.is_terminal() {
         return Err(conflict("already_terminal", r));
     }
@@ -310,7 +313,7 @@ fn build(mut raw: Value, input: &Value, at: Timestamp) -> Result<DecisionRequest
     Ok(request)
 }
 
-pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
+pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<Option<i64>> {
     let published: bool = conn.query_row(
         "INSERT INTO request_revisions(request_id,revision,request_json,published)
             VALUES (?,?,?,?)
@@ -354,7 +357,7 @@ pub(super) fn save(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             json!({"request":r}),
         )?;
     }
-    Ok(())
+    Ok(published.then(|| conn.last_insert_rowid()))
 }
 
 fn words(value: &Value, out: &mut Vec<String>) {
@@ -412,9 +415,9 @@ fn notifies(r: &DecisionRequest) -> bool {
 }
 
 fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
-    save(conn, r)?;
+    let seq = save(conn, r)?;
     if notifies(r) {
-        let seq = conn.last_insert_rowid();
+        let seq = seq.ok_or(INTERNAL)?;
         conn.execute(
             "INSERT OR REPLACE INTO notification_intents(request_id,revision,event_seq)
             VALUES (?1,?2,?3)",
@@ -427,6 +430,22 @@ fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
             seq,
             matches!(r.interaction, InteractionSpec::Artifact(_)),
         )?;
+    }
+    Ok(())
+}
+
+pub(super) fn save_settlement(
+    conn: &Connection,
+    r: &DecisionRequest,
+    exclude_credential: Option<&str>,
+) -> Result<()> {
+    let rid = r.identity.request_id.as_str();
+    let had_intent =
+        conn.execute("DELETE FROM notification_intents WHERE request_id=?", [rid])? != 0;
+    if let Some(seq) = save(conn, r)? {
+        if had_intent {
+            push::enqueue_clear(conn, r, seq, exclude_credential)?;
+        }
     }
     Ok(())
 }
@@ -1006,7 +1025,7 @@ pub(super) fn cancel_request(
         r.revision.state = RequestState::HandledElsewhere;
     }
     events::retire(conn, rid, None)?;
-    save(conn, &r)?;
+    save_settlement(conn, &r, Some(&caller.credential_id))?;
     Ok(json!({"request":r,"outcome":r.outcome}))
 }
 
@@ -1126,7 +1145,11 @@ async fn commit_answer(
         {
             return Err(conflict("already_answered", &r));
         }
-        save(conn, &r)?;
+        if correction {
+            save(conn, &r)?;
+        } else {
+            save_settlement(conn, &r, Some(&caller.credential_id))?;
+        }
         blobs::promote_answer_blobs(conn, account, caller, &r)?;
         events::insert(
             conn,
@@ -1210,7 +1233,7 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
             });
         r.revision.state = RequestState::WaitingForReply;
         r.revision.updated_at = clock()?;
-        save(conn, &r)?;
+        save_settlement(conn, &r, Some(&caller.credential_id))?;
         let result = json!({"status":"committed","replay":false,
             "event":events::get_event(conn,&eid)?,"currentRevision":rev});
         replay
@@ -1268,6 +1291,9 @@ pub(super) fn reply_to(
 ) -> Result<Value> {
     let mut r = load(conn, account, caller, &rid)?;
     caller.publisher(&r)?;
+    if r.revision.state == RequestState::Expired {
+        return Err(conflict("expired", &r));
+    }
     if r.revision.state != RequestState::WaitingForReply {
         return Err(conflict("not_waiting", &r));
     }

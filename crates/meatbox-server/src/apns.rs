@@ -1,5 +1,5 @@
 use super::*;
-use crate::push::{Delivery, NoopPushProvider, Notification, PushProvider};
+use crate::push::{Delivery, NoopPushProvider, Notification, PushKind, PushProvider};
 use axum::{body::Body, http::Request};
 use futures_util::future::BoxFuture;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -170,6 +170,9 @@ impl ApnsHttp2Provider {
             .header("apns-push-type", "alert")
             .header("apns-collapse-id", collapse_id(&job.request_id))
             .header("content-type", "application/json");
+        if job.kind == PushKind::Clear {
+            request = request.header("apns-priority", "5");
+        }
         if let Some(expiry) = job.expires_at {
             request = request.header("apns-expiration", expiry);
         }
@@ -266,6 +269,7 @@ mod tests {
         ] {
             let request = provider
                 .request(&Notification {
+                    kind: PushKind::Alert,
                     platform: platform.into(),
                     environment: environment.into(),
                     token_hex: "ab".into(),
@@ -292,6 +296,25 @@ mod tests {
                 expires_at.map(|_| "4070908800")
             );
         }
+        let request = provider
+            .request(&Notification {
+                kind: PushKind::Clear,
+                platform: "ios".into(),
+                environment: "sandbox".into(),
+                token_hex: "ab".into(),
+                request_id: "req".into(),
+                payload: json!({"aps":{"badge":0,"content-available":1}}),
+                expires_at: Some(0),
+                credential_id: String::new(),
+                rotated_at: 0,
+                registered_at: 0,
+                event_seq: 0,
+            })
+            .unwrap();
+        assert_eq!(request.headers()["apns-push-type"], "alert");
+        assert_eq!(request.headers()["apns-priority"], "5");
+        assert_eq!(request.headers()["apns-collapse-id"], "req");
+        assert_eq!(request.headers()["apns-expiration"], "0");
     }
 
     #[test]
