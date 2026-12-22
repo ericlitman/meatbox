@@ -210,9 +210,16 @@ struct NotificationServiceTests {
             let other = try ServerAccount(id: AccountId("other"), name: "", endpoint: fixture.root,
                                           key: "")
             try fixture.storage.saveAccounts([other])
-        default: try FileManager.default.removeItem(at: fixture.storage.root)
+        default:
+            try Data("{".utf8).write(to: fixture.storage.root.appending(path: "accounts.json"))
         }
         #expect(await fixture.process(event, probes: noProbes) == .neutralFallback)
+    }
+
+    @Test func updateBeforeFirstLaunchKeepsOriginalAlert() async throws {
+        let fixture = try ServiceFixture()
+        try FileManager.default.removeItem(at: fixture.storage.root)
+        #expect(await fixture.process(fixture.event, probes: noProbes) == .original)
     }
 
     @Test func inactivePairedAccountKeepsOriginalAlert() async throws {

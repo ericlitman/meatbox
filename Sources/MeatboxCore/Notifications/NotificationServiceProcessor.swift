@@ -122,8 +122,8 @@ public struct NotificationServiceProcessor {
         do {
             guard let event else { return .neutralFallback }
             let storage = try storage()
-            guard storage.isPublished,
-                  let saved = try storage.loadAccounts().first(where: { $0.id == event.accountId })
+            guard storage.isPublished else { return .original }
+            guard let saved = try storage.loadAccounts().first(where: { $0.id == event.accountId })
             else { return .neutralFallback }
             let keys = credentials(storage.root)
             guard let token = try keys.token(for: saved.id), !token.isEmpty
