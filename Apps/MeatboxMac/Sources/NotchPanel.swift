@@ -375,7 +375,7 @@ extension NotchPanel {
     }
 
     private static let live = tinted(
-        NSImage(named: "MeatboxStatusCompact")?.copy() as? NSImage, side: 16,
+        NSImage(named: "MeatboxStatus")?.copy() as? NSImage, side: 16,
         color: NSColor(srgbRed: 183 / 255, green: 165 / 255, blue: 1, alpha: 1)
     )
     private static let stale = tinted(
