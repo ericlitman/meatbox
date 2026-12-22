@@ -311,15 +311,10 @@ pub(super) fn enqueue(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn enqueue_clear(
     conn: &Connection,
-    account: &str,
-    rid: &str,
-    revision: u32,
+    request: &meatbox_core::DecisionRequest,
     seq: i64,
-    updated_at: &str,
-    artifact: bool,
     exclude: Option<&str>,
 ) -> Result<()> {
     conn.execute(
@@ -332,13 +327,16 @@ pub(super) fn enqueue_clear(
          AND NOT (?7 AND p.quiet_artifacts_muted)
          AND (?8 IS NULL OR p.credential_id!=?8)",
         params![
-            account,
-            rid,
-            revision,
+            request.authority.recipient_id.as_str(),
+            request.identity.request_id.as_str(),
+            request.revision.revision,
             seq,
-            updated_at,
+            request.revision.updated_at.to_string(),
             now(),
-            artifact,
+            matches!(
+                request.interaction,
+                meatbox_core::InteractionSpec::Artifact(_)
+            ),
             exclude
         ],
     )?;

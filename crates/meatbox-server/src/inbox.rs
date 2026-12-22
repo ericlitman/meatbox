@@ -444,16 +444,7 @@ pub(super) fn save_settlement(
         conn.execute("DELETE FROM notification_intents WHERE request_id=?", [rid])? != 0;
     if let Some(seq) = save(conn, r)? {
         if had_intent {
-            push::enqueue_clear(
-                conn,
-                r.authority.recipient_id.as_str(),
-                rid,
-                r.revision.revision,
-                seq,
-                &r.revision.updated_at.to_string(),
-                matches!(r.interaction, InteractionSpec::Artifact(_)),
-                exclude_credential,
-            )?;
+            push::enqueue_clear(conn, r, seq, exclude_credential)?;
         }
     }
     Ok(())
