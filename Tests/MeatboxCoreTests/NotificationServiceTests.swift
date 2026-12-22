@@ -95,6 +95,11 @@ private final class ServiceFixture {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
+    func activateAnotherAccount() throws {
+        let other = try ServerAccount(id: AccountId("other"), name: "", endpoint: root, key: "")
+        try storage.saveAccounts([other] + storage.loadAccounts())
+    }
+
     func processor(_ probes: CardReadinessProbes) -> NotificationServiceProcessor {
         NotificationServiceProcessor(
             storage: { self.storage },
@@ -208,6 +213,21 @@ struct NotificationServiceTests {
         default: try FileManager.default.removeItem(at: fixture.storage.root)
         }
         #expect(await fixture.process(event, probes: noProbes) == .neutralFallback)
+    }
+
+    @Test func inactivePairedAccountKeepsOriginalAlert() async throws {
+        let fixture = try ServiceFixture()
+        try fixture.activateAnotherAccount()
+        #expect(await fixture.process(fixture.event, probes: noProbes) == .original)
+    }
+
+    @Test func switchingToAnotherAccountKeepsOriginalAlert() async throws {
+        let fixture = try ServiceFixture()
+        let result = await fixture.process(fixture.event, probes: CardReadinessProbes(
+            prepareSummary: { _, _ in },
+            prepareThumbnail: { _, _ in try fixture.activateAnotherAccount() }
+        ))
+        #expect(result == .original)
     }
 
     @Test(arguments: ["uncovered", "offline", "slow"])

@@ -122,17 +122,23 @@ public struct NotificationServiceProcessor {
         do {
             guard let event else { return .neutralFallback }
             let storage = try storage()
-            guard storage.isPublished, let saved = try storage.loadAccounts().first,
-                  saved.id == event.accountId else { return .neutralFallback }
+            guard storage.isPublished,
+                  let saved = try storage.loadAccounts().first(where: { $0.id == event.accountId })
+            else { return .neutralFallback }
             let keys = credentials(storage.root)
             guard let token = try keys.token(for: saved.id), !token.isEmpty
             else { return .neutralFallback }
-            let verified: @Sendable () throws -> Bool = {
-                try storage.loadAccounts().first?.id == saved.id && keys
-                    .token(for: saved.id) == token
+            let isPaired: @Sendable () throws -> Bool = {
+                try storage.loadAccounts().contains { $0.id == saved.id }
+                    && keys.token(for: saved.id) == token
             }
+            let isActive: @Sendable () throws -> Bool = {
+                try storage.loadAccounts().first?.id == saved.id
+                    && keys.token(for: saved.id) == token
+            }
+            guard try isActive() else { return .original }
             let account = AccountDirectory(root: storage.root, accountId: saved.id,
-                                           commitGuard: verified)
+                                           commitGuard: isActive)
             delivery.updateBestAttempt(.original)
             guard let client = try? transport(saved, account, keys) else { return .original }
             let result = try? await prepare(event, account: account, client: client,
@@ -141,7 +147,7 @@ public struct NotificationServiceProcessor {
             if let result {
                 return .replacement(result)
             }
-            return try verified() ? .original : .neutralFallback
+            return try isPaired() ? .original : .neutralFallback
         } catch {
             return .neutralFallback
         }
