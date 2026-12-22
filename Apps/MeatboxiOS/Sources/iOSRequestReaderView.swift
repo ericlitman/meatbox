@@ -194,14 +194,15 @@ struct IOSRequestReaderView: View {
     func send(
         _ answer: AnswerPayload, for target: DecisionRequest, correcting base: EventId?
     ) async throws {
-        let earlier = store.projection
+        let (earlier, earlierUnfiltered) = (store.projection, store.unfilteredProjection)
         try await store.perform {
             try await $0.submit(answer, for: target, correcting: base)
         } committed: {
             advance(store.projection.destination(
                 afterAnswering: target.identity.requestId,
                 correcting: base != nil,
-                from: earlier
+                from: earlier,
+                unfiltered: store.unfilteredProjection, earlierUnfiltered: earlierUnfiltered
             ))
         }
     }
