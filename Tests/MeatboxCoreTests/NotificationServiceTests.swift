@@ -184,6 +184,7 @@ struct NotificationServiceTests {
         try await app.pullOnly()
         var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
         draft.generalNote = "local"
+        await app.draftSync?.cancelAll()
         try app.drafts.edit(draft)
         switch scenario {
         case "muted": try await app.mute(request.identity.projectId, muted: true)
