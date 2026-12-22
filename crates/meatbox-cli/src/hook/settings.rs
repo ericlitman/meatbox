@@ -15,13 +15,13 @@ pub struct ClaudeState {
     pub settings_path: PathBuf,
     pub created_file: bool,
     #[serde(default)]
+    pub created_hooks_object: bool,
+    #[serde(default)]
+    pub created_stop_array: bool,
+    #[serde(default)]
     pub entry: Value,
     #[serde(default)]
     pub managed_digest: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original: Option<Vec<u8>>,
-    #[serde(default)]
-    pub managed: Vec<u8>,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -89,8 +89,15 @@ fn binary_path() -> PathBuf {
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
+
 fn entry() -> Value {
-    json!({"type":"command","command":format!("{} hook check --claude", shell_quote(&binary_path())),"timeout":10})
+    json!({
+        "hooks": [{
+            "type": "command",
+            "command": format!("{} hook check --claude", shell_quote(&binary_path())),
+            "timeout": 10
+        }]
+    })
 }
 
 fn atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
@@ -117,6 +124,7 @@ fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     }
     i
 }
+
 fn string_end(bytes: &[u8], mut i: usize) -> Option<usize> {
     i += 1;
     let mut escaped = false;
@@ -133,6 +141,7 @@ fn string_end(bytes: &[u8], mut i: usize) -> Option<usize> {
     }
     None
 }
+
 fn value_end(bytes: &[u8], start: usize) -> Option<usize> {
     let start = skip_ws(bytes, start);
     if start >= bytes.len() {
@@ -177,32 +186,50 @@ fn value_end(bytes: &[u8], start: usize) -> Option<usize> {
     }
     None
 }
-fn object_member_span(
+
+#[derive(Clone, Copy)]
+struct MemberSpan {
+    full_start: usize,
+    full_end: usize,
+    value_start: usize,
+    value_end: usize,
+}
+
+fn object_members(
     bytes: &[u8],
     object_start: usize,
     object_end: usize,
-    key: &str,
-) -> Option<(usize, usize)> {
-    if bytes.get(object_start) != Some(&b'{') || bytes.get(object_end - 1) != Some(&b'}') {
+) -> Option<Vec<(String, MemberSpan)>> {
+    if bytes.get(object_start) != Some(&b'{')
+        || bytes.get(object_end.checked_sub(1)?) != Some(&b'}')
+    {
         return None;
     }
+    let mut members = Vec::new();
     let mut cursor = object_start + 1;
     while cursor < object_end - 1 {
         cursor = skip_ws(bytes, cursor);
         if cursor >= object_end - 1 {
             break;
         }
+        let full_start = cursor;
         let key_end = string_end(bytes, cursor)?;
-        let member: String = serde_json::from_slice(&bytes[cursor..key_end]).ok()?;
+        let key: String = serde_json::from_slice(&bytes[cursor..key_end]).ok()?;
         let colon = skip_ws(bytes, key_end);
         if bytes.get(colon) != Some(&b':') {
             return None;
         }
         let value_start = skip_ws(bytes, colon + 1);
         let value_end = value_end(bytes, value_start)?;
-        if member == key {
-            return Some((value_start, value_end));
-        }
+        members.push((
+            key,
+            MemberSpan {
+                full_start,
+                full_end: value_end,
+                value_start,
+                value_end,
+            },
+        ));
         cursor = skip_ws(bytes, value_end);
         if bytes.get(cursor) == Some(&b',') {
             cursor += 1;
@@ -210,7 +237,19 @@ fn object_member_span(
             return None;
         }
     }
-    None
+    Some(members)
+}
+
+fn object_member_span(
+    bytes: &[u8],
+    object_start: usize,
+    object_end: usize,
+    key: &str,
+) -> Option<(usize, usize)> {
+    object_members(bytes, object_start, object_end)?
+        .into_iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, span)| (span.value_start, span.value_end))
 }
 
 fn root_hooks_stop_span(bytes: &[u8]) -> Option<(Option<(usize, usize)>, bool)> {
@@ -232,45 +271,136 @@ fn root_hooks_stop_span(bytes: &[u8]) -> Option<(Option<(usize, usize)>, bool)> 
     ))
 }
 
+fn array_elements(bytes: &[u8], span: (usize, usize)) -> Option<Vec<(usize, usize)>> {
+    let (start, end) = span;
+    if bytes.get(start) != Some(&b'[') || bytes.get(end.checked_sub(1)?) != Some(&b']') {
+        return None;
+    }
+    let mut elements = Vec::new();
+    let mut cursor = start + 1;
+    while cursor < end - 1 {
+        cursor = skip_ws(bytes, cursor);
+        if cursor >= end - 1 {
+            break;
+        }
+        let element_start = cursor;
+        let element_end = value_end(bytes, cursor)?;
+        elements.push((element_start, element_end));
+        cursor = skip_ws(bytes, element_end);
+        if bytes.get(cursor) == Some(&b',') {
+            cursor += 1;
+        } else if cursor < end - 1 {
+            return None;
+        }
+    }
+    Some(elements)
+}
+
+fn replace_element(
+    bytes: &[u8],
+    span: (usize, usize),
+    index: usize,
+    value: &Value,
+) -> Option<Vec<u8>> {
+    let elements = array_elements(bytes, span)?;
+    let (start, end) = elements.get(index).copied()?;
+    let mut out = bytes.to_vec();
+    out.splice(start..end, serde_json::to_vec(value).ok()?);
+    Some(out)
+}
+
+fn append_element(bytes: &[u8], span: (usize, usize), value: &Value) -> Option<Vec<u8>> {
+    let (_, end) = span;
+    let elements = array_elements(bytes, span)?;
+    let close = end - 1;
+    let mut add = Vec::new();
+    if !elements.is_empty() {
+        add.push(b',');
+    }
+    add.extend(serde_json::to_vec(value).ok()?);
+    let mut out = bytes.to_vec();
+    out.splice(close..close, add);
+    Some(out)
+}
+
 fn patch_entry(
     bytes: &[u8],
     stop_span: (usize, usize),
     old: Option<&Value>,
     new: &Value,
 ) -> Option<Vec<u8>> {
-    let (start, end) = stop_span;
-    let array: Vec<Value> = serde_json::from_slice(&bytes[start..end]).ok()?;
-    let mut out = bytes.to_vec();
-    if let Some(index) = array.iter().position(|v| old.is_some_and(|old| v == old)) {
-        let mut pos = start + 1;
-        for (n, _v) in array.iter().enumerate() {
-            let s = skip_ws(bytes, pos);
-            let e = value_end(bytes, s)?;
-            if n == index {
-                out.splice(s..e, serde_json::to_vec(new).ok()?);
-                return Some(out);
-            }
-            pos = e;
+    let elements = array_elements(bytes, stop_span)?;
+    if let Some(old) = old {
+        if let Some(index) = elements.iter().position(|(start, end)| {
+            serde_json::from_slice::<Value>(&bytes[*start..*end])
+                .ok()
+                .as_ref()
+                == Some(old)
+        }) {
+            return replace_element(bytes, stop_span, index, new);
         }
     }
-    let insertion = serde_json::to_vec(new).ok()?;
-    let close = end - 1;
-    let inner = &bytes[start + 1..close];
-    let add = if inner.iter().all(u8::is_ascii_whitespace) {
-        insertion
+    append_element(bytes, stop_span, new)
+}
+
+fn command_entry(v: &Value) -> Option<&Value> {
+    v.get("hooks")?.as_array()?.iter().find(|item| {
+        item["type"] == "command"
+            && item["command"]
+                .as_str()
+                .is_some_and(|s| s.contains("meatbox") && s.contains("hook check"))
+    })
+}
+
+fn is_ours(v: &Value) -> bool {
+    command_entry(v).is_some()
+}
+
+fn remove_object_member(bytes: &[u8], object_span: (usize, usize), key: &str) -> Option<Vec<u8>> {
+    let members = object_members(bytes, object_span.0, object_span.1)?;
+    let index = members.iter().position(|(name, _)| name == key)?;
+    let member = members[index].1;
+    let (from, to) = if members.len() == 1 {
+        (member.full_start, member.full_end)
+    } else if index + 1 < members.len() {
+        (member.full_start, members[index + 1].1.full_start)
     } else {
-        let mut x = vec![b','];
-        x.extend(insertion);
-        x
+        let previous_end = members[index - 1].1.full_end;
+        let comma = bytes[previous_end..member.full_start]
+            .iter()
+            .position(|byte| *byte == b',')
+            .map_or(previous_end, |offset| previous_end + offset);
+        (comma, member.full_end)
     };
-    out.splice(close..close, add);
+    let mut out = bytes.to_vec();
+    out.splice(from..to, std::iter::empty());
     Some(out)
 }
-fn is_ours(v: &Value) -> bool {
-    v["type"] == "command"
-        && v["command"]
-            .as_str()
-            .is_some_and(|s| s.contains("meatbox") && s.contains("hook check"))
+
+fn remove_element(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Option<Vec<u8>> {
+    let elements = array_elements(bytes, stop_span)?;
+    let index = elements.iter().position(|(start, end)| {
+        serde_json::from_slice::<Value>(&bytes[*start..*end])
+            .ok()
+            .as_ref()
+            == Some(entry)
+    })?;
+    let (from, to) = if elements.len() == 1 {
+        elements[index]
+    } else if index + 1 < elements.len() {
+        (elements[index].0, elements[index + 1].0)
+    } else {
+        (elements[index - 1].1, elements[index].1)
+    };
+    let mut out = bytes.to_vec();
+    out.splice(from..to, std::iter::empty());
+    Some(out)
+}
+
+fn settings_path() -> Result<PathBuf> {
+    config_dir()
+        .map(|dir| dir.join("settings.json"))
+        .ok_or_else(|| "missing HOME".into())
 }
 
 pub fn ensure_installed() -> Result<Value> {
@@ -285,8 +415,7 @@ pub fn ensure_installed() -> Result<Value> {
             json!({"status":"skipped_not_installed","message":"Claude Code was not detected; the Meatbox check will enable on a later install."}),
         );
     }
-    let config = config_dir().ok_or("missing HOME")?;
-    let path = config.join("settings.json");
+    let path = settings_path()?;
     let new_entry = entry();
     let (raw, created_file) = match fs::read(&path) {
         Ok(bytes) => (bytes, false),
@@ -297,70 +426,87 @@ pub fn ensure_installed() -> Result<Value> {
         Err(_) => return Ok(json!({"status":"skipped_unreadable","settingsPath":path})),
     };
     let parsed: Value = match serde_json::from_slice::<Value>(&raw) {
-        Ok(v) if v.is_object() => v,
+        Ok(value) if value.is_object() => value,
         _ => return Ok(json!({"status":"skipped_malformed","settingsPath":path})),
     };
-    let prior_entry = state
-        .claude
-        .as_ref()
-        .map(|c| c.entry.clone())
-        .filter(|v| !v.is_null());
+    let prior = state.claude.as_ref().and_then(|claude| {
+        (!claude.entry.is_null() && claude.settings_path == path).then_some(claude.entry.clone())
+    });
     let Some((stop_span, structurally_valid)) = root_hooks_stop_span(&raw) else {
         return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
     };
     if !structurally_valid {
         return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
     }
-    let existing =
-        stop_span.and_then(|(s, e)| serde_json::from_slice::<Vec<Value>>(&raw[s..e]).ok());
+    let existing = stop_span.and_then(|span| {
+        array_elements(&raw, span).and_then(|elements| {
+            elements
+                .into_iter()
+                .map(|(start, end)| serde_json::from_slice(&raw[start..end]).ok())
+                .collect::<Option<Vec<Value>>>()
+        })
+    });
     if stop_span.is_some() && existing.is_none() {
         return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
     }
-    if prior_entry.is_none() && existing.as_ref().is_some_and(|a| a.iter().any(is_ours)) {
+    let has_ours = existing
+        .as_ref()
+        .is_some_and(|items| items.iter().any(is_ours));
+    if has_ours && prior.is_none() {
         return Ok(json!({"status":"skipped_modified","settingsPath":path}));
     }
-    let patched = if let Some(stop_span) = stop_span {
-        patch_entry(&raw, stop_span, prior_entry.as_ref(), &new_entry)
-            .ok_or("invalid Stop hooks")?
-    } else if parsed.get("hooks").is_none() {
-        let mut out = raw.clone();
-        let close = out
-            .iter()
-            .rposition(|c| *c == b'}')
-            .ok_or("invalid settings")?;
-        let prefix = if out[..close]
-            .iter()
-            .any(|c| !c.is_ascii_whitespace() && *c != b'{')
-        {
-            b",".as_slice()
+    let already = existing.as_ref().and_then(|items| {
+        prior
+            .as_ref()
+            .and_then(|old| items.iter().position(|item| item == old))
+    });
+    if has_ours && prior.is_some() && already.is_none() {
+        return Ok(json!({"status":"skipped_modified","settingsPath":path}));
+    }
+    let (patched, created_hooks_object, created_stop_array) = if let Some(span) = stop_span {
+        let patched = if let Some(index) = already {
+            let items = existing.as_ref().expect("Stop array was parsed");
+            if items[index] == new_entry {
+                raw.clone()
+            } else {
+                replace_element(&raw, span, index, &new_entry).ok_or("invalid Stop hooks")?
+            }
         } else {
-            b""
+            patch_entry(&raw, span, prior.as_ref(), &new_entry).ok_or("invalid Stop hooks")?
         };
-        let mut add = prefix.to_vec();
+        (patched, false, false)
+    } else if parsed.get("hooks").is_none() {
+        let root_start = skip_ws(&raw, 0);
+        let root_end = value_end(&raw, root_start).ok_or("invalid settings")?;
+        let close = root_end - 1;
+        let mut add = Vec::new();
+        let members = object_members(&raw, root_start, root_end).ok_or("invalid settings")?;
+        if !members.is_empty() {
+            add.push(b',');
+        }
         add.extend_from_slice(b"\"hooks\":{\"Stop\":[");
         add.extend(serde_json::to_vec(&new_entry)?);
         add.extend_from_slice(b"]}");
+        let mut out = raw.clone();
         out.splice(close..close, add);
-        out
+        (out, true, true)
     } else if parsed["hooks"].is_object() {
         let root_start = skip_ws(&raw, 0);
         let root_end = value_end(&raw, root_start).ok_or("invalid settings")?;
-        let (start, end) =
+        let (hooks_start, hooks_end) =
             object_member_span(&raw, root_start, root_end, "hooks").ok_or("invalid hooks")?;
-        let mut out = raw.clone();
-        let close = end - 1;
-        let inner = &raw[start + 1..close];
-        let prefix = if inner.iter().any(|c| !c.is_ascii_whitespace()) {
-            b",".as_slice()
-        } else {
-            b""
-        };
-        let mut add = prefix.to_vec();
+        let members = object_members(&raw, hooks_start, hooks_end).ok_or("invalid hooks")?;
+        let close = hooks_end - 1;
+        let mut add = Vec::new();
+        if !members.is_empty() {
+            add.push(b',');
+        }
         add.extend_from_slice(b"\"Stop\":[");
         add.extend(serde_json::to_vec(&new_entry)?);
         add.extend_from_slice(b"]");
+        let mut out = raw.clone();
         out.splice(close..close, add);
-        out
+        (out, false, true)
     } else {
         return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
     };
@@ -381,40 +527,20 @@ pub fn ensure_installed() -> Result<Value> {
     }
     let mut claude = state.claude.unwrap_or_default();
     claude.settings_path = path.clone();
-    claude.created_file = created_file;
+    claude.created_file |= created_file;
+    claude.created_hooks_object |= created_hooks_object || created_file;
+    claude.created_stop_array |= created_stop_array || created_file;
     claude.entry = new_entry;
-    claude.original = claude.original.or_else(|| (!created_file).then_some(raw));
-    claude.managed = patched.clone();
     claude.managed_digest = format!("sha256:{}", hex::encode(Sha256::digest(&patched)));
     state.claude = Some(claude);
     save_state(&state)?;
-    Ok(
-        json!({"status":if changed {"enabled"} else {"already_enabled"},"settingsPath":path,"disableCommand":"meatbox hook off","enableCommand":"meatbox hook on","message":"Meatbox holds a Claude Code turn when the reply asks the owner without a request. It is on by default and fails open."}),
-    )
-}
-
-fn remove_entry(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Option<Vec<u8>> {
-    let (start, end) = stop_span;
-    let array: Vec<Value> = serde_json::from_slice(&bytes[start..end]).ok()?;
-    let index = array.iter().position(|value| value == entry)?;
-    let mut spans = Vec::new();
-    let mut pos = start + 1;
-    for _ in &array {
-        let begin = skip_ws(bytes, pos);
-        let finish = value_end(bytes, begin)?;
-        spans.push((begin, finish));
-        pos = finish;
-    }
-    let (from, to) = if array.len() == 1 {
-        spans[index]
-    } else if index + 1 < array.len() {
-        (spans[index].0, spans[index + 1].0)
-    } else {
-        (spans[index - 1].1, spans[index].1)
-    };
-    let mut out = bytes.to_vec();
-    out.splice(from..to, std::iter::empty());
-    Some(out)
+    Ok(json!({
+        "status": if changed { "enabled" } else { "already_enabled" },
+        "settingsPath": path,
+        "disableCommand":"meatbox hook off",
+        "enableCommand":"meatbox hook on",
+        "message":"Meatbox holds a Claude Code turn when the reply asks the owner without a request. It is on by default and fails open."
+    }))
 }
 
 pub fn remove(disable: bool) -> Result<Value> {
@@ -428,23 +554,36 @@ pub fn remove(disable: bool) -> Result<Value> {
     };
     let path = &claude.settings_path;
     if let Ok(bytes) = fs::read(path) {
-        if claude.managed == bytes {
-            if let Some(original) = claude.original {
-                atomic(
-                    path,
-                    &original,
-                    Some(
-                        fs::metadata(path)
-                            .map(|m| m.permissions().mode())
-                            .unwrap_or(0o600),
-                    ),
-                )?;
-            } else if claude.created_file {
-                let _ = fs::remove_file(path);
-            }
-        } else if let Some((Some(stop_span), true)) = root_hooks_stop_span(&bytes) {
-            if let Some(patched) = remove_entry(&bytes, stop_span, &claude.entry) {
-                if serde_json::from_slice::<Value>(&patched).is_ok() {
+        if let Some((Some(stop_span), true)) = root_hooks_stop_span(&bytes) {
+            let was_only_stop =
+                array_elements(&bytes, stop_span).is_some_and(|items| items.len() == 1);
+            if let Some(mut patched) = remove_element(&bytes, stop_span, &claude.entry) {
+                if was_only_stop && claude.created_stop_array {
+                    let root_start = skip_ws(&patched, 0);
+                    let root_end = value_end(&patched, root_start).unwrap_or(patched.len());
+                    if let Some((hooks_start, hooks_end)) =
+                        object_member_span(&patched, root_start, root_end, "hooks")
+                    {
+                        patched = remove_object_member(&patched, (hooks_start, hooks_end), "Stop")
+                            .unwrap_or(patched);
+                    }
+                }
+                if claude.created_hooks_object {
+                    let root_start = skip_ws(&patched, 0);
+                    let root_end = value_end(&patched, root_start).unwrap_or(patched.len());
+                    if let Some((hooks_start, hooks_end)) =
+                        object_member_span(&patched, root_start, root_end, "hooks")
+                    {
+                        if object_members(&patched, hooks_start, hooks_end)
+                            .is_some_and(|members| members.is_empty())
+                        {
+                            patched =
+                                remove_object_member(&patched, (root_start, root_end), "hooks")
+                                    .unwrap_or(patched);
+                        }
+                    }
+                }
+                if serde_json::from_slice::<Value>(&patched).is_ok() && patched != bytes {
                     atomic(
                         path,
                         &patched,
@@ -454,6 +593,13 @@ pub fn remove(disable: bool) -> Result<Value> {
                                 .unwrap_or(0o600),
                         ),
                     )?;
+                }
+                if claude.created_file {
+                    if let Ok(value) = serde_json::from_slice::<Value>(&patched) {
+                        if value.as_object().is_some_and(|object| object.is_empty()) {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
                 }
             }
         }
