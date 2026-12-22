@@ -321,7 +321,14 @@ async fn only_ios_alerts_invoke_the_notification_service() {
                 aps.get("mutable-content"),
                 (platform == "ios").then_some(&json!(1))
             );
-            assert_eq!(aps.get("sound"), sound.then_some(&json!("paper.caf")));
+            let expected_sound = sound.then(|| {
+                if platform == "macos" {
+                    json!("paper.aiff")
+                } else {
+                    json!("paper.caf")
+                }
+            });
+            assert_eq!(aps.get("sound"), expected_sound.as_ref());
             assert!(serde_json::to_vec(&payload).unwrap().len() <= APNS_PAYLOAD_LIMIT);
         }
     }

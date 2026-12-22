@@ -4,7 +4,11 @@
 #endif
 
 public enum NotificationSound {
-    public static let alert = "paper.caf"
+    #if os(macOS)
+        public static let alert = "paper.aiff"
+    #else
+        public static let alert = "paper.caf"
+    #endif
     public static let submit = "stamp"
     public static let submitExtension = "caf"
 }
