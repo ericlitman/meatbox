@@ -193,6 +193,23 @@ extension AnswerDestinationTests {
                 == .request(record.identity.requestId))
     }
 
+    @Test func remainingSearchMatchOpensBeforeUnfilteredOrder() throws {
+        let source = try mixedRequests().filter {
+            ["direction", "record", "storage"].contains($0.identity.requestId.stringValue)
+        }
+        let later = try answering(source, id: "direction")
+        let unfiltered = try destination(source, later, answered: "direction")
+        let match = source.first {
+            unfiltered != .request($0.identity.requestId)
+                && $0.identity.requestId.stringValue != "direction"
+        }
+        let next = try #require(match)
+        var search = InboxFilter()
+        search.search = next.presentation.question
+        #expect(try destination(source, later, answered: "direction", filter: search)
+            == .request(next.identity.requestId))
+    }
+
     @Test func searchAndSectionFiltersFallBackToUnfilteredOrder() throws {
         let all = try mixedRequests()
         let direction = try #require(all.first { $0.identity.requestId.stringValue == "direction" })
