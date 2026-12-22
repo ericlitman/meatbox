@@ -163,24 +163,18 @@ impl ApnsHttp2Provider {
             "ios" => &self.ios_topic,
             _ => return Err(INVALID),
         };
-        let push_type = match job.kind {
-            PushKind::Alert => "alert",
-            PushKind::Clear => "background",
-        };
         let mut request = Request::post(format!("https://{host}/3/device/{}", job.token_hex))
             .version(axum::http::Version::HTTP_2)
             .header("authorization", self.authorization(now())?)
             .header("apns-topic", topic)
-            .header("apns-push-type", push_type)
+            .header("apns-push-type", "alert")
             .header("apns-collapse-id", collapse_id(&job.request_id))
             .header("content-type", "application/json");
         if job.kind == PushKind::Clear {
             request = request.header("apns-priority", "5");
         }
-        if job.kind == PushKind::Alert {
-            if let Some(expiry) = job.expires_at {
-                request = request.header("apns-expiration", expiry);
-            }
+        if let Some(expiry) = job.expires_at {
+            request = request.header("apns-expiration", expiry);
         }
         request
             .body(Body::from(job.payload.to_string()))
@@ -317,7 +311,7 @@ mod tests {
                 event_seq: 0,
             })
             .unwrap();
-        assert_eq!(request.headers()["apns-push-type"], "background");
+        assert_eq!(request.headers()["apns-push-type"], "alert");
         assert_eq!(request.headers()["apns-priority"], "5");
         assert_eq!(request.headers()["apns-collapse-id"], "req");
         assert!(!request.headers().contains_key("apns-expiration"));

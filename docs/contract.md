@@ -87,12 +87,13 @@ The server persists an expired open or waiting-for-reply card as `expired`, reti
 events, records the revision in `cursor_log` and updates the actionable badge. A clear has exactly
 `aps.badge` and `aps.content-available: 1` plus the account, card, revision, event sequence and
 updated timestamp. It has no `alert`, `sound` or `mutable-content`. APNs receives
-`apns-push-type: background`, `apns-priority: 5`, the same `apns-collapse-id` as the alert and no
-`apns-expiration`.
+`apns-push-type: alert`, because the payload sets the badge, with `apns-priority: 5`, the same
+`apns-collapse-id` as the alert and no `apns-expiration`.
 
 Alerts and clears share one per-card in-flight claim. An in-flight clear finishes before a newer
 open alert and an in-flight alert cannot remove a subsequent clear.
 
 iOS reconciles delivered alerts after a warm suspended background wake and after a cold no-scene
 launch. APNs cannot delete a delivered alert directly. iOS can delay or skip background wakes and
-does not wake a force-quit app. Opening Meatbox always reconciles the active account.
+does not wake a force-quit app. Opening Meatbox always reconciles the active account. A wake syncs
+only the active account, so an alert for another account stays until you switch to it.

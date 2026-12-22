@@ -4,7 +4,6 @@ use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use std::{
     collections::HashSet,
     sync::{Mutex, PoisonError},
-    time::Duration,
 };
 
 pub(super) type InFlight = Mutex<HashSet<(String, String)>>;
@@ -721,11 +720,7 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
 
 async fn wait_for_push(changed: impl Future<Output = ()>, expiry: Option<i64>) {
     if let Some(at) = expiry {
-        let _ = tokio::time::timeout(
-            sync::remaining(at).min(Duration::from_secs(86_400)),
-            changed,
-        )
-        .await;
+        let _ = tokio::time::timeout(sync::remaining(at), changed).await;
     } else {
         changed.await;
     }
