@@ -76,7 +76,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_: UIScene) {
         polling?.cancel()
+        let starting = coordinator?.starting == true
         polling = Task { [weak self] in
+            if starting {
+                try? await Task.sleep(for: .seconds(15))
+            }
             while !Task.isCancelled {
                 await self?.refreshIgnoringCancellation()
                 try? await Task.sleep(for: .seconds(15))
@@ -89,7 +93,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func refreshIgnoringCancellation() async {
-        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample,
+              coordinator.inbox?.refreshing != true else { return }
         _ = await Task { await coordinator.refresh() }.value
     }
 }
@@ -147,7 +152,7 @@ private struct InboxRoot: View {
                 && app.demo == nil && !app.openingSample
         }, set: { _ in })) { PairingPrompt(approval: app.approval) }
         .onChange(of: app.notifications?.route, initial: true) {
-            Task { await app.followRoutes() }
+            app.followRoutes()
         }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {

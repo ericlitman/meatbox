@@ -1,15 +1,6 @@
 import Foundation
 
 public extension NotificationController {
-    func refreshedCache() async -> InboxCache? {
-        guard let account = activeAccountId, let snapshot = try? await transport.snapshot(),
-              account == activeAccountId else { return nil }
-        var refreshed = cache
-        guard snapshot.cursor >= (cache.cursor ?? 0),
-              (try? refreshed.reset(snapshot, account: account)) != nil else { return nil }
-        return refreshed
-    }
-
     func reconcile(_ current: InboxCache, freshness: SyncFreshness) async {
         guard let account = activeAccountId, freshness == .live, current.cursor != nil,
               (current.cursor ?? 0) >= (cache.cursor ?? 0),
@@ -44,12 +35,12 @@ public extension NotificationController {
         _ event: NotificationEvent, title: String, body: String
     ) async -> Bool {
         guard let account = activeAccountId, event.accountId == account,
-              let refreshed = await refreshedCache(),
-              activeAccountId == account else { return false }
-        await reconcile(refreshed, freshness: .live)
-        guard activeAccountId == account,
+              let store, store.freshness == .live else { return false }
+        await reconcile(store.cache, freshness: store.freshness)
+        guard activeAccountId == account, self.store === store, store.freshness == .live,
+              store.cache.coveredRequest(for: event, accountId: account) != nil,
               let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: cache, state: state) else { return false }
+                                       cache: store.cache, state: state) else { return false }
         if alert.title == title, alert.body == body {
             return true
         }
@@ -60,14 +51,42 @@ public extension NotificationController {
     func tapped(_ event: NotificationEvent) async {
         tapGeneration += 1
         let generation = tapGeneration
-        if event.accountId == activeAccountId {
-            policy.observe(event)
-            state.clientObservedAt = Date()
+        guard let account = activeAccountId else { return }
+        guard event.accountId == account, transport.accountId == account else {
+            route = .unavailable(.wrongAccount)
+            return
         }
-        let result = await NotificationRouteResolver.resolve(
-            event, transport: transport, activeAccountId: { self.activeAccountId }
+        policy.observe(event)
+        state.clientObservedAt = now()
+        guard let store else {
+            route = .unavailable(.refreshFailed)
+            return
+        }
+        let cached = NotificationRouteResolver.resolve(
+            event, in: store.cache, activeAccountId: account, now: now()
         )
-        guard generation == tapGeneration, activeAccountId != nil else { return }
-        route = result
+        switch cached {
+        case .review, .receipt:
+            route = cached
+            Task { [weak self] in _ = await self?.refreshInbox(nil) }
+        case .unavailable:
+            let refreshed = await refreshInbox(event)
+            guard generation == tapGeneration, activeAccountId == account,
+                  self.store === store else { return }
+            route = refreshed ? NotificationRouteResolver.resolve(
+                event, in: store.cache, activeAccountId: account, now: now()
+            ) : .unavailable(.refreshFailed)
+        }
+    }
+
+    private func refreshInbox(_ event: NotificationEvent?) async -> Bool {
+        guard let store, activeAccountId != nil else { return false }
+        if let refreshStore {
+            return await refreshStore(event)
+        }
+        do {
+            try await store.refresh(for: event)
+            return self.store === store
+        } catch { return false }
     }
 }

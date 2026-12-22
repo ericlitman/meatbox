@@ -164,29 +164,6 @@ private func choose(_ id: String?, scopes: [String] = []) -> AnswerPayload {
                                                        permittedAction: .recheck))))
 }
 
-@Test func notificationReceiptKeepsTheVerifiedRevision() throws {
-    let source = try mixedRequests()[1]
-    let id = source.identity.requestId
-    let newer = try altered(source, field: "revision", key: "revision", value: .number(2))
-        .updating(.cancelled)
-    let route = NotificationRoute.receipt(id, revision: 2, state: .cancelled)
-    var stale = InboxCache()
-    try stale.reset(snapshot([source.updating(.reference)]), account: source.authority.recipientId)
-    #expect(route.confirmed(by: stale) == .unavailable(.refreshFailed))
-    var current = InboxCache()
-    try current.reset(snapshot([newer]), account: source.authority.recipientId)
-    #expect(route.confirmed(by: current) == route)
-    var sameRevision = InboxCache()
-    try sameRevision.reset(snapshot([newer.updating(.reference)]),
-                           account: source.authority.recipientId)
-    #expect(route.confirmed(by: sameRevision) == .unavailable(.refreshFailed))
-    let later = try altered(newer, field: "revision", key: "revision", value: .number(3))
-        .updating(.expired)
-    var advanced = InboxCache()
-    try advanced.reset(snapshot([later]), account: source.authority.recipientId)
-    #expect(route.confirmed(by: advanced) == route)
-}
-
 @Test func correctionStaysOpenUntilTheServerCommitsIt() throws {
     let source = try mixedRequests()[1]
     let id = source.identity.requestId
