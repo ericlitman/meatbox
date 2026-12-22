@@ -120,7 +120,9 @@ struct AnswerDestinationTests {
         let expected = try item.expected.destination()
         #expect(actual == expected, "\(item.name)")
     }
+}
 
+extension AnswerDestinationTests {
     @Test func countedSuccessorsSkipSnoozedCardsAndExpiredSnoozesCount() throws {
         let all = try mixedRequests()
         let direction = try #require(all.first { $0.identity.requestId.stringValue == "direction" })
@@ -130,20 +132,20 @@ struct AnswerDestinationTests {
         let past = try Timestamp("2026-06-09T12:00:00Z").date
 
         #expect(try destination([direction, record, reply],
-                                try answering([direction, record, reply], id: "direction"),
+                                answering([direction, record, reply], id: "direction"),
                                 answered: "direction",
                                 laterMutation: { $0.snoozed[record.identity.requestId] = future })
-            == .request(reply.identity.requestId))
+                == .request(reply.identity.requestId))
         #expect(try destination([direction, record],
-                                try answering([direction, record], id: "direction"),
+                                answering([direction, record], id: "direction"),
                                 answered: "direction",
                                 laterMutation: { $0.snoozed[record.identity.requestId] = future })
-            == .inbox)
+                == .inbox)
         #expect(try destination([direction, record],
-                                try answering([direction, record], id: "direction"),
+                                answering([direction, record], id: "direction"),
                                 answered: "direction",
                                 laterMutation: { $0.snoozed[record.identity.requestId] = past })
-            == .request(record.identity.requestId))
+                == .request(record.identity.requestId))
     }
 
     @Test func countedSuccessorsSkipMutedProjects() throws {
@@ -154,12 +156,12 @@ struct AnswerDestinationTests {
         let later = try answering([direction, record, storage], id: "direction")
         #expect(try destination([direction, record, storage], later, answered: "direction",
                                 laterMutation: { $0.muted = [record.identity.projectId] })
-            == .request(storage.identity.requestId))
+                == .request(storage.identity.requestId))
         #expect(try destination([direction, record],
-                                try answering([direction, record], id: "direction"),
+                                answering([direction, record], id: "direction"),
                                 answered: "direction",
                                 laterMutation: { $0.muted = [record.identity.projectId] })
-            == .inbox)
+                == .inbox)
     }
 
     @Test func updateRequiredCardsAreNotCountedSuccessors() throws {
@@ -171,9 +173,10 @@ struct AnswerDestinationTests {
                                   value: .array([.string("future")]))
         let source = [direction, updated, reply]
         let later = try answering(source, id: "direction")
-        #expect(try destination(source, later, answered: "direction") == .request(reply.identity.requestId))
+        #expect(try destination(source, later, answered: "direction") ==
+            .request(reply.identity.requestId))
         let onlyUpdated = [direction, updated]
-        #expect(try destination(onlyUpdated, try answering(onlyUpdated, id: "direction"),
+        #expect(try destination(onlyUpdated, answering(onlyUpdated, id: "direction"),
                                 answered: "direction") == .inbox)
     }
 
@@ -182,10 +185,12 @@ struct AnswerDestinationTests {
         let direction = try #require(all.first { $0.identity.requestId.stringValue == "direction" })
         let record = try #require(all.first { $0.identity.requestId.stringValue == "record" })
         let source = [direction, record]
-        #expect(try destination(source, try answering(source, id: "direction"),
+        #expect(try destination(source, answering(source, id: "direction"),
                                 answered: "direction",
-                                laterMutation: { $0.conflicts[record.identity.requestId] = "stale_revision" })
-            == .request(record.identity.requestId))
+                                laterMutation: {
+                                    $0.conflicts[record.identity.requestId] = "stale_revision"
+                                })
+                == .request(record.identity.requestId))
     }
 
     @Test func searchAndSectionFiltersFallBackToUnfilteredOrder() throws {
@@ -214,13 +219,17 @@ struct AnswerDestinationTests {
         let source = [direction, storage, record]
         let later = try answering(source, id: "direction")
         #expect(try destination(source, later, answered: "direction", filter: filter,
-                                laterMutation: { $0.snoozed[storage.identity.requestId] = .distantFuture })
-            == .request(record.identity.requestId))
+                                laterMutation: {
+                                    $0.snoozed[storage.identity.requestId] = .distantFuture
+                                })
+                == .request(record.identity.requestId))
         let onlyProject = [direction, storage]
-        #expect(try destination(onlyProject, try answering(onlyProject, id: "direction"),
+        #expect(try destination(onlyProject, answering(onlyProject, id: "direction"),
                                 answered: "direction", filter: filter,
-                                laterMutation: { $0.snoozed[storage.identity.requestId] = .distantFuture })
-            == .inbox)
+                                laterMutation: {
+                                    $0.snoozed[storage.identity.requestId] = .distantFuture
+                                })
+                == .inbox)
     }
 
     @Test func answeredOutsideFilterUsesEarlierUnfilteredOrder() throws {
@@ -231,9 +240,9 @@ struct AnswerDestinationTests {
         var filter = InboxFilter()
         filter.project = try ProjectId("missing")
         let source = [direction, record, reply]
-        #expect(try destination(source, try answering(source, id: "direction"),
+        #expect(try destination(source, answering(source, id: "direction"),
                                 answered: "direction", filter: filter)
-            == .request(record.identity.requestId))
+                == .request(record.identity.requestId))
     }
 
     @Test func confirmedSettlementStillAdvances() throws {
@@ -321,13 +330,18 @@ struct AnswerDestinationTests {
         var laterCache = InboxCache()
         try laterCache.reset(snapshot(laterRequests), account: account)
         laterMutation(&laterCache)
-        let earlier = InboxOrdering.project(earlierCache, freshness: .live, filter: filter, now: now)
+        let earlier = InboxOrdering.project(
+            earlierCache,
+            freshness: .live,
+            filter: filter,
+            now: now
+        )
         let earlierUnfiltered = InboxOrdering.project(earlierCache, freshness: .live, now: now)
         let later = InboxOrdering.project(laterCache, freshness: .live, filter: filter, now: now)
         let laterUnfiltered = InboxOrdering.project(laterCache, freshness: .live, now: now)
-        return later.destination(afterAnswering: try RequestId(answered), correcting: false,
-                                 from: earlier, unfiltered: laterUnfiltered,
-                                 earlierUnfiltered: earlierUnfiltered)
+        return try later.destination(afterAnswering: RequestId(answered), correcting: false,
+                                     from: earlier, unfiltered: laterUnfiltered,
+                                     earlierUnfiltered: earlierUnfiltered)
     }
 
     private func makeFilter(project: String?, kind: InteractionKind?) throws -> InboxFilter {

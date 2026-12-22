@@ -129,25 +129,33 @@ struct MacAnswerNavigationTests {
         let storage = try #require(all.first { $0.identity.requestId.stringValue == "storage" })
         let updated = try altered(record, field: "requiredFeatures",
                                   value: .array([.string("future")]))
-        let cases: [(String, [DecisionRequest], (inout InboxCache) -> Void)] = [
-            ("snoozed", [direction, record], { $0.snoozed[record.identity.requestId] = .distantFuture }),
-            ("muted", [direction, record], { $0.muted = [record.identity.projectId] }),
-            ("update", [direction, updated], { _ in }),
-            ("snoozed other project", [direction, storage],
-             { $0.snoozed[storage.identity.requestId] = .distantFuture }),
+        let id = try RequestId("direction")
+        let cases: [(String, AnswerDestination)] = try [
+            ("snoozed", exhaustedDestination([direction, record]) {
+                $0.snoozed[record.identity.requestId] = .distantFuture
+            }),
+            ("muted", exhaustedDestination([direction, record]) {
+                $0.muted = [record.identity.projectId]
+            }),
+            ("update", exhaustedDestination([direction, updated]) { _ in }),
+            ("snoozed other project", exhaustedDestination([direction, storage]) {
+                $0.snoozed[storage.identity.requestId] = .distantFuture
+            }),
         ]
-        for (name, source, mutation) in cases {
-            let destination = try exhaustedDestination(source, mutation: mutation)
+        for (name, destination) in cases {
             #expect(destination == .inbox, "\(name)")
-            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
-                                          sameInbox: true, detached: false, focused: true, connected: true)
-                == .closeAttached, "\(name)")
-            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
-                                          sameInbox: true, detached: false, focused: true, connected: false)
-                == .attachedInbox, "\(name)")
-            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
-                                          sameInbox: true, detached: true, focused: true, connected: true)
-                == .detachedInbox, "\(name)")
+            #expect(destination.navigation(
+                answered: id, showing: id, sameInbox: true,
+                detached: false, focused: true, connected: true
+            ) == .closeAttached, "\(name)")
+            #expect(destination.navigation(
+                answered: id, showing: id, sameInbox: true,
+                detached: false, focused: true, connected: false
+            ) == .attachedInbox, "\(name)")
+            #expect(destination.navigation(
+                answered: id, showing: id, sameInbox: true,
+                detached: true, focused: true, connected: true
+            ) == .detachedInbox, "\(name)")
         }
     }
 
@@ -159,8 +167,14 @@ struct MacAnswerNavigationTests {
             [direction, record],
             mutation: { $0.snoozed[record.identity.requestId] = .distantFuture }
         )
-        #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
-                                      sameInbox: true, detached: false, focused: false, connected: false) == nil)
+        #expect(try destination.navigation(
+            answered: RequestId("direction"),
+            showing: RequestId("direction"),
+            sameInbox: true,
+            detached: false,
+            focused: false,
+            connected: false
+        ) == nil)
     }
 
     private func answering(
@@ -218,8 +232,8 @@ struct MacAnswerNavigationTests {
         let earlier = InboxOrdering.project(earlierCache, freshness: .live, now: now)
         let earlierUnfiltered = earlier
         let later = InboxOrdering.project(laterCache, freshness: .live, now: now)
-        return later.destination(afterAnswering: try RequestId("direction"), correcting: false,
-                                 from: earlier, unfiltered: later,
-                                 earlierUnfiltered: earlierUnfiltered)
+        return try later.destination(afterAnswering: RequestId("direction"), correcting: false,
+                                     from: earlier, unfiltered: later,
+                                     earlierUnfiltered: earlierUnfiltered)
     }
 }
