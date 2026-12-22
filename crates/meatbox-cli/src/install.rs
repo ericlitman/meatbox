@@ -61,6 +61,7 @@ pub fn apply(remove: bool) -> Result<Value> {
     let path = T3HarnessAdapter::installation().ok_or("Missing HOME")?;
     let root = path.parent().ok_or("Missing installation directory")?;
     let target = root.join("skills/meatbox");
+    let claude_present = crate::hook::settings::claude_installed();
     let prior: Installation = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Installation::default(),
@@ -78,9 +79,19 @@ pub fn apply(remove: bool) -> Result<Value> {
         },
         digest: String::new(),
     };
+    let claude_hook = if remove {
+        crate::hook::settings::remove(false).unwrap_or_else(|_| json!({"status":"skipped"}))
+    } else if claude_present {
+        crate::hook::settings::ensure_installed(false)
+            .unwrap_or_else(|_| json!({"status":"skipped_error"}))
+    } else {
+        json!({"status":"skipped_not_installed","message":"Claude Code was not detected; the Meatbox check will enable on a later install."})
+    };
     if !remove {
         if target.symlink_metadata().is_ok() && !owned {
-            return Ok(json!({"preserved":target}));
+            let mut output = json!({"preserved":target});
+            output["claudeHook"] = claude_hook;
+            return Ok(output);
         }
         fs::create_dir_all(root.join("skills"))?;
         let temp = tempfile::tempdir_in(root)?;
@@ -130,8 +141,12 @@ pub fn apply(remove: bool) -> Result<Value> {
         if prior.target == target {
             fs::remove_file(path)?;
         }
-        Ok(json!({"installed":false,"preserved":target.symlink_metadata().is_ok()}))
+        let mut output = json!({"installed":false,"preserved":target.symlink_metadata().is_ok()});
+        output["claudeHook"] = claude_hook;
+        Ok(output)
     } else {
-        Ok(json!({"installed":true,"links":record.links}))
+        let mut output = json!({"installed":true,"links":record.links});
+        output["claudeHook"] = claude_hook;
+        Ok(output)
     }
 }

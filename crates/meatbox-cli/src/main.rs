@@ -1,6 +1,7 @@
 mod client;
 mod download;
 mod events;
+mod hook;
 mod install;
 mod local;
 mod project;
@@ -78,6 +79,8 @@ enum Command {
     Setup(setup::Setup),
     #[command(about = "Install the bundled Meatbox skill for local agents")]
     Install,
+    #[command(subcommand)]
+    Hook(hook::Hook),
     #[command(about = "Remove unmodified local Meatbox skills and links")]
     Uninstall,
     #[command(flatten)]
@@ -369,6 +372,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Setup(settings) => settings.execute(&client)?,
         Command::Install => install::apply(false)?,
         Command::Uninstall => install::apply(true)?,
+        Command::Hook(command) => command.execute(&client)?,
         Command::Requests(cmd) => cmd.execute(&client)?,
         Command::Routes(cmd) => cmd.execute(&client)?,
         Command::Submit(cmd) => cmd.execute(&client)?,
