@@ -6,8 +6,8 @@ typealias InboxAccount = ServerAccount
 
 @MainActor @Observable
 final class IOSAppCoordinator {
-    private let credentials: KeychainCredentialStore?
-    private let storage: AppGroupStorage?
+    let credentials: KeychainCredentialStore?
+    let storage: AppGroupStorage?
     let storageError: String?
     let summaries = InboxRowSummaries()
     let approval = PairingApproval()

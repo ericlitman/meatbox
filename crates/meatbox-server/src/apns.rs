@@ -1,5 +1,5 @@
 use super::*;
-use crate::push::{Delivery, NoopPushProvider, Notification, PushProvider};
+use crate::push::{Delivery, NoopPushProvider, Notification, PushKind, PushProvider};
 use axum::{body::Body, http::Request};
 use futures_util::future::BoxFuture;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -163,15 +163,24 @@ impl ApnsHttp2Provider {
             "ios" => &self.ios_topic,
             _ => return Err(INVALID),
         };
+        let push_type = match job.kind {
+            PushKind::Alert => "alert",
+            PushKind::Clear => "background",
+        };
         let mut request = Request::post(format!("https://{host}/3/device/{}", job.token_hex))
             .version(axum::http::Version::HTTP_2)
             .header("authorization", self.authorization(now())?)
             .header("apns-topic", topic)
-            .header("apns-push-type", "alert")
+            .header("apns-push-type", push_type)
             .header("apns-collapse-id", collapse_id(&job.request_id))
             .header("content-type", "application/json");
-        if let Some(expiry) = job.expires_at {
-            request = request.header("apns-expiration", expiry);
+        if job.kind == PushKind::Clear {
+            request = request.header("apns-priority", "5");
+        }
+        if job.kind == PushKind::Alert {
+            if let Some(expiry) = job.expires_at {
+                request = request.header("apns-expiration", expiry);
+            }
         }
         request
             .body(Body::from(job.payload.to_string()))
@@ -266,6 +275,7 @@ mod tests {
         ] {
             let request = provider
                 .request(&Notification {
+                    kind: PushKind::Alert,
                     platform: platform.into(),
                     environment: environment.into(),
                     token_hex: "ab".into(),
@@ -292,6 +302,25 @@ mod tests {
                 expires_at.map(|_| "4070908800")
             );
         }
+        let request = provider
+            .request(&Notification {
+                kind: PushKind::Clear,
+                platform: "ios".into(),
+                environment: "sandbox".into(),
+                token_hex: "ab".into(),
+                request_id: "req".into(),
+                payload: json!({"aps":{"badge":0,"content-available":1}}),
+                expires_at: None,
+                credential_id: String::new(),
+                rotated_at: 0,
+                registered_at: 0,
+                event_seq: 0,
+            })
+            .unwrap();
+        assert_eq!(request.headers()["apns-push-type"], "background");
+        assert_eq!(request.headers()["apns-priority"], "5");
+        assert_eq!(request.headers()["apns-collapse-id"], "req");
+        assert!(!request.headers().contains_key("apns-expiration"));
     }
 
     #[test]
