@@ -8,38 +8,34 @@ struct MacReopenActionTests {
         let visitingPanel: Bool
         let showingReview: Bool
         let hasPendingVisit: Bool
-        let panelVisible: Bool
-        let hasModalOrSheet: Bool
+        let canFocusPanel: Bool
         let expected: MacReopenAction
     }
 
     static let stateCases: [StateCase] = [
         StateCase(detached: false, visitingPanel: false, showingReview: false,
-                  hasPendingVisit: false, panelVisible: false, hasModalOrSheet: false,
+                  hasPendingVisit: false, canFocusPanel: false,
                   expected: .openInbox),
         StateCase(detached: true, visitingPanel: false, showingReview: false,
-                  hasPendingVisit: false, panelVisible: false, hasModalOrSheet: true,
+                  hasPendingVisit: false, canFocusPanel: false,
                   expected: .resumeDetached),
         StateCase(detached: true, visitingPanel: true, showingReview: true,
-                  hasPendingVisit: true, panelVisible: true, hasModalOrSheet: true,
+                  hasPendingVisit: true, canFocusPanel: false,
                   expected: .resumeDetached),
         StateCase(detached: false, visitingPanel: true, showingReview: true,
-                  hasPendingVisit: false, panelVisible: true, hasModalOrSheet: false,
+                  hasPendingVisit: false, canFocusPanel: true,
                   expected: .keepVisible(focusPanel: true)),
         StateCase(detached: false, visitingPanel: true, showingReview: true,
-                  hasPendingVisit: false, panelVisible: true, hasModalOrSheet: true,
-                  expected: .keepVisible(focusPanel: false)),
-        StateCase(detached: false, visitingPanel: true, showingReview: true,
-                  hasPendingVisit: false, panelVisible: false, hasModalOrSheet: false,
+                  hasPendingVisit: false, canFocusPanel: false,
                   expected: .keepVisible(focusPanel: false)),
         StateCase(detached: false, visitingPanel: true, showingReview: false,
-                  hasPendingVisit: true, panelVisible: true, hasModalOrSheet: true,
+                  hasPendingVisit: true, canFocusPanel: false,
                   expected: .keepVisible(focusPanel: false)),
         StateCase(detached: false, visitingPanel: false, showingReview: true,
-                  hasPendingVisit: true, panelVisible: true, hasModalOrSheet: false,
+                  hasPendingVisit: true, canFocusPanel: true,
                   expected: .openInbox),
         StateCase(detached: false, visitingPanel: true, showingReview: false,
-                  hasPendingVisit: false, panelVisible: true, hasModalOrSheet: false,
+                  hasPendingVisit: false, canFocusPanel: true,
                   expected: .openInbox),
     ]
 
@@ -50,8 +46,7 @@ struct MacReopenActionTests {
             visitingPanel: item.visitingPanel,
             showingReview: item.showingReview,
             hasPendingVisit: item.hasPendingVisit,
-            panelVisible: item.panelVisible,
-            hasModalOrSheet: item.hasModalOrSheet
+            canFocusPanel: item.canFocusPanel
         ) == item.expected)
     }
 
@@ -71,8 +66,7 @@ struct MacReopenActionTests {
             visitingPanel: true,
             showingReview: true,
             hasPendingVisit: false,
-            panelVisible: true,
-            hasModalOrSheet: false
+            canFocusPanel: true
         ) == .keepVisible(focusPanel: true))
     }
 
@@ -85,8 +79,7 @@ struct MacReopenActionTests {
             visitingPanel: false,
             showingReview: false,
             hasPendingVisit: false,
-            panelVisible: false,
-            hasModalOrSheet: false
+            canFocusPanel: false
         ) == .openInbox)
         #expect(harness.controller.route == nil)
 
@@ -108,8 +101,7 @@ struct MacReopenActionTests {
                 visitingPanel: false,
                 showingReview: false,
                 hasPendingVisit: false,
-                panelVisible: false,
-                hasModalOrSheet: false
+                canFocusPanel: false
             ) == .openInbox)
         }
 
@@ -124,8 +116,7 @@ struct MacReopenActionTests {
                 visitingPanel: false,
                 showingReview: false,
                 hasPendingVisit: false,
-                panelVisible: false,
-                hasModalOrSheet: false
+                canFocusPanel: false
             ) == .openInbox)
         }
     }

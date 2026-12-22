@@ -1,5 +1,3 @@
-// swiftlint:disable file_length
-
 import AppKit
 import MeatboxCore
 import SwiftUI
@@ -81,26 +79,6 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
             Task { await surface.workspace.refresh() }
         } else {
             visit(surface.destination)
-        }
-    }
-
-    func reopen() {
-        switch MacReopenAction.resolve(
-            detached: detached != nil,
-            visitingPanel: panel.visiting,
-            showingReview: surface.page.isReview,
-            hasPendingVisit: pendingVisit != nil,
-            panelVisible: panel.isVisible,
-            hasModalOrSheet: panel.attachedSheet != nil || NSApp.modalWindow != nil
-        ) {
-        case .resumeDetached:
-            resume()
-        case let .keepVisible(focusPanel):
-            if focusPanel {
-                panel.makeKeyAndOrderFront(nil)
-            }
-        case .openInbox:
-            visit(.inbox)
         }
     }
 
