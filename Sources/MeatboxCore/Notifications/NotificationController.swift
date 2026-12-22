@@ -179,10 +179,9 @@ public extension NotificationController {
         let reviewing = state.review != nil
         deactivate()
         if reviewing {
-            Task {
-                await serialize { try? await self.transport.setActiveReview(nil, ttlSeconds: 120) }
-            }
+            await serialize { try? await self.transport.setActiveReview(nil, ttlSeconds: 120) }
         }
+        await writes?.value
         let events = await center.delivered()
         center.remove(events.compactMap { $1.accountId == account ? $0 : nil })
         await center.setBadge(0)

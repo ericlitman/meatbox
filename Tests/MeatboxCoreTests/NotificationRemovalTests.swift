@@ -55,7 +55,7 @@ import Testing
     #expect(harness.removals.accounts.isEmpty)
 }
 
-@Test @MainActor func leavingClearsTheBadgeDuringAnInFlightRegistration() async throws {
+@Test @MainActor func leavingWaitsForAnInFlightRegistration() async throws {
     let harness = try ControllerHarness()
     let controller = harness.controller
     await controller.reconnect()
@@ -65,9 +65,14 @@ import Testing
     while await harness.server.tokens.isEmpty {
         await Task.yield()
     }
-    await controller.leaveAccount()
-    #expect(harness.center.badge == 0)
+    let leaving = Task { await controller.leaveAccount() }
+    for _ in 0 ..< 10 {
+        await Task.yield()
+    }
+    #expect(harness.center.badge == 1)
     await harness.server.release()
+    await leaving.value
+    #expect(harness.center.badge == 0)
     await registering.value
 }
 
