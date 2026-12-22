@@ -1240,12 +1240,9 @@ async fn settle(kind: &str) {
                 "eventSeq":seq,"updatedAt":current["revision"]["updatedAt"]})
         );
     }
-    assert!(provider
-        .expiries
-        .lock()
-        .unwrap()
-        .iter()
-        .all(Option::is_none));
+    let expiries = provider.expiries.lock().unwrap().clone();
+    assert!(expiries[..4].iter().all(Option::is_none));
+    assert!(expiries[4..].iter().all(|expiry| *expiry == Some(0)));
     assert!(provider.drain(&inbox).await.is_empty());
 }
 

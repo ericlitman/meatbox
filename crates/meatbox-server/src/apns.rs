@@ -304,7 +304,7 @@ mod tests {
                 token_hex: "ab".into(),
                 request_id: "req".into(),
                 payload: json!({"aps":{"badge":0,"content-available":1}}),
-                expires_at: None,
+                expires_at: Some(0),
                 credential_id: String::new(),
                 rotated_at: 0,
                 registered_at: 0,
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(request.headers()["apns-push-type"], "alert");
         assert_eq!(request.headers()["apns-priority"], "5");
         assert_eq!(request.headers()["apns-collapse-id"], "req");
-        assert!(!request.headers().contains_key("apns-expiration"));
+        assert_eq!(request.headers()["apns-expiration"], "0");
     }
 
     #[test]

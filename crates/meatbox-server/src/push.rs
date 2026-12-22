@@ -515,7 +515,7 @@ fn clear_job(
         payload: json!({"aps":{"badge":badge,"content-available":1},
             "accountId":account.account_id,"requestId":request_id,"revision":revision,
             "eventSeq":seq,"updatedAt":updated_at}),
-        expires_at: None,
+        expires_at: Some(0),
         credential_id: credential_id.to_owned(),
         rotated_at,
         registered_at,
