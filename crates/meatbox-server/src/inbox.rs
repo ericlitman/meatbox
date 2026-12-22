@@ -1310,7 +1310,10 @@ async fn summaries(auth: Auth, query: Option<String>) -> Result<Response> {
             'question',request_json->>'$.presentation.question',
             'receivedAt',request_json->>'$.revision.receivedAt',
             'updatedAt',request_json->>'$.revision.updatedAt','deliveryState',delivery_state),
-            json_object('expiresAt',request_json->>'$.revision.expiresAt'))
+            json_object('expiresAt',request_json->>'$.revision.expiresAt',
+            'interactionKind',request_json->>'$.interaction.kind',
+            'threadUrl',request_json->>'$.presentation.threadUrl',
+            'verifiedConversationLink',request_json->>'$.returnRoute.verifiedConversationLink'))
             FROM active_requests WHERE account_id=?1 AND (?2 OR project_id IN
             (SELECT value FROM json_each(?3)))
             AND (?4 IS NULL OR request_id IN (SELECT request_id FROM requests_fts

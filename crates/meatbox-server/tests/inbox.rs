@@ -2059,6 +2059,9 @@ async fn compact_list_and_search_report_expiry() {
         let open = find(&live);
         assert_links(&open, &account, &live);
         assert_eq!(open["state"], "open");
+        assert_eq!(open["interactionKind"], "response");
+        assert_eq!(open["threadUrl"], "https://inbox.example.invalid/t/palette");
+        assert!(open["verifiedConversationLink"].is_null());
         assert!(open.get("expiresAt").is_none());
     }
 }

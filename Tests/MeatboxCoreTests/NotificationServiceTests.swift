@@ -176,7 +176,7 @@ struct NotificationServiceTests {
         #expect(result.badge == 0)
     }
 
-    @Test(arguments: ["muted", "snoozed", "queued"])
+    @Test(arguments: ["muted", "snoozed", "queued", "asked"])
     func pullOnlyLeavesOutgoingWorkAlone(scenario: String) async throws {
         let fixture = try ServiceFixture()
         let request = fixture.request
@@ -184,18 +184,24 @@ struct NotificationServiceTests {
         try await app.pullOnly()
         var draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
         draft.generalNote = "local"
+        await app.draftSync?.cancelAll()
         try app.drafts.edit(draft)
         switch scenario {
         case "muted": try await app.mute(request.identity.projectId, muted: true)
         case "snoozed": try await app.snooze(fixture.event.requestId, until: .distantFuture)
+        case "asked":
+            try await InboxActionController(engine: app)
+                .askBack(AskBackComposerModel(text: "Which scale?"), for: request)
         default: try await InboxActionController(engine: app).answer(.respond("wait"), for: request)
         }
         let result = try #require(await fixture.process(fixture.event, probes: noProbes).content)
-        #expect(!result.keepSound && result.body == "No longer active")
+        let original = request.presentation.notificationCopy(artifact: false).body
+        #expect(result.body == (scenario == "queued" ? "Already answered" : original))
+        #expect(!result.keepSound)
         #expect(await fixture.transport.calls == ["snapshot", "changes", "changes"])
         try await app.reloadFromDisk()
         let cache = try await app.current().0
-        #expect(cache.journal.count == (scenario == "queued" ? 1 : 0))
+        #expect(cache.journal.count == (["queued", "asked"].contains(scenario) ? 1 : 0))
         #expect(try app.drafts.load(fixture.event.requestId, revision: 1)?.unsynced == true)
     }
 

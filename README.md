@@ -181,3 +181,22 @@ from the repository root.
 cargo test --workspace
 swift test
 ```
+
+### Claude Code question check
+
+`meatbox install` also adds a check to Claude Code, on by default. When a reply asks you something
+and no Meatbox request exists for it, the check holds that turn once and asks Claude to file the
+request, then send only its link. If anything fails, the turn ends as usual.
+
+It reads the final reply, the current turn's transcript, and your Meatbox request list. The reply is
+judged on your machine and sent nowhere. `~/.local/share/meatbox/hook.log` keeps the time and a
+reason code, never the text.
+
+```sh
+meatbox hook off
+meatbox hook on
+meatbox hook status
+```
+
+`meatbox hook off` lasts through later installs and upgrades. Set `MEATBOX_HOOK_DISABLED=1` to skip
+the check for one project or process.
