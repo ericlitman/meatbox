@@ -117,15 +117,24 @@ actor ReplayTransport: InboxTransport {
         if sends.count <= drops {
             throw URLError(.networkConnectionLost)
         }
-        guard case let .answer(value) = pending.operation else {
-            throw ContractError.invalid("answer")
-        }
         let match = initial.requests.lazy.compactMap { versioned -> DecisionRequest? in
             guard case let .supported(request) = versioned else { return nil }
             return request.identity.requestId == pending.requestId ? request : nil
         }.first
         guard let request = match else {
             throw ContractError.invalid("request")
+        }
+        if case let .askBack(question, _, _) = pending.operation {
+            let event = try EventEnvelope(eventId: EventId("question"),
+                                          ownerConsumerId: request.returnRoute.ownerConsumerId,
+                                          conversationId: request.identity.conversationId,
+                                          supersedesEventId: nil, delivery: .saved,
+                                          payload: .clarificationQuestion(question))
+            return SubmissionReceipt(status: "committed", replay: false, outcome: nil, event: event,
+                                     currentRevision: question.baseRevision)
+        }
+        guard case let .answer(value) = pending.operation else {
+            throw ContractError.invalid("answer")
         }
         let answer = try AnswerRecord(
             eventId: EventId("result"),
@@ -262,33 +271,6 @@ actor ReplayTransport: InboxTransport {
     } catch URLError.userAuthenticationRequired {}
 }
 
-private struct DraftRejecting: InboxTransport, DraftTransport {
-    let base: ReplayTransport
-    var accountId: AccountId? {
-        base.accountId
-    }
-
-    func snapshot() async -> SyncSnapshot {
-        await base.snapshot()
-    }
-
-    func changes(cursor: UInt64) async throws -> SyncPage {
-        try await base.changes(cursor: cursor)
-    }
-
-    func config(etag: String?) async throws -> (config: InboxConfig, etag: String)? {
-        try await base.config(etag: etag)
-    }
-
-    func submit(_ pending: PendingSubmission) async throws -> SubmissionReceipt {
-        try await base.submit(pending)
-    }
-
-    func putDraft(_: DraftDocument, expectedVersion _: UInt64) throws -> RemoteDraft {
-        throw InboxError.rejected(404, "not_found")
-    }
-}
-
 func permissionRequest() throws -> DecisionRequest {
     let original = try mixedRequests()[3]
     guard case var .object(revision) = try JSONValue(encoding: original.revision) else {
@@ -298,17 +280,31 @@ func permissionRequest() throws -> DecisionRequest {
     return try sealed(altered(original, field: "revision", value: .object(revision)))
 }
 
-@Test func draftRejectionKeepsInboxLive() async throws {
+@MainActor @Test func draftRejectionKeepsInboxLive() async throws {
     let request = try permissionRequest()
     let root = testDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
-    let server = ReplayTransport(snapshot([request]), drops: 0)
-    let engine = try SyncEngine(account: account, transport: DraftRejecting(base: server))
-    try engine.drafts.edit(DraftDocument(request: request, updatedAt: request.revision.updatedAt))
-    try await engine.synchronize()
-    let freshness = try await engine.current().1
-    #expect(freshness == .live)
+    let sibling = try mixedRequests()[1]
+    let server = DraftServer([request, sibling])
+    let id = request.identity.requestId
+    await server.rejectNext(id)
+    let saved = DraftFileStore(account: account)
+    for item in [request, sibling] {
+        try saved.edit(DraftDocument(request: item, updatedAt: item.revision.updatedAt))
+    }
+    let engine = try SyncEngine(account: account, transport: server)
+    let inbox = InboxStore(engine: engine)
+    try await inbox.refresh()
+    #expect(inbox.freshness == .live && inbox.failure == nil)
+    #expect(inbox.draftNotices == [id: .unsynced])
+    #expect(await server.puts.count == 2)
+    #expect(try saved.localState(sibling.identity.requestId,
+                                 revision: sibling.revision.revision) == .none)
+    try await inbox.refresh()
+    #expect(inbox.freshness == .live && inbox.failure == nil)
+    #expect(inbox.draftNotices.isEmpty)
+    #expect(await server.puts.map(\.requestId).filter { $0 == id }.count == 2)
     try await InboxActionController(engine: engine).confirmPermission(for: request,
                                                                       approveOnce: true)
     let state = try await engine.current().0.requests[request.identity.requestId]?.revision.state

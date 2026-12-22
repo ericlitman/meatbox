@@ -15,8 +15,8 @@ struct MacReaderDestination: View {
     var body: some View {
         Group {
             if let request, let store = surface.workspace.store, request.revision.state != .staged {
-                let draft = request.revision.state == .open &&
-                    store.unsynced.contains(request.identity.requestId)
+                let draft = request.revision.state == .open
+                    ? store.draftNotice(for: request.identity.requestId) : nil
                 VStack(spacing: 0) {
                     ProjectLine(request: request, draft: draft,
                                 conversation: surface.conversation(request))
@@ -205,6 +205,7 @@ struct MacRequestReaderView: View {
                     .detached ? Color(nsColor: .windowBackgroundColor) : .black)
             }
         }
+        .onChange(of: editor.store.draftRevisions[editor.id]) { try? editor.review.reload() }
         .onChange(of: editor.writable, initial: true) {
             let presenter = DecisionActionPresenter(request)
             guard editor.surface.selection == editor.id else { return }

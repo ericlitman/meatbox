@@ -142,14 +142,14 @@ public enum InboxOrdering {
         freshness: SyncFreshness,
         filter: InboxFilter = InboxFilter(),
         now: Date = Date(),
-        unsynced: Set<RequestId> = []
+        draftNotices: [RequestId: DraftNotice] = [:]
     ) -> InboxProjection {
         let pending = Dictionary(cache.journal.map { ($0.requestId, $0.operation) },
                                  uniquingKeysWith: { first, _ in first })
         let all = cache.requests.values.filter { $0.revision.state != .staged }.map { request in
             let id = request.identity.requestId
             return PendingDecisionSummary(request, cache: cache, now: now, pending: pending[id],
-                                          unsynced: unsynced.contains(id))
+                                          draftNotice: draftNotices[id])
         }
         let count = all.filter(\.counted).count
         let display: ActionableCountDisplay = switch freshness {

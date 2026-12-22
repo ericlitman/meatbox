@@ -69,6 +69,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_: UIScene) {
+        coordinator?.inbox?.flushPendingDrafts()
         coordinator?.approval.stop()
         coordinator?.resignLiveSync()
     }
