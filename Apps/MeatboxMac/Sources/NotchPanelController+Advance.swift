@@ -3,6 +3,10 @@ import MeatboxCore
 
 extension NotchPanelController {
     func advance(_ destination: AnswerDestination, answered: RequestId, in store: InboxStore) {
+        let workspace = surface.workspace
+        if workspace.store === store {
+            SoundFeedback.playSubmit(enabled: workspace.notifications?.state.soundsEnabled ?? true)
+        }
         advance(destination, answered: answered, in: store, focused: attachedInFocus)
     }
 

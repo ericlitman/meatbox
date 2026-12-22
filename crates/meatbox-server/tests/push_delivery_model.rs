@@ -269,7 +269,7 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         "eventSeq":snapshot["cursor"],
         "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],
         "aps":{"alert":{"title":"demo","body":"Choose a color"},
-        "badge":2,"interruption-level":"active"}})
+        "badge":2,"interruption-level":"active","sound":"paper.caf"}})
     );
     assert!(provider.drain(&inbox).await.is_empty());
     assert!(owner.status().await["lastApnsAcceptedAt"].is_string());
@@ -288,6 +288,43 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         .await;
     assert_eq!(detail["replacementRequestId"], newest["requestId"]);
     assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn alert_sound_follows_each_devices_latest_preference() {
+    let provider = Arc::new(MockPushProvider::default());
+    let inbox = provider.inbox().await;
+    let owner = &inbox.owner;
+    let (other, _) = owner.issue("owner_device").await;
+    other
+        .register_with("bb", json!({"deviceId":"other","soundsEnabled":true}))
+        .await;
+    owner.register("aa").await;
+    for (key, settings, enabled) in [
+        (
+            "off",
+            json!({"soundsEnabled":false,"tokenRefreshed":false}),
+            false,
+        ),
+        ("legacy", json!({"tokenRefreshed":true}), false),
+        (
+            "on",
+            json!({"soundsEnabled":true,"tokenRefreshed":false}),
+            true,
+        ),
+    ] {
+        owner.create_with(key).await;
+        owner.register_with("aa", settings).await;
+        let mut pushes = provider.drain(&inbox).await;
+        pushes.sort_by(|a, b| a.0.cmp(&b.0));
+        let [(first, payload), (second, mut expected)]: [_; 2] = pushes.try_into().unwrap();
+        assert_eq!((first.as_str(), second.as_str()), ("aa", "bb"));
+        assert_eq!(expected["aps"]["sound"], "paper.caf");
+        if !enabled {
+            expected["aps"].as_object_mut().unwrap().remove("sound");
+        }
+        assert_eq!(payload, expected);
+    }
 }
 
 #[tokio::test]
@@ -787,7 +824,8 @@ async fn preference_edit_cannot_revive_an_unregistered_token() {
     owner
         .register_with(
             "aa",
-            json!({"previewMode":"hidden","quietArtifactsMuted":false,"tokenRefreshed":false}),
+            json!({"previewMode":"hidden","quietArtifactsMuted":false,
+                "soundsEnabled":false,"tokenRefreshed":false}),
         )
         .await;
     let status = owner.status().await;
@@ -805,10 +843,22 @@ async fn preference_edit_cannot_revive_an_unregistered_token() {
             .as_deref(),
         Some("0")
     );
+    owner.register("aa").await;
+    assert_eq!(registration_column(&inbox, "token_hex").await, None);
+    assert_eq!(
+        registration_column(&inbox, "sounds_enabled")
+            .await
+            .as_deref(),
+        Some("0")
+    );
     owner
         .register_with("aa", json!({"tokenRefreshed":true}))
         .await;
     assert_eq!(owner.status().await["registered"], true);
+    owner.create_with("restored").await;
+    assert!(provider.drain(&inbox).await[0].1["aps"]
+        .get("sound")
+        .is_none());
 }
 
 #[tokio::test]

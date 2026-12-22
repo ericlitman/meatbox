@@ -4,6 +4,7 @@ public struct NotificationAlert: Equatable, Sendable {
     public let event: NotificationEvent
     public let title: String
     public let body: String
+    public let sound: Bool
 }
 
 public struct NotificationPolicyEngine: Sendable {
@@ -46,7 +47,8 @@ public struct NotificationPolicyEngine: Sendable {
         guard observe(event) else { return nil }
         let copy = request.presentation
             .notificationCopy(artifact: request.revision.state == .reference)
-        return NotificationAlert(event: event, title: copy.title, body: copy.body)
+        return NotificationAlert(event: event, title: copy.title, body: copy.body,
+                                 sound: state.soundsEnabled)
     }
 
     private static func eligible(_ request: DecisionRequest, state: NotificationState) -> Bool {
