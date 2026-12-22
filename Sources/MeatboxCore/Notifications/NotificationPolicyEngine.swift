@@ -23,6 +23,12 @@ public struct NotificationPolicyEngine: Sendable {
         return true
     }
 
+    mutating func presentationFailed(_ event: NotificationEvent) {
+        if latest[event.accountId]?[event.requestId] == event {
+            latest[event.accountId]?[event.requestId] = nil
+        }
+    }
+
     public mutating func alert(
         for event: NotificationEvent, activeAccountId: AccountId, cache: InboxCache,
         state: NotificationState, now: Date = Date()

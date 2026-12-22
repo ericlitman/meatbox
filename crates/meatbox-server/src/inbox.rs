@@ -416,8 +416,9 @@ fn save_publication(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     if notifies(r) {
         let seq = conn.last_insert_rowid();
         conn.execute(
-            "INSERT OR REPLACE INTO notification_intents VALUES (?,?)",
-            params![r.identity.request_id.as_str(), r.revision.revision],
+            "INSERT OR REPLACE INTO notification_intents(request_id,revision,event_seq)
+            VALUES (?1,?2,?3)",
+            params![r.identity.request_id.as_str(), r.revision.revision, seq],
         )?;
         push::enqueue(
             conn,

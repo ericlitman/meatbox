@@ -1,7 +1,59 @@
 import Foundation
 
+extension NotificationController {
+    final class PendingAlert {
+        let event: NotificationEvent
+        let transport: (any LiveSyncTransport)?
+        let deadline: ContinuousClock.Instant?
+        var task: Task<Bool, Never>?
+
+        init(
+            _ event: NotificationEvent, transport: (any LiveSyncTransport)? = nil,
+            deadline: ContinuousClock.Instant? = nil
+        ) {
+            self.event = event
+            self.transport = transport
+            self.deadline = deadline
+        }
+    }
+
+    func loadPermission() async {
+        let permission = await center.permission(request: false)
+        guard !Task.isCancelled, activeAccountId != nil else { return }
+        state.permission = permission
+    }
+
+    func stopLiveAlerts() {
+        for (id, pending) in pendingAlerts where pending.deadline != nil {
+            pending.task?.cancel()
+            pendingAlerts[id] = nil
+        }
+    }
+
+    func receiveLive(
+        _ publication: LivePublication, at received: ContinuousClock.Instant,
+        transport: any LiveSyncTransport
+    ) {
+        let deadline = publication.remainingMs.map {
+            received.advanced(by: .milliseconds($0) - .seconds(2))
+        }
+        let pending = PendingAlert(publication.event, transport: transport, deadline: deadline)
+        start(pending, refresh: true)
+    }
+}
+
 public extension NotificationController {
     func reconcile(_ current: InboxCache, freshness: SyncFreshness) async {
+        await reconcileDelivered(current, freshness: freshness)
+        guard let store, store.freshness == .live else { return }
+        for pending in pendingAlerts.values where pending.task == nil {
+            if store.cache.coversCursorAndVersion(of: pending.event) {
+                start(pending, refresh: false)
+            }
+        }
+    }
+
+    private func reconcileDelivered(_ current: InboxCache, freshness: SyncFreshness) async {
         guard let account = activeAccountId, freshness == .live, current.cursor != nil,
               (current.cursor ?? 0) >= (cache.cursor ?? 0),
               current.requests.values.allSatisfy({ $0.authority.recipientId == account })
@@ -11,10 +63,10 @@ public extension NotificationController {
         guard account == activeAccountId else { return }
         for event in delivered.values where event.accountId == account {
             policy.observe(event)
-            state.clientObservedAt = Date()
+            state.clientObservedAt = now()
         }
         let changes = NotificationPolicyEngine.reconciliation(
-            cache: cache, freshness: freshness, accountId: account, delivered: delivered
+            cache: cache, freshness: freshness, accountId: account, delivered: delivered, now: now()
         )
         center.remove(changes.remove)
         if let count = changes.badge {
@@ -27,25 +79,89 @@ public extension NotificationController {
         await reconcile(current, freshness: .live)
         guard account == activeAccountId, let event = NotificationEvent(change: change),
               let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: cache, state: state) else { return }
-        await center.present(alert)
+                                       cache: cache, state: state, now: now()) else { return }
+        _ = await center.present(alert)
+    }
+
+    internal func receiveForegroundPush(
+        _ event: NotificationEvent, title: String, body: String
+    ) async -> Bool {
+        await start(PendingAlert(event), refresh: true, remote: (title, body))?.value ?? false
     }
 
     internal func foregroundPush(
         _ event: NotificationEvent, title: String, body: String
     ) async -> Bool {
-        guard let account = activeAccountId, event.accountId == account,
-              let store, store.freshness == .live else { return false }
-        await reconcile(store.cache, freshness: store.freshness)
-        guard activeAccountId == account, self.store === store, store.freshness == .live,
-              store.cache.coveredRequest(for: event, accountId: account) != nil,
-              let alert = policy.alert(for: event, activeAccountId: account,
-                                       cache: store.cache, state: state) else { return false }
-        if alert.title == title, alert.body == body {
-            return true
+        await start(PendingAlert(event), refresh: false, remote: (title, body))?.value ?? false
+    }
+
+    @discardableResult
+    private func start(
+        _ pending: PendingAlert, refresh: Bool, remote: (String, String)? = nil
+    ) -> Task<Bool, Never>? {
+        let event = pending.event
+        guard accepts(event), let store else { return nil }
+        if let previous = pendingAlerts[event.requestId], previous !== pending {
+            guard previous.event.eventSeq < event.eventSeq ||
+                (previous.event == event && remote != nil && previous.transport != nil)
+            else { return nil }
+            previous.task?.cancel()
         }
-        await center.present(alert)
-        return false
+        pendingAlerts[event.requestId] = pending
+        pending.task = Task {
+            defer { pending.task = nil }
+            if refresh {
+                _ = await refreshInbox(event)
+            }
+            guard !Task.isCancelled, store.freshness == .live,
+                  store.cache.coversCursorAndVersion(of: event) else { return false }
+            if current(event, in: store) {
+                _ = await readiness.waitUntilReady(for: event, in: store,
+                                                   activeAccountId: activeAccountId)
+            }
+            guard !Task.isCancelled else { return false }
+            await reconcileDelivered(store.cache, freshness: store.freshness)
+            return await foregroundSync(pending, in: store, remote: remote)
+        }
+        return pending.task
+    }
+
+    private func current(_ event: NotificationEvent, in store: InboxStore) -> Bool {
+        guard let request = store.cache.coveredRequest(for: event, accountId: activeAccountId)
+        else { return false }
+        return request.revision.revision == event.revision &&
+            request.revision.updatedAt == event.updatedAt &&
+            [.open, .reference].contains(request.revision.state)
+    }
+
+    private func foregroundSync(
+        _ pending: PendingAlert, in store: InboxStore, remote: (String, String)?
+    ) async -> Bool {
+        let event = pending.event
+        guard !Task.isCancelled, let account = activeAccountId, store.freshness == .live,
+              store.cache.coversCursorAndVersion(of: event) else { return false }
+        let expired = pending.deadline.map { ContinuousClock.now >= $0 } ?? false
+        if expired || state.permission == .denied {
+            pendingAlerts[event.requestId] = nil
+            return false
+        }
+        guard state.permission == .authorized || state.permission == .provisional,
+              state.registration != .removalPending else { return false }
+        var showRemote = false
+        let alert = policy.alert(for: event, activeAccountId: account, cache: store.cache,
+                                 state: state, now: now())
+        if let alert {
+            showRemote = remote?.0 == alert.title && remote?.1 == alert.body
+            if !showRemote, await !center.present(alert) {
+                policy.presentationFailed(event)
+                return false
+            }
+        }
+        if pendingAlerts[event.requestId] === pending {
+            pendingAlerts[event.requestId] = nil
+        }
+        await pending.transport?.handled(eventSeqs: [event.eventSeq])
+        return showRemote
     }
 
     func tapped(_ event: NotificationEvent) async {

@@ -10,26 +10,23 @@ public protocol NotificationCenterClient: AnyObject {
     func setBadge(_ count: Int) async
     func delivered() async -> [String: NotificationEvent]
     func remove(_ identifiers: [String])
-    func present(_ alert: NotificationAlert) async
+    func present(_ alert: NotificationAlert) async -> Bool
 }
 
 @MainActor
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
-    private let received: @MainActor (NotificationEvent) async -> Bool
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
     private var generation = 0
     private var registering: Int?
 
     public init(
-        _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void,
-        received: @escaping @MainActor (NotificationEvent) async -> Bool
+        _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void
     ) {
         self.center = center
         startRegistration = register
-        self.received = received
         super.init()
         center.delegate = self
     }
@@ -114,7 +111,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
-    public func present(_ alert: NotificationAlert) async {
+    public func present(_ alert: NotificationAlert) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.body = alert.body
@@ -125,15 +122,18 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         }
         guard let data = try? JSONEncoder().encode(alert.event),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+        else { return false }
         content.userInfo = info
         let event = alert.event
         let key = "\(event.accountId.stringValue)/\(event.requestId.stringValue)"
-        try? await center.add(UNNotificationRequest(
-            identifier: key,
-            content: content,
-            trigger: nil
-        ))
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: key,
+                content: content,
+                trigger: nil
+            ))
+            return true
+        } catch { return false }
     }
 }
 
@@ -141,10 +141,7 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     private func presentRemotePush(
         _ event: NotificationEvent, title: String, body: String
     ) async -> Bool {
-        guard let current = controller, current.accepts(event) else { return false }
-        let refreshed = await received(event)
-        guard refreshed, controller === current, current.accepts(event) else { return false }
-        return await current.foregroundPush(event, title: title, body: body)
+        await controller?.receiveForegroundPush(event, title: title, body: body) ?? false
     }
 
     static func presentationOptions(soundsEnabled: Bool) -> UNNotificationPresentationOptions {

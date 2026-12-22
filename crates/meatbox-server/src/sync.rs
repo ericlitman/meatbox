@@ -1,9 +1,13 @@
 use super::*;
 use axum::extract::Query;
+use events::now_ms;
+use tokio::time::{timeout_at, Instant};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/sync", get(changes))
+        .route("/v1/sync/wait", post(wait_events).delete(release_events))
+        .route("/v1/sync/handled", post(handled))
         .route("/v1/sync/snapshot", get(snapshot))
         .route(
             "/v1/requests/{id}/drafts",
@@ -42,6 +46,169 @@ fn bounds(conn: &Connection, account: &Account) -> Result<(u64, u64)> {
         [&account.account_id],
         |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
     )?)
+}
+
+fn push_active(conn: &Connection, db: &App, account: &str, credential: &str) -> Result<bool> {
+    Ok(db.provider.available()
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM push_registrations WHERE account_id=? AND credential_id=?
+         AND token_hex IS NOT NULL AND push_enabled AND revoked_at IS NULL)",
+            [account, credential],
+            |r| r.get(0),
+        )?)
+}
+
+fn release_pushes(conn: &Connection, account: &str, credential: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE push_deliveries SET not_before_ms=0 WHERE account_id=? AND credential_id=?",
+        [account, credential],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Wait {
+    connection_id: String,
+    cursor: u64,
+    seen_seq: u64,
+    config_version: Option<i64>,
+    wait_seconds: u64,
+}
+
+async fn wait_events(mut auth: Auth, Json(input): Json<Wait>) -> Result<Response> {
+    let seconds = input.wait_seconds;
+    if seconds > 25 || input.connection_id.is_empty() {
+        return Err(INVALID);
+    }
+    let seen = i64::try_from(input.seen_seq).map_err(|_| INVALID)?;
+    let connection = input.connection_id;
+    let opened = auth
+        .clone()
+        .run(move |conn, account, caller| {
+            caller.require_owner()?;
+            let aid = &account.account_id;
+            let cid = &caller.credential_id;
+            if conn.execute(
+                "DELETE FROM live_sync_connections
+                 WHERE account_id=? AND credential_id=? AND connection_id<>?",
+                params![aid, cid, connection],
+            )? != 0
+            {
+                release_pushes(conn, aid, cid)?;
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO live_sync_connections VALUES (?,?,?,?)",
+                params![
+                    aid,
+                    cid,
+                    connection,
+                    now_ms() + (seconds as i64 + 15) * 1000
+                ],
+            )?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        })
+        .await?;
+    if !opened.status().is_success() {
+        return Ok(opened);
+    }
+    auth.access = Access::Read;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let notified = auth.db.changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let db = auth.db.clone();
+        let response = auth
+            .clone()
+            .run(move |conn, account, caller| {
+                caller.require_owner()?;
+                let aid = &account.account_id;
+                let cid = &caller.credential_id;
+                let push = push_active(conn, &db, aid, cid)?;
+                let publications = values(
+                    conn,
+                    "SELECT json_patch(json_object('accountId',a.account_id,'requestId',n.request_id,
+                        'revision',n.revision,'eventSeq',n.event_seq,
+                        'updatedAt',a.request_json->>'$.revision.updatedAt',
+                        'owner',CASE WHEN NOT ?4 OR d.not_before_ms>?5 THEN 'app' ELSE 'apns' END),
+                        json_object('remainingMs',CASE WHEN ?4 AND d.not_before_ms>?5
+                            THEN d.not_before_ms-?5 END))
+                     FROM notification_intents n JOIN active_requests a USING(request_id)
+                     LEFT JOIN push_deliveries d ON d.account_id=a.account_id AND d.credential_id=?2
+                        AND d.request_id=n.request_id AND d.event_seq=n.event_seq
+                     WHERE a.account_id=?1 AND a.published AND a.current_revision=n.revision
+                     AND n.event_seq>?3 ORDER BY n.event_seq",
+                    params![aid, cid, seen, push, now_ms()],
+                )?;
+                let version = account.version(conn)?;
+                let idle = publications.is_empty()
+                    && bounds(conn, account)?.1 <= input.cursor
+                    && input.config_version.is_none_or(|v| v == version);
+                let mut response = Json(json!({"publications":publications})).into_response();
+                if idle {
+                    response.extensions_mut().insert(());
+                }
+                Ok(response)
+            })
+            .await?;
+        if response.extensions().get::<()>().is_none()
+            || Instant::now() >= deadline
+            || auth.db.stopping.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(response);
+        }
+        let _ = timeout_at(deadline, notified).await;
+    }
+}
+
+pub(super) fn remaining(expiry: i64) -> Duration {
+    Duration::from_millis((expiry - now_ms()).max(0) as u64)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Handled {
+    event_seqs: Vec<u64>,
+}
+
+async fn handled(auth: Auth, Json(input): Json<Handled>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        caller.require_owner()?;
+        conn.execute(
+            "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=?
+             AND event_seq IN (SELECT value FROM json_each(?))",
+            params![
+                account.account_id,
+                caller.credential_id,
+                json!(input.event_seqs).to_string()
+            ],
+        )?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Release {
+    connection_id: String,
+}
+
+async fn release_events(auth: Auth, Query(q): Query<Release>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        caller.require_owner()?;
+        if conn.execute(
+            "DELETE FROM live_sync_connections WHERE account_id=? AND credential_id=?
+             AND connection_id=?",
+            params![account.account_id, caller.credential_id, q.connection_id],
+        )? != 0
+        {
+            release_pushes(conn, &account.account_id, &caller.credential_id)?;
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
 }
 
 #[derive(Deserialize)]
