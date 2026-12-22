@@ -533,11 +533,12 @@ fn an_entry_that_cannot_be_removed_is_reported_and_stops_checking() {
     for command in [&["hook", "off"][..], &["uninstall"]] {
         let home = Home::with_server(Response::Requests(json!([])));
         assert!(home.holds(QUESTION));
-        let shared = home.text().replace(
-            "\"type\":\"command\"}",
-            "\"type\":\"command\"},{\"type\":\"command\",\"command\":\"say done\"}",
-        );
-        assert!(shared.contains("say done"));
+        let mut settings: Value = serde_json::from_str(&home.text()).unwrap();
+        settings["hooks"]["Stop"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "command", "command": "say done"}));
+        let shared = settings.to_string();
         fs::write(home.settings(), &shared).unwrap();
         let output = home.run(command);
         let report = output.get("claudeHook").unwrap_or(&output);
