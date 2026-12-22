@@ -62,7 +62,10 @@ final class IOSNotificationController: NotificationController {
 
 extension IOSAppCoordinator {
     func startLiveSync() {
-        guard !starting, activations == 0, UIApplication.shared.applicationState == .active,
+        let foreground = UIApplication.shared.connectedScenes.contains {
+            $0.activationState == .foregroundActive
+        }
+        guard !starting, activations == 0, foreground,
               demo == nil, !openingSample, liveSync == nil, let inbox,
               let transport = sessions?.transport else { return }
         liveSync = LiveSyncSession(

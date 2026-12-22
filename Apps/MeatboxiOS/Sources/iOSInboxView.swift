@@ -4,7 +4,7 @@ import SwiftUI
 struct InboxSnapshot {
     let cache: InboxCache
     let freshness: SyncFreshness
-    let unsynced: Set<RequestId>
+    let draftNotices: [RequestId: DraftNotice]
 }
 
 struct KeyedEnvelope: Identifiable {
@@ -133,7 +133,11 @@ struct IOSInboxView: View {
 
 extension IOSInboxView {
     private var live: InboxSnapshot {
-        InboxSnapshot(cache: store.cache, freshness: store.freshness, unsynced: store.unsynced)
+        InboxSnapshot(
+            cache: store.cache,
+            freshness: store.freshness,
+            draftNotices: store.draftNotices
+        )
     }
 
     private func applyLive() {
@@ -162,7 +166,7 @@ extension IOSInboxView {
     ) -> (rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?) {
         let result = InboxOrdering.project(snapshot.cache, freshness: snapshot.freshness,
                                            filter: store.filter, now: now,
-                                           unsynced: snapshot.unsynced)
+                                           draftNotices: snapshot.draftNotices)
         guard store.filter == InboxFilter() else { return (result.rows, nil) }
         let recent = InboxOrdering.recentAnswered(result, cache: snapshot.cache, now: now)
         let rows = result[.toAnswer] + recent.visible + result[.reference]

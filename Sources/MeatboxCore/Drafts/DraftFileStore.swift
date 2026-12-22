@@ -1,7 +1,57 @@
 import Foundation
 import os
 
+public enum LocalDraftState: Equatable, Sendable {
+    case none, unsynced, attachmentsOnly
+}
+
+struct DraftKey: Hashable, Sendable {
+    let requestId: RequestId
+    let revision: UInt32
+}
+
+struct DraftEditEvent: Equatable, Sendable {
+    let key: DraftKey
+    let syncedChanged: Bool
+    let editSeq: UInt64
+}
+
 public final class DraftFileStore: Sendable {
+    private struct Observers {
+        weak var coordinator: DraftSyncCoordinator?
+        weak var inbox: InboxStore?
+        var editSeq: UInt64 = 0
+        var changes: [DraftKey: UInt64] = [:]
+    }
+
+    private let observers = OSAllocatedUnfairLock(initialState: Observers())
+
+    func observe(_ inbox: InboxStore) {
+        observers.withLock { $0.inbox = inbox }
+    }
+
+    func observe(_ coordinator: DraftSyncCoordinator) {
+        observers.withLock { $0.coordinator = coordinator }
+    }
+
+    var changes: [DraftKey: UInt64] {
+        observers.withLock { $0.changes }
+    }
+
+    private func notify(_ event: DraftEditEvent) {
+        let (coordinator, inbox) = observers.withLock { ($0.coordinator, $0.inbox) }
+        if event.syncedChanged, let coordinator {
+            Task { await coordinator.schedule(event.key, editSeq: event.editSeq) }
+        }
+        if let inbox {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { inbox.draftEdited(event.key) }
+            } else {
+                Task { @MainActor in inbox.draftEdited(event.key) }
+            }
+        }
+    }
+
     public let account: AccountDirectory
     let references = OSAllocatedUnfairLock(
         initialState: [UUID: (RequestId, Set<ContentDigest>)]()
@@ -107,17 +157,10 @@ public final class DraftFileStore: Sendable {
         initiallyUnsynced: Bool,
         change: (inout DraftDocument) throws -> Void
     ) throws -> LocalDraftRecord {
-        try update(base, initiallyUnsynced: initiallyUnsynced) { record in
+        try update(base, initiallyUnsynced: initiallyUnsynced, editing: true) { record in
             var next = record.draft
             try change(&next)
             guard next.matches(base) else { throw InboxError.wrongAccount }
-            var unstamped = next
-            unstamped.updatedAt = record.draft.updatedAt
-            if unstamped.synced == record.draft.synced {
-                next = unstamped
-            } else {
-                record.unsynced = true
-            }
             record.draft = next
             if let viewport {
                 record.viewport = viewport
@@ -125,13 +168,16 @@ public final class DraftFileStore: Sendable {
         }
     }
 
-    public func holdsLocalState(_ id: RequestId, revision: UInt32) throws -> Bool {
+    public func localState(_ id: RequestId, revision: UInt32) throws -> LocalDraftState {
         let current = try load(id, revision: revision)
         if current?.unsynced == true {
-            return true
+            return .unsynced
         }
-        return try (older(id, than: revision) + (current.map { [$0] } ?? []))
-            .contains { !$0.draft.replyAttachments.isEmpty }
+        if current?.draft.replyAttachments.isEmpty == false {
+            return .attachmentsOnly
+        }
+        return try older(id, than: revision).contains { !$0.draft.replyAttachments.isEmpty }
+            ? .attachmentsOnly : .none
     }
 
     func clearReplyAttachments(
@@ -146,7 +192,7 @@ public final class DraftFileStore: Sendable {
     }
 
     func close() {
-        try? account.invalidate {}
+        try? account.invalidate { observers.withLock { $0 = Observers() } }
     }
 
     func settle(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
@@ -196,81 +242,53 @@ public final class DraftFileStore: Sendable {
 
     @discardableResult
     private func update(
-        _ draft: DraftDocument, initiallyUnsynced: Bool = true,
+        _ draft: DraftDocument, initiallyUnsynced: Bool = true, editing: Bool = false,
         _ change: (inout LocalDraftRecord) throws -> Void
     ) throws -> LocalDraftRecord {
-        try account.coordinated {
-            try updateUnlocked(draft, initiallyUnsynced: initiallyUnsynced, change)
+        let (saved, event) = try account.coordinated {
+            try updateUnlocked(draft, initiallyUnsynced: initiallyUnsynced, editing: editing,
+                               change)
         }
+        if let event {
+            notify(event)
+        }
+        return saved
     }
 
     @discardableResult
     private func updateUnlocked(
-        _ draft: DraftDocument, initiallyUnsynced: Bool = true,
+        _ draft: DraftDocument, initiallyUnsynced: Bool = true, editing: Bool = false,
         _ change: (inout LocalDraftRecord) throws -> Void
-    ) throws -> LocalDraftRecord {
+    ) throws -> (LocalDraftRecord, DraftEditEvent?) {
         guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
         let url = account.draft(draft.requestId, revision: draft.baseRevision)
-        var record = try account.load(LocalDraftRecord.self, at: url)
-            ?? LocalDraftRecord(draft: draft, unsynced: initiallyUnsynced)
+        let existing = try account.load(LocalDraftRecord.self, at: url)
+        var record = existing ?? LocalDraftRecord(draft: draft, unsynced: initiallyUnsynced)
         guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
+        let before = record.draft
         try change(&record)
+        guard editing else {
+            try account.write(record, to: url)
+            return (record, nil)
+        }
+        var unstamped = record.draft
+        unstamped.updatedAt = before.updatedAt
+        let created = existing == nil
+        let changed = unstamped.synced != before.synced || (created && initiallyUnsynced)
+        if changed {
+            record.unsynced = true
+        } else {
+            record.draft = unstamped
+        }
         try account.write(record, to: url)
-        return record
-    }
-}
-
-public protocol DraftTransport: Sendable {
-    func putDraft(_ draft: DraftDocument, expectedVersion: UInt64) async throws -> RemoteDraft
-}
-
-public actor DraftSyncCoordinator {
-    private let store: DraftFileStore
-    private let transport: any DraftTransport
-    private var sending: [URL: Task<Void, Error>] = [:]
-
-    public init(store: DraftFileStore, transport: any DraftTransport) {
-        self.store = store
-        self.transport = transport
-    }
-
-    public func sync(_ id: RequestId, revision: UInt32) async throws {
-        let key = store.account.draft(id, revision: revision)
-        while let active = sending[key] {
-            try await active.value
-        }
-        let task = Task {
-            defer { sending[key] = nil }
-            try await upload(id, revision: revision)
-        }
-        sending[key] = task
-        try await task.value
-    }
-
-    private func upload(_ id: RequestId, revision: UInt32) async throws {
-        var previous: DraftDocument?
-        while let record = try store.load(id, revision: revision), record.unsynced {
-            guard record.draft != previous else { return }
-            let sent = record.draft
-            previous = sent
-            let remote: RemoteDraft
-            do {
-                remote = try await transport.putDraft(sent, expectedVersion: record.draftVersion)
-            } catch let conflict as DraftConflict {
-                var branches = conflict.conflictBranches
-                if let branchId = conflict.savedConflictBranchId {
-                    let saved = DraftBranch(branchId: branchId, draft: sent.synced)
-                    if !branches.contains(saved) {
-                        branches.append(saved)
-                    }
-                }
-                remote = RemoteDraft(
-                    draftVersion: conflict.currentVersion,
-                    draft: conflict.currentDraft,
-                    conflictBranches: branches
-                )
+        let key = DraftKey(requestId: draft.requestId, revision: draft.baseRevision)
+        let event = observers.withLock {
+            $0.editSeq += 1
+            if changed, $0.coordinator != nil {
+                $0.changes[key] = $0.editSeq
             }
-            try store.receive(remote, sent: sent)
+            return DraftEditEvent(key: key, syncedChanged: changed, editSeq: $0.editSeq)
         }
+        return (record, event)
     }
 }

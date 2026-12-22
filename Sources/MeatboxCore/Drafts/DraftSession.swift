@@ -70,16 +70,7 @@ public final class DraftSession {
 
     public func flush() async {
         guard savePending() else { return }
-        do {
-            try await sync?.sync(document.requestId, revision: document.baseRevision)
-            if pending.isEmpty {
-                status = nil
-            }
-        } catch {
-            if pending.isEmpty {
-                status = "Saved on this device. Sync unavailable."
-            }
-        }
+        try? await sync?.sync(document.requestId, revision: document.baseRevision)
         reload()
     }
 
@@ -91,6 +82,7 @@ public final class DraftSession {
         for change in pending {
             change(&latest)
         }
+        guard document != latest else { return }
         document = latest
     }
 

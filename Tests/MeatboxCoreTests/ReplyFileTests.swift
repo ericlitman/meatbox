@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 @testable import MeatboxCore
+import Observation
 import Testing
 
 @Test func removedReplyFilesArePrunedWithTheirPreviews() throws {
@@ -100,21 +101,21 @@ import Testing
     try Data("unsent".utf8).write(to: unsent)
     let (kept, keptHold) = try store.importReplyFile(unsent, for: id)
     store.setReplyFileReferences([], for: id, token: keptHold)
-    #expect(try !store.holdsLocalState(id, revision: revision))
+    #expect(try store.localState(id, revision: revision) == .none)
     let blank = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
     let record = try store.edit(blank) { $0.replyAttachments = [file, kept] }
     #expect(!record.unsynced)
-    #expect(try store.holdsLocalState(id, revision: revision))
-    #expect(try store.holdsLocalState(id, revision: revision + 1))
+    #expect(try store.localState(id, revision: revision) == .attachmentsOnly)
+    #expect(try store.localState(id, revision: revision + 1) == .attachmentsOnly)
     let preview = try store.replyPreview(file, for: id)
     try await InboxActionController(engine: engine)
         .answer(.respond("text", attachments: [file]), for: request)
     try await engine.synchronize()
     #expect(try store.load(id, revision: revision)?.draft.replyAttachments == [kept])
-    #expect(try store.holdsLocalState(id, revision: revision))
+    #expect(try store.localState(id, revision: revision) == .attachmentsOnly)
     try store.clearReplyAttachments(id, revision: revision, removing: [kept.digest])
     #expect(try store.load(id, revision: revision)?.draft.replyAttachments == [])
-    #expect(try !store.holdsLocalState(id, revision: revision))
+    #expect(try store.localState(id, revision: revision) == .none)
     #expect(!FileManager.default.fileExists(atPath: preview.deletingLastPathComponent().path))
     #expect(throws: (any Error).self) { try store.replyPreview(file, for: id) }
     #expect(try store.replyFile(file, for: id) == account.blob(file.digest))
@@ -144,4 +145,57 @@ import Testing
         .typedFile(for: file)
     #expect(export.lastPathComponent == String(repeating: "a", count: 200) + ".txt")
     #expect(try String(contentsOf: export, encoding: .utf8) == "blob")
+}
+
+@MainActor @Test(arguments: [true, false])
+func replyFileNoticeTracksTextUpload(reject: Bool) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: clock.sleep)
+    let inbox = InboxStore(engine: engine)
+    try await inbox.refresh()
+    let file = try ReplyAttachment(digest: request.revision.contentDigest, filename: "note.txt",
+                                   mediaType: "text/plain", byteSize: 1)
+    let surface = UUID()
+    inbox.editHere(id, surface: surface)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try inbox.edit(draft, viewport: DraftViewport(), surface: surface) {
+        $0.replyAttachments = [file]
+    }
+    #expect(inbox.draftNotice(for: id)?.label == "Not sent yet")
+    #expect(inbox.projection.rows.first?.draftNotice == .attachmentsOnly)
+    await engine.draftSync?.flushAllPending()
+    #expect(await server.puts.isEmpty)
+    if reject {
+        await server.rejectNext(id)
+    }
+    let release = await server.pauseNext()
+    try inbox.edit(draft, viewport: DraftViewport(), surface: surface) { $0.generalNote = "new" }
+    #expect(inbox.draftNotice(for: id) == nil)
+    try await clock.timer().finish()
+    let sent = try await server.started.stream.nextValue()
+    #expect(sent.generalNote == "new" && sent.synced.replyAttachments.isEmpty)
+    #expect(inbox.draftNotice(for: id) == nil)
+    let changed = AsyncStream<Void>.makeStream()
+    withObservationTracking {
+        _ = inbox.draftNotices
+    } onChange: {
+        changed.continuation.yield()
+    }
+    release.finish()
+    try await changed.stream.nextValue()
+    if reject {
+        #expect(inbox.draftNotice(for: id)?.label == "Draft on this device")
+        #expect(inbox.freshness == .live && inbox.failure == nil)
+        try await inbox.refresh()
+    }
+    #expect(inbox.draftNotice(for: id) == .attachmentsOnly)
+    #expect(inbox.draftRevisions[id] == 1)
+    #expect(await server.puts.count == (reject ? 2 : 1))
 }

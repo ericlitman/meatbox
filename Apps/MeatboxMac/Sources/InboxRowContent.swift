@@ -163,8 +163,8 @@ struct InboxRowContent: View {
         case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
         default: tokens.append(Text(row.status.rawValue))
         }
-        if row.unsynced {
-            tokens.append(Text("Draft on this device"))
+        if let draft = row.draftNotice {
+            tokens.append(Text(draft.label))
         }
         if decision {
             if let expiry = row.expiresAt {

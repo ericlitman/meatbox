@@ -46,16 +46,14 @@ struct BlindStudyView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     Picker("Set", selection: Binding(get: { engine.index }, set: {
-                        position = $0
-                        viewed = nil
+                        selectSet($0, current: engine.index)
                     })) {
                         ForEach(engine.spec.sets.indices, id: \.self) { index in
                             Text("Set \(index + 1)").tag(index)
                         }
                     }.pickerStyle(.menu).fixedSize()
                     Button("Next unrated set") {
-                        position = engine.nextUnrated()
-                        viewed = nil
+                        selectSet(engine.nextUnrated(), current: engine.index)
                     }.buttonStyle(ReaderButton(tinted: true))
                 }
                 variants(engine)
@@ -71,11 +69,8 @@ struct BlindStudyView: View {
                 Text(status).foregroundStyle(.red)
             }
         }
-        .onChange(of: position) { _, _ in
-            reason = ""
-            Task { await session.flush() }
-        }
-        .onChange(of: viewed) { _, _ in
+        .onChange(of: viewed) { _, next in
+            guard next != nil else { return }
             Task { await session.flush() }
         }
         .onChange(of: phase) { _, phase in
@@ -104,6 +99,14 @@ struct BlindStudyView: View {
                         ), complete: engine.answer().map(AnswerPayload.rank),
                         partial: engine.answer(earlyStop: engine.feedback).map(AnswerPayload.rank),
                         offer: offer, submit: submit)
+    }
+
+    private func selectSet(_ next: Int, current: Int) {
+        guard next != current else { return }
+        position = next
+        viewed = nil
+        reason = ""
+        Task { await session.flush() }
     }
 
     private func change(

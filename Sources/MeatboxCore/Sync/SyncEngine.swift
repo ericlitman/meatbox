@@ -23,13 +23,23 @@ public actor SyncEngine {
     public init(
         account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true
     ) throws {
+        try self.init(account: account, transport: transport, settleOutgoing: settleOutgoing,
+                      draftUploadDelay: .seconds(1))
+    }
+
+    init(
+        account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true,
+        draftUploadDelay: Duration,
+        sleep: @escaping @Sendable (Duration) async throws
+            -> Void = { try await Task.sleep(for: $0) }
+    ) throws {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
         let store = DraftFileStore(account: account)
         drafts = store
         draftSync = (transport as? any DraftTransport).map {
-            DraftSyncCoordinator(store: store, transport: $0)
+            DraftSyncCoordinator(store: store, transport: $0, delay: draftUploadDelay, sleep: sleep)
         }
         let url = account.directory.appending(component: "inbox.json")
         file = url
@@ -239,17 +249,23 @@ extension SyncEngine {
                 try await bootstrap()
             }
             repeat {
+                var replayed: Set<RequestId> = []
                 while outgoing, let pending = cache.journal.first {
                     try Task.checkCancellation()
                     try await replay(pending)
+                    replayed.insert(pending.requestId)
                 }
                 try await pull()
                 if outgoing, let draftSync {
-                    for request in cache.requests.values {
+                    for (id, request) in cache.requests {
                         try Task.checkCancellation()
                         do {
-                            try await draftSync.sync(request.identity.requestId,
-                                                     revision: request.revision.revision)
+                            let revision = request.revision.revision
+                            if replayed.contains(id) || request.revision.state != .open {
+                                try await draftSync.sync(id, revision: revision)
+                            } else {
+                                try await draftSync.syncIfSettled(id, revision: revision)
+                            }
                         } catch let error as CancellationError {
                             throw error
                         } catch {

@@ -152,9 +152,13 @@ final class MacReview {
             correction = nil
         }
         if let record = try store.engine.drafts.load(id, revision: revision) {
-            local.document = record.draft
+            if local.document != record.draft {
+                local.document = record.draft
+            }
             viewport = record.viewport
-            conflicts = record.conflictBranches
+            if conflicts != record.conflictBranches {
+                conflicts = record.conflictBranches
+            }
         }
         session?.reload()
     }

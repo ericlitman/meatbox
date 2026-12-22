@@ -16,7 +16,7 @@ struct IOSReaderDestination: View {
         let correcting = Binding(get: {
             store.cache.keepsCorrection(of: id, from: editing)
         }, set: { editing = $0 ? detail.record?.eventId : nil })
-        let draft = request.revision.state == .open && store.unsynced.contains(id)
+        let draft = request.revision.state == .open ? store.draftNotice(for: id) : nil
         let conversation = ConversationLink(request: request, launch: app.interactiveDemo ? nil : {
             let url = try await store.ensureConversation(for: id)
             guard app.inbox === store, app.path.last == id else { throw CancellationError() }
