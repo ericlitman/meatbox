@@ -9,10 +9,10 @@ extension Timestamp {
 
 extension IOSAppCoordinator {
     func refreshEndpoint() async {
-        guard let transport = sessions.transport, let saved = accounts.first,
+        guard let enrollment, let transport = sessions?.transport, let saved = accounts.first,
               await transport.endpoint != saved.endpoint,
               let export = try? await enrollment.export(transport),
-              transport === sessions.transport, export.account.id == saved.id else { return }
+              transport === sessions?.transport, export.account.id == saved.id else { return }
         approval.stop()
         replaceEndpoint(export.account)
         if !export.synchronized {

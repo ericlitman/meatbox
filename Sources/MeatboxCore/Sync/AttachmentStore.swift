@@ -10,12 +10,21 @@ public actor AttachmentStore {
     }
 
     private let source: Source
+    private let isolatedPartials: Bool
     let byteLimit: UInt64
     let link: @Sendable (URL, URL) throws -> Void
     static let leases = OSAllocatedUnfairLock(initialState: [String: Int]())
 
-    public init(transport: HTTPInboxTransport, byteLimit: UInt64) throws {
-        try self.init(transport: transport, byteLimit: byteLimit) {
+    public init(
+        transport: HTTPInboxTransport,
+        byteLimit: UInt64,
+        isolatedPartials: Bool = false
+    ) throws {
+        try self.init(
+            transport: transport,
+            byteLimit: byteLimit,
+            isolatedPartials: isolatedPartials
+        ) {
             try FileManager.default.linkItem(at: $0, to: $1)
         }
     }
@@ -23,18 +32,21 @@ public actor AttachmentStore {
     init(
         transport: HTTPInboxTransport,
         byteLimit: UInt64,
+        isolatedPartials: Bool = false,
         link: @escaping @Sendable (URL, URL) throws -> Void
     ) throws {
         guard let account = transport.account else { throw InboxError.wrongAccount }
         self.account = account
         source = .server(transport)
         self.byteLimit = byteLimit
+        self.isolatedPartials = isolatedPartials
         self.link = link
     }
 
     public init(fixturesAt source: URL, account: AccountDirectory) {
         self.account = account
         self.source = .fixtures(source.deletingLastPathComponent().appending(path: "blobs"))
+        isolatedPartials = false
         byteLimit = .max
         link = { try FileManager.default.linkItem(at: $0, to: $1) }
     }
@@ -116,7 +128,7 @@ public actor AttachmentStore {
                               byteSize: media.byteSize.value)
         let waiter = UUID()
         let fetch = Fetch(media: media, account: account, transport: transport,
-                          byteLimit: byteLimit)
+                          byteLimit: byteLimit, isolatedPartials: isolatedPartials)
         let transfer = Transfer.join(key, waiter: waiter, progress: progress) {
             try await fetch.run($0)
         }
@@ -252,64 +264,30 @@ public actor AttachmentStore {
 }
 
 extension AttachmentStore {
-    struct Entry {
-        let url: URL
-        let modified: Date
-        let bytes: UInt128
-        let export: URL?
-    }
-
-    static func entries(
-        _ account: AccountDirectory,
-        reserved: [String: UInt64]
-    ) throws -> [Entry] {
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-        let exports = account.directory.appending(path: "exports")
-        var entries: [Entry] = []
-        for name in ["blobs", "partial", "playback"] {
-            let folder = account.directory.appending(path: name)
-            for file in try contents(of: folder) {
-                let url = folder.appending(component: file.lastPathComponent)
-                let values = try file.resourceValues(forKeys: keys)
-                let size = UInt64(values.fileSize ?? 0)
-                let export = name == "blobs"
-                    ? exports.appending(component: file.lastPathComponent) : nil
-                let copied = try export.map { try copiedBytes(in: $0, besides: url) } ?? 0
-                let claimed = max(size, reserved[AccountDirectory.canonicalPath(url)] ?? size)
-                entries.append(Entry(url: url,
-                                     modified: values.contentModificationDate ?? .distantPast,
-                                     bytes: UInt128(claimed) + copied, export: export))
-            }
-        }
-        return entries
-    }
-
-    static func pruneExports(_ account: AccountDirectory, besides entries: [Entry]) throws {
-        let names = Set(entries.compactMap(\.export?.lastPathComponent))
-        let exports = account.directory.appending(path: "exports")
-        for orphan in try contents(of: exports) where !names.contains(orphan.lastPathComponent) {
-            try FileManager.default.removeItem(at: orphan)
-        }
-    }
-}
-
-extension AttachmentStore {
     private struct Fetch: Sendable {
         let media: PresentMedia
         let account: AccountDirectory
         let transport: HTTPInboxTransport
         let byteLimit: UInt64
+        let isolatedPartials: Bool
 
         func run(_ transfer: Transfer) async throws -> PlaybackLease {
             let size = media.byteSize.value
             let blob = account.blob(media.digest)
-            let partial = partialFile(account, transfer.key)
+            let resumable = partialFile(account, transfer.key)
+            let partial = isolatedPartials ? resumable.deletingLastPathComponent()
+                .appending(component: "ext-\(UUID())-\(resumable.lastPathComponent)") : resumable
+            defer {
+                if isolatedPartials {
+                    try? FileManager.default.removeItem(at: partial)
+                }
+            }
             if let hit = try account.access({
                 try cached(blob, media: media) ? PlaybackLease(blob) : nil
             }) {
                 return hit
             }
-            let handle = try account.access { () throws -> FileHandle in
+            let handle = try account.coordinated { () throws -> FileHandle in
                 try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: partial.path) {
@@ -330,20 +308,22 @@ extension AttachmentStore {
                 try account.access { try handle.truncate(atOffset: 0) }
                 throw InboxError.invalidMedia
             }
-            return try account.access { try install(partial, as: blob) }
+            return try account.coordinated { try install(partial, as: blob) }
         }
 
         private func install(_ partial: URL, as blob: URL) throws -> PlaybackLease {
             try FileManager.default.createDirectory(at: blob.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: blob.path) {
-                try FileManager.default.removeItem(at: partial)
-            } else {
+            try SharedFileLock.protect(partial)
+            do {
                 try FileManager.default.moveItem(at: partial, to: blob)
+            } catch CocoaError.fileWriteFileExists {
+                try FileManager.default.removeItem(at: partial)
+                guard try cached(blob, media: media) else { throw InboxError.invalidMedia }
             }
             try FileManager.default.setAttributes([.modificationDate: Date()],
                                                   ofItemAtPath: blob.path)
-            guard try evict(account, limit: byteLimit, keeping: blob) else {
+            guard try isolatedPartials || evict(account, limit: byteLimit, keeping: blob) else {
                 if !leased(blob) {
                     try FileManager.default.removeItem(at: blob)
                 }
@@ -365,7 +345,7 @@ extension AttachmentStore {
                 guard !overflow, end == size else { throw InboxError.invalidMedia }
             }
             try account.access {
-                guard try evict(account, limit: byteLimit) else {
+                guard try isolatedPartials || evict(account, limit: byteLimit) else {
                     try FileManager.default.removeItem(at: partial)
                     throw InboxError.invalidMedia
                 }

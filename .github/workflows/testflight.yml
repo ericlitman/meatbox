@@ -49,6 +49,7 @@ jobs:
           P12: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           APP_PROFILE: ${{ secrets.IOS_APP_PROVISIONING_PROFILE_BASE64 }}
+          SERVICE_PROFILE: ${{ secrets.IOS_NOTIFICATION_SERVICE_PROVISIONING_PROFILE_BASE64 }}
           WIDGETS_PROFILE: ${{ secrets.IOS_WIDGETS_PROVISIONING_PROFILE_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -56,14 +57,24 @@ jobs:
         run: |
           : "${APPLE_TEAM_ID:?}" "${BUNDLE_PREFIX:?}" "${P12:?}" "${P12_PASSWORD:?}"
           : "${APP_PROFILE:?}" "${WIDGETS_PROFILE:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY:?}"
+          : "${SERVICE_PROFILE:?Missing IOS_NOTIFICATION_SERVICE_PROVISIONING_PROFILE_BASE64}"
           umask 077
           state="$RUNNER_TEMP/apple-signing"
           scripts/apple-signing.sh setup-keychain "$state" P12 P12_PASSWORD "Apple Distribution"
           printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
           printf '%s' "$APP_PROFILE" > "$state/app.b64"
           printf '%s' "$WIDGETS_PROFILE" > "$state/widgets.b64"
+          printf '%s' "$SERVICE_PROFILE" > "$state/notification-service.b64"
           scripts/apple-signing.sh install-profile "$state" "$state/app.b64" \
-            "$APPLE_TEAM_ID" "$BUNDLE_PREFIX.ios" production mobileprovision >> "$GITHUB_OUTPUT"
+            "$APPLE_TEAM_ID" "$BUNDLE_PREFIX.ios" production mobileprovision \
+            "group.$BUNDLE_PREFIX.ios" >> "$GITHUB_OUTPUT"
+      - name: Install notification service profile
+        id: service
+        run: |
+          state="$RUNNER_TEMP/apple-signing"
+          scripts/apple-signing.sh install-profile "$state" "$state/notification-service.b64" \
+            "$APPLE_TEAM_ID" "$BUNDLE_PREFIX.ios.notification-service" none mobileprovision \
+            "group.$BUNDLE_PREFIX.ios" >> "$GITHUB_OUTPUT"
       - name: Install widget profile
         id: widgets
         run: |
@@ -73,6 +84,7 @@ jobs:
       - name: Archive MeatboxiOS
         env:
           IOS_APP_PROFILE_NAME: ${{ steps.app.outputs.NAME }}
+          IOS_SERVICE_PROFILE_NAME: ${{ steps.service.outputs.NAME }}
           IOS_WIDGETS_PROFILE_NAME: ${{ steps.widgets.outputs.NAME }}
         run: |
           xcodebuild archive -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
@@ -82,6 +94,9 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
+            MEATBOX_IOS_APP_GROUP="group.$BUNDLE_PREFIX.ios" \
+            MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS=MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements \
+            MEATBOX_IOS_NOTIFICATION_SERVICE_PROFILE="$IOS_SERVICE_PROFILE_NAME" \
             MEATBOX_IOS_ENTITLEMENTS=MeatboxiOS/MeatboxiOSPush.entitlements \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_IOS_APP_PROFILE="$IOS_APP_PROFILE_NAME" \
             MEATBOX_IOS_WIDGETS_PROFILE="$IOS_WIDGETS_PROFILE_NAME" \
@@ -90,6 +105,7 @@ jobs:
         env:
           APP_ID_PREFIX: ${{ steps.app.outputs.APP_ID_PREFIX }}
           APP_UUID: ${{ steps.app.outputs.UUID }}
+          SERVICE_UUID: ${{ steps.service.outputs.UUID }}
           WIDGETS_UUID: ${{ steps.widgets.outputs.UUID }}
         run: |
           python3 - <<'PY'
@@ -102,13 +118,33 @@ jobs:
 
           temp = Path(os.environ["RUNNER_TEMP"])
           app = temp / "MeatboxiOS.xcarchive/Products/Applications/MeatboxiOS.app"
+          service = app / "PlugIns/MeatboxNotificationService.appex"
           widgets = app / "PlugIns/MeatboxWidgets.appex"
           bundle = os.environ["BUNDLE_PREFIX"] + ".ios"
-          for path, identifier in ((app, bundle), (widgets, bundle + ".widgets")):
+          group = "group." + bundle
+          enrollment = os.environ["APP_ID_PREFIX"] + "com.meatbox.enrollment"
+          for path, identifier in ((app, bundle), (widgets, bundle + ".widgets"),
+                                   (service, bundle + ".notification-service")):
               info = plistlib.loads((path / "Info.plist").read_bytes())
               assert info["CFBundleIdentifier"] == identifier
               assert info["CFBundleShortVersionString"] == os.environ["MARKETING_VERSION"]
               assert info["CFBundleVersion"] == os.environ["CURRENT_PROJECT_VERSION"]
+              signed = entitlements(path)
+              if path != widgets:
+                  assert info["AppGroupIdentifier"] == group
+                  assert info["EnrollmentAccessGroup"] == enrollment
+                  assert group in signed["com.apple.security.application-groups"]
+                  assert enrollment in signed["keychain-access-groups"]
+                  privacy = plistlib.loads((path / "PrivacyInfo.xcprivacy").read_bytes())
+                  assert privacy["NSPrivacyTracking"] is False
+                  reasons = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
+                             for item in privacy["NSPrivacyAccessedAPITypes"]}
+                  assert "C617.1" in reasons["NSPrivacyAccessedAPICategoryFileTimestamp"]
+                  if path == app:
+                      assert "CA92.1" in reasons["NSPrivacyAccessedAPICategoryUserDefaults"]
+              if path != app:
+                  assert "aps-environment" not in signed
+                  assert "com.apple.developer.associated-domains" not in signed
           info = plistlib.loads((app / "Info.plist").read_bytes())
           assert info["ITSAppUsesNonExemptEncryption"] is False
           assert set(info["UISupportedInterfaceOrientations~ipad"]) == {
@@ -118,16 +154,6 @@ jobs:
           signed = entitlements(app)
           assert signed["aps-environment"] == "production"
           assert signed["com.apple.developer.associated-domains"] == ["applinks:meatbox.app"]
-          assert os.environ["APP_ID_PREFIX"] + "com.meatbox.enrollment" in signed["keychain-access-groups"]
-          widget_entitlements = entitlements(widgets)
-          assert "aps-environment" not in widget_entitlements
-          assert "com.apple.developer.associated-domains" not in widget_entitlements
-          privacy = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
-          assert privacy["NSPrivacyTracking"] is False
-          reasons = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]
-                     for item in privacy["NSPrivacyAccessedAPITypes"]}
-          assert "CA92.1" in reasons["NSPrivacyAccessedAPICategoryUserDefaults"]
-          assert "C617.1" in reasons["NSPrivacyAccessedAPICategoryFileTimestamp"]
           with (temp / "ExportOptions.plist").open("wb") as options:
               plistlib.dump({
                   "method": "app-store-connect",
@@ -139,6 +165,7 @@ jobs:
                   "uploadSymbols": True,
                   "provisioningProfiles": {
                       bundle: os.environ["APP_UUID"],
+                      bundle + ".notification-service": os.environ["SERVICE_UUID"],
                       bundle + ".widgets": os.environ["WIDGETS_UUID"],
                   },
               }, options)

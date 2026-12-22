@@ -77,7 +77,7 @@ public actor HTTPInboxTransport: InboxTransport, DraftTransport {
         self.token = token
         key = try Data(base64URL: publicKeyEd25519)
         let saved = try token.map { account.endpointFile(for: $0) }.flatMap { file in
-            try account.access { try account.load(Destination.self, at: file) }
+            try account.coordinated { try account.load(Destination.self, at: file) }
         }
         destination = try saved.flatMap { $0.publicKeyEd25519 == publicKeyEd25519 ? $0 : nil }
             ?? Destination(url: EndpointMigration.normalized(endpoint), sequence: migrationSeq,
@@ -192,7 +192,7 @@ public extension HTTPInboxTransport {
         let identity = try await probe.verifyIdentity()
         guard identity.id == account.accountId, identity.key == key.base64URL
         else { throw InboxError.wrongAccount }
-        try account.access {
+        try account.coordinated {
             let file = account.endpointFile(for: token)
             guard try credentials?.token(for: account.accountId) == token,
                   move.seq > destination.sequence else { return }
@@ -390,7 +390,7 @@ public extension HTTPInboxTransport {
         _ = try Data(base64URL: key)
         let destination = try Destination(url: EndpointMigration.normalized(endpoint),
                                           sequence: migrationSeq, publicKeyEd25519: key)
-        try account.access {
+        try account.coordinated {
             try account.write(destination, to: account.endpointFile(for: token))
             try credentials.setToken(token, for: account.accountId)
         }

@@ -1,12 +1,11 @@
 import CryptoKit
 import Foundation
-import MeatboxCore
 import Observation
 #if canImport(FoundationModels)
     import FoundationModels
 #endif
 
-struct InboxSummaryInput: Equatable, Sendable {
+public struct InboxSummaryInput: Equatable, Sendable {
     static let spendingAction = "Review the spending request"
     static let genericAction = "Review the request"
     static let instructions = """
@@ -121,12 +120,12 @@ struct InboxSummaryInput: Equatable, Sendable {
         return line
     }
 
-    enum StudyUnit {
+    public enum StudyUnit {
         case items
         case sets(blind: Bool)
     }
 
-    static func studyCountText(_ count: Int, unit: StudyUnit) -> String {
+    public static func studyCountText(_ count: Int, unit: StudyUnit) -> String {
         let noun = switch unit {
         case .items: "item"
         case let .sets(blind): blind ? "blind set" : "set"
@@ -157,7 +156,9 @@ struct InboxSummaryInput: Equatable, Sendable {
 }
 
 @MainActor @Observable
-final class InboxRowSummaries {
+public final class InboxRowSummaries {
+    public init() {}
+
     @ObservationIgnored
     private var scheduler = InboxSummaryScheduler<ObjectIdentifier, InboxSummaryInput, Data>()
     @ObservationIgnored private var worker: Task<Void, Never>?
@@ -170,12 +171,22 @@ final class InboxRowSummaries {
     @ObservationIgnored
     private var waiters: [SummaryKey: [UUID: CheckedContinuation<Void, Never>]] = [:]
 
-    func waitUntilReady(for id: RequestId, in store: InboxStore) async {
-        let inputs = inputs(in: store, unfiltered: true)
+    public enum Outcome: String, Sendable {
+        case ready, unavailable, failed, cancelled
+    }
+
+    @discardableResult
+    public func waitUntilReady(
+        for id: RequestId, in store: InboxStore, single: Bool = false
+    ) async -> Outcome {
+        let inputs = inputs(in: store, unfiltered: true, only: single ? id : nil)
         guard let input = inputs.first(where: { $0.id == id }), input.prompt != nil,
-              let key = input.cacheKey, savedText(key, for: id, in: store) == nil,
-              scheduler.acceptedText(for: key) == nil, !scheduler.hasResult(for: key),
-              !Task.isCancelled else { return }
+              let key = input.cacheKey else { return .unavailable }
+        if savedText(key, for: id, in: store) != nil || scheduler.acceptedText(for: key) != nil {
+            return .ready
+        }
+        guard !Task.isCancelled else { return .cancelled }
+        guard !scheduler.hasResult(for: key) else { return .failed }
         let target = SummaryKey(store: ObjectIdentifier(store), digest: key)
         let token = UUID()
         update(inputs, in: store)
@@ -183,12 +194,17 @@ final class InboxRowSummaries {
             await withCheckedContinuation { waiters[target, default: [:]][token] = $0 }
         } onCancel: {
             Task { @MainActor in
+                if single {
+                    self.worker?.cancel()
+                }
                 self.waiters[target]?.removeValue(forKey: token)?.resume()
                 if self.waiters[target]?.isEmpty == true {
                     self.waiters[target] = nil
                 }
             }
         }
+        guard !Task.isCancelled else { return .cancelled }
+        return scheduler.acceptedText(for: key) == nil ? .failed : .ready
     }
 
     private func finish(_ key: SummaryKey) {
@@ -203,7 +219,7 @@ final class InboxRowSummaries {
         return scheduler.results
     }
 
-    func text(
+    public func text(
         for row: PendingDecisionSummary,
         request: DecisionRequest?,
         in store: InboxStore
@@ -215,7 +231,9 @@ final class InboxRowSummaries {
         }
         let input = InboxSummaryInput(row, request: request)
         guard let key = input.cacheKey else { return input.fallback }
-        return results[key] ?? savedText(key, for: row.id, in: store) ?? input.fallback
+        let observed = results[key]
+        return scheduler.acceptedText(for: key) ?? savedText(key, for: row.id, in: store)
+            ?? observed ?? input.fallback
     }
 
     private func savedText(_ key: Data, for id: RequestId, in store: InboxStore) -> String? {
@@ -232,7 +250,7 @@ final class InboxRowSummaries {
         }
     }
 
-    func setHolding(_ held: Bool) {
+    public func setHolding(_ held: Bool) {
         guard !held, scheduler.hasPending else {
             scheduler.setHolding(held)
             return
@@ -242,26 +260,23 @@ final class InboxRowSummaries {
         }
     }
 
-    func clear() {
+    public func clear() {
         for key in waiters.keys {
             finish(key)
         }
         worker?.cancel()
-        if scheduler.results.isEmpty {
-            scheduler.clear()
-        } else {
-            withMutation(keyPath: \.results) {
-                scheduler.clear()
-            }
-        }
+        withMutation(keyPath: \.results) { scheduler.clear() }
     }
 
-    func inputs(in store: InboxStore, unfiltered: Bool = false) -> [InboxSummaryInput] {
+    public func inputs(
+        in store: InboxStore, unfiltered: Bool = false, only id: RequestId? = nil
+    ) -> [InboxSummaryInput] {
         #if canImport(FoundationModels)
             let rows = (unfiltered ? store.unfilteredProjection : store.projection)[.toAnswer]
             if #available(macOS 26.0, iOS 26.0, *), SystemLanguageModel.default.isAvailable {
                 return rows.compactMap { row in
-                    guard let request = try? store.request(for: row) else { return nil }
+                    guard id == nil || row.id == id,
+                          let request = try? store.request(for: row) else { return nil }
                     return InboxSummaryInput(row, request: request)
                 }
             }
@@ -269,7 +284,7 @@ final class InboxRowSummaries {
         return []
     }
 
-    func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
+    public func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
         #if canImport(FoundationModels)
             guard #available(macOS 26.0, iOS 26.0, *) else { return }
             let identity = ObjectIdentifier(store)

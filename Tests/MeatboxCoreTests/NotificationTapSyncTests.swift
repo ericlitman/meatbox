@@ -386,4 +386,9 @@ extension NotificationTapSyncTests {
         try await link.value
         #expect(harness.store.cache.requests[late.identity.requestId] != nil)
     }
+
+    @Test(arguments: [false, true], [RequestState.open, .answered])
+    func extensionCommitBeforeNetwork(cold: Bool, state: RequestState) async throws {
+        try await checkExtensionCommit(cold: cold, state: state)
+    }
 }

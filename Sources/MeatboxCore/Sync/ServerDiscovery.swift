@@ -41,7 +41,7 @@ public enum ServerDiscovery {
         let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
         let directory = AccountDirectory(root: root, accountId: account.id)
         defer {
-            directory.invalidate {}
+            try? directory.invalidate {}
             try? FileManager.default.removeItem(at: root)
         }
         let memory = InMemoryCredentialStore()

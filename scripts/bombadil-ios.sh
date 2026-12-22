@@ -115,8 +115,13 @@ def preflight(a):
                 and health["schemaVersion"] == 1 and health["endpoint"] == endpoint,
                 f"Expected Meatbox schema 1 at {endpoint}")
         data = Path(output("xcrun", "simctl", "get_app_container", a.udid, a.bundle_id, "data"))
-        with (data / "Library/Preferences" / f"{a.bundle_id}.plist").open("rb") as stream:
-            accounts = json.loads(plistlib.load(stream).get("accounts", b"[]"))
+        app = Path(output("xcrun", "simctl", "get_app_container", a.udid, a.bundle_id, "app"))
+        group = plistlib.loads((app / "Info.plist").read_bytes()).get("AppGroupIdentifier", "")
+        root = data / "Library/Application Support"
+        if group.startswith("group.") and "$" not in group:
+            container = output("xcrun", "simctl", "get_app_container", a.udid, a.bundle_id, group)
+            root = Path(container) / "Meatbox/store-v1"
+        accounts = json.loads((root / "accounts.json").read_bytes())
         require(accounts and accounts[0]["endpoint"] == endpoint,
                 f"First simulator account must be paired to {endpoint}")
     else:

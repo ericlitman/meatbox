@@ -302,13 +302,14 @@ extension PairingForm {
 
 extension IOSAppCoordinator {
     func monitorApprovals() {
-        guard demo == nil, !openingSample, UIApplication.shared.applicationState == .active
+        guard let enrollment, demo == nil, !openingSample,
+              UIApplication.shared.applicationState == .active
         else { return }
-        approval.start(sessions.transport, enrollment: enrollment)
+        approval.start(sessions?.transport, enrollment: enrollment)
     }
 
     func browse() async {
-        guard shouldBrowse else { return }
+        guard enrollment != nil, shouldBrowse else { return }
         for await endpoints in ServerDiscovery.bonjour() {
             guard shouldBrowse else { return }
             do { try await discover(endpoints) } catch is CancellationError { return } catch {}
@@ -316,6 +317,7 @@ extension IOSAppCoordinator {
     }
 
     func discover(_ endpoints: [URL]) async throws {
+        guard storageError == nil, let enrollment else { return }
         discoveredServers = try await ServerDiscovery.discover(saved: accounts,
                                                                additionalEndpoints: endpoints)
         guard !joining, accounts.isEmpty, !pairing, demo == nil, !openingSample,
@@ -325,5 +327,14 @@ extension IOSAppCoordinator {
         let owner = try await enrollment.automatic(discoveredServers, device: UIDevice.current.name)
         guard let owner, !joining, accounts.isEmpty, !pairing, demo == nil else { return }
         try await selectDiscovered(owner)
+    }
+
+    func verify(_ offer: PairingOffer) async throws {
+        guard let sessions,
+              let known = accounts.first(where: { $0.id == offer.accountId }) else { return }
+        guard offer.publicKeyEd25519 == known.key,
+              try await sessions.recognizes(offer.publicUrl, for: offer.accountId,
+                                            saved: known.endpoint, key: known.key)
+        else { throw PairingProblem.changed }
     }
 }

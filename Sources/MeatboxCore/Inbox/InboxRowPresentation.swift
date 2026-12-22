@@ -296,3 +296,16 @@ public extension Timestamp {
         return formatter.string(from: date)
     }
 }
+
+public extension PendingDecisionSummary {
+    func thumbnailMedia(in request: DecisionRequest?) -> PresentMedia? {
+        guard case let .thumbnail(digest) = cue, let request, !request.blinded,
+              request.revision.revision == expectedRevision else { return nil }
+        for item in request.evidence.attachments where item.mediaType.hasPrefix("image/") {
+            if case let .present(media) = item.availability, media.digest == digest {
+                return media
+            }
+        }
+        return nil
+    }
+}
