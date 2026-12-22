@@ -11,6 +11,7 @@ actor PushFixture: PushInboxTransport {
     private var holdingChanges = false
     private var failingChanges = false
     private var changeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var leaseWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var leases: [RequestId?] = []
     private(set) var registrations: [PushRegistration] = []
     private(set) var deletedDevices: [DeviceId] = []
@@ -113,8 +114,18 @@ actor PushFixture: PushInboxTransport {
         replacement
     }
 
+    func waitForLeases(_ count: Int) async {
+        while leases.count < count {
+            await withCheckedContinuation { leaseWaiters.append($0) }
+        }
+    }
+
     func setActiveReview(_ requestId: RequestId?, ttlSeconds _: Int) {
         leases.append(requestId)
+        for waiter in leaseWaiters {
+            waiter.resume()
+        }
+        leaseWaiters = []
     }
 
     func registerPush(_ registration: PushRegistration) async throws {

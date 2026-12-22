@@ -28,7 +28,6 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private var polling: Task<Void, Never>?
 
     private var coordinator: IOSAppCoordinator? {
         (UIApplication.shared.delegate as? MeatboxiOSApp)?.coordinator
@@ -71,31 +70,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillResignActive(_: UIScene) {
         coordinator?.approval.stop()
-        polling?.cancel()
+        coordinator?.stopLiveSync(releaseLease: true)
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        polling?.cancel()
-        let starting = coordinator?.starting == true
-        polling = Task { [weak self] in
-            if starting {
-                try? await Task.sleep(for: .seconds(15))
-            }
-            while !Task.isCancelled {
-                await self?.refreshIgnoringCancellation()
-                try? await Task.sleep(for: .seconds(15))
-            }
-        }
         guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        coordinator.startLiveSync()
         coordinator.monitorApprovals()
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
-    }
-
-    private func refreshIgnoringCancellation() async {
-        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample,
-              coordinator.inbox?.refreshing != true else { return }
-        _ = await Task { await coordinator.refresh() }.value
     }
 }
 

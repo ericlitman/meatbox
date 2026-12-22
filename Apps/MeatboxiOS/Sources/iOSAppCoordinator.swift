@@ -14,8 +14,7 @@ final class IOSAppCoordinator {
     let sessions: AccountSessionManager
     @ObservationIgnored lazy var alerts = AppleNotificationCenter(
         UNUserNotificationCenter.current(),
-        register: { UIApplication.shared.registerForRemoteNotifications() },
-        received: { [weak self] event in await self?.refresh(for: event) ?? false }
+        register: { UIApplication.shared.registerForRemoteNotifications() }
     )
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
@@ -26,6 +25,7 @@ final class IOSAppCoordinator {
     var unsupported: [UnsupportedEnvelope] = []
     private(set) var notifications: IOSNotificationController?
     var attachments: AttachmentStore?
+    @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     @ObservationIgnored var sample = SampleSessionState()
     var foreground: Task<Void, Never>?
@@ -68,6 +68,7 @@ final class IOSAppCoordinator {
             defer {
                 if !Task.isCancelled {
                     starting = false
+                    startLiveSync()
                 }
             }
             do {
@@ -246,6 +247,7 @@ extension IOSAppCoordinator {
         approval.stop()
         path = []
         confirmation = nil
+        await stopLiveSync(releaseLease: true)?.value
         await notifications?.leaveAccount()
         try Task.checkCancellation()
         interactiveDemo = false
@@ -263,16 +265,12 @@ extension IOSAppCoordinator {
         notifications = try sessions.transport.flatMap { transport in
             try IOSNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
-                transportFor: { [weak self] in self?.pushTransport(for: $0) },
-                store: sessions.inbox,
-                refreshInbox: { [weak self, weak inbox = sessions.inbox] event in
-                    guard let self, let inbox, self.inbox === inbox else { return false }
-                    return await refresh(for: event)
-                }
+                app: self, transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
+        startLiveSync()
     }
 
     func launched(from tap: NotificationEvent) {
@@ -299,6 +297,8 @@ extension IOSAppCoordinator {
         await refreshEndpoint()
         monitorApprovals()
         await notifications?.reconcile(store.cache, freshness: store.freshness)
+        guard store === inbox else { return }
+        await notifications?.retryDeferredForegroundPushes()
         for request in store.cache.requests.values where request.revision.state.isTerminal {
             guard case .buildCheck = request.interaction,
                   DeviceCheckActivityController.pinned(request) else { continue }
@@ -339,6 +339,7 @@ extension IOSAppCoordinator {
             cancelForeground()
             path = []
             summaries.clear()
+            await stopLiveSync(releaseLease: true)?.value
             await notifications?.disconnect()
             notifications = nil
             attachments = nil

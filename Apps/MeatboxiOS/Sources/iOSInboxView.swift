@@ -27,10 +27,11 @@ struct IOSInboxView: View {
     @State private var refreshes = 0
 
     var body: some View {
+        let inputs = app.summaries.inputs(in: store, unfiltered: true)
         NavigationStack(path: $app.path) {
             inboxContent
                 .onChange(of: store.projection.rows, initial: true) { receiveLive() }
-                .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
+                .onChange(of: inputs, initial: true) { _, inputs in
                     app.summaries.update(inputs, in: store)
                 }
                 .onChange(of: store.cache.unsupported) { receiveLive() }

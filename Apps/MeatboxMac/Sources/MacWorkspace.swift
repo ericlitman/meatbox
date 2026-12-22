@@ -27,6 +27,7 @@ final class MacWorkspace {
     private(set) var media: AttachmentStore?
     private(set) var notifications: MacNotificationController?
     @ObservationIgnored var alerts: AppleNotificationCenter?
+    @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
     private var healthChecks = 0
@@ -134,6 +135,9 @@ final class MacWorkspace {
             guard self.store === store else { return false }
             do { try reloadReviews() } catch { report(error) }
             await notifications?.reconcile(store.cache, freshness: store.freshness)
+            if refreshed, self.store === store {
+                await notifications?.retryDeferredForegroundPushes()
+            }
             guard self.store === store else { return false }
         } else {
             await checkLocalHealth()
@@ -256,7 +260,7 @@ extension MacWorkspace {
             requested = nil
             do {
                 await notifications?.leaveAccount()
-                try reset(setupOwned: setupOwned && next == account)
+                try await reset(setupOwned: setupOwned && next == account)
                 try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
                 try commit(next)
             } catch {
@@ -282,19 +286,12 @@ extension MacWorkspace {
         if let transport = sessions.transport, let alerts {
             notifications = try MacNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
-                foreground: { [weak self] in
-                    NSApp.isActive || self?.coordinator?.panel.active == true
-                },
-                transportFor: { [weak self] in self?.pushTransport(for: $0) },
-                store: sessions.inbox,
-                refreshInbox: { [weak self, weak inbox = sessions.inbox] event in
-                    guard let self, let inbox, store === inbox else { return false }
-                    return await refresh(for: event)
-                }
+                workspace: self, transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
+        startLiveSync()
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -332,7 +329,7 @@ extension MacWorkspace {
               setup.step != .installing else { return }
         await updateT3(.uninstall)
         await notifications?.disconnect()
-        try reset()
+        try await reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()
         try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
@@ -348,7 +345,8 @@ extension MacWorkspace {
         accounts = list
     }
 
-    private func reset(setupOwned: Bool = false) throws {
+    private func reset(setupOwned: Bool = false) async throws {
+        await stopLiveSync()
         t3Integration.cancel()
         if !setupOwned {
             setup.reset()

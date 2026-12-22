@@ -306,17 +306,6 @@ impl Drop for Claim {
     }
 }
 
-fn queued(conn: &Connection, account: &str) -> Result<Vec<(String, String, i64)>> {
-    let mut rows = conn.prepare(
-        "SELECT credential_id,request_id,event_seq FROM push_deliveries
-         WHERE account_id=? ORDER BY rowid",
-    )?;
-    let queued = rows
-        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(queued)
-}
-
 const ALERT_TEXT_LIMIT: usize = 160;
 
 fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
@@ -401,12 +390,34 @@ fn job(
     }))
 }
 
-async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
+async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
     let pushes = db.clone();
     db.clone()
         .transaction(Access::Write, move |conn, account| {
             let mut claimed = Vec::new();
-            for (credential_id, request_id, seq) in queued(conn, &account.account_id)? {
+            let mut earliest: Option<i64> = None;
+            let mut statement = conn.prepare(
+                "SELECT d.credential_id,d.request_id,d.event_seq,l.lease_expires_at_ms
+                 FROM push_deliveries d LEFT JOIN live_sync_leases l
+                 ON l.account_id=d.account_id AND l.credential_id=d.credential_id
+                 AND l.lease_expires_at_ms>? AND d.event_seq>l.start_seq AND d.event_seq>l.acked_seq
+                 WHERE d.account_id=? ORDER BY d.rowid",
+            )?;
+            let queued = statement
+                .query_map(params![events::now_ms(), account.account_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (credential_id, request_id, seq, expiry) in queued {
+                if let Some(expiry) = expiry {
+                    earliest = Some(earliest.map_or(expiry, |at| at.min(expiry)));
+                    continue;
+                }
                 let Some(claim) = Claim::take(&pushes, &credential_id, &request_id) else {
                     continue;
                 };
@@ -415,7 +426,7 @@ async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
                     None => dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?,
                 }
             }
-            Ok((claimed, true))
+            Ok(((claimed, earliest), true))
         })
         .await
 }
@@ -475,19 +486,30 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
     Ok(())
 }
 
-async fn drain(db: &App) -> Result<()> {
+async fn wait_for_push(changed: impl Future<Output = ()>, expiry: Option<i64>) {
+    if let Some(at) = expiry {
+        let _ = tokio::time::timeout(sync::remaining(at), changed).await;
+    } else {
+        changed.await;
+    }
+}
+
+async fn drain(db: &App) -> Result<Option<i64>> {
     let mut sends = FuturesUnordered::new();
     loop {
         let changed = db.changed.notified();
-        for (job, claim) in claim(db).await? {
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let (jobs, expiry) = claim(db).await?;
+        for (job, claim) in jobs {
             sends.push(deliver(db.clone(), job, claim));
         }
         if sends.is_empty() {
-            return Ok(());
+            return Ok(expiry);
         }
         tokio::select! {
             Some(sent) = sends.next() => sent?,
-            () = changed => {}
+            () = wait_for_push(changed, expiry) => {}
         }
     }
 }
@@ -495,16 +517,25 @@ async fn drain(db: &App) -> Result<()> {
 pub(super) async fn dispatch(db: App) {
     loop {
         let notified = db.changed.notified();
-        if let Err(error) = drain(&db).await {
-            eprintln!("Push delivery: {}", error.1);
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if db.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            return;
         }
-        notified.await;
+        let expiry = drain(&db).await.unwrap_or_else(|error| {
+            eprintln!("Push delivery: {}", error.1);
+            None
+        });
+        wait_for_push(notified, expiry).await;
     }
 }
 
 impl Service {
     pub async fn dispatch_pending_pushes(&self) -> std::result::Result<(), ServiceError> {
-        drain(&self.db).await.map_err(|error| error.1.into())
+        drain(&self.db)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.1.into())
     }
 }
 

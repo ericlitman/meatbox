@@ -30,15 +30,20 @@ final class IOSNotificationController: NotificationController {
 
     init?(
         client: AppleNotificationCenter, transport: any PushInboxTransport, deviceId: DeviceId,
-        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?,
-        store: InboxStore?, refreshInbox: (@MainActor (NotificationEvent?) async -> Bool)? = nil
+        app: IOSAppCoordinator,
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
     ) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        let store = app.inbox
+        let probes = CardReadinessProbes.app(summaries: app.summaries, attachments: app.attachments)
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .ios, environment: Self.environment,
                    foreground: { UIApplication.shared.applicationState == .active },
                    transportFor: transportFor,
-                   store: store, refreshInbox: refreshInbox)
+                   store: store, refreshInbox: { [weak app, weak store] event in
+                       guard let app, let store, app.inbox === store else { return false }
+                       return await app.refresh(for: event)
+                   }, readiness: CardReadinessCoordinator(probes: probes))
         let backgroundEvents = [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.protectedDataWillBecomeUnavailableNotification,
@@ -52,5 +57,33 @@ final class IOSNotificationController: NotificationController {
 
     @objc private func background(_: Notification) {
         Task { await suspendReview() }
+    }
+}
+
+extension IOSAppCoordinator {
+    func startLiveSync() {
+        guard !starting, UIApplication.shared.applicationState == .active,
+              demo == nil, !openingSample, liveSync == nil, let inbox,
+              let transport = sessions.transport else { return }
+        liveSync = LiveSyncSession(
+            store: inbox, transport: transport,
+            notifications: { [weak notifications] in notifications },
+            refresh: { [weak self, weak inbox] in
+                guard let self, let inbox, self.inbox === inbox else { return false }
+                return await refresh()
+            }
+        )
+        liveSync?.start()
+    }
+
+    @discardableResult
+    func stopLiveSync(releaseLease: Bool) -> Task<Void, Never>? {
+        guard let session = liveSync else { return nil }
+        liveSync = nil
+        let background = UIApplication.shared.beginBackgroundTask()
+        return Task {
+            defer { UIApplication.shared.endBackgroundTask(background) }
+            await session.stop(releaseLease: releaseLease)
+        }
     }
 }
