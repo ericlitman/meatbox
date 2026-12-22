@@ -37,8 +37,9 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
 
 - `choice`, `response`, `permission`, `subset`, `rank`, `rate`, `build_check` and each corresponding
   `_receipt` flag require opening the reader, submitting an answer and seeing a matching receipt.
-  Submitting must open the next open card in To answer order, Inbox when none remain, or the
-  card's own receipt. The receipt counts only on that submit or when the run reopens the card's
+  `Send` opens the next counted open card, matching the active filter first and then unfiltered
+  `To answer` order. When none remain, a connected attached notch closes, while offline or
+  detached surfaces return to Inbox. The receipt counts only on that submit or when the run reopens the card's
   own row from Inbox. Permission review cancels authorization before declining.
 - `artifact`, `unsupported`, `artifact_read_only` and `unsupported_read_only` cover the reference
   image and the schema-2 sheet. `incomplete_disabled` covers the choice, response, build, ranking,
@@ -164,12 +165,14 @@ the applied action, target and later state in the same trace. Only Wait actions 
 - `toAnswerIsolated`, `answeredIsolated`, `referenceIsolated` and `allSectionsRestored` check
   section headings and filter scope. Reference can be empty.
 - `cobaltEnablesSend` requires selected Cobalt, no selected Amber and enabled Send.
-  `sendShowsReceipt` requires `Send` to open the next open card in To answer order, Inbox
-  without the disposable row when no open cards remain, or a Cobalt receipt for the current
-  seeded request. `send_receipt` passes on that Cobalt receipt, or when reopening the current
-  seeded answered row from Inbox shows its Cobalt receipt in the same trace. `answered_history`
-  requires that reopen. Rows and receipts from earlier campaign tags never count. CLI readback
-  also checks the seeded request ID.
+  `sendShowsReceipt` requires `Send` to open the next counted open card, matching the active
+  filter first and then unfiltered `To answer` order. When none remain, a connected attached
+  notch must close, while offline or detached surfaces return to Inbox. `send_receipt`,
+  `answered_history`, CLI/server readback, and attached-close proof are separate assertions.
+  `send_receipt` passes on the Cobalt receipt, or when reopening the current seeded answered row
+  from Inbox shows its Cobalt receipt in the same trace. `answered_history` requires that reopen.
+  Rows and receipts from earlier campaign tags never count. CLI readback also checks the seeded
+  request ID.
 - `expandShowsBrief` and `doneReturnsToCard` check the HTML sheet and return to the reader.
 - `menuOpensInbox` and `menuOpensSettings` exercise File → Open Inbox and Meatbox → Settings….
   `settingsRaised` and `settingsClosed` check the titled Settings window.

@@ -187,11 +187,14 @@ struct MacEditor {
             review.problem = "This answer changed while sending. Review it and send again."
             return
         }
-        let (base, earlier) = (correcting ? review.base : nil, store.projection)
+        let (base, earlier, earlierUnfiltered) = (
+            correcting ? review.base : nil, store.projection, store.unfilteredProjection
+        )
         perform { try await $0.submit(answer, for: target, correcting: base) } committed: {
             surface.workspace.coordinator?.panel.advance(
                 store.projection.destination(
-                    afterAnswering: id, correcting: correcting, from: earlier
+                    afterAnswering: id, correcting: correcting, from: earlier,
+                    unfiltered: store.unfilteredProjection, earlierUnfiltered: earlierUnfiltered
                 ),
                 answered: id, in: store
             )

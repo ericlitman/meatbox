@@ -76,10 +76,14 @@ extension IOSRequestReaderView {
                 refresh: { try await store.refresh() },
                 reload: { try await store.reload() },
                 answered: {
-                    let earlier = store.projection
+                    let (earlier, earlierUnfiltered) = (
+                        store.projection,
+                        store.unfilteredProjection
+                    )
                     try? await store.reload()
                     advance(store.projection.destination(
-                        afterAnswering: id, correcting: false, from: earlier
+                        afterAnswering: id, correcting: false, from: earlier,
+                        unfiltered: store.unfilteredProjection, earlierUnfiltered: earlierUnfiltered
                     ))
                 }
             )
