@@ -30,6 +30,7 @@
 				B00000000000000000000147,
 				B00000000000000000000149,
 				B0000000000000000000014A,
+				B0000000000000000000014F,
 				B00000000000000000000004,
 				B00000000000000000000003,
 			);
@@ -534,9 +535,15 @@
 			path = Sounds/stamp.caf;
 			sourceTree = "<group>";
 		};
+		B0000000000000000000014F = {
+			isa = PBXFileReference;
+			lastKnownFileType = audio.aiff;
+			path = Sounds/paper.aiff;
+			sourceTree = "<group>";
+		};
 		B0000000000000000000014B = {
 			isa = PBXBuildFile;
-			fileRef = B00000000000000000000149;
+			fileRef = B0000000000000000000014F;
 		};
 		B0000000000000000000014C = {
 			isa = PBXBuildFile;
