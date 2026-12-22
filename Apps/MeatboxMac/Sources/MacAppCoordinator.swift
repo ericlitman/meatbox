@@ -128,11 +128,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        if panel.surface.detached {
-            panel.resume()
-        } else {
-            openInbox()
-        }
+        panel.reopen()
         return false
     }
 
