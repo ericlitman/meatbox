@@ -256,22 +256,8 @@ extension SyncEngine {
                     replayed.insert(pending.requestId)
                 }
                 try await pull()
-                if outgoing, let draftSync {
-                    for (id, request) in cache.requests {
-                        try Task.checkCancellation()
-                        do {
-                            let revision = request.revision.revision
-                            if replayed.contains(id) || request.revision.state != .open {
-                                try await draftSync.sync(id, revision: revision)
-                            } else {
-                                try await draftSync.syncIfSettled(id, revision: revision)
-                            }
-                        } catch let error as CancellationError {
-                            throw error
-                        } catch {
-                            try Task.checkCancellation()
-                        }
-                    }
+                if outgoing {
+                    try await uploadDrafts(replayed: replayed)
                 }
             } while outgoing && !cache.journal.isEmpty
             try account.coordinated {
@@ -284,6 +270,25 @@ extension SyncEngine {
         } catch {
             await failed(error)
             throw error
+        }
+    }
+
+    private func uploadDrafts(replayed: Set<RequestId>) async throws {
+        guard let draftSync else { return }
+        for (id, request) in cache.requests {
+            try Task.checkCancellation()
+            do {
+                let revision = request.revision.revision
+                if replayed.contains(id) || request.revision.state != .open {
+                    try await draftSync.sync(id, revision: revision)
+                } else {
+                    try await draftSync.syncIfSettled(id, revision: revision)
+                }
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+            }
         }
     }
 
@@ -350,28 +355,6 @@ extension SyncEngine {
             if !page.hasMore {
                 return
             }
-        }
-    }
-
-    public func synchronizeWithBackoff() async throws {
-        var delay: Duration = .seconds(1)
-        let reported: [URLError.Code] = [
-            .cancelled, .userAuthenticationRequired, .serverCertificateUntrusted,
-            .serverCertificateHasBadDate, .serverCertificateNotYetValid,
-            .serverCertificateHasUnknownRoot, .secureConnectionFailed,
-            .clientCertificateRejected, .clientCertificateRequired,
-        ]
-        while true {
-            try Task.checkCancellation()
-            do {
-                try await synchronize()
-                return
-            } catch let error as URLError where !reported.contains(error.code) {
-                try await Task.sleep(for: delay)
-            } catch let InboxError.rejected(status, _) where status == 429 || status >= 500 {
-                try await Task.sleep(for: delay)
-            }
-            delay *= 2
         }
     }
 }
