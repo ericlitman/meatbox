@@ -17,5 +17,40 @@ sound.addEventListener('click', () => show(audio.toggle()))
 motion.addEventListener('change', still)
 still()
 
+const ANALYTICS_ORIGIN = 'https://meatbox.app'
+if (import.meta.env.PROD && location.origin === ANALYTICS_ORIGIN && location.pathname === '/') {
+  void import('posthog-js/dist/module.slim.no-external')
+    .then(({ default: posthog }) => {
+      posthog.init('phc_uEUz8WQBXmMnTVowkRJguFvgDo3XoYZqJmFaby8XJD38', {
+        api_host: 'https://us.i.posthog.com',
+        defaults: '2026-08-30',
+        persistence: 'localStorage',
+        person_profiles: 'never',
+        capture_pageview: true,
+        capture_pageleave: true,
+        autocapture: false,
+        capture_heatmaps: false,
+        capture_dead_clicks: false,
+        capture_exceptions: false,
+        capture_performance: false,
+        disable_session_recording: true,
+        disable_surveys: true,
+        disable_external_dependency_loading: true,
+        disable_capture_url_hashes: true,
+        save_campaign_params: false,
+        mask_personal_data_properties: true,
+        advanced_disable_flags: true,
+        before_send: (event) => {
+          if (event.properties) {
+            event.properties.$current_url = `${ANALYTICS_ORIGIN}/`
+          }
+          return event
+        },
+        on_request_error: () => {},
+      })
+    })
+    .catch(() => {})
+}
+
 await document.fonts.load('800 164px Archivo').catch(console.error)
 createScene(document.querySelector('canvas')!, audio)

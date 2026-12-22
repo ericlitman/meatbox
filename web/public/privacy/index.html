@@ -122,7 +122,7 @@
         <a href="/">← Meatbox</a>
       </nav>
       <h1>Privacy Policy</h1>
-      <p class="updated">Effective December 20, 2026</p>
+      <p class="updated">Effective December 21, 2026</p>
 
       <p>
         Meatbox is a self-hosted inbox for agent decisions on macOS, iOS, and iPadOS. We do not
@@ -193,15 +193,25 @@
 
       <h2>Analytics, advertising, and third-party tracking</h2>
       <p>
-        Meatbox includes no third-party analytics SDKs, no crash-reporting services, no advertising
-        SDKs, and no cross-app tracking. We do not sell or rent your data.
+        The Meatbox apps include no third-party analytics SDKs, no crash-reporting services, no
+        advertising SDKs, and no cross-app tracking. We do not sell or rent your data. The homepage
+        at <code>meatbox.app</code> uses PostHog for basic visit analytics, described below.
       </p>
 
       <h2>Website hosting</h2>
       <p>
         The informational website at <code>meatbox.app</code> is hosted as a static site on
-        Cloudflare Pages. It sets no cookies of its own and runs no analytics. Cloudflare may
-        process standard HTTP server logs to serve pages and protect against abuse.
+        Cloudflare Pages. Cloudflare may process standard HTTP server logs to serve pages and
+        protect against abuse.
+      </p>
+      <p>
+        The homepage at <code>meatbox.app</code> uses PostHog (US Cloud) to record page visits and
+        departures so we can count visitors, measure visit length, and recognize returning visits.
+        PostHog stores a random anonymous first-party identifier in your browser using browser
+        storage, or a cookie if local storage is unavailable, and does not link that identifier to
+        a Meatbox account. PostHog discards visitor IP addresses and does not run session replay,
+        heatmaps, or surveys. Request pages under <code>meatbox.app/request</code> and
+        <code>/privacy</code> run no analytics and send nothing to PostHog.
       </p>
 
       <h2>Contact</h2>
