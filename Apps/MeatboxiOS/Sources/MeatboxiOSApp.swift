@@ -93,7 +93,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func refreshIgnoringCancellation() async {
-        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample,
+              coordinator.inbox?.refreshing != true else { return }
         _ = await Task { await coordinator.refresh() }.value
     }
 }

@@ -160,11 +160,7 @@
             try await reload()
             committed()
             if !cache.journal.isEmpty {
-                let joined = refreshing
                 try await refresh()
-                if joined, !cache.journal.isEmpty {
-                    try await refresh()
-                }
             }
         }
 
@@ -186,10 +182,9 @@
             if let task = activeRefresh {
                 let result = await task.result
                 guard active else { throw CancellationError() }
-                if let event, needsCatchUp(for: event, after: result) {
-                    return try await startOrJoinRefresh()
+                if let event, !needsCatchUp(for: event, after: result) {
+                    return try result.get()
                 }
-                return try result.get()
             }
             try await startOrJoinRefresh()
         }

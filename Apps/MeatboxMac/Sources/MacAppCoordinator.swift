@@ -110,8 +110,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         routing += 1
         switch route {
         case .review, .receipt:
-            guard let store = workspace.store else { return }
-            show(route.confirmed(by: store.cache))
+            guard workspace.store != nil else { return }
+            show(route)
         case .unavailable:
             show(route)
         }
@@ -328,7 +328,9 @@ extension MacAppCoordinator {
         workspace.monitorApprovals()
         panel.visibilityChanged()
         guard !workspace.joining else { return }
-        Task { await workspace.refresh() }
+        if restored, workspace.store?.refreshing != true {
+            Task { await workspace.refresh() }
+        }
         if let controller = workspace.notifications {
             Task { await controller.reconnect() }
         }

@@ -314,8 +314,8 @@ extension IOSAppCoordinator {
 
     private func follow(_ route: NotificationRoute) {
         guard case .unavailable = route else {
-            guard let inbox else { return }
-            return show(route.confirmed(by: inbox.cache))
+            guard inbox != nil else { return }
+            return show(route)
         }
         show(route)
     }

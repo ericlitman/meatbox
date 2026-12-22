@@ -74,30 +74,6 @@ public enum NotificationRouteResolver {
     }
 }
 
-public extension NotificationRoute {
-    func confirmed(by cache: InboxCache) -> Self {
-        switch self {
-        case let .review(id, revision)
-            where (cache.requests[id]?.revision.revision ?? 0) < revision:
-            .unavailable(.refreshFailed)
-        case let .receipt(id, revision, state):
-            cache.requests[id]?.confirms(revision: revision, state: state, in: cache) == true
-                ? self : .unavailable(.refreshFailed)
-        default: self
-        }
-    }
-}
-
-private extension DecisionRequest {
-    func confirms(revision: UInt32, state: RequestState, in cache: InboxCache) -> Bool {
-        let current = self.revision
-        guard current.state != .staged,
-              current.revision > revision || current.revision == revision && current.state == state
-        else { return false }
-        return !RequestDetailPresentation(self, cache: cache).status.editable
-    }
-}
-
 public extension NotificationRoute.Reason {
     var explanation: String {
         switch self {

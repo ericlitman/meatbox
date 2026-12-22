@@ -219,7 +219,7 @@ struct NotificationTapSyncTests {
         await harness.server.release()
         await slow.value
         #expect(harness.controller.route == route)
-        await harness.checkPulls(2)
+        await harness.checkPulls(3)
     }
 
     @Test func deadlinePassingDuringRefreshExpiresTheRoute() async throws {
@@ -337,6 +337,49 @@ extension NotificationTapSyncTests {
         #expect(store.cache.requests[request.identity.requestId]?.revision.state == .answered)
         #expect(await server.sends.count == 1)
         #expect(await server.snapshots == 1)
-        #expect(await server.cursors == [1, 1, 1])
+        #expect(await server.cursors == [1, 1, 1, 1])
+    }
+
+    @Test func answerQueuedDuringFailingPullIsSent() async throws {
+        let request = try mixedRequests()[1]
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+        let server = ReplayTransport(snapshot([request]), drops: 0)
+        let store = try InboxStore(engine: SyncEngine(account: account, transport: server))
+        try await store.refresh()
+        let (started, entering) = AsyncStream<Void>.makeStream()
+        let (release, leaving) = AsyncStream<Void>.makeStream()
+        await server.onNextChanges {
+            entering.finish()
+            for await _ in release {}
+            throw URLError(.timedOut)
+        }
+        let active = Task { try await store.refresh() }
+        for await _ in started {}
+        try? await store.perform { actions in
+            try await actions.answer(.respond("Done"), for: request)
+        } committed: {
+            leaving.finish()
+        }
+        _ = await active.result
+        #expect(await server.sends.count == 1)
+        #expect(store.cache.journal.isEmpty)
+    }
+
+    @Test func refreshAfterPublicationSeesTheCard() async throws {
+        let harness = try ControllerHarness()
+        try await harness.store.refresh()
+        let late = try mixedRequests()[0]
+        await harness.server.holdNextChanges()
+        let poll = Task { try await harness.store.refresh() }
+        await harness.server.waitForChangeCall(2)
+        await harness.server.publish(late, seq: 2)
+        let link = Task { try await harness.store.refresh() }
+        await Task.yield()
+        await harness.server.release()
+        try await poll.value
+        try await link.value
+        #expect(harness.store.cache.requests[late.identity.requestId] != nil)
     }
 }
