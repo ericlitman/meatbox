@@ -327,9 +327,7 @@ async fn migrates_a_version_ten_database_and_publishes() {
         "DROP TABLE live_sync_connections;
          ALTER TABLE push_deliveries DROP COLUMN not_before_ms;
          ALTER TABLE notification_intents DROP COLUMN event_seq;
-         DELETE FROM schema_migrations WHERE version=11;
-         ALTER TABLE push_registrations ADD COLUMN last_apns_reason TEXT;
-         INSERT INTO schema_migrations VALUES (10);",
+         DELETE FROM schema_migrations WHERE version=11;",
     )
     .unwrap();
     let service = Service::open(

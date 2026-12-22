@@ -8,6 +8,11 @@ struct MacNotificationSettingsView: View {
     var body: some View {
         Section("Notifications") {
             LabeledContent("Decision notifications", value: controller.state.statusText)
+            Toggle("Sounds", isOn: Binding(
+                get: { controller.state.soundsEnabled },
+                set: { controller.setSoundsEnabled($0) }
+            ))
+            .tint(Color.meatbox)
             if controller.state.canRetry {
                 Button("Retry") { Task { await controller.retry() } }
             }

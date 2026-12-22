@@ -328,6 +328,7 @@ async fn migration_from_seven_retains_local_bootstrap() {
         "DROP TABLE live_sync_connections;
         ALTER TABLE push_deliveries DROP COLUMN not_before_ms;
         ALTER TABLE notification_intents DROP COLUMN event_seq;
+        ALTER TABLE push_registrations DROP COLUMN sounds_enabled;
         DROP TABLE publisher_grants;
         ALTER TABLE credentials DROP COLUMN workflow_environment_id;
         ALTER TABLE pair_requests DROP COLUMN approved_project_ids_json;

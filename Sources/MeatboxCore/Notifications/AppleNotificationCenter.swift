@@ -5,6 +5,7 @@ import Foundation
 public protocol NotificationCenterClient: AnyObject {
     func attach(_ controller: NotificationController)
     func permission(request: Bool) async -> NotificationPermission
+    func upgradeSoundAuthorization() async -> Bool
     func register()
     func setBadge(_ count: Int) async
     func delivered() async -> [String: NotificationEvent]
@@ -74,7 +75,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 
     public func permission(request: Bool) async -> NotificationPermission {
         if request, await center.notificationSettings().authorizationStatus == .notDetermined {
-            _ = try? await center.requestAuthorization(options: [.alert, .badge])
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
         }
         switch await center.notificationSettings().authorizationStatus {
         case .authorized: return .authorized
@@ -82,6 +83,15 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         case .notDetermined: return .undetermined
         default: return .denied
         }
+    }
+
+    public func upgradeSoundAuthorization() async -> Bool {
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized else { return false }
+        if settings.soundSetting == .enabled {
+            return true
+        }
+        return await (try? center.requestAuthorization(options: [.alert, .badge, .sound])) != nil
     }
 
     public func setBadge(_ count: Int) async {
@@ -106,6 +116,10 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         content.title = alert.title
         content.body = alert.body
         content.interruptionLevel = .active
+        if alert.sound {
+            let name = UNNotificationSoundName(NotificationSound.alert)
+            content.sound = UNNotificationSound(named: name)
+        }
         guard let data = try? JSONEncoder().encode(alert.event),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
@@ -130,12 +144,17 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
         await controller?.receiveForegroundPush(event, title: title, body: body) ?? false
     }
 
+    static func presentationOptions(soundsEnabled: Bool) -> UNNotificationPresentationOptions {
+        soundsEnabled ? [.banner, .list, .sound] : [.banner, .list]
+    }
+
     private func presentationOptions(
         for event: NotificationEvent, title: String, body: String, remote: Bool
     ) async -> UNNotificationPresentationOptions {
         let presents = remote ? await presentRemotePush(event, title: title, body: body)
             : controller?.accepts(event) == true
-        return presents ? [.banner, .list] : []
+        guard presents, let controller else { return [] }
+        return Self.presentationOptions(soundsEnabled: controller.state.soundsEnabled)
     }
 
     /// UIKit aborts unless these handlers complete on the main thread, and the async

@@ -125,9 +125,10 @@ import Testing
     await controller.didRegister(Data([2]))
     harness.center.allowed = false
     await controller.reconnect()
+    let priorChecks = harness.center.permissionChecks
     await harness.server.release()
     await removal.value
-    await harness.center.checkedPermission(3)
+    await harness.center.checkedPermission(priorChecks + 1)
     #expect(harness.center.registrations == 1)
     #expect(await harness.server.registrations.count == 1)
     #expect(await harness.server.deletes == 1)

@@ -534,6 +534,7 @@ async fn migration_from_six_preserves_installations() {
         "DROP TABLE live_sync_connections;
         ALTER TABLE push_deliveries DROP COLUMN not_before_ms;
         ALTER TABLE notification_intents DROP COLUMN event_seq;
+        ALTER TABLE push_registrations DROP COLUMN sounds_enabled;
         DROP TABLE publisher_grants;
         DROP TABLE t3_delivery_attempts; DROP TABLE t3_return_bindings;
         DROP TABLE t3_binding_challenges; DROP INDEX request_account; DROP INDEX event_account;

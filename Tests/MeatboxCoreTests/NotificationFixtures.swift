@@ -205,6 +205,8 @@ final class NotificationFixture: NotificationCenterClient {
     }
 
     var determined = true
+    var provisional = false
+    private(set) var soundUpgrades = 0
     var prompts = 0
     private(set) var permissionChecks = 0
     private var permissionWaiters: [CheckedContinuation<Void, Never>] = []
@@ -250,7 +252,15 @@ final class NotificationFixture: NotificationCenterClient {
             determined = true
         }
         guard determined else { return .undetermined }
+        if provisional {
+            return .provisional
+        }
         return allowed ? .authorized : .denied
+    }
+
+    func upgradeSoundAuthorization() -> Bool {
+        soundUpgrades += 1
+        return true
     }
 
     func setBadge(_ count: Int) async {

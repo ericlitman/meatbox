@@ -65,6 +65,7 @@ struct Registration {
     push_enabled: Option<bool>,
     preview_mode: Option<String>,
     quiet_artifacts_muted: Option<bool>,
+    sounds_enabled: Option<bool>,
     token_refreshed: Option<bool>,
 }
 
@@ -87,9 +88,16 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
         let quiet = input.quiet_artifacts_muted.unwrap_or(true);
         if !refreshed
             && conn.execute(
-                "UPDATE push_registrations SET preview_mode=?3,quiet_artifacts_muted=?4
+                "UPDATE push_registrations SET preview_mode=?3,quiet_artifacts_muted=?4,
+                 sounds_enabled=COALESCE(?5,sounds_enabled)
                  WHERE account_id=?1 AND credential_id=?2 AND token_hex IS NULL",
-                params![account.account_id, owner.credential_id, preview, quiet],
+                params![
+                    account.account_id,
+                    owner.credential_id,
+                    preview,
+                    quiet,
+                    input.sounds_enabled
+                ],
             )? == 1
         {
             return Ok(StatusCode::NO_CONTENT.into_response());
@@ -125,14 +133,16 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
             .unwrap_or(false);
         conn.execute(
             "INSERT INTO push_registrations(account_id,credential_id,device_id,platform,environment,
-             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at,registered_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
+             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at,registered_at,
+             sounds_enabled)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,COALESCE(?13,1))
              ON CONFLICT(account_id,credential_id) DO UPDATE SET
              device_id=excluded.device_id,platform=excluded.platform,
              environment=excluded.environment,
              token_hex=excluded.token_hex,push_enabled=excluded.push_enabled,
              preview_mode=excluded.preview_mode,
              quiet_artifacts_muted=excluded.quiet_artifacts_muted,revoked_at=NULL,
+             sounds_enabled=COALESCE(?13,push_registrations.sounds_enabled),
              rotated_at=CASE WHEN ?11 THEN rotated_at ELSE excluded.rotated_at END,
              registered_at=CASE WHEN ?11 AND NOT ?12 THEN registered_at
                 ELSE excluded.registered_at END,
@@ -141,7 +151,7 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
             params![account.account_id,owner.credential_id,input.device_id,input.platform,
                 input.environment,token,enabled,preview,quiet,
                 OffsetDateTime::now_utc().unix_timestamp_nanos() as i64,same_destination,
-                refreshed],
+                refreshed,input.sounds_enabled],
         )?;
         if !enabled {
             conn.execute(
@@ -309,6 +319,7 @@ impl Drop for Claim {
 }
 
 const ALERT_TEXT_LIMIT: usize = 160;
+const ALERT_SOUND: &str = "paper.caf";
 
 fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
     fn normalized(text: &str) -> Option<String> {
@@ -353,7 +364,7 @@ fn job(
          r.current_revision,r.updated_at,r.artifact,
          (SELECT count(*) FROM actionable_requests WHERE account_id=?1),
          a.request_json->'$.presentation',
-         CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER)
+         CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER),p.sounds_enabled
          FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
          JOIN notifiable_requests r USING(account_id)
          JOIN active_requests a USING(account_id,request_id,current_revision)
@@ -375,14 +386,17 @@ fn job(
     };
     let presentation = serde_json::from_str(&r.get::<_, String>(9)?)?;
     let alert = notification_copy(&presentation, r.get(7)?);
+    let mut aps = json!({"alert":alert,"badge":r.get::<_,i64>(8)?,"interruption-level":"active"});
+    if r.get::<_, bool>(11)? {
+        aps["sound"] = json!(ALERT_SOUND);
+    }
     Ok(Some(Notification {
         platform: r.get(0)?,
         environment: r.get(1)?,
         token_hex: r.get(2)?,
         rotated_at: r.get(3)?,
         registered_at: r.get(4)?,
-        payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(8)?,
-            "interruption-level":"active"},"accountId":account.account_id,
+        payload: json!({"aps":aps,"accountId":account.account_id,
             "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
             "updatedAt":r.get::<_,String>(6)?}),
         request_id: request_id.to_owned(),

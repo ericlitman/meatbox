@@ -65,7 +65,18 @@ open class NotificationController: NSObject {
         state.platform = platform
         state.quietArtifactsMuted = preferences.object(forKey: preferenceKey + ".quietArtifacts")
             as? Bool ?? true
+        state.soundsEnabled = preferences.object(forKey: preferenceKey + ".soundsEnabled")
+            as? Bool ?? true
         center.attach(self)
+    }
+
+    @discardableResult
+    public func setSoundsEnabled(_ enabled: Bool) -> Task<Void, Never> {
+        guard activeAccountId != nil, state.soundsEnabled != enabled else { return Task {} }
+        state.soundsEnabled = enabled
+        preferences.set(enabled, forKey: preferenceKey + ".soundsEnabled")
+        guard let token else { return Task {} }
+        return Task { await self.register(token, refreshed: false) }
     }
 
     public func setQuietArtifactsMuted(_ muted: Bool) async {
@@ -77,6 +88,27 @@ open class NotificationController: NSObject {
         }
     }
 
+    private func registrationPermission() async -> NotificationPermission {
+        let generation = registrationGeneration
+        let permission = await center.permission(request: false)
+        guard generation == registrationGeneration, foreground() else { return permission }
+        let key = "notifications.soundAuthorized.\(deviceId.stringValue)"
+        if permission == .undetermined {
+            let granted = await center.permission(request: true)
+            if generation == registrationGeneration, granted == .authorized {
+                preferences.set(true, forKey: key)
+            }
+            return granted
+        }
+        guard permission == .authorized, !preferences.bool(forKey: key) else { return permission }
+        let upgraded = await center.upgradeSoundAuthorization()
+        guard generation == registrationGeneration else { return permission }
+        if upgraded {
+            preferences.set(true, forKey: key)
+        }
+        return await center.permission(request: false)
+    }
+
     private func requestRegistration() async {
         guard activeAccountId != nil, !checkingPermission else { return }
         checkingPermission = true
@@ -85,12 +117,8 @@ open class NotificationController: NSObject {
             resumeReconnect()
         }
         let generation = registrationGeneration
-        var permission = await center.permission(request: false)
+        let permission = await registrationPermission()
         guard generation == registrationGeneration else { return }
-        if permission == .undetermined, foreground() {
-            permission = await center.permission(request: true)
-            guard generation == registrationGeneration else { return }
-        }
         state.permission = permission
         if permission == .denied {
             if !cleanedUp {
@@ -130,6 +158,7 @@ open class NotificationController: NSObject {
         let registration = PushRegistration(deviceId: deviceId, platform: state.platform,
                                             environment: environment, token: token,
                                             quietArtifactsMuted: state.quietArtifactsMuted,
+                                            soundsEnabled: state.soundsEnabled,
                                             tokenRefreshed: refreshed)
         let generation = registrationGeneration
         await serialize {

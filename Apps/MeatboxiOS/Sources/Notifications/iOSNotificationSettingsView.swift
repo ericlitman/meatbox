@@ -11,6 +11,11 @@ struct IOSNotificationSettingsView: View {
                 Text(controller.state.statusText)
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Toggle("Sounds", isOn: Binding(
+                get: { controller.state.soundsEnabled },
+                set: { controller.setSoundsEnabled($0) }
+            ))
+            .tint(.meatbox)
             if controller.state.canRetry {
                 Button("Retry") { Task { await controller.retry() } }
             }
