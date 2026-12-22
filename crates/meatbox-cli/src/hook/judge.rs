@@ -44,6 +44,7 @@ const ASKS: &[&str] = &[
     "does that work",
     "does this work",
     "sound good",
+    "do you have a preference",
 ];
 
 const OPTIONAL_OFFERS: &[&str] = &[
@@ -90,6 +91,11 @@ const REQUESTS: &[&str] = &[
     "let me know if i should",
     "tell me which",
     "choose between",
+    "let me know how you",
+    "i need your approval",
+    "i need your decision",
+    "i need a decision",
+    "blocked until you",
 ];
 
 const AWAITED: &[&str] = &[
@@ -113,7 +119,7 @@ fn prose(text: &str) -> String {
     for line in text.lines().map(str::trim) {
         if line.starts_with("```") || line.starts_with("~~~") {
             fenced = !fenced;
-        } else if !fenced && !line.starts_with(['>', '|']) {
+        } else if !fenced && !line.starts_with(['>', '|', '#']) {
             for (index, part) in line.split('`').enumerate() {
                 if index % 2 == 0 {
                     out.push_str(part);
@@ -172,8 +178,10 @@ fn asks(sentence: &str) -> bool {
             .is_some_and(|(label, _)| label.contains("decision") || label.contains("your call"));
         return decision
             || ASKS.iter().any(|form| opens_clause(sentence, form))
-            || opens_clause(sentence, "which ")
-                && [" should ", " do you", " would you", " can you"]
+            || ["which ", "what ", "how ", "where ", "when ", "who "]
+                .iter()
+                .any(|word| opens_clause(sentence, word))
+                && [" should ", " do you want", " do you prefer", " would you "]
                     .iter()
                     .any(|verb| sentence.contains(verb));
     }
@@ -194,7 +202,7 @@ pub fn asks_owner(text: &str) -> bool {
     let prose = prose(text);
     let sentences: Vec<&str> = prose
         .lines()
-        .flat_map(|line| sentences(line.trim_start_matches(['#', '-', '•', ' '])))
+        .flat_map(|line| sentences(line.trim_start_matches(['-', '•', ' '])))
         .collect();
     sentences.iter().enumerate().any(|(index, sentence)| {
         asks(sentence)
@@ -225,6 +233,9 @@ mod tests {
             "If the retry fails again, do you want me to look into the cache?",
             "Please confirm that I can delete the old cache.",
             "I'm waiting for your go-ahead before I tag the release.",
+            "What name do you want for the new channel?",
+            "**Retries:** how many retries do you want?",
+            "I need your approval to delete the old cache.",
             "Should I delete the cache?\n\nLet me know if you want more detail.",
         ] {
             assert!(asks_owner(reply), "{reply}");
@@ -244,6 +255,7 @@ mod tests {
             "> Should I merge it?\n\nThat was the earlier question. It is merged.",
             "```\necho \"Should I run?\"\n```\nThe script is ready.",
             "Let me know if you want more detail.",
+            "## Should I use the new parser?\n\nUse it for files over 1 MB.",
             "Would you like me to also explain the cache?",
             "Nothing is waiting for your approval.",
             "The release is still waiting for your answer in Meatbox.",

@@ -94,13 +94,15 @@ fn entry() -> Value {
     json!({
         "hooks": [{
             "type": "command",
-            "command": format!("{} hook check --claude", shell_quote(&binary_path())),
+            "command": format!("{} hook check --claude || true", shell_quote(&binary_path())),
             "timeout": 10
         }]
     })
 }
 
 fn atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    let resolved = fs::canonicalize(path);
+    let path = resolved.as_deref().unwrap_or(path);
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
@@ -248,7 +250,7 @@ fn object_member_span(
 ) -> Option<(usize, usize)> {
     object_members(bytes, object_start, object_end)?
         .into_iter()
-        .find(|(name, _)| name == key)
+        .rfind(|(name, _)| name == key)
         .map(|(_, span)| (span.value_start, span.value_end))
 }
 
@@ -358,7 +360,7 @@ fn is_ours(v: &Value) -> bool {
 
 fn remove_object_member(bytes: &[u8], object_span: (usize, usize), key: &str) -> Option<Vec<u8>> {
     let members = object_members(bytes, object_span.0, object_span.1)?;
-    let index = members.iter().position(|(name, _)| name == key)?;
+    let index = members.iter().rposition(|(name, _)| name == key)?;
     let member = members[index].1;
     let (from, to) = if members.len() == 1 {
         (member.full_start, member.full_end)
@@ -377,13 +379,16 @@ fn remove_object_member(bytes: &[u8], object_span: (usize, usize), key: &str) ->
     Some(out)
 }
 
+fn is_entry(value: &Value, entry: &Value) -> bool {
+    value["hooks"].as_array().is_some_and(|hooks| {
+        hooks.len() == 1 && hooks[0]["command"] == entry["hooks"][0]["command"]
+    })
+}
+
 fn remove_element(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Option<Vec<u8>> {
     let elements = array_elements(bytes, stop_span)?;
     let index = elements.iter().position(|(start, end)| {
-        serde_json::from_slice::<Value>(&bytes[*start..*end])
-            .ok()
-            .as_ref()
-            == Some(entry)
+        serde_json::from_slice(&bytes[*start..*end]).is_ok_and(|value| is_entry(&value, entry))
     })?;
     let (from, to) = if elements.len() == 1 {
         elements[index]
@@ -395,6 +400,18 @@ fn remove_element(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Opt
     let mut out = bytes.to_vec();
     out.splice(from..to, std::iter::empty());
     Some(out)
+}
+
+fn entry_remains(path: &Path) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(settings) => settings["hooks"]["Stop"]
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(is_ours)),
+            Err(_) => String::from_utf8_lossy(&bytes).contains("hook check --claude"),
+        },
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 fn settings_path() -> Result<PathBuf> {
@@ -610,6 +627,8 @@ pub fn remove(disable: bool) -> Result<Value> {
     } else if claude.created_file {
         let _ = fs::remove_file(path);
     }
+    let settings_path = path.clone();
+    let remains = entry_remains(&settings_path);
     state.claude = None;
     if disable {
         state.disabled = true;
@@ -619,12 +638,31 @@ pub fn remove(disable: bool) -> Result<Value> {
     } else if let Some(path) = state_path() {
         let _ = fs::remove_file(path);
     }
-    Ok(json!({"status":if disable {"disabled"} else {"removed"},"settingsPath":path}))
+    let mut output = json!({
+        "status": if disable { "disabled" } else { "removed" },
+        "settingsPath": settings_path
+    });
+    if remains {
+        output["entryRemains"] = json!(true);
+        output["message"] = json!("The check is off, but its entry is still in this settings file because the file was changed or could not be read. Delete the Stop hook that runs meatbox hook check.");
+    }
+    Ok(output)
 }
 
 pub fn status() -> Value {
     let state = load_state();
-    json!({"enabled":!state.disabled,"disabled":state.disabled,"settingsPath":state.claude.as_ref().map(|c| c.settings_path.clone()),"disableCommand":"meatbox hook off","enableCommand":"meatbox hook on"})
+    let path = state
+        .claude
+        .as_ref()
+        .map(|claude| claude.settings_path.clone());
+    let enabled = !state.disabled && path.as_deref().is_some_and(entry_remains);
+    json!({
+        "enabled": enabled,
+        "disabled": state.disabled,
+        "settingsPath": path,
+        "disableCommand": "meatbox hook off",
+        "enableCommand": "meatbox hook on"
+    })
 }
 
 #[cfg(test)]

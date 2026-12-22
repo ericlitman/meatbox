@@ -14,7 +14,6 @@ struct Input {
     last_assistant_message: Option<String>,
     transcript_path: Option<PathBuf>,
     agent_id: Option<String>,
-    agent_type: Option<String>,
 }
 
 fn blocks<'a>(line: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
@@ -45,10 +44,13 @@ fn files_request(tool: &Value) -> bool {
     let input = &tool["input"];
     match tool["name"].as_str().unwrap_or("") {
         "Bash" => input["command"].as_str().is_some_and(|command| {
-            command.contains("meatbox ask") || command.contains("meatbox request-permission")
+            command.contains("meatbox")
+                && command
+                    .split_whitespace()
+                    .any(|word| matches!(word, "ask" | "request-permission"))
         }),
         name => {
-            name.contains("meatbox")
+            name.to_ascii_lowercase().contains("meatbox")
                 && name.ends_with("__ask")
                 && input["manifest"]["interaction"]["kind"] != "artifact"
         }
@@ -67,7 +69,7 @@ fn filed_in_turn(turn: &[Value]) -> bool {
         .any(|result| {
             filed.contains(&&result["tool_use_id"])
                 && result["is_error"] != true
-                && result["content"].to_string().contains("requestId")
+                && result["content"].to_string().contains("req_")
         })
 }
 
@@ -113,16 +115,15 @@ fn has_request(client: &Client, turn: &[Value], reply: &str) -> Result<bool> {
 
 fn exempt(input: &Input, state: &HookState) -> bool {
     let set = |name| env::var(name).unwrap_or_default();
-    let named = |value: &Option<String>| value.as_deref().is_some_and(|name| !name.is_empty());
     state.disabled
+        || state.claude.is_none()
         || matches!(
             set("MEATBOX_HOOK_DISABLED").to_ascii_lowercase().as_str(),
             "1" | "true" | "yes"
         )
         || input.stop_hook_active
         || input.hook_event_name.as_deref() != Some("Stop")
-        || named(&input.agent_id)
-        || named(&input.agent_type)
+        || input.agent_id.is_some()
         || set("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
         || set("T3CODE_THREAD_ID").starts_with("thread:delegated-task:")
 }
@@ -146,7 +147,7 @@ pub fn check(client: &Client) -> Value {
     match has_request(client, &turn, reply) {
         Ok(true) => Value::Null,
         Err(_) => {
-            let late = Instant::now() >= deadline;
+            let late = Instant::now() + Duration::from_millis(100) >= deadline;
             log_event(
                 "allow",
                 if late {

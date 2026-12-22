@@ -37,6 +37,7 @@ impl Home {
         let mut home = Self::new();
         home.env.push(("MEATBOX_URL", serve(response)));
         home.env.push(("MEATBOX_TOKEN", "synthetic".into()));
+        home.install();
         home
     }
 
@@ -186,7 +187,7 @@ fn install_writes_the_entry_claude_code_reads() {
     assert!(group["hooks"][0]["command"]
         .as_str()
         .unwrap()
-        .ends_with("' hook check --claude"));
+        .ends_with("' hook check --claude || true"));
     assert!(home.run(&["install"])["claudeHook"]["disableCommand"] == "meatbox hook off");
 }
 
@@ -262,7 +263,7 @@ fn an_upgrade_replaces_only_our_entry_and_keeps_the_link_it_was_run_through() {
     assert_eq!(stop.len(), 2);
     assert_eq!(
         stop[1]["hooks"][0]["command"],
-        format!("'{}' hook check --claude", link.display())
+        format!("'{}' hook check --claude || true", link.display())
     );
 }
 
@@ -358,7 +359,6 @@ fn exempt_turns_end() {
     for extra in [
         json!({"stop_hook_active": true}),
         json!({"agent_id": "agent-demo"}),
-        json!({"agent_type": "Explore"}),
         json!({"hook_event_name": "SubagentStop"}),
         json!({"last_assistant_message": null}),
     ] {
@@ -382,6 +382,7 @@ fn exempt_turns_end() {
 #[test]
 fn every_failure_lets_the_turn_end() {
     let home = Home::new();
+    home.install();
     assert!(!home.holds(QUESTION));
     assert!(home.log().contains("no_account"));
     for (response, reason) in [
@@ -395,6 +396,7 @@ fn every_failure_lets_the_turn_end() {
     let mut home = Home::new();
     home.env.push(("MEATBOX_URL", "http://127.0.0.1:9".into()));
     home.env.push(("MEATBOX_TOKEN", "synthetic".into()));
+    home.install();
     assert!(!home.holds(QUESTION));
     assert!(home.log().contains("server_unavailable"));
     let garbled = home.run_as(
@@ -440,7 +442,8 @@ fn a_request_filed_in_this_turn_counts_outside_t3() {
     let now = "2026-01-01T10:00:00Z";
     let mcp = "mcp__meatbox__ask";
     let filed = "{\"requestId\":\"req_AAAABBBBCCCCDDDD\"}";
-    let command = json!({"command": "meatbox ask --question Demo"});
+    let command = json!({"command": "\"$HOME/bin/meatbox\" --account a \\\n  ask --question Demo | jq -r .openUrl"});
+    let link = "https://meatbox.app/request#account=acct_1&id=req_AAAABBBBCCCCDDDD";
     for (lines, held) in [
         (
             vec![
@@ -454,7 +457,7 @@ fn a_request_filed_in_this_turn_counts_outside_t3() {
             vec![
                 human(now),
                 tool("a", "Bash", command),
-                result("a", filed, false),
+                result("a", link, false),
             ],
             false,
         ),
@@ -489,4 +492,85 @@ fn a_request_filed_in_this_turn_counts_outside_t3() {
         home.transcript(&lines);
         assert_eq!(home.holds(QUESTION), held, "{lines:?}");
     }
+}
+
+#[test]
+fn a_binary_that_is_older_or_gone_never_blocks_a_turn() {
+    let home = Home::new();
+    home.install();
+    let settings: Value = serde_json::from_str(&home.text()).unwrap();
+    let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let binary = env!("CARGO_BIN_EXE_meatbox");
+    for replacement in ["/usr/bin/false", "/nonexistent/meatbox"] {
+        let status = Command::new("/bin/sh")
+            .args(["-c", &command.replace(binary, replacement)])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{replacement}");
+    }
+}
+
+#[test]
+fn a_linked_settings_file_stays_linked() {
+    let home = Home::new();
+    let real = home.dir.path().join("dotfiles.json");
+    fs::write(&real, "{}").unwrap();
+    symlink(&real, home.settings()).unwrap();
+    home.install();
+    assert!(fs::read_to_string(&real).unwrap().contains("hook check"));
+    home.run(&["uninstall"]);
+    assert!(home.settings().is_symlink());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "{}");
+}
+
+#[test]
+fn an_entry_that_cannot_be_removed_is_reported_and_stops_checking() {
+    for command in [&["hook", "off"][..], &["uninstall"]] {
+        let home = Home::with_server(Response::Requests(json!([])));
+        assert!(home.holds(QUESTION));
+        let shared = home.text().replace(
+            "\"type\":\"command\"}",
+            "\"type\":\"command\"},{\"type\":\"command\",\"command\":\"say done\"}",
+        );
+        assert!(shared.contains("say done"));
+        fs::write(home.settings(), &shared).unwrap();
+        let output = home.run(command);
+        let report = output.get("claudeHook").unwrap_or(&output);
+        assert_eq!(report["entryRemains"], true, "{command:?}");
+        assert_eq!(home.text(), shared);
+        assert!(!home.holds(QUESTION));
+    }
+    let home = Home::with_settings("{}");
+    home.install();
+    let edited = home.text().replace("\"timeout\":10", "\"timeout\":5");
+    fs::write(home.settings(), edited).unwrap();
+    let output = home.run(&["uninstall"]);
+    assert!(output["claudeHook"]["entryRemains"].is_null());
+    assert_eq!(home.text(), "{}");
+}
+
+#[test]
+fn status_reports_what_is_in_the_settings() {
+    let home = Home::with_settings("{}");
+    assert_eq!(home.run(&["hook", "status"])["enabled"], false);
+    home.install();
+    assert_eq!(home.run(&["hook", "status"])["enabled"], true);
+    fs::write(home.settings(), "{}").unwrap();
+    assert_eq!(home.run(&["hook", "status"])["enabled"], false);
+}
+
+#[test]
+fn a_repeated_key_is_edited_where_claude_code_reads_it() {
+    let text = "{\"hooks\":{\"Stop\":[]},\"hooks\":{\"Stop\":[]}}";
+    let home = Home::with_settings(text);
+    home.install();
+    let settings: Value = serde_json::from_str(&home.text()).unwrap();
+    assert_eq!(settings["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    home.run(&["hook", "off"]);
+    assert_eq!(home.text(), text);
 }
