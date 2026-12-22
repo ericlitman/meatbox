@@ -11,7 +11,7 @@ public actor SyncEngine {
     private let transport: any InboxTransport
     private let file: URL
     private var cache: InboxCache
-    private var freshness: SyncFreshness
+    private(set) var freshness: SyncFreshness
     private var failure: SyncFailure?
     private var syncing = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -20,7 +20,9 @@ public actor SyncEngine {
         try await transport.ensureConversation(for: requestId)
     }
 
-    public init(account: AccountDirectory, transport: any InboxTransport) throws {
+    public init(
+        account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true
+    ) throws {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
@@ -31,31 +33,22 @@ public actor SyncEngine {
         }
         let url = account.directory.appending(component: "inbox.json")
         file = url
-        let saved = try account.access { try account.load(InboxCache.self, at: url) }
-        if let saved {
-            guard saved.requests.values
-                .allSatisfy({ $0.authority.recipientId == account.accountId })
-            else { throw InboxError.wrongAccount }
-        }
-        var loaded = saved ?? InboxCache()
-        let settled = store.settle(loaded.pendingAskBackSettlements)
-        loaded.pendingAskBackSettlements.removeAll(where: settled.contains)
-        var changed = !settled.isEmpty
-        var rescoped = false
-        if let expected = transport.tokenHash, loaded.tokenHash != expected {
-            loaded.rescope(to: expected)
-            changed = true
-            rescoped = true
-        }
-        if changed {
-            try account.access {
-                if rescoped {
-                    do {
-                        try FileManager.default.removeItem(at: account.summariesFile)
-                    } catch CocoaError.fileNoSuchFile {}
-                }
+        let loaded = try account.coordinated {
+            var loaded = try account.loadInbox(at: url) ?? InboxCache()
+            let settled = settleOutgoing ? store
+                .settleUnlocked(loaded.pendingAskBackSettlements) : []
+            loaded.pendingAskBackSettlements.removeAll(where: settled.contains)
+            let original = loaded.tokenHash
+            if let expected = transport.tokenHash, original != expected {
+                loaded.rescope(to: expected)
+                do {
+                    try FileManager.default.removeItem(at: account.summariesFile)
+                } catch CocoaError.fileNoSuchFile {}
+            }
+            if original != loaded.tokenHash || !settled.isEmpty {
                 try account.write(loaded, to: url)
             }
+            return loaded
         }
         cache = loaded
         freshness = loaded.cursor == nil ? .unavailable : .stale
@@ -65,9 +58,27 @@ public actor SyncEngine {
         try account.access { (cache, freshness) }
     }
 
+    func diskCache() throws -> InboxCache? {
+        guard let saved = try account.loadInbox(at: file) else { return nil }
+        guard saved.tokenHash == cache.tokenHash,
+              transport.tokenHash == nil || transport.tokenHash == saved.tokenHash
+        else { throw InboxError.wrongAccount }
+        return saved
+    }
+
+    public func reloadFromDisk() throws {
+        guard let saved = try account.coordinated({ try diskCache() }) else { return }
+        if saved.cursor == nil {
+            freshness = .unavailable
+        } else if saved.cursor != cache.cursor || freshness != .live {
+            freshness = .stale
+        }
+        cache = saved
+    }
+
     private func commit(now: Date = Date(), _ change: (inout InboxCache) throws -> Void) throws {
-        try account.access {
-            var next = try account.load(InboxCache.self, at: file) ?? cache
+        try account.coordinated {
+            var next = try diskCache() ?? cache
             try change(&next)
             next.pruneHistory(now: now)
             try account.write(next, to: file)
@@ -205,25 +216,35 @@ extension SyncEngine {
 }
 
 extension SyncEngine {
+    public func pullOnly() async throws {
+        try await synchronize(outgoing: false)
+    }
+
     public func synchronize() async throws {
+        try await synchronize(outgoing: true)
+    }
+
+    private func synchronize(outgoing: Bool) async throws {
         while syncing {
             await withCheckedContinuation { waiters.append($0) }
         }
-        try account.access {}
         syncing = true
         defer { release() }
         do {
-            try settleAskBacks()
+            try reloadFromDisk()
+            if outgoing {
+                try settleAskBacks()
+            }
             if cache.cursor == nil {
                 try await bootstrap()
             }
             repeat {
-                while let pending = cache.journal.first {
+                while outgoing, let pending = cache.journal.first {
                     try Task.checkCancellation()
                     try await replay(pending)
                 }
                 try await pull()
-                if let draftSync {
+                if outgoing, let draftSync {
                     for request in cache.requests.values {
                         try Task.checkCancellation()
                         do {
@@ -236,12 +257,14 @@ extension SyncEngine {
                         }
                     }
                 }
-            } while !cache.journal.isEmpty
-            try account.access {}
+            } while outgoing && !cache.journal.isEmpty
+            try account.coordinated {
+                cache = try diskCache() ?? cache
+                let rows = InboxOrdering.project(cache, freshness: .live)[.toAnswer]
+                try? account.pruneSummariesUnlocked(keeping: Set(rows.map(\.id)))
+            }
             failure = nil
             freshness = .live
-            let active = Set(InboxOrdering.project(cache, freshness: .live)[.toAnswer].map(\.id))
-            account.pruneSummaries(keeping: active)
         } catch {
             await failed(error)
             throw error
@@ -259,43 +282,55 @@ extension SyncEngine {
         }
     }
 
-    private func bootstrap() async throws {
-        try account.access {}
+    private func bootstrap(force: Bool = false) async throws {
+        let base = cache
+        let token = cache.tokenHash
         let snapshot = try await transport.snapshot()
         try Task.checkCancellation()
-        var next = cache
-        try next.reset(snapshot, account: account.accountId)
-        for draft in snapshot.drafts {
-            try drafts.receive(draft)
+        try commit { disk in
+            guard disk.tokenHash == token else { throw CancellationError() }
+            guard disk.cursor == nil || (disk.cursor ?? 0) < snapshot.cursor ||
+                (force && disk.cursor == base.cursor && disk.requests == base.requests &&
+                    snapshot.cursor == base.cursor) else { return }
+            try disk.reset(snapshot, account: account.accountId)
+            for draft in snapshot.drafts {
+                try drafts.receiveUnlocked(draft)
+            }
         }
-        try commit { $0.adoptServerState(of: next) }
     }
 
     private func pull() async throws {
+        try reloadFromDisk()
         if cache.cursor == nil {
             try await bootstrap()
         }
         while let cursor = cache.cursor {
             try Task.checkCancellation()
-            try account.access {}
+            let token = cache.tokenHash
             let page: SyncPage
             do {
                 page = try await transport.changes(cursor: cursor)
             } catch InboxError.cursorExpired {
-                try account.access {}
-                try await bootstrap()
+                try await bootstrap(force: true)
                 continue
             }
+            guard page.cursor >= cursor, !page.hasMore || page.cursor > cursor
+            else { throw InboxError.invalidCursor }
             try Task.checkCancellation()
             let config = try await page.configVersion > (cache.configVersion ?? 0)
                 ? transport.config(etag: nil)?.config : nil
             try Task.checkCancellation()
-            var next = cache
-            let updates = try next.apply(page, config: config, account: account.accountId)
-            for draft in updates {
-                try drafts.receive(draft)
+            try commit { disk in
+                guard disk.tokenHash == token else { throw CancellationError() }
+                guard let current = disk.cursor, current < page.cursor ||
+                    (current == page.cursor && !page.hasMore) else { return }
+                let newer = config
+                    .flatMap { $0.configVersion > (disk.configVersion ?? 0) ? $0 : nil }
+                let updates = try disk.apply(page, config: newer, account: account.accountId)
+                for draft in updates {
+                    try drafts.receiveUnlocked(draft)
+                }
             }
-            try commit { $0.adoptServerState(of: next) }
             if !page.hasMore {
                 return
             }
@@ -360,29 +395,5 @@ extension SyncEngine {
                 }
             }
         }
-    }
-}
-
-extension PendingSubmission {
-    var answer: AnswerPayload? {
-        switch operation {
-        case let .answer(value): value.answer
-        case let .correct(value): value.submission.answer
-        case .askBack: nil
-        }
-    }
-
-    var screenshots: [ContentDigest] {
-        guard case let .buildCheck(check)? = answer else { return [] }
-        return check.checks.flatMap(\.attachmentIds).compactMap {
-            try? ContentDigest($0.stringValue)
-        }
-    }
-
-    var isPermission: Bool {
-        if case .permission = answer {
-            return true
-        }
-        return false
     }
 }

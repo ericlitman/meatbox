@@ -127,7 +127,7 @@ struct IOSSettingsView: View {
         }
         .onChange(of: app.accountId) { showingCode = false }
         .sheet(isPresented: $showingCode) {
-            if let transport = app.sessions.transport {
+            if let transport = app.sessions?.transport {
                 PairingQRCode(transport: transport)
             }
         }
@@ -158,9 +158,9 @@ struct IOSSettingsView: View {
 
     private func checkHealth() async {
         checking = true
-        let transport = app.sessions.transport
+        let transport = app.sessions?.transport
         let status = try? await transport?.health()
-        if transport === app.sessions.transport {
+        if transport === app.sessions?.transport {
             health = status
             checking = false
         }

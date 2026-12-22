@@ -14,7 +14,7 @@
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
         public let persistSummaries: Bool
-        public let savedSummaries: [String: CachedSummary]
+        public private(set) var savedSummaries: [String: CachedSummary]
         private var active = true
         private var deadlineTask: Task<Void, Never>?
 
@@ -132,10 +132,16 @@
             return record.draft
         }
 
+        public func reloadFromDisk() async throws {
+            try await engine.reloadFromDisk()
+            try await reload()
+        }
+
         public func reload() async throws {
             let state = try await engine.inboxState()
             guard active else { throw CancellationError() }
             cache = state.cache
+            savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
             scheduleDeadline()
             freshness = state.freshness
             failure = state.failure

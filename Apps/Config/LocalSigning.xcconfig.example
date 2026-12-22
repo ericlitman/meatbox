@@ -5,3 +5,5 @@ CODE_SIGN_IDENTITY = Apple Development
 CODE_SIGNING_ALLOWED[sdk=iphoneos*] = YES
 MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
 MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPush.entitlements
+MEATBOX_IOS_APP_GROUP = group.$(MEATBOX_BUNDLE_PREFIX).ios
+MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements

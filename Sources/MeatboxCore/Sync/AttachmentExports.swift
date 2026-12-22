@@ -97,3 +97,45 @@ extension ReplyAttachment {
                                           mediaType: mediaType)
     }
 }
+
+extension AttachmentStore {
+    struct Entry {
+        let url: URL
+        let modified: Date
+        let bytes: UInt128
+        let export: URL?
+    }
+
+    static func entries(
+        _ account: AccountDirectory,
+        reserved: [String: UInt64]
+    ) throws -> [Entry] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let exports = account.directory.appending(path: "exports")
+        var entries: [Entry] = []
+        for name in ["blobs", "partial", "playback"] {
+            let folder = account.directory.appending(path: name)
+            for file in try contents(of: folder) {
+                let url = folder.appending(component: file.lastPathComponent)
+                let values = try file.resourceValues(forKeys: keys)
+                let size = UInt64(values.fileSize ?? 0)
+                let export = name == "blobs"
+                    ? exports.appending(component: file.lastPathComponent) : nil
+                let copied = try export.map { try copiedBytes(in: $0, besides: url) } ?? 0
+                let claimed = max(size, reserved[AccountDirectory.canonicalPath(url)] ?? size)
+                entries.append(Entry(url: url,
+                                     modified: values.contentModificationDate ?? .distantPast,
+                                     bytes: UInt128(claimed) + copied, export: export))
+            }
+        }
+        return entries
+    }
+
+    static func pruneExports(_ account: AccountDirectory, besides entries: [Entry]) throws {
+        let names = Set(entries.compactMap(\.export?.lastPathComponent))
+        let exports = account.directory.appending(path: "exports")
+        for orphan in try contents(of: exports) where !names.contains(orphan.lastPathComponent) {
+            try FileManager.default.removeItem(at: orphan)
+        }
+    }
+}

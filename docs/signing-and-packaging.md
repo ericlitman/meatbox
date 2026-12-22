@@ -32,10 +32,24 @@ cp Apps/Config/LocalSigning.xcconfig.example Apps/Config/LocalSigning.xcconfig
 ```
 
 Replace `YOUR_TEAM_ID` in `DEVELOPMENT_TEAM` and change `MEATBOX_BUNDLE_PREFIX` from
-`com.example.meatbox` to a unique prefix you control. The targets append `.mac`, `.ios`
-and `.ios.widgets`. Register the identifiers with your team. The example enables automatic
-Apple Development signing and allows signing on iPhone. Select your Mac or a registered
-iPhone as the destination in Xcode.
+`com.example.meatbox` to a unique prefix you control. The targets append `.mac`, `.ios`,
+`.ios.widgets` and `.ios.notification-service`. Register the identifiers with your team.
+The example enables automatic Apple Development signing and allows signing on iPhone.
+Select your Mac or a registered iPhone as the destination in Xcode.
+
+Register `group.com.example.meatbox.ios` with your prefix. Enable that App Group and
+Keychain Sharing for the iOS app and notification service. Both use the same
+`$(AppIdentifierPrefix)com.meatbox.enrollment` access group. Keep these settings for
+signed builds with or without push.
+
+```xcconfig
+MEATBOX_IOS_APP_GROUP = group.$(MEATBOX_BUNDLE_PREFIX).ios
+MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements
+```
+
+On first launch the app moves the account list and inbox files into the group. The
+extension can read them after the first device unlock. A build that declares the group
+stops at a storage error if it cannot use it. Unsigned builds keep Application Support.
 
 To use `*Push.entitlements`, enable Push Notifications and Associated Domains on both app
 IDs and refresh their profiles. Keep these settings from the example.
@@ -130,7 +144,7 @@ separately. Store passwords as plain secret values.
 | Workflow | Additional repository secrets |
 | --- | --- |
 | [Mac DMG](../.github/workflows/release.yml) | `MAC_DEVELOPER_ID_P12_BASE64`, `MAC_DEVELOPER_ID_P12_PASSWORD`, `MAC_PROVISIONING_PROFILE_BASE64` |
-| [TestFlight](../.github/workflows/testflight.yml) | `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD`, `IOS_APP_PROVISIONING_PROFILE_BASE64`, `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64` |
+| [TestFlight](../.github/workflows/testflight.yml) | `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD`, `IOS_APP_PROVISIONING_PROFILE_BASE64`, `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64`, `IOS_NOTIFICATION_SERVICE_PROVISIONING_PROFILE_BASE64` |
 
 Set `MAC_DMG_ENABLED` to `true` to require a signed, notarized and stapled universal
 `Meatbox.dmg` alongside the CLI archives on every release. Otherwise releases stay CLI-only.
@@ -139,8 +153,11 @@ and verifies the app signature. It then builds, signs, notarizes and staples `Me
 Use a Developer ID Application certificate and a Developer ID profile for `.mac`.
 
 TestFlight uploads run independently on stable version tags. Use an Apple Distribution
-certificate and App Store Connect profiles for `.ios` and `.ios.widgets`. Enable production
-push and Associated Domains on both apps. Leave both capabilities off the widget.
+certificate and App Store Connect profiles for `.ios`, `.ios.widgets` and
+`.ios.notification-service`. Enable production push and Associated Domains on both apps.
+Leave both capabilities off the widget and notification service. Stable tags fail TestFlight
+until the app and service profiles include the App Group and both profile secrets are set.
+The archive uses `MEATBOX_IOS_NOTIFICATION_SERVICE_PROFILE` for the service profile name.
 
 A tag such as `v1.2.3-beta.1` gives the Mac app version `1.2.3` and skips TestFlight.
 Manual runs use the workspace version in `Cargo.toml`. To upload a prerelease, run
@@ -159,7 +176,7 @@ TestFlight manually and optionally set `marketing_version` to a value such as `1
    `.app`. For direct distribution, use Developer ID, hardened runtime and notarization.
    Verify the exported app signature and the nested `Contents/Helpers/meatbox` signature.
 3. Archive **MeatboxiOS** for a generic iOS device. In Organizer, export an `.ipa` for
-   registered devices with matching app and widget profiles, or upload to App Store Connect
+   registered devices with matching app, widget and notification service profiles, or upload to App Store Connect
    for TestFlight. Install on a provisioned phone and check pairing.
 4. Distribute only the intended exports. Inspect the packages for signing overrides, private
    keys, CLI profiles, databases, logs and uploads. Keep archives and signing assets private.

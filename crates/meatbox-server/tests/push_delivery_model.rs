@@ -269,7 +269,7 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         "eventSeq":snapshot["cursor"],
         "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],
         "aps":{"alert":{"title":"demo","body":"Choose a color"},
-        "badge":2,"interruption-level":"active","sound":"paper.caf"}})
+        "badge":2,"interruption-level":"active","sound":"paper.caf","mutable-content":1}})
     );
     assert!(provider.drain(&inbox).await.is_empty());
     assert!(owner.status().await["lastApnsAcceptedAt"].is_string());
@@ -288,6 +288,29 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         .await;
     assert_eq!(detail["replacementRequestId"], newest["requestId"]);
     assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn only_ios_alerts_invoke_the_notification_service() {
+    for platform in ["ios", "macos"] {
+        for sound in [false, true] {
+            let provider = Arc::new(MockPushProvider::default());
+            let inbox = provider.inbox().await;
+            inbox
+                .owner
+                .register_with("aa", json!({"platform":platform,"soundsEnabled":sound}))
+                .await;
+            inbox.owner.create_with("alert").await;
+            let [(_, payload)]: [_; 1] = provider.drain(&inbox).await.try_into().unwrap();
+            let aps = &payload["aps"];
+            assert_eq!(
+                aps.get("mutable-content"),
+                (platform == "ios").then_some(&json!(1))
+            );
+            assert_eq!(aps.get("sound"), sound.then_some(&json!("paper.caf")));
+            assert!(serde_json::to_vec(&payload).unwrap().len() <= APNS_PAYLOAD_LIMIT);
+        }
+    }
 }
 
 #[tokio::test]

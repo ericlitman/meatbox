@@ -13,7 +13,7 @@ public final class DraftFileStore: Sendable {
 
     public func load(_ id: RequestId, revision: UInt32) throws -> LocalDraftRecord? {
         let url = account.draft(id, revision: revision)
-        return try account.access {
+        return try account.coordinated {
             let record = try account.load(LocalDraftRecord.self, at: url)
             if let draft = record?.draft {
                 guard draft.accountId == account.accountId, draft.requestId == id,
@@ -25,7 +25,7 @@ public final class DraftFileStore: Sendable {
 
     public func older(_ id: RequestId, than revision: UInt32) throws -> [LocalDraftRecord] {
         let folder = account.drafts(id)
-        let names = try account.access {
+        let names = try account.coordinated {
             do {
                 return try FileManager.default.contentsOfDirectory(atPath: folder.path)
             } catch CocoaError.fileReadNoSuchFile {
@@ -51,14 +51,14 @@ public final class DraftFileStore: Sendable {
 
     public func remember(_ request: DecisionRequest) throws {
         let url = requestFile(request.identity.requestId, revision: request.revision.revision)
-        try account.access {
+        try account.coordinated {
             guard !FileManager.default.fileExists(atPath: url.path) else { return }
             try account.write(request, to: url)
         }
     }
 
     public func request(_ id: RequestId, revision: UInt32) throws -> DecisionRequest? {
-        try account.access {
+        try account.coordinated {
             let file = requestFile(id, revision: revision)
             guard let saved = try account.load(DecisionRequest.self, at: file) else { return nil }
             guard saved.identity.requestId == id, saved.revision.revision == revision,
@@ -146,37 +146,48 @@ public final class DraftFileStore: Sendable {
     }
 
     func close() {
-        account.invalidate {}
+        try? account.invalidate {}
     }
 
     func settle(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
+        try account.coordinated { try settleUnlocked(question, anchors: anchors) }
+    }
+
+    private func settleUnlocked(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
         let url = account.draft(question.requestId, revision: question.baseRevision)
-        try account.access {
-            guard var record = try account.load(LocalDraftRecord.self, at: url),
-                  record.draft.askBackDraft == question.text,
-                  try record.draft.askBackAnchorIds == anchors
-            else { return }
-            guard record.draft.accountId == account.accountId,
-                  record.draft.requestId == question.requestId,
-                  record.draft.baseRevision == question.baseRevision
-            else { throw InboxError.wrongAccount }
-            var next = record.draft
-            next.clearAskBack()
-            record.unsynced = record.unsynced || record.draft.synced != next.synced
-            record.draft = next
-            try account.write(record, to: url)
-        }
+        guard var record = try account.load(LocalDraftRecord.self, at: url),
+              record.draft.askBackDraft == question.text,
+              try record.draft.askBackAnchorIds == anchors
+        else { return }
+        guard record.draft.accountId == account.accountId,
+              record.draft.requestId == question.requestId,
+              record.draft.baseRevision == question.baseRevision
+        else { throw InboxError.wrongAccount }
+        var next = record.draft
+        next.clearAskBack()
+        record.unsynced = record.unsynced || record.draft.synced != next.synced
+        record.draft = next
+        try account.write(record, to: url)
     }
 
     func settle(_ pending: [AskBackSettlement]) -> [AskBackSettlement] {
-        pending.filter { (try? settle($0.question, anchors: $0.anchors)) != nil }
+        (try? account.coordinated { settleUnlocked(pending) }) ?? []
+    }
+
+    func settleUnlocked(_ pending: [AskBackSettlement]) -> [AskBackSettlement] {
+        pending.filter { (try? settleUnlocked($0.question, anchors: $0.anchors)) != nil }
     }
 
     func receive(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
-        guard sent?.matches(remote.draft) != false,
-              remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })
+        guard sent?.matches(remote.draft) != false
         else { throw InboxError.wrongAccount }
-        try update(remote.draft) { $0.reconcile(remote, sent: sent) }
+        try account.coordinated { try receiveUnlocked(remote, sent: sent) }
+    }
+
+    func receiveUnlocked(_ remote: RemoteDraft, sent: DraftDocument? = nil) throws {
+        guard remote.conflictBranches.allSatisfy({ $0.draft.matches(remote.draft) })
+        else { throw InboxError.wrongAccount }
+        try updateUnlocked(remote.draft) { $0.reconcile(remote, sent: sent) }
     }
 
     public func saveViewport(_ viewport: DraftViewport, for draft: DraftDocument) throws {
@@ -188,16 +199,24 @@ public final class DraftFileStore: Sendable {
         _ draft: DraftDocument, initiallyUnsynced: Bool = true,
         _ change: (inout LocalDraftRecord) throws -> Void
     ) throws -> LocalDraftRecord {
+        try account.coordinated {
+            try updateUnlocked(draft, initiallyUnsynced: initiallyUnsynced, change)
+        }
+    }
+
+    @discardableResult
+    private func updateUnlocked(
+        _ draft: DraftDocument, initiallyUnsynced: Bool = true,
+        _ change: (inout LocalDraftRecord) throws -> Void
+    ) throws -> LocalDraftRecord {
         guard draft.accountId == account.accountId else { throw InboxError.wrongAccount }
         let url = account.draft(draft.requestId, revision: draft.baseRevision)
-        return try account.access {
-            var record = try account.load(LocalDraftRecord.self, at: url)
-                ?? LocalDraftRecord(draft: draft, unsynced: initiallyUnsynced)
-            guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
-            try change(&record)
-            try account.write(record, to: url)
-            return record
-        }
+        var record = try account.load(LocalDraftRecord.self, at: url)
+            ?? LocalDraftRecord(draft: draft, unsynced: initiallyUnsynced)
+        guard record.draft.matches(draft) else { throw InboxError.wrongAccount }
+        try change(&record)
+        try account.write(record, to: url)
+        return record
     }
 }
 

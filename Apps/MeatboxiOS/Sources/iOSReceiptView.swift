@@ -38,7 +38,7 @@ struct IOSReaderDestination: View {
                     }
             } else if detail.status.editable || correcting.wrappedValue {
                 IOSRequestReaderView(store: store, request: request, files: app.attachments,
-                                     transport: app.sessions.transport,
+                                     transport: app.sessions?.transport,
                                      allowLiveActivity: !app.interactiveDemo,
                                      correcting: correcting, base: editing,
                                      retarget: retarget, advance: advance)
@@ -99,7 +99,7 @@ struct IOSReceiptView: View {
     }
 
     var body: some View {
-        ReceiptContent(request: request, store: store, transport: app.sessions.transport,
+        ReceiptContent(request: request, store: store, transport: app.sessions?.transport,
                        files: app.attachments,
                        change: change, replace: { app.path.append($0) },
                        evidence: { original, item in

@@ -75,7 +75,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_: UIScene) {
         guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
-        coordinator.startLiveSync()
+        Task {
+            try? await coordinator.inbox?.reloadFromDisk()
+            coordinator.startLiveSync()
+        }
         coordinator.monitorApprovals()
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
@@ -108,7 +111,11 @@ private struct InboxRoot: View {
             scheme == .dark ? .dark : .light, increasedContrast: contrast == .increased
         ))
         Group {
-            if !app.pairing, let store = app.inbox {
+            if let storageError = app.storageError {
+                ContentUnavailableView("Shared storage unavailable",
+                                       systemImage: "externaldrive.badge.exclamationmark",
+                                       description: Text(storageError))
+            } else if !app.pairing, let store = app.inbox {
                 IOSInboxView(app: app, store: store)
                     .id(ObjectIdentifier(store))
             } else if app.starting {
