@@ -38,7 +38,14 @@ pub enum Delivery {
     Unavailable,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PushKind {
+    Alert,
+    Clear,
+}
+
 pub struct Notification {
+    pub kind: PushKind,
     pub platform: String,
     pub environment: String,
     pub token_hex: String,
@@ -162,6 +169,10 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
                 "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=?",
                 params![account.account_id, owner.credential_id],
             )?;
+            conn.execute(
+                "DELETE FROM push_clears WHERE account_id=? AND credential_id=?",
+                params![account.account_id, owner.credential_id],
+            )?;
         }
         Ok(StatusCode::NO_CONTENT.into_response())
     })
@@ -185,7 +196,7 @@ async fn remove(auth: Auth, Query(removal): Query<Removal>) -> Result<Response> 
     auth.run(move |conn, account, owner| {
         owner.require_owner()?;
         let args = params![account.account_id, owner.credential_id, removal.device_id];
-        for table in ["push_active_reviews", "push_deliveries"] {
+        for table in ["push_active_reviews", "push_deliveries", "push_clears"] {
             conn.execute(
                 &format!(
                     "DELETE FROM {table} WHERE account_id=?1 AND (credential_id=?2
@@ -282,6 +293,10 @@ pub(super) fn enqueue(
     artifact: bool,
 ) -> Result<()> {
     conn.execute(
+        "DELETE FROM push_clears WHERE account_id=?1 AND request_id=?2",
+        params![account, rid],
+    )?;
+    conn.execute(
         "INSERT INTO push_deliveries
          SELECT account_id, credential_id, ?2, ?3,
             CASE WHEN c.expires_at_ms > ?6 THEN ?6 + 20000 ELSE 0 END
@@ -291,6 +306,38 @@ pub(super) fn enqueue(
          AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
             AND a.credential_id=p.credential_id AND a.request_id=?2 AND a.lease_expires_at>?4)",
         params![account, rid, seq, now(), artifact, events::now_ms()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn enqueue_clear(
+    conn: &Connection,
+    request: &meatbox_core::DecisionRequest,
+    seq: i64,
+    exclude: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO push_clears
+         SELECT p.account_id,p.credential_id,?2,?3,?4,?5
+         FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
+         WHERE p.account_id=?1 AND p.push_enabled AND p.token_hex IS NOT NULL
+         AND p.revoked_at IS NULL AND c.revoked_at IS NULL
+         AND (c.expires_at IS NULL OR c.expires_at>?6)
+         AND NOT (?7 AND p.quiet_artifacts_muted)
+         AND (?8 IS NULL OR p.credential_id!=?8)",
+        params![
+            request.authority.recipient_id.as_str(),
+            request.identity.request_id.as_str(),
+            request.revision.revision,
+            seq,
+            request.revision.updated_at.to_string(),
+            now(),
+            matches!(
+                request.interaction,
+                meatbox_core::InteractionSpec::Artifact(_)
+            ),
+            exclude
+        ],
     )?;
     Ok(())
 }
@@ -404,6 +451,7 @@ fn job(
         });
     }
     Ok(Some(Notification {
+        kind: PushKind::Alert,
         platform,
         environment: r.get(1)?,
         token_hex: r.get(2)?,
@@ -419,13 +467,101 @@ fn job(
     }))
 }
 
+fn clear_job(
+    conn: &Connection,
+    account: &Account,
+    credential_id: &str,
+    request_id: &str,
+    revision: u32,
+    seq: i64,
+    updated_at: &str,
+) -> Result<Option<Notification>> {
+    let row = conn
+        .query_row(
+            "SELECT p.platform,p.environment,p.token_hex,p.rotated_at,p.registered_at
+             FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
+             WHERE p.account_id=?1 AND p.credential_id=?2 AND p.push_enabled
+             AND p.token_hex IS NOT NULL AND p.revoked_at IS NULL
+             AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>?3)
+             AND NOT EXISTS (SELECT 1 FROM notifiable_requests r
+                WHERE r.account_id=?1 AND r.request_id=?4)
+             AND NOT EXISTS (SELECT 1 FROM notification_intents n WHERE n.request_id=?4)",
+            params![account.account_id, credential_id, now(), request_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((platform, environment, token_hex, rotated_at, registered_at)) = row else {
+        return Ok(None);
+    };
+    let badge: i64 = conn.query_row(
+        "SELECT count(*) FROM actionable_requests WHERE account_id=?",
+        [account.account_id.as_str()],
+        |r| r.get(0),
+    )?;
+    Ok(Some(Notification {
+        kind: PushKind::Clear,
+        platform,
+        environment,
+        token_hex,
+        request_id: request_id.to_owned(),
+        payload: json!({"aps":{"badge":badge,"content-available":1},
+            "accountId":account.account_id,"requestId":request_id,"revision":revision,
+            "eventSeq":seq,"updatedAt":updated_at}),
+        expires_at: Some(0),
+        credential_id: credential_id.to_owned(),
+        rotated_at,
+        registered_at,
+        event_seq: seq,
+    }))
+}
+
+fn expire_due(conn: &Connection, account: &Account) -> Result<Option<i64>> {
+    let at = inbox::clock()?;
+    let mut next = None;
+    let rows = conn
+        .prepare(
+            "SELECT request_json FROM active_requests
+             WHERE account_id=?1 AND published
+             AND request_json->>'$.revision.state' IN ('open','waitingForReply')
+             AND request_json->>'$.revision.expiresAt' IS NOT NULL",
+        )?
+        .query_map([account.account_id.as_str()], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for raw in rows {
+        let mut request: meatbox_core::DecisionRequest = serde_json::from_str(&raw)?;
+        let end: meatbox_core::Timestamp = request.revision.expires_at.ok_or(INTERNAL)?;
+        if at >= end {
+            request.revision.state = meatbox_core::RequestState::Expired;
+            request.outcome = Some(meatbox_core::TerminalOutcome::Expired);
+            request.revision.updated_at = at.max(request.revision.updated_at);
+            events::retire(conn, request.identity.request_id.as_str(), None)?;
+            inbox::save_settlement(conn, &request, None)?;
+        } else {
+            let wait_ms =
+                ((end.unix_nanos() - at.unix_nanos() + 999_999) / 1_000_000).max(1) as u64;
+            let wake = events::now_ms().saturating_add(wait_ms as i64);
+            next = Some(next.map_or(wake, |old: i64| old.min(wake)));
+        }
+    }
+    Ok(next)
+}
+
 async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
     let pushes = db.clone();
     db.clone()
         .transaction(Access::Write, move |conn, account| {
             let mut claimed = Vec::new();
+            let expiry_wakeup = expire_due(conn, account)?;
             let now = events::now_ms();
-            let earliest = conn.query_row(
+            let delivery_earliest = conn.query_row(
                 "SELECT min(not_before_ms) FROM push_deliveries
                  WHERE account_id=? AND not_before_ms>?",
                 params![account.account_id, now],
@@ -449,6 +585,45 @@ async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
                     None => dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?,
                 }
             }
+            let mut statement = conn.prepare(
+                "SELECT credential_id,request_id,revision,event_seq,updated_at FROM push_clears
+                 WHERE account_id=?1 ORDER BY rowid",
+            )?;
+            let clears = statement
+                .query_map([account.account_id.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (credential_id, request_id, revision, seq, updated_at) in clears {
+                let Some(claim) = Claim::take(&pushes, &credential_id, &request_id) else {
+                    continue;
+                };
+                match clear_job(
+                    conn,
+                    account,
+                    &credential_id,
+                    &request_id,
+                    revision,
+                    seq,
+                    &updated_at,
+                )? {
+                    Some(job) => claimed.push((job, claim)),
+                    None => {
+                        dequeue_clear(conn, &account.account_id, &credential_id, &request_id, seq)?
+                    }
+                }
+            }
+            let earliest = match (expiry_wakeup, delivery_earliest) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (Some(value), None) | (None, Some(value)) => Some(value),
+                (None, None) => None,
+            };
             Ok(((claimed, earliest), true))
         })
         .await
@@ -457,6 +632,21 @@ async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
 fn dequeue(conn: &Connection, account: &str, credential: &str, rid: &str, seq: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=? AND request_id=?
+         AND event_seq=?",
+        params![account, credential, rid, seq],
+    )?;
+    Ok(())
+}
+
+fn dequeue_clear(
+    conn: &Connection,
+    account: &str,
+    credential: &str,
+    rid: &str,
+    seq: i64,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM push_clears WHERE account_id=? AND credential_id=? AND request_id=?
          AND event_seq=?",
         params![account, credential, rid, seq],
     )?;
@@ -482,13 +672,22 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
     let claim = db
         .transaction(Access::Write, move |conn, account| {
             let account = &account.account_id;
-            dequeue(
-                conn,
-                account,
-                &job.credential_id,
-                &job.request_id,
-                job.event_seq,
-            )?;
+            match job.kind {
+                PushKind::Alert => dequeue(
+                    conn,
+                    account,
+                    &job.credential_id,
+                    &job.request_id,
+                    job.event_seq,
+                )?,
+                PushKind::Clear => dequeue_clear(
+                    conn,
+                    account,
+                    &job.credential_id,
+                    &job.request_id,
+                    job.event_seq,
+                )?,
+            }
             if let Some(status) = status {
                 conn.execute(
                     "UPDATE push_registrations SET last_apns_status=?1,last_apns_reason=?8,

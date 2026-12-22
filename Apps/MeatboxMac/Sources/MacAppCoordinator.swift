@@ -330,8 +330,13 @@ extension MacAppCoordinator {
 }
 
 extension MacAppCoordinator {
-    func application(_: NSApplication, didReceiveRemoteNotification _: [String: Any]) {
-        Task { await workspace.refresh() }
+    func application(_: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        Task {
+            let event = NotificationEvent(userInfo: userInfo).flatMap {
+                $0.accountId == workspace.current?.id ? $0 : nil
+            }
+            await workspace.refresh(for: event)
+        }
     }
 
     private func observeAttention() {

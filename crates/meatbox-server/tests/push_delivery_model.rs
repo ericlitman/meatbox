@@ -1116,3 +1116,427 @@ async fn re_paired_device_supersedes_its_earlier_credentials_registration() {
     assert_eq!(push_rows(&inbox, "push_registrations", &first_id).await, 1);
     assert_eq!(push_rows(&inbox, "push_registrations", &other_id).await, 1);
 }
+
+fn is_clear(payload: &Value) -> bool {
+    payload["aps"]["content-available"] == 1
+}
+
+async fn two_devices(provider: &Arc<MockPushProvider>) -> (Inbox, Client, Client) {
+    let inbox = provider.inbox().await;
+    let (other, _) = inbox.owner.issue("owner_device").await;
+    let (publisher, _) = inbox.owner.issue("publisher").await;
+    inbox.owner.register("aa").await;
+    other.register_with("bb", json!({"deviceId":"other"})).await;
+    (inbox, other, publisher)
+}
+
+async fn cancel(client: &Client, rid: &str, extra: Value) {
+    let mut body = json!({"requestId":rid,"baseRevision":1,"reason":"done"});
+    body.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    client
+        .call("POST", &format!("/requests/{rid}/cancel"), body, 200)
+        .await;
+}
+
+async fn ask(client: &Client, rid: &str) -> String {
+    let body = json!({"requestId":rid,"baseRevision":1,"text":"Which shade?"});
+    let (status, receipt) = client
+        .send(
+            "POST",
+            &format!("/requests/{rid}/clarifications"),
+            Body::from(body.to_string()),
+            &[("idempotency-key", "ask-1")],
+        )
+        .await;
+    assert_eq!(status, 200, "{receipt}");
+    receipt["event"]["eventId"].as_str().unwrap().to_owned()
+}
+
+fn soon(ms: i64) -> String {
+    (time::OffsetDateTime::now_utc() + time::Duration::milliseconds(ms))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+async fn create_expiring(client: &Client, key: &str, ms: i64) -> String {
+    let mut input = command();
+    input["idempotencyKey"] = json!(key);
+    input["expiresAt"] = json!(soon(ms));
+    client.call("POST", "/requests", input, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+async fn state(client: &Client, rid: &str) -> Value {
+    client
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await["request"]["revision"]["state"]
+        .clone()
+}
+
+async fn settle(kind: &str) {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let owner = &inbox.owner;
+    let rid = publisher.create().await;
+    let next = publisher.create_with("stays-open").await;
+    assert_eq!(provider.drain(&inbox).await.len(), 4);
+    let expected: &[&str] = match kind {
+        "answered" => {
+            owner
+                .call(
+                    "POST",
+                    &format!("/requests/{rid}/answer"),
+                    submission(&rid),
+                    200,
+                )
+                .await;
+            &["bb"]
+        }
+        "ask" => {
+            ask(owner, &rid).await;
+            &["bb"]
+        }
+        "cancelled" => {
+            cancel(&publisher, &rid, json!({})).await;
+            &["aa", "bb"]
+        }
+        "superseded" => {
+            cancel(&publisher, &rid, json!({"replacementRequestId":next})).await;
+            &["aa", "bb"]
+        }
+        _ => {
+            cancel(&publisher, &rid, json!({"handledElsewhere":true})).await;
+            &["aa", "bb"]
+        }
+    };
+    let mut sent = provider.drain(&inbox).await;
+    sent.sort_by(|a, b| a.0.cmp(&b.0));
+    let page = owner.call("GET", "/sync?cursor=0", Value::Null, 200).await;
+    let seq = page["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["request"]["identity"]["requestId"] == rid.as_str())
+        .map(|c| c["seq"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    let current = owner
+        .call("GET", &format!("/requests/{rid}"), Value::Null, 200)
+        .await["request"]
+        .clone();
+    assert_eq!(
+        sent.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+    for (_, payload) in &sent {
+        assert_eq!(
+            payload,
+            &json!({"aps":{"badge":1,"content-available":1},
+                "accountId":current["authority"]["recipientId"],"requestId":rid,"revision":1,
+                "eventSeq":seq,"updatedAt":current["revision"]["updatedAt"]})
+        );
+    }
+    let expiries = provider.expiries.lock().unwrap().clone();
+    assert!(expiries[..4].iter().all(Option::is_none));
+    assert!(expiries[4..].iter().all(|expiry| *expiry == Some(0)));
+    assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn answered_card_clears_other_devices() {
+    settle("answered").await
+}
+#[tokio::test]
+async fn cancelled_card_clears_every_device() {
+    settle("cancelled").await
+}
+#[tokio::test]
+async fn superseded_card_clears_every_device() {
+    settle("superseded").await
+}
+#[tokio::test]
+async fn card_handled_elsewhere_clears_every_device() {
+    settle("handledElsewhere").await
+}
+#[tokio::test]
+async fn card_waiting_for_reply_clears_other_devices() {
+    settle("ask").await
+}
+
+#[tokio::test]
+async fn waiting_and_staged_cancellations_send_no_clear() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let rid = publisher.create().await;
+    provider.drain(&inbox).await;
+    ask(&inbox.owner, &rid).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    cancel(&publisher, &rid, json!({})).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    let mut staged = command();
+    staged["mode"] = json!("staged");
+    staged["idempotencyKey"] = json!("staged");
+    let hidden = publisher.call("POST", "/requests", staged, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    cancel(&publisher, &hidden, json!({})).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_artifact_clears_only_unmuted_devices() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, other, publisher) = two_devices(&provider).await;
+    inbox
+        .owner
+        .register_with("aa", json!({"quietArtifactsMuted":false}))
+        .await;
+    other
+        .register_with("bb", json!({"deviceId":"other","quietArtifactsMuted":true}))
+        .await;
+    let mut artifact = command();
+    artifact["interaction"] = json!({"kind":"artifact","whatChanged":"Private evidence"});
+    let rid = publisher.call("POST", "/requests", artifact, 200).await["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    cancel(&publisher, &rid, json!({})).await;
+    let sent = provider.drain(&inbox).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "aa");
+    assert!(is_clear(&sent[0].1));
+}
+
+#[tokio::test]
+async fn expired_card_is_saved_and_cleared() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let owner = &inbox.owner;
+    let rid = create_expiring(&publisher, "short", 1500).await;
+    publisher.create_with("stays-open").await;
+    assert_eq!(provider.drain(&inbox).await.len(), 4);
+    let before = owner.call("GET", "/sync/snapshot", Value::Null, 200).await["cursor"].clone();
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let sent = provider.drain(&inbox).await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent
+        .iter()
+        .all(|p| is_clear(&p.1) && p.1["aps"]["badge"] == 1 && p.1["requestId"] == rid));
+    let page = owner
+        .call("GET", &format!("/sync?cursor={before}"), Value::Null, 200)
+        .await;
+    assert_eq!(page["changes"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(
+        page["changes"][0]["request"]["revision"]["state"],
+        "expired"
+    );
+    assert_eq!(state(owner, &rid).await, "expired");
+    let error = owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            409,
+        )
+        .await;
+    assert_eq!(error["code"], "expired");
+}
+
+#[tokio::test]
+async fn waiting_card_expires_without_a_second_clear() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let rid = create_expiring(&publisher, "short", 1500).await;
+    provider.drain(&inbox).await;
+    let question = ask(&inbox.owner, &rid).await;
+    assert_eq!(provider.drain(&inbox).await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert!(provider.drain(&inbox).await.is_empty());
+    assert_eq!(state(&inbox.owner, &rid).await, "expired");
+    let error = publisher
+        .call(
+            "POST",
+            &format!("/requests/{rid}/clarifications/{question}/reply"),
+            json!({"text":"late"}),
+            409,
+        )
+        .await;
+    assert_eq!(error["code"], "expired");
+}
+
+#[tokio::test]
+async fn running_server_clears_a_card_when_it_expires() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let mut far = command();
+    far["idempotencyKey"] = json!("far");
+    far["expiresAt"] = json!("2099-01-01T00:00:00Z");
+    publisher.call("POST", "/requests", far, 200).await;
+    let Inbox {
+        service,
+        owner,
+        dir: _dir,
+    } = inbox;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(service.serve(listener, async {
+        let _ = stopped.await;
+    }));
+    let rid = create_expiring(&publisher, "short", 1500).await;
+    let begun = std::time::Instant::now();
+    within(async {
+        loop {
+            let clears = provider
+                .pending
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| is_clear(&p.1) && p.1["requestId"] == rid)
+                .count();
+            if clears == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(begun.elapsed() >= Duration::from_millis(1300));
+    assert_eq!(state(&owner, &rid).await, "expired");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn card_settled_before_send_never_alerts() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let rid = publisher.create().await;
+    inbox
+        .owner
+        .call(
+            "POST",
+            &format!("/requests/{rid}/answer"),
+            submission(&rid),
+            200,
+        )
+        .await;
+    let sent = provider.drain(&inbox).await;
+    assert!(sent.iter().all(|p| p.1["aps"].get("alert").is_none()));
+    assert_eq!(sent.len(), 1);
+}
+
+#[tokio::test]
+async fn reply_drops_the_queued_clear() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let rid = publisher.create().await;
+    provider.drain(&inbox).await;
+    let question = ask(&inbox.owner, &rid).await;
+    publisher
+        .call(
+            "POST",
+            &format!("/requests/{rid}/clarifications/{question}/reply"),
+            json!({"text":"warm"}),
+            200,
+        )
+        .await;
+    let sent = provider.drain(&inbox).await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent
+        .iter()
+        .all(|p| p.1["aps"]["alert"].is_object() && !is_clear(&p.1)));
+}
+
+#[tokio::test]
+async fn in_flight_clear_precedes_the_newer_alert() {
+    let provider = Arc::new(MockPushProvider::default());
+    let (inbox, _other, publisher) = two_devices(&provider).await;
+    let rid = publisher.create().await;
+    provider.drain(&inbox).await;
+    let release = Arc::new(Notify::new());
+    *provider.stall.lock().unwrap() = Some(release.clone());
+    let question = ask(&inbox.owner, &rid).await;
+    let act = async {
+        while provider.pending.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        publisher
+            .call(
+                "POST",
+                &format!("/requests/{rid}/clarifications/{question}/reply"),
+                json!({"text":"warm"}),
+                200,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(provider
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.0 == "bb")
+            .all(|p| is_clear(&p.1)));
+        release.notify_one();
+    };
+    within(async {
+        tokio::join!(inbox.service.dispatch_pending_pushes(), act)
+            .0
+            .unwrap()
+    })
+    .await;
+    let sent = provider.pending.lock().unwrap().clone();
+    let bb: Vec<bool> = sent
+        .iter()
+        .filter(|p| p.0 == "bb")
+        .map(|p| is_clear(&p.1))
+        .collect();
+    assert_eq!(bb, [true, false]);
+}
+
+#[tokio::test]
+async fn in_flight_alert_keeps_the_later_clear() {
+    let provider = Arc::new(MockPushProvider::default());
+    let release = Arc::new(Notify::new());
+    *provider.stall.lock().unwrap() = Some(release.clone());
+    let inbox = provider.inbox().await;
+    let (other, _) = inbox.owner.issue("owner_device").await;
+    other.register_with("bb", json!({"deviceId":"other"})).await;
+    let rid = inbox.owner.create().await;
+    let act = async {
+        while provider.pending.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        inbox
+            .owner
+            .call(
+                "POST",
+                &format!("/requests/{rid}/answer"),
+                submission(&rid),
+                200,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(provider.pending.lock().unwrap().len(), 1);
+        release.notify_one();
+    };
+    within(async {
+        tokio::join!(inbox.service.dispatch_pending_pushes(), act)
+            .0
+            .unwrap()
+    })
+    .await;
+    let kinds: Vec<bool> = provider
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| is_clear(&p.1))
+        .collect();
+    assert_eq!(kinds, [false, true]);
+}
