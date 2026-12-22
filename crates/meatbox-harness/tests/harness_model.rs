@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::{fs, thread};
+use tear_pbt::Arbitrary;
 
 fn adapter(t3: bool, owner: u8) -> Box<dyn HarnessAdapter> {
     let id = format!("worker-{owner}");
@@ -28,7 +29,15 @@ fn adapter(t3: bool, owner: u8) -> Box<dyn HarnessAdapter> {
 }
 
 #[tear_pbt::test]
-fn harness_handoff_and_delivery_model(t3: bool, steps: u16) {
+fn harness_handoff_and_delivery_model() {
+    tear_pbt::property((bool::arbitrary(), u16::arbitrary()), |_, (t3, steps)| {
+        check_harness_handoff_and_delivery_model(t3, steps)
+    })
+    .suppress_health_check(tear_pbt::HealthCheck::TooSlow)
+    .check();
+}
+
+fn check_harness_handoff_and_delivery_model(t3: bool, steps: u16) {
     let nonce = StandaloneHarnessAdapter::default()
         .resolve_identity()
         .unwrap();

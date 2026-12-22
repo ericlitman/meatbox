@@ -210,6 +210,18 @@ public extension HTTPInboxTransport {
         }
     }
 
+    internal func sendOptional(_ request: URLRequest, accepting: Int = 200) async throws -> Data? {
+        let origin = destination
+        let (data, response) = try await session.data(for: request, delegate: TransferDelegate())
+        let http = response as? HTTPURLResponse
+        if http?.statusCode == 404, http?.value(forHTTPHeaderField: "X-Meatbox-Account-Id") == nil {
+            return nil
+        }
+        let status = try await verified(response, for: request, sentTo: origin).statusCode
+        guard status == accepting else { throw InboxError.rejected(status, "http_error") }
+        return data
+    }
+
     internal func send(
         _ request: URLRequest, accepting: Set<Int> = [200], file: URL? = nil
     ) async throws -> (Data, HTTPURLResponse) {

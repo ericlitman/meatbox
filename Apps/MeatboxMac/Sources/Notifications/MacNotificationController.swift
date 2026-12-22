@@ -32,13 +32,52 @@ final class MacNotificationController: NotificationController {
 
     init(
         client: AppleNotificationCenter, transport: any PushInboxTransport, deviceId: DeviceId,
-        foreground: @escaping @MainActor () -> Bool,
-        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?,
-        store: InboxStore?, refreshInbox: (@MainActor (NotificationEvent?) async -> Bool)? = nil
+        workspace: MacWorkspace,
+        transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)?
     ) {
+        let store = workspace.store
+        let probes = CardReadinessProbes.app(
+            summaries: workspace.summaries,
+            attachments: workspace.media
+        )
         super.init(transport: transport, center: client, deviceId: deviceId,
                    platform: .macos, environment: Self.environment,
-                   foreground: foreground, transportFor: transportFor,
-                   store: store, refreshInbox: refreshInbox)
+                   foreground: { [weak workspace] in
+                       NSApp.isActive || workspace?.coordinator?.panel.active == true
+                   }, transportFor: transportFor,
+                   store: store, refreshInbox: { [weak workspace, weak store] event in
+                       guard let workspace, let store,
+                             workspace.store === store else { return false }
+                       return await workspace.refresh(for: event)
+                   }, readiness: CardReadinessCoordinator(probes: probes))
+    }
+}
+
+extension MacWorkspace {
+    func startLiveSync() {
+        guard !preview, liveSync == nil, let store, let transport else { return }
+        liveSync = LiveSyncSession(
+            store: store, transport: transport,
+            notifications: notifications,
+            refresh: { [weak self, weak store] in
+                guard let self, let store, self.store === store else { return false }
+                return await refresh()
+            }
+        )
+        liveSync?.start()
+    }
+
+    func stopLiveSync() {
+        liveSync?.stop()
+        liveSync = nil
+    }
+
+    func wake() {
+        stopLiveSync()
+        if store == nil || preview {
+            Task { await refresh() }
+        } else if !switching {
+            startLiveSync()
+        }
     }
 }

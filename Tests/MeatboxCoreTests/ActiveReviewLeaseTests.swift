@@ -26,16 +26,20 @@ import Testing
     await controller.resumeReview()
     #expect(controller.state.review?.requestId == first)
     let asserted = await server.leases.count
-    try await Task.sleep(for: .milliseconds(200))
+    await server.waitForLeases(asserted + 1)
     let leases = await server.leases
     let changes = leases.enumerated()
         .filter { $0.offset == 0 || leases[$0.offset - 1] != $0.element }
     #expect(changes.map(\.element) == [first, second, first, nil, first])
     #expect(leases.count > asserted && leases.last == first)
+    let renewal = try #require(controller.renewal)
     await controller.readerDismissed(surface: left)
+    #expect(renewal.isCancelled)
+    #expect(controller.renewal == nil)
     #expect(controller.state.review == nil)
     let settled = await server.leases.count
-    try await Task.sleep(for: .milliseconds(120))
+    await renewal.value
+    #expect(await server.leases.last == .some(nil))
     #expect(await server.leases.count == settled)
 }
 
@@ -50,6 +54,7 @@ import Testing
     await controller.leaveAccount()
     await controller.setActiveReview(request.identity.requestId, surface: UUID())
     await controller.resumeReview()
+    await server.waitForLeases(2)
     #expect(await server.leases == [request.identity.requestId, nil])
     #expect(controller.state.review == nil)
 }

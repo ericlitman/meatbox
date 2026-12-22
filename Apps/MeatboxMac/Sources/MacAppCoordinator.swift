@@ -30,8 +30,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         if Bundle.main.bundleURL.pathExtension == "app" {
             workspace.alerts = AppleNotificationCenter(UNUserNotificationCenter.current()) {
                 NSApplication.shared.registerForRemoteNotifications()
-            } received: { [weak self] event in
-                await self?.workspace.refresh(for: event) ?? false
             }
         }
         workspace.shortcut.invoke = { [weak self] in self?.togglePanel() }
@@ -45,9 +43,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
             restored = true
             updateAttention()
             openQueuedLinks()
-            await workspace.refresh()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            if workspace.preview || workspace.store == nil {
                 await workspace.refresh()
             }
         }
@@ -289,7 +285,7 @@ extension MacAppCoordinator {
 
     @objc private func wake() {
         displaysChanged()
-        Task { await workspace.refresh() }
+        workspace.wake()
     }
 
     @objc private func displaysChanged() {

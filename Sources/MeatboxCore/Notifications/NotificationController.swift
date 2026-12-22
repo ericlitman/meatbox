@@ -28,6 +28,8 @@ open class NotificationController: NSObject {
     private var cleanedUp = false
     private var removal: Task<Bool, Never>?
     private var reconnectRequested = false
+    let readiness: CardReadinessCoordinator
+    var pendingAlerts: [RequestId: PendingAlert] = [:]
     var tapGeneration = 0
     let leaseRenewal: Duration
     var reviews: [SurfaceReview] = []
@@ -41,8 +43,10 @@ open class NotificationController: NSObject {
         transportFor: @escaping @MainActor (AccountId) -> (any PushInboxTransport)? = { _ in nil },
         leaseRenewal: Duration = .seconds(60), store: InboxStore? = nil,
         refreshInbox: (@MainActor (NotificationEvent?) async -> Bool)? = nil,
+        readiness: CardReadinessCoordinator = CardReadinessCoordinator(),
         now: @escaping @MainActor () -> Date = Date.init
     ) {
+        self.readiness = readiness
         self.store = store
         refreshStore = refreshInbox
         self.now = now
@@ -214,6 +218,10 @@ public extension NotificationController {
 
     func deactivate() {
         activeAccountId = nil
+        for pending in pendingAlerts.values {
+            pending.task?.cancel()
+        }
+        pendingAlerts.removeAll()
         registrationGeneration += 1
         state.review = nil
         route = nil

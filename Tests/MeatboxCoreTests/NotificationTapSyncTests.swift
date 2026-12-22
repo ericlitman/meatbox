@@ -219,6 +219,10 @@ struct NotificationTapSyncTests {
         await harness.server.release()
         await slow.value
         #expect(harness.controller.route == route)
+        await harness.server.waitForChangeCall(3)
+        while harness.store.refreshing {
+            await Task.yield()
+        }
         await harness.checkPulls(3)
     }
 

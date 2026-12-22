@@ -156,8 +156,10 @@ you do not recognize.
 ## Optional delivery services
 
 Without [APNs](signing-and-packaging.md#configure-apns), there is no remote push alert or
-background push wake. The Mac app refreshes periodically. On iPhone, bring the app to the
-foreground or pull to refresh. Requests and answers remain available on the server.
+background push wake. The running Mac app and foreground iPhone app use
+[live sync](contract.md#live-inbox-alerts) and can show local alerts with notification
+permission. With an older server that lacks live sync, they poll every 15 seconds and
+leave alerts to APNs.
 
 Without T3 Code, use `meatbox ask --file "$sample" --harness standalone` with a
 [creation manifest](../fixtures/synthetic/walkthrough/manifest.json). Bootstrap creates no
