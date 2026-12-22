@@ -1,7 +1,44 @@
+#if os(macOS)
+    import AppKit
+    import UniformTypeIdentifiers
+#endif
 import Foundation
 @testable import MeatboxCore
 import Testing
 import UserNotifications
+
+#if os(macOS)
+    @Test func macOSAlertSoundResolvesInAppBundle() throws {
+        #expect(NotificationSound.alert == "paper.aiff")
+        let ext = URL(fileURLWithPath: NotificationSound.alert).pathExtension
+        let soundType = try #require(UTType(filenameExtension: ext))
+        let accepted = NSSound.soundUnfilteredTypes.compactMap { UTType($0) }
+        #expect(accepted.contains { soundType.conforms(to: $0) })
+
+        let repositoryRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = repositoryRoot.appending(path: "Apps/Sounds/\(NotificationSound.alert)")
+        let appURL = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString).appending(path: "MeatboxTest.app")
+        let resourcesURL = appURL.appending(path: "Contents/Resources")
+        try FileManager.default.createDirectory(at: resourcesURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent()) }
+
+        let infoURL = appURL.appending(path: "Contents/Info.plist")
+        let info: NSDictionary = [
+            "CFBundleIdentifier": "com.meatbox.test",
+            "CFBundlePackageType": "APPL",
+        ]
+        try info.write(to: infoURL)
+        let destination = resourcesURL.appending(path: NotificationSound.alert)
+        try FileManager.default.copyItem(at: source, to: destination)
+
+        let bundle = try #require(Bundle(url: appURL))
+        let resolved = try #require(bundle.path(forSoundResource: NotificationSound.alert))
+        #expect(URL(fileURLWithPath: resolved).standardizedFileURL == destination
+            .standardizedFileURL)
+    }
+#endif
 
 @Test @MainActor func foregroundSoundPreservesVisualPresentation() {
     #expect(AppleNotificationCenter.presentationOptions(soundsEnabled: false) == [.banner, .list])
