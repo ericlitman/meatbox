@@ -8,7 +8,7 @@ purchase, or tell an agent what to fix. Your answer goes back to the thread that
 ## Run on Mac
 
 You need macOS 15 or later. Download
-[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.1.2/Meatbox.dmg), open
+[Meatbox.dmg](https://github.com/ericlitman/meatbox/releases/download/v0.1.6/Meatbox.dmg), open
 it, drag **Meatbox** to Applications, and open it.
 
 Or install it with Homebrew.
@@ -36,13 +36,13 @@ You need macOS 15 or later and Xcode 16 or later. You do not need Rust. Run thes
 the repository root to download the prebuilt helper, build the Mac app, and launch it.
 
 ```sh
-sh scripts/install.sh --version v0.1.2 --install-dir target/release
+sh scripts/install.sh --version v0.1.6 --install-dir target/release
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
   -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 open DerivedData/Build/Products/Debug/Meatbox.app
 ```
 
-If your checkout changes the Rust code after `v0.1.2`, build the helper from source instead, as
+If your checkout changes the Rust code after `v0.1.6`, build the helper from source instead, as
 [Docs and development](#docs-and-development) describes. A local ad-hoc build runs the server only
 while Meatbox stays open.
 
@@ -83,8 +83,8 @@ T3 Code agents call Meatbox's HTTP MCP tools directly. Read the
 
 ## Pair an iPhone
 
-Build and install the iPhone app for your Apple team with
-[Signing and packaging](docs/signing-and-packaging.md).
+Install the beta from [TestFlight](https://testflight.apple.com/join/sPZmghw7). To build it for your
+own Apple team, follow [Signing and packaging](docs/signing-and-packaging.md).
 
 Your iPhone needs an HTTPS address it can reach. If you use Tailscale, connect both devices to
 your tailnet. On your Mac, open **Settings**, then **Advanced**, then **Local Service**. Choose
@@ -127,8 +127,8 @@ Install the prebuilt binary and bundled skill on another Mac or Linux host witho
 ```sh
 installer=$(mktemp) &&
   curl -fsSL -o "$installer" \
-    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.2/scripts/install.sh &&
-  sh "$installer" --version v0.1.2 &&
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.6/scripts/install.sh &&
+  sh "$installer" --version v0.1.6 &&
   "$HOME/.local/bin/meatbox" install &&
   rm "$installer"
 ```
