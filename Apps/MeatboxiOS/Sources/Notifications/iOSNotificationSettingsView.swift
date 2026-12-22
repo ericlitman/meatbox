@@ -11,6 +11,7 @@ struct IOSNotificationSettingsView: View {
                 Text(controller.state.statusText)
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            .task { await controller.refreshStatus() }
             if controller.state.canRetry {
                 Button("Retry") { Task { await controller.retry() } }
             }

@@ -221,37 +221,67 @@ private struct NotificationModel {
     #expect(state.statusText == "Turning off…")
 }
 
-private func capability(available: Bool, provider: String = "configured") throws -> PushStatus {
-    let data = Data("""
-    {"pushAvailable":\(available),"registered":true,"pushEnabled":true,
-    "providerStatus":"\(provider)"}
-    """.utf8)
-    return try JSONDecoder().decode(PushStatus.self, from: data)
-}
-
-@Test func deliveryNeedsAuthorizedRegistrationAndServerPush() throws {
+@Test func deliveryNeedsAuthorizedRegistrationAndServerPush() {
     var state = NotificationState()
     state.permission = .authorized
-    state.capability = try capability(available: true)
+    func capability(
+        _ provider: PushStatus.Provider, _ code: Int? = nil,
+        available: Bool = true, registered: Bool = true
+    ) -> PushStatus {
+        PushStatus(pushAvailable: available, providerStatus: provider, registered: registered,
+                   pushEnabled: registered, lastApnsAcceptedAt: nil, lastApnsStatus: code)
+    }
+    state.capability = capability(.configured)
     #expect(state.statusText != "On")
-    for registration in [PushRegistrationState.registering, .unavailable, .missingEntitlement] {
+    for registration in [PushRegistrationState.registering, .missingEntitlement] {
         state.registration = registration
         #expect(state.statusText != "On")
     }
-    state.registration = .registered
-    #expect(state.statusText == "On")
-    state.capability = nil
-    #expect(state.canRetry)
-    state.capability = try capability(available: false)
-    #expect(state.statusText == "This server isn’t sending alerts")
-    state.capability = try capability(available: true, provider: "disabled")
-    #expect(state.statusText == "This server isn’t sending alerts")
-    state.capability = try capability(available: true, provider: "failed")
-    #expect(state.canRetry)
+    state.registration = .unavailable
     #expect(state.statusText == "Couldn’t register")
-    state.capability = try capability(available: true)
-    #expect(!state.canRetry)
-    #expect(state.statusText == "On")
+    state.registration = .registered
+    let rows = [
+        (nil as PushStatus?, "Couldn’t register", true),
+        (capability(.configured, available: false), "This server isn’t sending alerts", false),
+        (capability(.disabled), "This server isn’t sending alerts", false),
+        (capability(.configured, registered: false), "Couldn’t register", true),
+        (capability(.failed, 400), "Apple rejected alerts (HTTP 400)", true),
+        (capability(.unregistered, 410, registered: false),
+         "Apple rejected this device token (HTTP 410)", true),
+        (capability(.failed, 503), "Apple push service unavailable (HTTP 503)", true),
+        (capability(.failed), "Couldn’t reach Apple push service", true),
+        (capability(.configured, 200), "On", false),
+    ]
+    for (status, message, retry) in rows {
+        state.capability = status
+        #expect(state.statusText == message)
+        #expect(state.canRetry == retry)
+    }
+}
+
+@Test @MainActor func staleStatusCannotOverwriteNewerState() async throws {
+    let transitions: [(@MainActor (NotificationController) async -> Void, PushStatus.Provider?)] = [
+        ({ await $0.refreshStatus() }, .unregistered),
+        ({ await $0.didRegister(Data([2])) }, .unregistered),
+        ({ await $0.disconnect() }, nil),
+    ]
+    for (transition, expected) in transitions {
+        let harness = try ControllerHarness()
+        let controller = harness.controller
+        await harness.register()
+        await harness.server.holdNextStatus()
+        let slow = Task { await controller.refreshStatus() }
+        while await harness.server.holdingStatus {
+            await Task.yield()
+        }
+        await harness.server.invalidateToken()
+        await transition(controller)
+        await harness.server.release()
+        await slow.value
+        await harness.server.failStatus()
+        await controller.refreshStatus()
+        #expect(controller.state.capability?.providerStatus == expected)
+    }
 }
 
 @Test func notificationCopyTable() throws {

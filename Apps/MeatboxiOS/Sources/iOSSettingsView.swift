@@ -75,7 +75,13 @@ struct IOSSettingsView: View {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
                     Button("Add Device") { showingCode = true }
-                    Button("Refresh") { run { await app.refresh(); await checkHealth() } }
+                    Button("Refresh") {
+                        run {
+                            await app.refresh()
+                            await app.notifications?.refreshStatus()
+                            await checkHealth()
+                        }
+                    }
                     DisclosureGroup("Connection details") {
                         if checking {
                             ProgressView("Checking connection…")

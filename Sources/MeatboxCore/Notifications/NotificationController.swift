@@ -20,6 +20,7 @@ open class NotificationController: NSObject {
     var cache = InboxCache()
     private var writes: Task<Void, Never>?
     private var registrationGeneration = 0
+    private var statusGeneration = 0
     private var checkingPermission = false
     private var reconnecting = false
     private var cleanedUp = false
@@ -128,6 +129,7 @@ open class NotificationController: NSObject {
                 self.removals.remove(self.transport.accountId)
                 let status = try? await self.transport.notificationStatus()
                 guard generation == self.registrationGeneration else { return }
+                self.statusGeneration += 1
                 self.state.capability = status
                 self.state.registration = .registered
             } catch {
@@ -178,6 +180,7 @@ public extension NotificationController {
     func deactivate() {
         activeAccountId = nil
         registrationGeneration += 1
+        statusGeneration += 1
         state.review = nil
         route = nil
         reviews = []
@@ -207,6 +210,7 @@ public extension NotificationController {
     private func performRemoval(expected: Int) async -> Bool {
         guard expected == registrationGeneration else { return false }
         registrationGeneration += 1
+        statusGeneration += 1
         token = nil
         let generation = registrationGeneration
         state.registration = .removalPending
@@ -260,13 +264,21 @@ public extension NotificationController {
         }
         guard activeAccountId != nil else { return }
         await requestRegistration()
-        let generation = registrationGeneration
-        if state.registration == .registered {
-            let status = try? await transport.notificationStatus()
-            guard generation == registrationGeneration else { return }
-            state.capability = status
-        }
+        await refreshStatus()
         guard let refreshed = await refreshedCache() else { return }
         await reconcile(refreshed, freshness: .live)
+    }
+
+    func refreshStatus() async {
+        guard activeAccountId != nil, state.registration == .registered else { return }
+        let generation = registrationGeneration
+        statusGeneration += 1
+        let statusGen = statusGeneration
+        let status = try? await transport.notificationStatus()
+        guard generation == registrationGeneration, statusGen == statusGeneration,
+              activeAccountId != nil, state.registration == .registered else { return }
+        if let status {
+            state.capability = status
+        }
     }
 }

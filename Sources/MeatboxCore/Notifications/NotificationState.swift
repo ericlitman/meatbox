@@ -139,20 +139,29 @@ public extension NotificationState {
         if permission == .denied {
             return platform == .ios ? "Blocked by iOS" : "Blocked by macOS"
         }
-        if registration == .removalPending {
-            return "Turning off…"
-        }
         switch registration {
+        case .removalPending: return "Turning off…"
         case .missingEntitlement:
             return "Alerts need the App Store or TestFlight build."
         case .unavailable: return "Couldn’t register"
-        case .disabled, .registering, .removalPending: return "Connecting to notifications…"
+        case .disabled, .registering: return "Connecting to notifications…"
         case .registered: break
+        }
+        guard let capability else { return "Couldn’t register" }
+        guard serverSending else { return "This server isn’t sending alerts" }
+        if capability.providerStatus == .unregistered {
+            return "Apple rejected this device token (HTTP 410)"
+        }
+        if capability.providerStatus == .failed {
+            guard let code = capability.lastApnsStatus else {
+                return "Couldn’t reach Apple push service"
+            }
+            return code >= 500 ? "Apple push service unavailable (HTTP \(code))"
+                : "Apple rejected alerts (HTTP \(code))"
         }
         if canRetry {
             return "Couldn’t register"
         }
-        guard serverSending else { return "This server isn’t sending alerts" }
         if permission == .provisional {
             return "Delivered quietly"
         }

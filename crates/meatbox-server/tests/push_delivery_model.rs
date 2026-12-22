@@ -20,6 +20,20 @@ use tokio::sync::Notify;
 
 const APNS_PAYLOAD_LIMIT: usize = 4096;
 
+const ACCEPTED: Delivery = Delivery::Response {
+    status: StatusCode::OK,
+    reason: None,
+    timestamp_ms: None,
+};
+
+fn unregistered(timestamp_ms: Option<i64>) -> Delivery {
+    Delivery::Response {
+        status: StatusCode::GONE,
+        reason: Some("Unregistered".into()),
+        timestamp_ms,
+    }
+}
+
 #[derive(Default)]
 struct MockPushProvider {
     pause: Option<(Notify, Notify)>,
@@ -49,7 +63,7 @@ impl PushProvider for MockPushProvider {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Delivery::Response(StatusCode::OK))
+                .unwrap_or(ACCEPTED)
         })
     }
 }
@@ -334,9 +348,13 @@ async fn token_repairing_revoke_and_owners_only() {
 async fn lease_rotation_failures_and_unregistered() {
     let provider = Arc::new(MockPushProvider::default());
     provider.responses.lock().unwrap().extend([
-        Delivery::Response(StatusCode::SERVICE_UNAVAILABLE),
-        Delivery::Response(StatusCode::OK),
-        Delivery::Unregistered { timestamp_ms: None },
+        Delivery::Response {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            reason: Some("Shutdown".into()),
+            timestamp_ms: None,
+        },
+        ACCEPTED,
+        unregistered(None),
     ]);
     let inbox = provider.inbox().await;
     let owner = &inbox.owner;
@@ -346,6 +364,12 @@ async fn lease_rotation_failures_and_unregistered() {
     assert_eq!(provider.drain(&inbox).await[0].0, "bb");
     let failed = owner.status().await;
     assert_eq!(failed["lastApnsStatus"], 503);
+    assert_eq!(
+        registration_column(&inbox, "last_apns_reason")
+            .await
+            .as_deref(),
+        Some("Shutdown")
+    );
     assert!(failed["lastApnsAcceptedAt"].is_null());
     for ttl in [0, 121] {
         owner.review(Some(&rid), ttl, 400).await
@@ -357,6 +381,7 @@ async fn lease_rotation_failures_and_unregistered() {
     owner.revise(&rid, 2).await;
     assert_eq!(provider.drain(&inbox).await.len(), 1);
     let accepted = owner.status().await;
+    assert_eq!(registration_column(&inbox, "last_apns_reason").await, None);
     assert!(accepted["lastApnsAcceptedAt"].is_string());
     owner.revise(&rid, 3).await;
     assert_eq!(provider.drain(&inbox).await.len(), 1);
@@ -409,9 +434,7 @@ fn collapse_ids_are_bounded() {
 async fn late_unregistered_response_cannot_invalidate_a_rotated_token() {
     let provider = Arc::new(MockPushProvider {
         pause: Some((Notify::new(), Notify::new())),
-        responses: Mutex::new(VecDeque::from([Delivery::Unregistered {
-            timestamp_ms: None,
-        }])),
+        responses: Mutex::new(VecDeque::from([unregistered(None)])),
         ..Default::default()
     });
     let inbox = provider.inbox().await;
@@ -445,6 +468,7 @@ async fn late_unregistered_response_cannot_invalidate_a_rotated_token() {
     let status = owner.status().await;
     assert_eq!(status["registered"], true);
     assert!(status["lastApnsStatus"].is_null());
+    assert_eq!(registration_column(&inbox, "last_apns_reason").await, None);
     owner.revise(rid, 1).await;
     resume.notify_one();
     assert_eq!(provider.drain(&inbox).await[0].0, "bb");
@@ -629,14 +653,11 @@ async fn detail_hides_an_unpublished_replacement_from_peers() {
 #[tokio::test]
 async fn unregistered_before_rotation_keeps_the_registration() {
     let provider = Arc::new(MockPushProvider::default());
-    provider.responses.lock().unwrap().extend([
-        Delivery::Unregistered {
-            timestamp_ms: Some(0),
-        },
-        Delivery::Unregistered {
-            timestamp_ms: Some(i64::MAX),
-        },
-    ]);
+    provider
+        .responses
+        .lock()
+        .unwrap()
+        .extend([unregistered(Some(0)), unregistered(Some(i64::MAX))]);
     let inbox = provider.inbox().await;
     let owner = &inbox.owner;
     owner.register("aa").await;
@@ -645,6 +666,7 @@ async fn unregistered_before_rotation_keeps_the_registration() {
     let kept = owner.status().await;
     assert_eq!(kept["registered"], true);
     assert!(kept["lastApnsStatus"].is_null());
+    assert_eq!(registration_column(&inbox, "last_apns_reason").await, None);
     owner.revise(&rid, 1).await;
     assert_eq!(provider.drain(&inbox).await.len(), 1);
     let gone = owner.status().await;
@@ -727,31 +749,97 @@ async fn fresh_same_token_registration_outlives_an_older_unregistered_response()
             .responses
             .lock()
             .unwrap()
-            .push_back(Delivery::Unregistered {
-                timestamp_ms: Some(invalidated.as_millis() as i64),
-            });
+            .push_back(unregistered(Some(invalidated.as_millis() as i64)));
         resume.notify_one();
     };
     within(async { tokio::join!(provider.drain(&inbox), refresh) }).await;
     let status = owner.status().await;
     assert_eq!(status["registered"], true);
     assert!(status["lastApnsStatus"].is_null());
+    assert_eq!(registration_column(&inbox, "last_apns_reason").await, None);
 }
 
 #[tokio::test]
 async fn destination_change_resets_delivery_status() {
     let provider = Arc::new(MockPushProvider::default());
-    let inbox = provider.inbox().await;
+    let mut inbox = provider.inbox().await;
     let owner = &inbox.owner;
     owner.register("aa").await;
     owner.create().await;
     assert_eq!(provider.drain(&inbox).await.len(), 1);
-    assert_eq!(owner.status().await["lastApnsStatus"], 200);
+    let initial = owner.status().await;
+    assert_eq!(initial["lastApnsStatus"], 200);
+    let accepted = &initial["lastApnsAcceptedAt"];
+    assert!(accepted.is_string());
+    let rejected = || Delivery::Response {
+        status: StatusCode::BAD_REQUEST,
+        reason: Some("BadDeviceToken".into()),
+        timestamp_ms: None,
+    };
+    let reasonless = Delivery::Response {
+        status: StatusCode::BAD_REQUEST,
+        reason: None,
+        timestamp_ms: None,
+    };
+    for (key, delivery, code, reason) in [
+        ("rejected", rejected(), Some(400), Some("BadDeviceToken")),
+        (
+            "disabled",
+            Delivery::Disabled,
+            Some(400),
+            Some("BadDeviceToken"),
+        ),
+        ("missing", reasonless, Some(400), None),
+        ("again", rejected(), Some(400), Some("BadDeviceToken")),
+        ("offline", Delivery::Unavailable, None, None),
+        (
+            "before-rotation",
+            rejected(),
+            Some(400),
+            Some("BadDeviceToken"),
+        ),
+    ] {
+        provider.responses.lock().unwrap().push_back(delivery);
+        owner.create_with(key).await;
+        assert_eq!(provider.drain(&inbox).await.len(), 1);
+        owner.register("aa").await;
+        let status = owner.status().await;
+        assert_eq!(status["lastApnsStatus"], json!(code));
+        assert_eq!(&status["lastApnsAcceptedAt"], accepted);
+        assert!(status.get("lastApnsReason").is_none());
+        assert_eq!(
+            registration_column(&inbox, "last_apns_reason")
+                .await
+                .as_deref(),
+            reason
+        );
+    }
+    drop(inbox.service);
+    drop(inbox.owner.router);
+    inbox.service = Service::open_with_push_provider(
+        inbox.dir.path().into(),
+        "https://inbox.example".into(),
+        false,
+        Webhooks::PublicOnly,
+        provider,
+    )
+    .await
+    .unwrap();
+    inbox.owner.router = inbox.service.router();
+    let owner = &inbox.owner;
+    assert_eq!(owner.status().await["lastApnsStatus"], 400);
+    assert_eq!(
+        registration_column(&inbox, "last_apns_reason")
+            .await
+            .as_deref(),
+        Some("BadDeviceToken")
+    );
     owner
         .register_with("aa", json!({"environment":"production"}))
         .await;
     let status = owner.status().await;
     assert!(status["lastApnsStatus"].is_null());
+    assert_eq!(registration_column(&inbox, "last_apns_reason").await, None);
     assert!(status["lastApnsAcceptedAt"].is_null());
 }
 
@@ -778,7 +866,7 @@ async fn preference_edit_cannot_revive_an_unregistered_token() {
         .responses
         .lock()
         .unwrap()
-        .push_back(Delivery::Unregistered { timestamp_ms: None });
+        .push_back(unregistered(None));
     let inbox = provider.inbox().await;
     let owner = &inbox.owner;
     owner.register("aa").await;
@@ -816,10 +904,7 @@ async fn late_success_cannot_overwrite_an_unregistered_response() {
     let release = Arc::new(Notify::new());
     let provider = Arc::new(MockPushProvider {
         stall: Mutex::new(Some(release.clone())),
-        responses: Mutex::new(VecDeque::from([
-            Delivery::Unregistered { timestamp_ms: None },
-            Delivery::Response(StatusCode::OK),
-        ])),
+        responses: Mutex::new(VecDeque::from([unregistered(None), ACCEPTED])),
         ..Default::default()
     });
     let inbox = provider.inbox().await;
@@ -838,6 +923,12 @@ async fn late_success_cannot_overwrite_an_unregistered_response() {
     let status = owner.status().await;
     assert_eq!(status["registered"], false);
     assert_eq!(status["lastApnsStatus"], 410);
+    assert_eq!(
+        registration_column(&inbox, "last_apns_reason")
+            .await
+            .as_deref(),
+        Some("Unregistered")
+    );
     assert_eq!(registration_column(&inbox, "token_hex").await, None);
     assert!(registration_column(&inbox, "revoked_at").await.is_some());
 }

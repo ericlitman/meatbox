@@ -303,6 +303,9 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     let harness = try ControllerHarness()
     let controller = harness.controller
     harness.center.determined = false
+    await controller.refreshStatus()
+    #expect(harness.center.prompts == 0)
+    #expect(controller.state.capability == nil)
     await controller.reconnect()
     #expect(harness.center.prompts == 1)
     await controller.visitInbox()
