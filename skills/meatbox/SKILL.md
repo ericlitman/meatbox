@@ -238,9 +238,8 @@ If T3 already has the decision, run
 
 ## Claude Code question check
 
-Meatbox installs a Claude Code `Stop` check by default when Claude Code is present. It reads the
-hook JSON and the final assistant message, classifies the reply locally, and sends reply text
-nowhere. Its metadata-only log contains reason codes. The check fails open on errors, timeouts,
-missing accounts, or an unreachable server. It holds a clear owner-directed question once when
-no Meatbox request exists for that turn. Use `meatbox hook off` to disable it permanently,
-`meatbox hook on` to enable it again, or `MEATBOX_HOOK_DISABLED=1` for one process.
+`meatbox install` adds a Claude Code `Stop` check, on by default. It holds a turn once when the
+reply asks the owner something and no Meatbox request exists for it. File the request, then send
+one short line with its link. Do not repeat the reply. The check judges the reply locally, sends
+it nowhere, and lets the turn end on any failure. The owner can run `meatbox hook off` or
+`meatbox hook on`. Never turn it off for them.

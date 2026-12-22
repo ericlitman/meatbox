@@ -5,7 +5,7 @@ pub mod settings;
 use super::*;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
 #[derive(Subcommand)]
 pub enum Hook {
@@ -63,13 +63,13 @@ pub(crate) fn save_state(state: &HookState) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn log_event(agent: &str, outcome: &str, reason: &str) {
+pub(crate) fn log_event(outcome: &str, reason: &str) {
     let Some(path) = log_path() else { return };
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let row = json!({"ts": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).ok(), "agent":agent, "outcome":outcome, "reason":reason});
+    let row = json!({"ts": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).ok(), "agent":"claude", "outcome":outcome, "reason":reason});
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         let _ = writeln!(file, "{row}");
@@ -93,14 +93,14 @@ impl Hook {
                 let mut state = load_state();
                 state.disabled = false;
                 save_state(&state)?;
-                settings::ensure_installed()
+                settings::ensure_installed(true)
             }
             Self::Status => Ok(settings::status()),
             Self::Check { claude } => {
                 if !claude {
                     return Err(invalid("hook check requires --claude"));
                 }
-                claude::check(client)
+                Ok(claude::check(client))
             }
         }
     }

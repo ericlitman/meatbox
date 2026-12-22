@@ -1,7 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
@@ -20,8 +19,6 @@ pub struct ClaudeState {
     pub created_stop_array: bool,
     #[serde(default)]
     pub entry: Value,
-    #[serde(default)]
-    pub managed_digest: String,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -70,20 +67,23 @@ pub fn claude_installed() -> bool {
 }
 
 fn binary_path() -> PathBuf {
-    let argv = env::args_os().next().map(PathBuf::from);
-    if let Some(path) = argv.filter(|p| {
-        p.to_string_lossy()
-            .contains(".app/Contents/Helpers/meatbox")
-    }) {
-        if let Some(home) = env::var_os("HOME") {
-            let bundled = PathBuf::from(home).join(".local/share/meatbox/bin/meatbox");
-            if executable(&bundled) {
-                return bundled;
-            }
+    let bundled = env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share/meatbox/bin/meatbox"))
+        .filter(|path| executable(path));
+    let invoked = env::args_os().next().map(PathBuf::from).and_then(|path| {
+        if path.components().count() > 1 {
+            std::path::absolute(path).ok()
+        } else {
+            env::split_paths(&env::var_os("PATH")?)
+                .map(|dir| dir.join(&path))
+                .find(|path| executable(path))
         }
-        return path;
+    });
+    match invoked.or_else(|| env::current_exe().ok()) {
+        Some(path) if path.to_string_lossy().contains(".app/Contents/") => bundled.unwrap_or(path),
+        Some(path) => path,
+        None => PathBuf::from("meatbox"),
     }
-    env::current_exe().unwrap_or_else(|_| PathBuf::from("meatbox"))
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -310,16 +310,16 @@ fn replace_element(
 }
 
 fn append_element(bytes: &[u8], span: (usize, usize), value: &Value) -> Option<Vec<u8>> {
-    let (_, end) = span;
-    let elements = array_elements(bytes, span)?;
-    let close = end - 1;
-    let mut add = Vec::new();
-    if !elements.is_empty() {
-        add.push(b',');
-    }
-    add.extend(serde_json::to_vec(value).ok()?);
+    let mut add = serde_json::to_vec(value).ok()?;
+    let at = match array_elements(bytes, span)?.last() {
+        Some((_, end)) => {
+            add.insert(0, b',');
+            *end
+        }
+        None => span.1 - 1,
+    };
     let mut out = bytes.to_vec();
-    out.splice(close..close, add);
+    out.splice(at..at, add);
     Some(out)
 }
 
@@ -403,7 +403,7 @@ fn settings_path() -> Result<PathBuf> {
         .ok_or_else(|| "missing HOME".into())
 }
 
-pub fn ensure_installed() -> Result<Value> {
+pub fn ensure_installed(requested: bool) -> Result<Value> {
     let mut state = load_state();
     if state.disabled {
         return Ok(
@@ -462,6 +462,11 @@ pub fn ensure_installed() -> Result<Value> {
     });
     if has_ours && prior.is_some() && already.is_none() {
         return Ok(json!({"status":"skipped_modified","settingsPath":path}));
+    }
+    if prior.is_some() && already.is_none() && !created_file && !requested {
+        return Ok(
+            json!({"status":"skipped_removed","settingsPath":path,"enableCommand":"meatbox hook on"}),
+        );
     }
     let (patched, created_hooks_object, created_stop_array) = if let Some(span) = stop_span {
         let patched = if let Some(index) = already {
@@ -531,7 +536,6 @@ pub fn ensure_installed() -> Result<Value> {
     claude.created_hooks_object |= created_hooks_object || created_file;
     claude.created_stop_array |= created_stop_array || created_file;
     claude.entry = new_entry;
-    claude.managed_digest = format!("sha256:{}", hex::encode(Sha256::digest(&patched)));
     state.claude = Some(claude);
     save_state(&state)?;
     Ok(json!({

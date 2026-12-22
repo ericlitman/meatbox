@@ -82,7 +82,7 @@ pub fn apply(remove: bool) -> Result<Value> {
     let claude_hook = if remove {
         crate::hook::settings::remove(false).unwrap_or_else(|_| json!({"status":"skipped"}))
     } else if claude_present {
-        crate::hook::settings::ensure_installed()
+        crate::hook::settings::ensure_installed(false)
             .unwrap_or_else(|_| json!({"status":"skipped_error"}))
     } else {
         json!({"status":"skipped_not_installed","message":"Claude Code was not detected; the Meatbox check will enable on a later install."})

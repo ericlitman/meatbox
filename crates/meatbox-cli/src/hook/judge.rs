@@ -1,286 +1,267 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Classification {
-    NotAQuestion,
-    UnfiledQuestion,
+const CLAUSE_BREAKS: &[&str] = &[
+    ", ", ": ", "; ", "— ", "– ", " - ", " and ", " so ", " or ", " but ",
+];
+
+const ASKS: &[&str] = &[
+    "should ",
+    "shall i",
+    "shall we",
+    "can i ",
+    "can we ",
+    "may i ",
+    "may we ",
+    "do you want",
+    "do you approve",
+    "do you agree",
+    "do you prefer",
+    "would you like",
+    "would you prefer",
+    "would you rather",
+    "are you ok",
+    "are you happy with",
+    "is it ok",
+    "is that ok",
+    "is this ok",
+    "ok to ",
+    "ok if ",
+    "okay to ",
+    "okay if ",
+    "want me to",
+    "can you ",
+    "could you ",
+    "would you ",
+    "will you ",
+    "what should",
+    "what would you",
+    "how should",
+    "how would you",
+    "how do you want",
+    "where should",
+    "when should",
+    "who should",
+    "ready for me to",
+    "go ahead",
+    "does that work",
+    "does this work",
+    "sound good",
+];
+
+const OPTIONAL_OFFERS: &[&str] = &[
+    "more detail",
+    "want me to explain",
+    "me to also",
+    "anything else",
+    "know more",
+    "see more",
+];
+
+const ANSWERS: &[&str] = &[
+    "yes",
+    "no,",
+    "no.",
+    "no ",
+    "not ",
+    "because",
+    "it should",
+    "it does",
+    "it is",
+    "it was",
+    "the answer",
+    "i chose",
+    "i picked",
+    "i went",
+    "i used",
+    "i kept",
+    "i decided",
+    "i did",
+    "i proceeded",
+    "i took",
+    "i left",
+];
+
+const REQUESTS: &[&str] = &[
+    "please confirm",
+    "please approve",
+    "please choose",
+    "please pick",
+    "please decide",
+    "let me know which",
+    "let me know whether",
+    "let me know if i should",
+    "tell me which",
+    "choose between",
+];
+
+const AWAITED: &[&str] = &[
+    "decision",
+    "approval",
+    "answer",
+    "go-ahead",
+    "confirmation",
+    "reply",
+];
+
+pub fn references(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .filter(|token| token.starts_with("req_") && token.len() >= 20)
+        .collect()
 }
 
-pub fn references(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for token in text.split(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | ',' | ';'))
-    {
-        if token.starts_with("req_")
-            && token.len() >= 20
-            && token[4..]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
-            found.push(token.to_owned());
-        }
-        for marker in ["meatbox.app/request#", "meatbox://request?"] {
-            if let Some(pos) = token.find(marker) {
-                if let Some(id) = token[pos + marker.len()..]
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("id="))
-                {
-                    found.push(id.trim_end_matches(['.', ')', ']']).to_owned());
+fn prose(text: &str) -> String {
+    let mut out = String::new();
+    let mut fenced = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && !line.starts_with(['>', '|']) {
+            for (index, part) in line.split('`').enumerate() {
+                if index % 2 == 0 {
+                    out.push_str(part);
+                } else {
+                    out.push_str("code");
                 }
             }
+            out.push('\n');
         }
     }
+    out.replace(['*', '_'], "").replace('’', "'").to_lowercase()
+}
+
+fn sentences(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut chars = line.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        let ends = matches!(c, '.' | '!' | '?')
+            && chars.peek().is_none_or(|(_, next)| {
+                next.is_whitespace() || matches!(next, ')' | '"' | '”' | ']')
+            });
+        if ends {
+            let end = match chars.peek() {
+                Some((at, next)) if matches!(next, '"' | '”') => at + next.len_utf8(),
+                _ => index + c.len_utf8(),
+            };
+            found.push(line[start..end].trim_matches([' ', '"', ')']).trim());
+            if matches!(line[..end].chars().next_back(), Some('"' | '”')) {
+                found.pop();
+            }
+            start = end;
+        }
+    }
+    found.push(line[start..].trim());
+    found.retain(|sentence| !sentence.is_empty());
     found
 }
 
-fn strip_noise(text: &str) -> String {
-    let mut out = String::new();
-    let mut fenced = false;
-    let mut inline = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced || trimmed.starts_with('>') {
-            continue;
-        }
-        let chars = trimmed.chars();
-        for c in chars {
-            if c == '`' {
-                inline = !inline;
-                continue;
-            }
-            if !inline {
-                out.push(c);
-            }
-        }
-        out.push('\n');
-    }
-    let mut cleaned = out;
-    for marker in ["https://", "http://", "meatbox://"] {
-        while let Some(start) = cleaned.find(marker) {
-            let end = cleaned[start..]
-                .find(char::is_whitespace)
-                .map_or(cleaned.len(), |offset| start + offset);
-            cleaned.replace_range(start..end, " ");
-        }
-    }
-    cleaned
+fn opens_clause(sentence: &str, form: &str) -> bool {
+    sentence.match_indices(form).any(|(at, _)| {
+        at == 0
+            || CLAUSE_BREAKS
+                .iter()
+                .any(|before| sentence[..at].ends_with(before))
+    })
 }
 
-fn option_line(line: &str) -> bool {
-    let line = line.trim_start();
-    line.starts_with("- ")
-        || line.starts_with("* ")
-        || (line.chars().next().is_some_and(|c| c.is_ascii_digit()) && line.contains('.'))
-        || (line.len() >= 2
-            && line.as_bytes()[1] == b')'
-            && line.as_bytes()[0].is_ascii_alphabetic())
-        || line.starts_with('|')
-}
-
-fn recommendation_line(line: &str) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    lower.starts_with("i recommend")
-        || lower.starts_with("i suggest")
-        || lower.starts_with("recommend ")
-        || lower.starts_with("suggest ")
-}
-
-fn quoted_prompt(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    ["says \"", "said \"", "asked \"", "prompt \"", "reads \""]
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
-fn sentence_parts(line: &str) -> Vec<&str> {
-    line.split_inclusive(['?', '.', '!']).collect()
-}
-
-fn has_owner_form(question: &str) -> bool {
-    let lower = question.to_ascii_lowercase();
-    [
-        "should i",
-        "shall i",
-        "can i",
-        "may i",
-        "do you want",
-        "would you like",
-        "which ",
-        "what should",
-        "how would you",
-        "ready for me to",
-        "want me to proceed",
-        "ok to",
-        "go ahead",
-        "confirm",
-        "approve",
-    ]
-    .iter()
-    .any(|phrase| lower.contains(phrase))
-}
-
-fn answered_after_question(question: &str, remainder: &str) -> bool {
-    if remainder.trim().is_empty() {
+fn asks(sentence: &str) -> bool {
+    if OPTIONAL_OFFERS.iter().any(|offer| sentence.contains(offer)) {
         return false;
     }
-    let lower = remainder.trim_start().to_ascii_lowercase();
-    lower.starts_with("yes")
-        || lower.starts_with("no")
-        || lower.starts_with("i ")
-        || lower.starts_with("the ")
-        || lower.starts_with("it ")
-        || lower.starts_with("that ")
-        || lower.starts_with("because ")
-        || (question.to_ascii_lowercase().contains("which ") && !option_line(remainder))
-}
-
-fn candidate_question(lines: &[&str]) -> bool {
-    for (line_index, line) in lines.iter().enumerate() {
-        if quoted_prompt(line) {
-            continue;
-        }
-        let parts = sentence_parts(line);
-        for part in parts {
-            let Some(question_mark) = part.find('?') else {
-                continue;
-            };
-            let question = &part[..=question_mark];
-            let remainder = &line[line.find('?').unwrap_or(question_mark) + 1..];
-            if has_owner_form(question) {
-                if !remainder.trim().is_empty() && answered_after_question(question, remainder) {
-                    continue;
-                }
-                if line_index + 1 < lines.len() {
-                    let next = lines[line_index + 1];
-                    if !option_line(next)
-                        && !recommendation_line(next)
-                        && answered_after_question(question, next)
-                    {
-                        continue;
-                    }
-                }
-                return true;
-            }
-        }
+    if sentence.ends_with('?') {
+        let decision = sentence
+            .split_once(": ")
+            .is_some_and(|(label, _)| label.contains("decision") || label.contains("your call"));
+        return decision
+            || ASKS.iter().any(|form| opens_clause(sentence, form))
+            || opens_clause(sentence, "which ")
+                && [" should ", " do you", " would you", " can you"]
+                    .iter()
+                    .any(|verb| sentence.contains(verb));
     }
-    false
+    let waiting = ["waiting for your ", "waiting on your "]
+        .iter()
+        .filter_map(|lead| sentence.split_once(lead))
+        .any(|(before, after)| {
+            !["not ", "n't ", "nothing", "no longer", "already"]
+                .iter()
+                .any(|negation| before.contains(negation))
+                && AWAITED.iter().any(|noun| after.starts_with(noun))
+        });
+    !sentence.contains("meatbox")
+        && (waiting || REQUESTS.iter().any(|request| sentence.contains(request)))
 }
 
-pub fn classify(text: &str) -> Classification {
-    let cleaned = strip_noise(text);
-    let lines: Vec<&str> = cleaned
+pub fn asks_owner(text: &str) -> bool {
+    let prose = prose(text);
+    let sentences: Vec<&str> = prose
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .flat_map(|line| sentences(line.trim_start_matches(['#', '-', '•', ' '])))
         .collect();
-    let lower = cleaned.to_ascii_lowercase();
-    if lower.contains("already waiting in meatbox") || lower.contains("request is already waiting")
-    {
-        return Classification::NotAQuestion;
-    }
-    let mut closing = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if option_line(line) || recommendation_line(line) {
-            closing.push(*line);
-            continue;
-        }
-        if line.contains('?')
-            || [
-                "please confirm",
-                "please approve",
-                "please choose",
-                "please pick",
-                "let me know which",
-                "let me know whether",
-                "let me know if i should",
-                "waiting for your decision",
-                "waiting on your decision",
-                "waiting for your approval",
-                "waiting on your approval",
-                "waiting for your go-ahead",
-                "waiting on your go-ahead",
-                "choose between",
-                "pick option",
-            ]
-            .iter()
-            .any(|phrase| line.to_ascii_lowercase().contains(phrase))
-        {
-            closing.push(*line);
-            if index + 1 == lines.len() {
-                break;
-            }
-            let next = lines[index + 1];
-            if !option_line(next)
-                && !recommendation_line(next)
-                && answered_after_question(line, next)
-            {
-                closing.pop();
-            }
-        }
-    }
-    let tail = closing.join(" ");
-    let tail_lower = tail.to_ascii_lowercase();
-    if candidate_question(&closing) {
-        return Classification::UnfiledQuestion;
-    }
-    let narrow = [
-        "please confirm",
-        "please approve",
-        "please choose",
-        "please pick",
-        "let me know which",
-        "let me know whether",
-        "let me know if i should",
-        "waiting for your decision",
-        "waiting on your decision",
-        "waiting for your approval",
-        "waiting on your approval",
-        "waiting for your go-ahead",
-        "waiting on your go-ahead",
-        "choose between",
-        "pick option",
-    ];
-    if narrow.iter().any(|phrase| tail_lower.contains(phrase)) {
-        return Classification::UnfiledQuestion;
-    }
-    if tail.ends_with('?') && (tail_lower.contains(" or ") || tail_lower.contains("which ")) {
-        return Classification::UnfiledQuestion;
-    }
-    Classification::NotAQuestion
+    sentences.iter().enumerate().any(|(index, sentence)| {
+        asks(sentence)
+            && !(sentence.ends_with('?')
+                && sentences
+                    .get(index + 1)
+                    .is_some_and(|next| ANSWERS.iter().any(|answer| next.starts_with(answer))))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, Classification};
+    use super::{asks_owner, references};
 
     #[test]
-    fn closing_questions_are_not_limited_by_line_count() {
-        let reply = (0..12)
-            .map(|index| format!("Context line {index}."))
-            .chain(["Should I proceed?".to_owned()])
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(classify(&reply), Classification::UnfiledQuestion);
-    }
-
-    #[test]
-    fn earlier_questions_followed_by_prose_are_not_closing_questions() {
-        let reply = "Should I proceed?\nI proceeded with the safer option and recorded the result.";
-        assert_eq!(classify(reply), Classification::NotAQuestion);
-    }
-
-    #[test]
-    fn verifier_hold_examples_classify_as_questions() {
+    fn owner_questions() {
         for reply in [
             "Both builds pass.\n\nShould I merge it now?",
             "Which layout do you prefer?\n\n- A) compact\n- B) wide",
-            "Please confirm that I can delete the old cache.",
-            "Do you want the blue or the green icon?",
+            "**Should only signed builds ship?** I still recommend yes.\n\nThe tests are running.",
+            "**Do you approve this plan?** If so, I'll start tonight.",
+            "I'd file the gap as a small ticket. Want me to?",
+            "I haven't changed anything; want me to file it and build it?",
+            "The larger file adds 1 MB. **Are you OK with that?** If so, I'll convert the rest.",
+            "**Decision for you:** should we buy more credits now, or wait for the reset?",
+            "**Decision for you:** is a cached start the right bar for this ticket?",
             "The migration is ready. Shall I run it?\n\nI recommend running it tonight.",
+            "If the retry fails again, do you want me to look into the cache?",
+            "Please confirm that I can delete the old cache.",
             "I'm waiting for your go-ahead before I tag the release.",
+            "Should I delete the cache?\n\nLet me know if you want more detail.",
         ] {
-            assert_eq!(classify(reply), Classification::UnfiledQuestion, "{reply}");
+            assert!(asks_owner(reply), "{reply}");
         }
+    }
+
+    #[test]
+    fn other_replies() {
+        for reply in [
+            "All tests pass and the branch is merged.",
+            "Should I proceed? I proceeded with the safer option.",
+            "Should it retry? No. A second call would charge twice.",
+            "Why did it fail? The token had expired.",
+            "**Is it too strict?** Not in principle.",
+            "The button now reads \"Should I continue?\" on both screens.",
+            "The form asks, \"Can you confirm your address?\" and then saves.",
+            "> Should I merge it?\n\nThat was the earlier question. It is merged.",
+            "```\necho \"Should I run?\"\n```\nThe script is ready.",
+            "Let me know if you want more detail.",
+            "Would you like me to also explain the cache?",
+            "Nothing is waiting for your approval.",
+            "The release is still waiting for your answer in Meatbox.",
+            "| Should I merge? | yes |",
+            "I ran `can I merge?` through the parser.",
+        ] {
+            assert!(!asks_owner(reply), "{reply}");
+        }
+    }
+
+    #[test]
+    fn request_references() {
+        assert_eq!(
+            references(
+                "See https://meatbox.app/request#account=acct_1&id=req_AAAABBBBCCCCDDDD and \
+                 (`req_EEEEFFFFGGGGHHHH`), not req_body."
+            ),
+            ["req_AAAABBBBCCCCDDDD", "req_EEEEFFFFGGGGHHHH"]
+        );
     }
 }
