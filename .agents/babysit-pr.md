@@ -15,9 +15,11 @@
 }
 ```
 
-Use the commands in `.agents/run-these.md` to reproduce failures. For `format`, run SwiftFormat
-0.63.0 and inspect the diff. For `lint`, fix SwiftLint 0.65.1 violations. For `rust`, check rustfmt,
-Clippy and workspace tests. For `apple`, check the Xcode version, Swift tests and each app build.
+Use the commands in `.agents/run-these.md` to reproduce failures. For `format`, run
+`scripts/swift-tool.sh swiftformat --lint .` (pinned in `scripts/swift-tools.env`) and inspect
+the diff. For `lint`, run `scripts/swift-tool.sh swiftlint lint --strict` and fix violations.
+For `rust`, check rustfmt, Clippy and workspace tests. For `apple`, check the Xcode version,
+Swift tests and each app build.
 
 ## Adjudication
 
