@@ -82,6 +82,17 @@ With previews visible, check the project name, question and short summary in the
 Check **Settings → Notifications** for the delivery state. If the OS blocks alerts, allow
 them in system settings. An unsigned build or disabled provider still supports foreground refresh.
 
+To inspect the latest APNs result, run this read-only query in the server state directory.
+It excludes device tokens (`token_hex`). Check the result before changing the registration.
+
+```sh
+sqlite3 -readonly meatbox.sqlite3 'SELECT platform, environment, push_enabled,
+  last_apns_status, last_apns_reason, last_apns_accepted_at FROM push_registrations;'
+```
+
+A status of 200 means Apple accepted the alert. A zero means no HTTP response arrived.
+The reason is empty when Apple accepts the alert or supplies no readable reason.
+
 ## T3 delivery on Mac
 
 Enable Keychain Sharing for the signed Mac target. Select `MeatboxMacSigned.entitlements`

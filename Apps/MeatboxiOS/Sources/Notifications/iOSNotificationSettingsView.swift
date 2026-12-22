@@ -11,6 +11,7 @@ struct IOSNotificationSettingsView: View {
                 Text(controller.state.statusText)
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            .task { await controller.refreshStatus() }
             Toggle("Sounds", isOn: Binding(
                 get: { controller.state.soundsEnabled },
                 set: { controller.setSoundsEnabled($0) }

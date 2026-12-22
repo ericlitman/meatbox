@@ -64,11 +64,24 @@ fn private_key_file(metadata: &Metadata) -> std::result::Result<(), ServiceError
     Ok(())
 }
 
-fn unregistered(body: &[u8]) -> Delivery {
-    let timestamp_ms = serde_json::from_slice::<Value>(body)
-        .ok()
+fn response_delivery(status: StatusCode, body: &[u8]) -> Delivery {
+    let payload = (status != StatusCode::OK)
+        .then(|| serde_json::from_slice::<Value>(body).ok())
+        .flatten();
+    let reason = payload
+        .as_ref()
+        .and_then(|error| error["reason"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let timestamp_ms = payload
+        .filter(|_| status == StatusCode::GONE)
         .and_then(|error| error["timestamp"].as_i64());
-    Delivery::Unregistered { timestamp_ms }
+    Delivery::Response {
+        status,
+        reason,
+        timestamp_ms,
+    }
 }
 
 pub fn collapse_id(request_id: &str) -> String {
@@ -172,14 +185,15 @@ impl PushProvider for ApnsHttp2Provider {
             let Ok(request) = self.request(job) else {
                 return Delivery::Unavailable;
             };
-            match self.client.request(request).await {
-                Ok(response) if response.status() == StatusCode::GONE => {
-                    let body = axum::body::to_bytes(Body::new(response.into_body()), usize::MAX);
-                    unregistered(&body.await.unwrap_or_default())
-                }
-                Ok(response) => Delivery::Response(response.status()),
-                Err(_) => Delivery::Unavailable,
+            let Ok(response) = self.client.request(request).await else {
+                return Delivery::Unavailable;
+            };
+            let status = response.status();
+            if status == StatusCode::OK {
+                return response_delivery(status, &[]);
             }
+            let body = axum::body::to_bytes(Body::new(response.into_body()), usize::MAX);
+            response_delivery(status, &body.await.unwrap_or_default())
         })
     }
 }
@@ -298,19 +312,49 @@ mod tests {
     }
 
     #[test]
-    fn unregistered_reads_the_apns_timestamp() {
-        for (body, expected) in [
+    fn response_delivery_table() {
+        for (code, body, expected_reason, expected_time) in [
+            (200, r#"{"reason":"ignored","timestamp":1}"#, None, None),
             (
-                &br#"{"reason":"Unregistered","timestamp":1700000000123}"#[..],
+                400,
+                r#"{"reason":" BadDeviceToken ","timestamp":1}"#,
+                Some("BadDeviceToken"),
+                None,
+            ),
+            (400, "{}", None, None),
+            (400, r#"{"reason":" "}"#, None, None),
+            (400, r#"{"reason":42}"#, None, None),
+            (400, "{", None, None),
+            (400, "bad request", None, None),
+            (400, "", None, None),
+            (
+                410,
+                r#"{"reason":"Unregistered","timestamp":1700000000123}"#,
+                Some("Unregistered"),
                 Some(1700000000123),
             ),
-            (&br#"{"reason":"Unregistered"}"#[..], None),
-            (&b""[..], None),
+            (
+                410,
+                r#"{"reason":"Unregistered"}"#,
+                Some("Unregistered"),
+                None,
+            ),
+            (410, r#"{"timestamp":1}"#, None, Some(1)),
+            (410, "", None, None),
+            (503, r#"{"reason":"Shutdown"}"#, Some("Shutdown"), None),
+            (503, "", None, None),
         ] {
-            let Delivery::Unregistered { timestamp_ms } = unregistered(body) else {
-                panic!("expected an unregistered outcome");
+            let Delivery::Response {
+                status,
+                reason,
+                timestamp_ms,
+            } = response_delivery(StatusCode::from_u16(code).unwrap(), body.as_bytes())
+            else {
+                panic!("expected an HTTP response");
             };
-            assert_eq!(timestamp_ms, expected);
+            assert_eq!(status, code);
+            assert_eq!(reason.as_deref(), expected_reason);
+            assert_eq!(timestamp_ms, expected_time);
         }
     }
 

@@ -17,10 +17,11 @@ actor PushFixture: PushInboxTransport {
     private(set) var registrations: [PushRegistration] = []
     private(set) var deletedDevices: [DeviceId] = []
     private var holdingRegistrations = false
+    private(set) var holdingStatus = false
     private var holdingDeletes = false
     private var failingDeletes = false
     private var failingRegistrations = false
-    private var provider = "configured"
+    private var provider: String? = "configured"
     private var held: [CheckedContinuation<Void, Never>] = []
     private var deleteWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -75,6 +76,14 @@ actor PushFixture: PushInboxTransport {
 
     func failChanges(_ failing: Bool) {
         failingChanges = failing
+    }
+
+    func holdNextStatus() {
+        holdingStatus = true
+    }
+
+    func failStatus() {
+        provider = nil
     }
 
     func holdDeletes() {
@@ -153,7 +162,12 @@ actor PushFixture: PushInboxTransport {
         }
     }
 
-    func notificationStatus() throws -> PushStatus {
+    func notificationStatus() async throws -> PushStatus {
+        guard let provider else { throw URLError(.notConnectedToInternet) }
+        if holdingStatus {
+            holdingStatus = false
+            await hold()
+        }
         let data = Data("""
         {"pushAvailable":true,"registered":true,"pushEnabled":true,
         "providerStatus":"\(provider)","lastApnsAcceptedAt":"2026-06-10T12:00:00Z"}
