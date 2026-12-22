@@ -290,8 +290,8 @@ extension SyncEngine {
         try commit { disk in
             guard disk.tokenHash == token else { throw CancellationError() }
             guard disk.cursor == nil || (disk.cursor ?? 0) < snapshot.cursor ||
-                (force && disk.cursor == base.cursor && disk.requests == base.requests &&
-                    snapshot.cursor == base.cursor) else { return }
+                (force && disk.cursor == base.cursor && disk.requests == base.requests)
+            else { return }
             try disk.reset(snapshot, account: account.accountId)
             for draft in snapshot.drafts {
                 try drafts.receiveUnlocked(draft)

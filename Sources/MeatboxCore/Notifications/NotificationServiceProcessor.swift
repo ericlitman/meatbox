@@ -6,18 +6,23 @@ public struct NotificationServiceContent: Equatable, Sendable {
     public let body: String
     public let badge: Int?
     public let keepSound: Bool
+}
 
-    public static let neutralFallback = Self(
+public enum NotificationServiceResult: Equatable, Sendable {
+    case original
+    case replacement(NotificationServiceContent)
+
+    static let neutralFallback = Self.replacement(NotificationServiceContent(
         title: "Meatbox", body: "Open Meatbox to check for updates.", badge: nil, keepSound: false
-    )
+    ))
 }
 
 public final class NotificationServiceDelivery: Sendable {
-    public typealias Handler = @Sendable (NotificationServiceContent) -> Void
+    public typealias Handler = @Sendable (NotificationServiceResult) -> Void
 
     private struct State {
         var handler: Handler?
-        var bestAttempt = NotificationServiceContent.neutralFallback
+        var bestAttempt = NotificationServiceResult.neutralFallback
         var tasks: [Task<Void, Never>] = []
     }
 
@@ -30,7 +35,7 @@ public final class NotificationServiceDelivery: Sendable {
     public func start(
         budget: Duration = .seconds(25),
         work: @escaping @MainActor @Sendable (ContinuousClock.Instant) async
-            -> NotificationServiceContent
+            -> NotificationServiceResult
     ) {
         let limit = ContinuousClock.now.advanced(by: budget)
         state.withLock { state in
@@ -48,7 +53,7 @@ public final class NotificationServiceDelivery: Sendable {
         }
     }
 
-    func updateBestAttempt(_ content: NotificationServiceContent) {
+    func updateBestAttempt(_ content: NotificationServiceResult) {
         state.withLock { $0.bestAttempt = content }
     }
 
@@ -56,7 +61,7 @@ public final class NotificationServiceDelivery: Sendable {
         complete(with: nil)
     }
 
-    func complete(with content: NotificationServiceContent?) {
+    func complete(with content: NotificationServiceResult?) {
         let claimed = state.withLock { state -> State in
             let previous = state
             state = State()
@@ -113,7 +118,7 @@ public struct NotificationServiceProcessor {
     public func process(
         _ event: NotificationEvent?, delivery: NotificationServiceDelivery,
         until limit: ContinuousClock.Instant
-    ) async -> NotificationServiceContent {
+    ) async -> NotificationServiceResult {
         do {
             guard let event else { return .neutralFallback }
             let storage = try storage()
@@ -122,15 +127,21 @@ public struct NotificationServiceProcessor {
             let keys = credentials(storage.root)
             guard let token = try keys.token(for: saved.id), !token.isEmpty
             else { return .neutralFallback }
-            let account = AccountDirectory(root: storage.root, accountId: saved.id) {
+            let verified: @Sendable () throws -> Bool = {
                 try storage.loadAccounts().first?.id == saved.id && keys
                     .token(for: saved.id) == token
             }
-            let client = try transport(saved, account, keys)
+            let account = AccountDirectory(root: storage.root, accountId: saved.id,
+                                           commitGuard: verified)
+            delivery.updateBestAttempt(.original)
+            guard let client = try? transport(saved, account, keys) else { return .original }
             let result = try? await prepare(event, account: account, client: client,
                                             delivery: delivery, until: limit)
             await (client as? HTTPInboxTransport)?.stop()
-            return result ?? .neutralFallback
+            if let result {
+                return .replacement(result)
+            }
+            return try verified() ? .original : .neutralFallback
         } catch {
             return .neutralFallback
         }
@@ -139,15 +150,15 @@ public struct NotificationServiceProcessor {
     private func prepare(
         _ event: NotificationEvent, account: AccountDirectory, client: any InboxTransport,
         delivery: NotificationServiceDelivery, until limit: ContinuousClock.Instant
-    ) async throws -> NotificationServiceContent {
+    ) async throws -> NotificationServiceContent? {
         let engine = try SyncEngine(account: account, transport: client, settleOutgoing: false)
         try await engine.pullOnly()
         let store = InboxStore(engine: engine)
         try await store.reload()
-        guard store.cache.coversCursorAndVersion(of: event) else { return .neutralFallback }
+        guard store.cache.coversCursorAndVersion(of: event) else { return nil }
         let first = content(for: event, in: store)
         guard first.keepSound else { return first }
-        delivery.updateBestAttempt(first)
+        delivery.updateBestAttempt(.replacement(first))
         let readiness = try CardReadinessCoordinator(
             probes: probes ?? Self.serviceProbes(client),
             deadline: min(ContinuousClock.now.duration(to: limit), readinessCap)
@@ -159,7 +170,7 @@ public struct NotificationServiceProcessor {
         }
         try Task.checkCancellation()
         try await store.reloadFromDisk()
-        guard store.cache.coversCursorAndVersion(of: event) else { return .neutralFallback }
+        guard store.cache.coversCursorAndVersion(of: event) else { return nil }
         return content(for: event, in: store)
     }
 

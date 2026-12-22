@@ -156,8 +156,9 @@ actor ReplayTransport: InboxTransport {
         defer { try? FileManager.default.removeItem(at: root) }
         let row = requests[seed % requests.count]
         let base = UInt64(seed)
+        let start = seed.isMultiple(of: 2) ? 1 : base + 1
         let account = AccountDirectory(root: root, accountId: row.authority.recipientId)
-        let server = ReplayTransport(snapshot(requests))
+        let server = ReplayTransport(snapshot(requests, cursor: start))
         let engine = try SyncEngine(account: account, transport: server)
         try await engine.synchronize()
         let change = SyncChange(seq: base + 1, request: .supported(row), deliveryState: nil,
@@ -175,7 +176,7 @@ actor ReplayTransport: InboxTransport {
         let cache = try await engine.current().0
         let cursors = await server.cursors
         let count = await server.snapshots
-        try context.assert(cursors == [1, 1, base, base + 2] && count == 2)
+        try context.assert(cursors == [start, start, base, base + 2] && count == 2)
         let revoked = row.identity.requestId.stringValue == "record"
         try context.assert(cache.cursor == base + 3 && cache.requests.count == (revoked ? 0 : 1))
         try context.assert(revoked

@@ -9,7 +9,11 @@ final class NotificationService: UNNotificationServiceExtension {
         _ request: UNNotificationRequest,
         withContentHandler contentHandler: @escaping @Sendable (UNNotificationContent) -> Void
     ) {
-        let delivery = NotificationServiceDelivery { result in
+        let delivery = NotificationServiceDelivery { delivered in
+            guard case let .replacement(result) = delivered else {
+                contentHandler(request.content)
+                return
+            }
             let content = request.content.mutableCopy() as? UNMutableNotificationContent
                 ?? UNMutableNotificationContent()
             content.userInfo = request.content.userInfo

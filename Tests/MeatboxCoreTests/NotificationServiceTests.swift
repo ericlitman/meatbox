@@ -8,6 +8,7 @@ private actor ServiceTransport: InboxTransport, DraftTransport, LiveSyncTranspor
     nonisolated let accountId: AccountId?
     let initial: SyncSnapshot
     private(set) var calls: [String] = []
+    private var failure: String?
 
     init(_ request: DecisionRequest) {
         initial = MeatboxCoreTests.snapshot([request])
@@ -19,8 +20,17 @@ private actor ServiceTransport: InboxTransport, DraftTransport, LiveSyncTranspor
         return initial
     }
 
-    func changes(cursor: UInt64) -> SyncPage {
+    func fail(_ scenario: String) {
+        failure = scenario
+    }
+
+    func changes(cursor: UInt64) async throws -> SyncPage {
         calls.append("changes")
+        switch failure {
+        case "offline": throw URLError(.notConnectedToInternet)
+        case "slow": try await Task.sleep(for: .seconds(60))
+        default: break
+        }
         return SyncPage(cursor: cursor, hasMore: false, configVersion: 1, changes: [])
     }
 
@@ -95,15 +105,22 @@ private final class ServiceFixture {
     }
 
     func process(
-        _ event: NotificationEvent?, probes: CardReadinessProbes
-    ) async -> NotificationServiceContent {
+        _ event: NotificationEvent?, probes: CardReadinessProbes, budget: Duration = .seconds(25)
+    ) async -> NotificationServiceResult {
         let processor = processor(probes)
         return await withCheckedContinuation { continuation in
             let delivery = NotificationServiceDelivery { continuation.resume(returning: $0) }
-            delivery.start { limit in
+            delivery.start(budget: budget) { limit in
                 await processor.process(event, delivery: delivery, until: limit)
             }
         }
+    }
+}
+
+private extension NotificationServiceResult {
+    var content: NotificationServiceContent? {
+        guard case let .replacement(content) = self else { return nil }
+        return content
     }
 }
 
@@ -136,14 +153,15 @@ struct NotificationServiceTests {
         let proposed = policy.alert(for: event, activeAccountId: event.accountId,
                                     cache: cache, state: state)
         let alert = try #require(proposed)
-        #expect(result == NotificationServiceContent(title: alert.title, body: alert.body,
-                                                     badge: 1, keepSound: true))
+        #expect(result == .replacement(NotificationServiceContent(
+            title: alert.title, body: alert.body, badge: 1, keepSound: true
+        )))
     }
 
     @Test(arguments: [RequestState.answered, .cancelled, .expired, .superseded])
     func settledCardsReplaceAlert(state: RequestState) async throws {
         let fixture = try ServiceFixture(state)
-        let result = await fixture.process(fixture.event, probes: noProbes)
+        let result = try #require(await fixture.process(fixture.event, probes: noProbes).content)
         let expected: [RequestState: String] = [
             .answered: "Already answered", .cancelled: "Decision cancelled",
             .expired: "Decision expired", .superseded: "Decision updated",
@@ -167,7 +185,7 @@ struct NotificationServiceTests {
         case "snoozed": try await app.snooze(fixture.event.requestId, until: .distantFuture)
         default: try await InboxActionController(engine: app).answer(.respond("wait"), for: request)
         }
-        let result = await fixture.process(fixture.event, probes: noProbes)
+        let result = try #require(await fixture.process(fixture.event, probes: noProbes).content)
         #expect(!result.keepSound && result.body == "No longer active")
         #expect(await fixture.transport.calls == ["snapshot", "changes", "changes"])
         try await app.reloadFromDisk()
@@ -176,7 +194,7 @@ struct NotificationServiceTests {
         #expect(try app.drafts.load(fixture.event.requestId, revision: 1)?.unsynced == true)
     }
 
-    @Test(arguments: ["invalid", "unpaired", "switched", "uncovered", "inaccessible"])
+    @Test(arguments: ["invalid", "unpaired", "switched", "inaccessible"])
     func unverifiedEventLeavesBadgeAlone(scenario: String) async throws {
         let fixture = try ServiceFixture()
         var event: NotificationEvent? = fixture.event
@@ -187,10 +205,19 @@ struct NotificationServiceTests {
             let other = try ServerAccount(id: AccountId("other"), name: "", endpoint: fixture.root,
                                           key: "")
             try fixture.storage.saveAccounts([other])
-        case "uncovered": event = NotificationEvent(request: fixture.request, eventSeq: 2)
         default: try FileManager.default.removeItem(at: fixture.storage.root)
         }
         #expect(await fixture.process(event, probes: noProbes) == .neutralFallback)
+    }
+
+    @Test(arguments: ["uncovered", "offline", "slow"])
+    func failedPullKeepsOriginalAlert(scenario: String) async throws {
+        let fixture = try ServiceFixture()
+        await fixture.transport.fail(scenario)
+        let event = NotificationEvent(request: fixture.request,
+                                      eventSeq: scenario == "uncovered" ? 2 : 1)
+        let budget: Duration = scenario == "slow" ? .milliseconds(500) : .seconds(25)
+        #expect(await fixture.process(event, probes: noProbes, budget: budget) == .original)
     }
 
     @Test(arguments: ["switch", "revoke", "answer"])
@@ -212,7 +239,8 @@ struct NotificationServiceTests {
             }
         ))
         if scenario == "answer" {
-            #expect(result.body == "Already answered" && result.badge == 0 && !result.keepSound)
+            let content = try #require(result.content)
+            #expect(content.body == "Already answered" && content.badge == 0 && !content.keepSound)
         } else {
             #expect(result == .neutralFallback)
         }
@@ -220,7 +248,7 @@ struct NotificationServiceTests {
 
     @Test(arguments: [false, true])
     func expirationClaimsOnceOutsideLock(system: Bool) async {
-        let responses = OSAllocatedUnfairLock(initialState: [NotificationServiceContent]())
+        let responses = OSAllocatedUnfairLock(initialState: [NotificationServiceResult]())
         let holder = OSAllocatedUnfairLock<NotificationServiceDelivery?>(initialState: nil)
         let (started, start) = AsyncStream<Void>.makeStream()
         let (finished, finish) = AsyncStream<Void>.makeStream()
@@ -232,8 +260,9 @@ struct NotificationServiceTests {
             send.finish()
         }
         holder.withLock { $0 = delivery }
-        let best = NotificationServiceContent(title: "Ready", body: "Review", badge: 2,
-                                              keepSound: true)
+        let best = NotificationServiceResult.replacement(NotificationServiceContent(
+            title: "Ready", body: "Review", badge: 2, keepSound: true
+        ))
         delivery.updateBestAttempt(best)
         delivery.start(budget: system ? .seconds(25) : .milliseconds(100)) { _ in
             await withCheckedContinuation {
@@ -307,81 +336,5 @@ extension NotificationServiceTests {
         let probes = try NotificationServiceProcessor.serviceProbes(client.transport)
         await probes.prepareThumbnail(row.id, harness.store)
         #expect(server.ranges.withLock { $0.isEmpty })
-    }
-}
-
-extension NotificationTapSyncTests {
-    func checkExtensionCommit(cold: Bool, state: RequestState) async throws {
-        let bytes = try #require(Data(base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk" +
-                "+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-        let request = try imageRequest(bytes: bytes, size: bytes.count)
-        let harness = try ControllerHarness([request])
-        try await harness.store.refresh()
-        let app = harness.store.engine.drafts.account
-        let root = app.directory.deletingLastPathComponent().deletingLastPathComponent()
-        let service = AccountDirectory(root: root, accountId: app.accountId)
-        let engine = try SyncEngine(account: service, transport: harness.server,
-                                    settleOutgoing: false)
-        let row = try #require(harness.store.projection[.toAnswer].first)
-        let summaries = InboxRowSummaries()
-        let input = InboxSummaryInput(row, request: request)
-        let initial = summaries.text(for: row, request: request, in: harness.store)
-        #expect(initial == input.fallback)
-        await harness.server.publish(request.updating(state), seq: 2)
-        try await engine.pullOnly()
-        let summary = try CachedSummary(key: #require(input.cacheKey), text: "Choose the layout")
-        if state == .open {
-            #expect(await engine.saveSummary(summary, for: row.id) {
-                InboxSummaryInput($0, request: $1).cacheKey == summary.key
-            })
-        }
-        let media = try #require(row.thumbnailMedia(in: request))
-        try cacheImage(bytes, at: service.blob(media.digest))
-        let (controller, store) = try tapTarget(harness, root: root, cold: cold)
-        let event = NotificationEvent(request: request, eventSeq: 2)
-        let expected: NotificationRoute = state == .open
-            ? .review(row.id, revision: event.revision)
-            : .receipt(row.id, revision: event.revision, state: state)
-        await harness.server.holdNextChanges()
-        await controller.tapped(event)
-        #expect(controller.consumeRoute() == expected)
-        await harness.server.waitForChangeCall(3)
-        #expect(store.refreshing)
-        if state == .open {
-            #expect(store.savedSummaries[row.id.stringValue] == summary)
-            #expect(summaries.text(for: row, request: request, in: store) == summary.text)
-        }
-        let files = AttachmentStore(fixturesAt: root.appending(path: "absent.json"), account: app)
-        let cached = try await files.file(for: media)
-        #expect(cached == service.blob(media.digest))
-        _ = try VerifiedImage.decode(cached, media: media, maxPixelSize: 156)
-        await harness.server.release()
-        while store.refreshing {
-            await Task.yield()
-        }
-    }
-
-    private func cacheImage(_ bytes: Data, at blob: URL) throws {
-        try FileManager.default.createDirectory(at: blob.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        try bytes.write(to: blob)
-    }
-
-    private func tapTarget(
-        _ harness: ControllerHarness, root: URL, cold: Bool
-    ) throws -> (NotificationController, InboxStore) {
-        guard cold else { return (harness.controller, harness.store) }
-        let reopened = AccountDirectory(
-            root: root,
-            accountId: harness.request.authority.recipientId
-        )
-        let store = try InboxStore(engine: SyncEngine(account: reopened, transport: harness.server))
-        let controller = try NotificationController(
-            transport: harness.server, center: harness.center, deviceId: DeviceId("test"),
-            platform: .ios, environment: .sandbox, foreground: { true },
-            preferences: harness.defaults, store: store
-        )
-        return (controller, store)
     }
 }
