@@ -371,6 +371,12 @@ impl Client {
         Ok(field(&self.get("/v1/session")?, "credentialId")?.to_owned())
     }
 
+    pub fn has_account(&self) -> bool {
+        (self.state.join("active").is_file()
+            || (env::var_os("MEATBOX_URL").is_some() && env::var_os("MEATBOX_TOKEN").is_some()))
+            && self.profile().is_ok()
+    }
+
     pub fn set_deadline(&self, deadline: Option<Instant>) {
         *self.deadline.lock().unwrap() = deadline;
     }

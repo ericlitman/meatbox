@@ -235,3 +235,12 @@ Reconcile uncertain attempts after seven days before sending any new signal.
 
 If T3 already has the decision, run
 `meatbox cancel <id> --base-revision <n> --reason <text> --handled-elsewhere`.
+
+## Claude Code question check
+
+Meatbox installs a Claude Code `Stop` check by default when Claude Code is present. It reads the
+hook JSON and the final assistant message, classifies the reply locally, and sends reply text
+nowhere. Its metadata-only log contains reason codes. The check fails open on errors, timeouts,
+missing accounts, or an unreachable server. It holds a clear owner-directed question once when
+no Meatbox request exists for that turn. Use `meatbox hook off` to disable it permanently,
+`meatbox hook on` to enable it again, or `MEATBOX_HOOK_DISABLED=1` for one process.

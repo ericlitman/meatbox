@@ -181,3 +181,13 @@ from the repository root.
 cargo test --workspace
 swift test
 ```
+
+### Claude Code question check
+
+A normal `meatbox install` enables a small Claude Code `Stop` check when Claude Code is
+installed. It evaluates the final reply locally and sends no reply text anywhere. The metadata
+log stores only reason codes. If a reply asks the owner for a decision without a Meatbox request,
+the check holds that turn once and asks Claude to file the request, then send only its link. It
+fails open on errors, timeouts, missing accounts, and unreachable servers. Turn it off permanently
+with `meatbox hook off`, turn it back on with `meatbox hook on`, or suppress it for one process with
+`MEATBOX_HOOK_DISABLED=1`. `meatbox hook status` shows the current state.
