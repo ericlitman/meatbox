@@ -20,9 +20,9 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
     }
 
     func application(
-        _: UIApplication, didReceiveRemoteNotification _: [AnyHashable: Any]
+        _: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
-        await coordinator.refresh() ? .newData : .failed
+        await coordinator.handleRemoteNotification(userInfo)
     }
 }
 
