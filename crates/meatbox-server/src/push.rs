@@ -323,7 +323,8 @@ impl Drop for Claim {
 }
 
 const ALERT_TEXT_LIMIT: usize = 160;
-const ALERT_SOUND: &str = "paper.caf";
+const IOS_ALERT_SOUND: &str = "paper.caf";
+const MACOS_ALERT_SOUND: &str = "paper.aiff";
 
 fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
     fn normalized(text: &str) -> Option<String> {
@@ -396,7 +397,11 @@ fn job(
         aps["mutable-content"] = json!(1);
     }
     if r.get::<_, bool>(11)? {
-        aps["sound"] = json!(ALERT_SOUND);
+        aps["sound"] = json!(if platform == "macos" {
+            MACOS_ALERT_SOUND
+        } else {
+            IOS_ALERT_SOUND
+        });
     }
     Ok(Some(Notification {
         platform,
