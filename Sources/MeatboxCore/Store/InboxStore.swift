@@ -150,7 +150,7 @@
                 }
             }
             var notices: [RequestId: DraftNotice] = [:]
-            for (id, request) in cache.requests where request.revision.state == .open {
+            for (id, request) in cache.requests where !request.revision.state.isTerminal {
                 let key = DraftKey(requestId: id, revision: request.revision.revision)
                 notices[id] = try notice(key)
             }
@@ -263,7 +263,7 @@
         }
 
         func draftEdited(_ key: DraftKey) {
-            guard let request = cache.requests[key.requestId], request.revision.state == .open,
+            guard let request = cache.requests[key.requestId], !request.revision.state.isTerminal,
                   request.revision.revision == key.revision else { return }
             let next = try? notice(key)
             if draftNotices[key.requestId] != next {

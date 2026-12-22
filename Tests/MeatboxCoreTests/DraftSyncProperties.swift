@@ -188,3 +188,67 @@ func offlineEditsAndAccountClose(freshness: SyncFreshness) async throws {
     #expect(store.draftNotices.isEmpty && store.draftRevisions.isEmpty)
     #expect(await server.puts.isEmpty)
 }
+
+@MainActor @Test func refreshLeavesNewEditsToTheirTimer() async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: clock.sleep)
+    let store = InboxStore(engine: engine)
+    try await store.refresh()
+    let surface = UUID()
+    store.editHere(id, surface: surface)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(draft, viewport: DraftViewport(), surface: surface) { $0.generalNote = "one" }
+    _ = try await clock.timer()
+    await server.rejectNext(id)
+    await engine.draftSync?.flushAllPending()
+    _ = try await server.started.stream.nextValue()
+    let release = await server.pauseNext()
+    let refresh = Task { try await store.refresh() }
+    _ = try await server.started.stream.nextValue()
+    try store.edit(draft, viewport: DraftViewport(), surface: surface) { $0.generalNote = "two" }
+    let timer = try await clock.timer()
+    release.finish()
+    try await refresh.value
+    #expect(await server.puts.map(\.generalNote) == ["one", "one"])
+    #expect(store.draftNotice(for: id) == nil)
+    timer.finish()
+    #expect(try await server.started.stream.nextValue().generalNote == "two")
+}
+
+@MainActor @Test(arguments: [true, false])
+func waitingRowKeepsDraftNotice(reject: Bool) async throws {
+    let request = try mixedRequests()[1]
+    let id = request.identity.requestId
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+    let server = DraftServer([request])
+    let engine = try SyncEngine(account: account, transport: server, draftUploadDelay: .seconds(1),
+                                sleep: DraftClock().sleep)
+    let store = InboxStore(engine: engine)
+    try await store.refresh()
+    let surface = UUID()
+    store.editHere(id, surface: surface)
+    let file = try ReplyAttachment(digest: request.revision.contentDigest, filename: "note.txt",
+                                   mediaType: "text/plain", byteSize: 1)
+    let draft = DraftDocument(request: request, updatedAt: request.revision.updatedAt)
+    try store.edit(draft, viewport: DraftViewport(), surface: surface) {
+        $0.askBackDraft = "Which scale?"
+        $0.replyAttachments = [file]
+    }
+    if reject {
+        await server.rejectNext(id)
+    }
+    try await store.perform {
+        try await $0.askBack(AskBackComposerModel(text: "Which scale?"), for: request)
+    }
+    #expect(store.cache.requests[id]?.revision.state == .waitingForReply)
+    #expect(store.projection.rows.first?.draftNotice == (reject ? .unsynced : .attachmentsOnly))
+}

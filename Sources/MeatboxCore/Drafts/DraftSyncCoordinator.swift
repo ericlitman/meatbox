@@ -97,11 +97,11 @@ public actor DraftSyncCoordinator {
     func syncIfSettled(_ id: RequestId, revision: UInt32) async throws {
         let key = DraftKey(requestId: id, revision: revision)
         guard !pending(key) else { return }
-        if let active = sending[key] {
+        while let active = sending[key] {
             try await active.value
             guard !pending(key) else { return }
         }
-        try await sync(id, revision: revision)
+        try await executeUpload(key, drain: false)
     }
 
     func flushPending(_ id: RequestId, revision: UInt32) async {
@@ -200,6 +200,7 @@ public actor DraftSyncCoordinator {
                 )
             }
             try store.receive(remote, sent: sent)
+            failed.remove(key)
             uploaded = true
         }
         throw CancellationError()
