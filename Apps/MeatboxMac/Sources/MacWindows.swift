@@ -90,7 +90,7 @@ final class MacSurface {
         let detail = RequestDetailPresentation(request, cache: store.cache)
         attachedCard = AttachedCardMeasurement.measure(
             request: request, detail: detail, geometry: geometry, ear: attachedEar,
-            draft: store.unsynced.contains(selection)
+            draft: request.revision.state == .open ? store.draftNotice(for: selection) : nil
         )
     }
 
@@ -160,6 +160,9 @@ final class MacSurface {
         guard previous != selection else { return }
         submit = nil
         if let previous {
+            if let revision = workspace.store?.cache.requests[previous]?.revision.revision {
+                workspace.store?.flushDraft(previous, revision: revision)
+            }
             workspace.store?.release(previous, surface: id)
         }
         if let selection {

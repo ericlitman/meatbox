@@ -172,11 +172,7 @@ struct IOSRequestReaderView: View {
         .onChange(of: store.cache.cursor) { reload() }
         .onChange(of: store.lastRefresh) { reload() }
         .onChange(of: pending) { reload() }
-        .onChange(of: store.unsynced.contains(id)) { _, unsynced in
-            if !unsynced {
-                reload()
-            }
-        }
+        .onChange(of: store.draftRevisions[id]) { reload() }
         .sheet(isPresented: $asking) { IOSAskBackSheet(draft: draft, request: request) }
         .sheet(isPresented: $snoozing) {
             IOSSnoozeSheet(presented: $snoozing) { until in

@@ -168,7 +168,7 @@ private struct Fixture {
     #expect(session.document.requestId == fixture.request.identity.requestId)
     session.update { $0.askBackDraft = "second" }
     await session.flush()
-    #expect(session.status == "Saved on this device. Sync unavailable.")
+    #expect(session.status == nil)
     let stored = try fixture.stored().draft
     #expect(stored.generalNote == "first" && stored.askBackDraft == "second")
 }
@@ -218,4 +218,41 @@ private struct Fixture {
     try fixture.store.edit(session.document) { $0.generalNote = "peer" }
     session.reload()
     #expect(session.document.generalNote == "peer" && session.document.askBackDraft == "mine")
+}
+
+@MainActor @Test(arguments: [5, 6, 7])
+func sessionEditsCoalesceAndRecover(index: Int) async throws {
+    let request = try mixedRequests()[index]
+    let root = testDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftFileStore(account: AccountDirectory(root: root,
+                                                         accountId: request.authority.recipientId))
+    let server = DraftServer([request])
+    let clock = DraftClock()
+    let sync = DraftSyncCoordinator(store: store, transport: server, sleep: clock.sleep)
+    let updates = AsyncStream<DraftSyncUpdate>.makeStream()
+    await sync.setUpdateHandler { updates.continuation.yield($0) }
+    let session = try DraftSession(request: request, store: store, sync: sync)
+    let answer: AnswerPayload = switch request.interaction {
+    case .rank: try .rank(rankAnswer(request))
+    case .rate: try .rate(rateAnswer(request))
+    case .buildCheck: try .buildCheck(buildAnswer(request))
+    default: throw InboxError.invalidMedia
+    }
+    let id = request.identity.requestId
+    await server.rejectNext(id)
+    session.update { $0.seed(answer, for: request) }
+    let first = try await clock.timer()
+    session.update { $0.generalNote = "final" }
+    let last = try await clock.timer()
+    first.finish()
+    #expect(await server.puts.isEmpty)
+    last.finish()
+    #expect(try await updates.stream.nextValue().failed)
+    #expect(session.status == nil)
+    #expect(await server.puts == [session.document.synced])
+    await session.flush()
+    #expect(try await !updates.stream.nextValue().failed)
+    #expect(await server.puts.count == 2)
+    #expect(try store.localState(id, revision: request.revision.revision) == .none)
 }
