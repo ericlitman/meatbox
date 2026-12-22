@@ -6,6 +6,8 @@ import Testing
 
 private actor ServiceTransport: InboxTransport, DraftTransport, LiveSyncTransport {
     nonisolated let accountId: AccountId?
+    nonisolated let pullStarted: AsyncStream<Void>
+    private let signalPull: AsyncStream<Void>.Continuation
     let initial: SyncSnapshot
     private(set) var calls: [String] = []
     private var failure: String?
@@ -13,6 +15,7 @@ private actor ServiceTransport: InboxTransport, DraftTransport, LiveSyncTranspor
     init(_ request: DecisionRequest) {
         initial = MeatboxCoreTests.snapshot([request])
         accountId = request.authority.recipientId
+        (pullStarted, signalPull) = AsyncStream<Void>.makeStream()
     }
 
     func snapshot() -> SyncSnapshot {
@@ -26,6 +29,7 @@ private actor ServiceTransport: InboxTransport, DraftTransport, LiveSyncTranspor
 
     func changes(cursor: UInt64) async throws -> SyncPage {
         calls.append("changes")
+        signalPull.finish()
         switch failure {
         case "offline": throw URLError(.notConnectedToInternet)
         case "slow": try await Task.sleep(for: .seconds(60))
@@ -110,12 +114,22 @@ private final class ServiceFixture {
     }
 
     func process(
-        _ event: NotificationEvent?, probes: CardReadinessProbes, budget: Duration = .seconds(25)
+        _ event: NotificationEvent?, probes: CardReadinessProbes,
+        expireAfter: AsyncStream<Void>? = nil
     ) async -> NotificationServiceResult {
         let processor = processor(probes)
+        var expiry: Task<Void, Never>?
+        defer { expiry?.cancel() }
         return await withCheckedContinuation { continuation in
             let delivery = NotificationServiceDelivery { continuation.resume(returning: $0) }
-            delivery.start(budget: budget) { limit in
+            expiry = expireAfter.map { signal in
+                Task.detached {
+                    for await _ in signal {}
+                    guard !Task.isCancelled else { return }
+                    delivery.expire()
+                }
+            }
+            delivery.start { limit in
                 await processor.process(event, delivery: delivery, until: limit)
             }
         }
@@ -249,8 +263,12 @@ struct NotificationServiceTests {
         await fixture.transport.fail(scenario)
         let event = NotificationEvent(request: fixture.request,
                                       eventSeq: scenario == "uncovered" ? 2 : 1)
-        let budget: Duration = scenario == "slow" ? .milliseconds(500) : .seconds(25)
-        #expect(await fixture.process(event, probes: noProbes, budget: budget) == .original)
+        let result = await fixture.process(
+            event, probes: noProbes,
+            expireAfter: scenario == "slow" ? fixture.transport.pullStarted : nil
+        )
+        #expect(result == .original)
+        #expect(await fixture.transport.calls == ["snapshot", "changes"])
     }
 
     @Test(arguments: ["switch", "revoke", "answer"])
