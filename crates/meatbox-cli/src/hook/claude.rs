@@ -24,20 +24,19 @@ fn blocks<'a>(line: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value>
         .filter(move |block| block["type"] == kind)
 }
 
-fn current_turn(path: Option<&PathBuf>) -> Vec<Value> {
-    let Some(data) = path.and_then(|path| fs::read_to_string(path).ok()) else {
-        return Vec::new();
-    };
+fn current_turn(path: Option<&PathBuf>) -> Option<(OffsetDateTime, Vec<Value>)> {
+    let data = fs::read_to_string(path?).ok()?;
     let lines: Vec<Value> = data
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let start = lines.iter().rposition(|line| {
-        line["message"]["role"] == "user"
+        line["type"] == "user"
             && line["isMeta"] != true
             && blocks(line, "tool_result").next().is_none()
-    });
-    start.map_or_else(Vec::new, |start| lines[start..].to_vec())
+    })?;
+    let started = timestamp(&lines[start]["timestamp"])?;
+    Some((started, lines[start..].to_vec()))
 }
 
 fn files_request(tool: &Value) -> bool {
@@ -77,7 +76,12 @@ fn timestamp(value: &Value) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value.as_str()?, &Rfc3339).ok()
 }
 
-fn has_request(client: &Client, turn: &[Value], reply: &str) -> Result<bool> {
+fn has_request(
+    client: &Client,
+    started: OffsetDateTime,
+    turn: &[Value],
+    reply: &str,
+) -> Result<bool> {
     if filed_in_turn(turn) {
         return Ok(true);
     }
@@ -97,13 +101,6 @@ fn has_request(client: &Client, turn: &[Value], reply: &str) -> Result<bool> {
         return Ok(false);
     };
     let owner = json!(owner_for(&link));
-    let started = turn
-        .first()
-        .and_then(|line| timestamp(&line["timestamp"]))
-        .map_or_else(
-            || OffsetDateTime::now_utc() - Duration::from_secs(300),
-            |at| at - Duration::from_secs(5),
-        );
     Ok(rows.iter().any(|row| {
         !artifact(row)
             && (row["threadUrl"] == link
@@ -143,8 +140,11 @@ pub fn check(client: &Client) -> Value {
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     client.set_deadline(Some(deadline));
-    let turn = current_turn(input.transcript_path.as_ref());
-    match has_request(client, &turn, reply) {
+    let Some((started, turn)) = current_turn(input.transcript_path.as_ref()) else {
+        log_event("allow", "prompt_not_found");
+        return Value::Null;
+    };
+    match has_request(client, started, &turn, reply) {
         Ok(true) => Value::Null,
         Err(_) => {
             let late = Instant::now() + Duration::from_millis(100) >= deadline;

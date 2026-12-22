@@ -9,6 +9,7 @@ use std::{
     thread,
     time::Duration,
 };
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const QUESTION: &str = "Both layouts work.\n\nShould I ship the second one?";
 const THREAD: &str = "t3-thread://v2/env-demo/thread-demo";
@@ -24,7 +25,9 @@ impl Home {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join(".claude")).unwrap();
         fs::write(dir.path().join(".claude.json"), "{}").unwrap();
-        Self { dir, env: vec![] }
+        let home = Self { dir, env: vec![] };
+        home.transcript(&[human("2026-01-01T10:00:00Z")]);
+        home
     }
 
     fn with_settings(text: &str) -> Self {
@@ -393,6 +396,10 @@ fn every_failure_lets_the_turn_end() {
         assert!(!home.holds(QUESTION), "{reason}");
         assert!(home.log().contains(reason), "{reason}: {}", home.log());
     }
+    let home = Home::with_server(Response::Requests(json!([])));
+    fs::remove_file(home.dir.path().join("transcript.jsonl")).unwrap();
+    assert!(!home.holds(QUESTION));
+    assert!(home.log().contains("prompt_not_found"));
     let mut home = Home::new();
     home.env.push(("MEATBOX_URL", "http://127.0.0.1:9".into()));
     home.env.push(("MEATBOX_TOKEN", "synthetic".into()));
@@ -422,18 +429,31 @@ fn a_reference_counts_unless_it_is_an_artifact() {
 
 #[test]
 fn only_a_request_from_this_thread_and_turn_counts() {
-    for (thread, received_at, kind, held) in [
-        ("thread-demo", "2026-01-01T10:00:05Z", "choice", false),
-        ("thread-demo", "2026-01-01T10:00:05Z", "artifact", true),
-        ("thread-demo", "2026-01-01T09:00:00Z", "choice", true),
-        ("thread-other", "2026-01-01T10:00:05Z", "choice", true),
+    let prompted = OffsetDateTime::now_utc() - Duration::from_secs(100);
+    let at = |seconds| {
+        (prompted + time::Duration::seconds(seconds))
+            .format(&Rfc3339)
+            .unwrap()
+    };
+    let prompt = human(&at(0));
+    let blob = json!({"type":"api-request-blob","message":prompt["message"]});
+    for (thread, received, kind, lines, held) in [
+        ("thread-demo", 5, "choice", vec![&prompt], false),
+        ("thread-demo", 5, "artifact", vec![&prompt], true),
+        ("thread-demo", -100, "choice", vec![&prompt], true),
+        ("thread-demo", -100, "choice", vec![&prompt, &blob], true),
+        ("thread-other", 5, "choice", vec![&prompt], true),
     ] {
-        let rows = json!([request("req_AAAABBBBCCCCDDDD", kind, received_at)]);
+        let rows = json!([request("req_AAAABBBBCCCCDDDD", kind, &at(received))]);
         let mut home = Home::with_server(Response::Requests(rows));
         home.env.push(("T3CODE_ENVIRONMENT_ID", "env-demo".into()));
         home.env.push(("T3CODE_THREAD_ID", thread.into()));
-        home.transcript(&[human("2026-01-01T10:00:00Z")]);
-        assert_eq!(home.holds(QUESTION), held, "{thread} {received_at} {kind}");
+        home.transcript(&lines.iter().copied().cloned().collect::<Vec<_>>());
+        assert_eq!(
+            home.holds(QUESTION),
+            held,
+            "{thread} {received} {kind} {lines:?}"
+        );
     }
 }
 
