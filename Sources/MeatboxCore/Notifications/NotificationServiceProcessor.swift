@@ -230,14 +230,25 @@ public struct NotificationServiceProcessor {
                 "Decision expired"
             } else if let request, request.isUpdate(to: event) {
                 "Decision updated"
-            } else if cache.journal.contains(where: { $0.requestId == event.requestId }) {
+            } else if cache.journal.contains(where: { $0.answers(event.requestId) }) {
                 "Already answered"
+            } else if let copy, [.open, .reference].contains(request?.revision.state) {
+                copy.body
             } else {
-                copy?.body ?? "No longer active"
+                "No longer active"
             }
         }
         return NotificationServiceContent(title: copy?.title ?? "Meatbox", body: body,
                                           badge: badge, keepSound: false)
+    }
+}
+
+private extension PendingSubmission {
+    func answers(_ id: RequestId) -> Bool {
+        switch operation {
+        case .answer, .correct: requestId == id
+        case .askBack: false
+        }
     }
 }
 
