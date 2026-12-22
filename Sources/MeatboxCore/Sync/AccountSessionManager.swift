@@ -22,12 +22,18 @@ public final class AccountDirectory: Sendable {
     public let accountId: AccountId
     public let directory: URL
     private let active: OSAllocatedUnfairLock<Bool>
+    let lockFile: URL
+    private let commitGuard: (@Sendable () throws -> Bool)?
     let key: String
     private static let liveness = OSAllocatedUnfairLock(
         initialState: [String: OSAllocatedUnfairLock<Bool>]()
     )
 
-    public init(root: URL, accountId: AccountId) {
+    public init(
+        root: URL, accountId: AccountId, commitGuard: (@Sendable () throws -> Bool)? = nil
+    ) {
+        self.commitGuard = commitGuard
+        lockFile = root.appending(path: "locks/\(Self.slug(accountId)).lock")
         self.accountId = accountId
         directory = root.appending(path: "accounts").appending(component: Self.slug(accountId))
         let key = Self.canonicalPath(directory)
@@ -84,31 +90,45 @@ public final class AccountDirectory: Sendable {
     }
 
     public func loadSummaries() -> [String: CachedSummary] {
-        let entries = (try? access {
-            try load([String: CachedSummary].self, at: summariesFile)
-        }) ?? [:]
+        (try? coordinated { loadSummariesUnlocked() }) ?? [:]
+    }
+
+    private func loadSummariesUnlocked() -> [String: CachedSummary] {
+        let entries = (try? load([String: CachedSummary].self, at: summariesFile)) ?? [:]
         return entries.filter {
             !$0.value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
     func saveSummary(_ entry: CachedSummary, for id: RequestId) {
-        try? access {
-            var entries = (try? load([String: CachedSummary].self, at: summariesFile)) ?? [:]
-            guard entries[id.stringValue] != entry else { return }
-            entries[id.stringValue] = entry
-            try write(entries, to: summariesFile)
-        }
+        try? coordinated { try saveSummaryUnlocked(entry, for: id) }
+    }
+
+    func saveSummaryUnlocked(_ entry: CachedSummary, for id: RequestId) throws {
+        var entries = loadSummariesUnlocked()
+        guard entries[id.stringValue] != entry else { return }
+        entries[id.stringValue] = entry
+        try write(entries, to: summariesFile)
     }
 
     func pruneSummaries(keeping activeIds: Set<RequestId>) {
-        try? access {
-            guard let existing = try? load([String: CachedSummary].self, at: summariesFile),
-                  !existing.isEmpty else { return }
-            let keep = Set(activeIds.map(\.stringValue))
-            let next = existing.filter { keep.contains($0.key) }
-            if next.count < existing.count {
-                try write(next, to: summariesFile)
+        try? coordinated { try pruneSummariesUnlocked(keeping: activeIds) }
+    }
+
+    func pruneSummariesUnlocked(keeping activeIds: Set<RequestId>) throws {
+        let existing = loadSummariesUnlocked()
+        let keep = Set(activeIds.map(\.stringValue))
+        let next = existing.filter { keep.contains($0.key) }
+        if next.count < existing.count {
+            try write(next, to: summariesFile)
+        }
+    }
+
+    func coordinated<T>(_ operation: () throws -> T) throws -> T {
+        try SharedFileLock.withLock(at: lockFile) {
+            try access {
+                guard try commitGuard?() != false else { throw CancellationError() }
+                return try operation()
             }
         }
     }
@@ -120,13 +140,15 @@ public final class AccountDirectory: Sendable {
         }
     }
 
-    func invalidate(after flush: () throws -> Void) rethrows {
-        try active.withLockUnchecked { live in
-            try flush()
-            if live {
-                Self.liveness.withLock { $0[key] = nil }
+    func invalidate(after flush: () throws -> Void) throws {
+        try SharedFileLock.withLock(at: lockFile) {
+            try active.withLockUnchecked { live in
+                try flush()
+                if live {
+                    Self.liveness.withLock { $0[key] = nil }
+                }
+                live = false
             }
-            live = false
         }
     }
 
@@ -141,7 +163,7 @@ public final class AccountDirectory: Sendable {
     func write(_ value: some Encodable, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        try JSONEncoder().encode(value).write(to: url, options: .atomic)
+        try JSONEncoder().encode(value).write(to: url, options: .meatboxAtomic)
     }
 }
 
@@ -161,5 +183,14 @@ public final class InMemoryCredentialStore: CredentialStore {
 
     public func setToken(_ token: String?, for account: AccountId) {
         tokens.withLock { $0[account] = token }
+    }
+}
+
+extension AccountDirectory {
+    func loadInbox(at url: URL) throws -> InboxCache? {
+        let saved = try load(InboxCache.self, at: url)
+        guard saved?.requests.values.allSatisfy({ $0.authority.recipientId == accountId }) != false
+        else { throw InboxError.wrongAccount }
+        return saved
     }
 }

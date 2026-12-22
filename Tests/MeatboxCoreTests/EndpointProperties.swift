@@ -252,7 +252,7 @@ func pairedTransport(
     let aliases = [link, base.appending(component: "ROOT")].map {
         AccountDirectory(root: $0, accountId: id)
     }
-    primary.invalidate {}
+    try primary.invalidate {}
     for alias in aliases {
         #expect((try? alias.access { true }) == nil, "\(alias.directory.path)")
     }
@@ -304,7 +304,7 @@ func pairedTransport(
     let file = try await attachments.file(for: media)
     let account = try AccountDirectory(root: root, accountId: AccountId("synthetic"))
     #expect(file.path == account.blob(digest).path)
-    account.invalidate {}
+    try account.invalidate {}
     await #expect(throws: CancellationError.self) { try await attachments.file(for: media) }
 }
 

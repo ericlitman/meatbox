@@ -144,11 +144,11 @@ private struct PreparedSampleStore {
 
 extension IOSAppCoordinator {
     var shouldBrowse: Bool {
-        !starting && demo == nil && !openingSample
+        storageError == nil && !starting && demo == nil && !openingSample
     }
 
     var canOpenSampleInbox: Bool {
-        accountId == nil && accounts.isEmpty && !joining && !starting
+        storageError == nil && accountId == nil && accounts.isEmpty && !joining && !starting
             && demo == nil && !openingSample && !enrollingAutomatically
     }
 

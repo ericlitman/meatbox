@@ -1,1 +1,0 @@
-../../MeatboxMac/Sources/InboxSummaryGenerator.swift

@@ -391,11 +391,15 @@ fn job(
     let presentation = serde_json::from_str(&r.get::<_, String>(9)?)?;
     let alert = notification_copy(&presentation, r.get(7)?);
     let mut aps = json!({"alert":alert,"badge":r.get::<_,i64>(8)?,"interruption-level":"active"});
+    let platform: String = r.get(0)?;
+    if platform == "ios" {
+        aps["mutable-content"] = json!(1);
+    }
     if r.get::<_, bool>(11)? {
         aps["sound"] = json!(ALERT_SOUND);
     }
     Ok(Some(Notification {
-        platform: r.get(0)?,
+        platform,
         environment: r.get(1)?,
         token_hex: r.get(2)?,
         rotated_at: r.get(3)?,

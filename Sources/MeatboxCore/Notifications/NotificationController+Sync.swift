@@ -178,6 +178,9 @@ public extension NotificationController {
             route = .unavailable(.refreshFailed)
             return
         }
+        try? await store.reloadFromDisk()
+        guard generation == tapGeneration, activeAccountId == account, self.store === store
+        else { return }
         let cached = NotificationRouteResolver.resolve(
             event, in: store.cache, activeAccountId: account, now: now()
         )

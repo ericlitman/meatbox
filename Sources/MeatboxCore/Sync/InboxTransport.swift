@@ -186,3 +186,27 @@ public struct PendingSubmission: Codable, Equatable, Sendable {
         }
     }
 }
+
+extension PendingSubmission {
+    var answer: AnswerPayload? {
+        switch operation {
+        case let .answer(value): value.answer
+        case let .correct(value): value.submission.answer
+        case .askBack: nil
+        }
+    }
+
+    var screenshots: [ContentDigest] {
+        guard case let .buildCheck(check)? = answer else { return [] }
+        return check.checks.flatMap(\.attachmentIds).compactMap {
+            try? ContentDigest($0.stringValue)
+        }
+    }
+
+    var isPermission: Bool {
+        if case .permission = answer {
+            return true
+        }
+        return false
+    }
+}

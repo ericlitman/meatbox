@@ -67,7 +67,7 @@ extension IOSAppCoordinator {
         }
         guard !starting, activations == 0, foreground,
               demo == nil, !openingSample, liveSync == nil, let inbox,
-              let transport = sessions.transport else { return }
+              let transport = sessions?.transport else { return }
         liveSync = LiveSyncSession(
             store: inbox, transport: transport,
             notifications: notifications,
@@ -100,6 +100,46 @@ extension IOSAppCoordinator {
         Task {
             await release.value
             finish()
+        }
+    }
+}
+
+extension IOSAppCoordinator {
+    func synced(_ store: InboxStore) async {
+        guard store === inbox, demo == nil else { return }
+        await refreshEndpoint()
+        monitorApprovals()
+        await notifications?.reconcile(store.cache, freshness: store.freshness)
+        guard store === inbox else { return }
+        for request in store.cache.requests.values where request.revision.state.isTerminal {
+            guard case .buildCheck = request.interaction,
+                  DeviceCheckActivityController.pinned(request) else { continue }
+            await DeviceCheckActivityController.reconcile(request, snapshot: nil)
+        }
+    }
+
+    func followRoutes() {
+        while let route = notifications?.consumeRoute() {
+            follow(route)
+        }
+    }
+
+    private func follow(_ route: NotificationRoute) {
+        guard case .unavailable = route else {
+            guard inbox != nil else { return }
+            return show(route)
+        }
+        show(route)
+    }
+
+    private func show(_ route: NotificationRoute) {
+        switch route {
+        case let .review(id, _), let .receipt(id, _, _):
+            settings = false
+            pairing = false
+            path = [id]
+        case let .unavailable(reason):
+            error = reason.explanation
         }
     }
 }

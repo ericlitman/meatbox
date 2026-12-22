@@ -33,33 +33,41 @@ public struct NotificationPolicyEngine: Sendable {
         for event: NotificationEvent, activeAccountId: AccountId, cache: InboxCache,
         state: NotificationState, now: Date = Date()
     ) -> NotificationAlert? {
+        guard state.registration != .removalPending,
+              state.permission == .authorized || state.permission == .provisional,
+              let copy = Self.alertCopy(for: event, activeAccountId: activeAccountId, cache: cache,
+                                        allowArtifacts: !state.quietArtifactsMuted, now: now)
+        else { return nil }
+        if let review = state.review, review.requestId == event.requestId, review.expiresAt > now {
+            return nil
+        }
+        guard observe(event) else { return nil }
+        return NotificationAlert(event: event, title: copy.title, body: copy.body,
+                                 sound: state.soundsEnabled)
+    }
+
+    static func alertCopy(
+        for event: NotificationEvent, activeAccountId: AccountId, cache: InboxCache,
+        allowArtifacts: Bool, now: Date
+    ) -> (title: String, body: String)? {
         guard event.accountId == activeAccountId,
               let request = cache.requests[event.requestId],
               request.authority.recipientId == activeAccountId,
               request.revision.revision == event.revision,
               request.revision.updatedAt == event.updatedAt,
               let cursor = cache.cursor, cursor >= event.eventSeq,
-              state.registration != .removalPending,
-              state.permission == .authorized || state.permission == .provisional,
-              Self.eligible(request, state: state),
+              eligible(request, allowArtifacts: allowArtifacts),
               !cache.muted.contains(request.identity.projectId),
               (cache.snoozed[event.requestId] ?? .distantPast) <= now,
               (request.revision.expiresAt?.date ?? .distantFuture) > now,
               !cache.journal.contains(where: { $0.requestId == event.requestId })
         else { return nil }
-        if let review = state.review, review.requestId == event.requestId, review.expiresAt > now {
-            return nil
-        }
-        guard observe(event) else { return nil }
-        let copy = request.presentation
-            .notificationCopy(artifact: request.revision.state == .reference)
-        return NotificationAlert(event: event, title: copy.title, body: copy.body,
-                                 sound: state.soundsEnabled)
+        return request.presentation.notificationCopy(artifact: request.revision.state == .reference)
     }
 
-    private static func eligible(_ request: DecisionRequest, state: NotificationState) -> Bool {
+    private static func eligible(_ request: DecisionRequest, allowArtifacts: Bool) -> Bool {
         switch (request.revision.state, InteractionKind(request.interaction)) {
-        case (.reference, .artifact): !state.quietArtifactsMuted
+        case (.reference, .artifact): allowArtifacts
         case (.open, .artifact): false
         case (.open, _): ContractCompatibility.checkWriteSupport(request).isEmpty
         default: false

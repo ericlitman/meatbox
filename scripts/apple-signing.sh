@@ -56,12 +56,12 @@ install-profile)
     mkdir -p "$state"
     base64 -D -i "$3" -o "$state/profile"
     security cms -D -i "$state/profile" -o "$state/profile.plist"
-    python3 - "$state" "$4" "$5" "$6" "$7" <<'PY'
+    python3 - "$state" "$4" "$5" "$6" "$7" "${8:-}" <<'PY'
 import datetime, plistlib, shutil, sys
 from pathlib import Path
 from uuid import UUID
 
-state, team, bundle, apns, extension = sys.argv[1:]
+state, team, bundle, apns, extension, app_group = sys.argv[1:]
 state = Path(state)
 profile = plistlib.loads((state / "profile.plist").read_bytes())
 if team not in profile["TeamIdentifier"]:
@@ -75,6 +75,8 @@ identifier = "com.apple.application-identifier" if mac else "application-identif
 push = "com.apple.developer.aps-environment" if mac else "aps-environment"
 if entitlements.get(identifier) != prefix + bundle:
     raise SystemExit("Wrong provisioning app identifier")
+if app_group and app_group not in entitlements.get("com.apple.security.application-groups", []):
+    raise SystemExit("Missing provisioning App Group")
 if apns != "none":
     if entitlements.get(push) != apns:
         raise SystemExit("Wrong provisioning APNs environment")
@@ -109,7 +111,7 @@ state = Path(sys.argv[1])
 if "RUNNER_TEMP" in os.environ:
     (Path(os.environ["RUNNER_TEMP"]) / "AuthKey.p8").unlink(missing_ok=True)
 for file in ("certificate.b64", "certificate.p12", "profile", "profile.plist",
-             "app.b64", "widgets.b64", "mac.b64"):
+             "app.b64", "widgets.b64", "notification-service.b64", "mac.b64"):
     (state / file).unlink(missing_ok=True)
 if (state / "installed").exists():
     for path in (state / "installed").read_text().splitlines():
