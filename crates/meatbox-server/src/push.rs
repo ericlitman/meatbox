@@ -30,8 +30,11 @@ impl PushProvider for NoopPushProvider {
 
 pub enum Delivery {
     Disabled,
-    Response(StatusCode),
-    Unregistered { timestamp_ms: Option<i64> },
+    Response {
+        status: StatusCode,
+        reason: Option<String>,
+        timestamp_ms: Option<i64>,
+    },
     Unavailable,
 }
 
@@ -147,6 +150,7 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
              registered_at=CASE WHEN ?11 AND NOT ?12 THEN registered_at
                 ELSE excluded.registered_at END,
              last_apns_status=CASE WHEN ?11 THEN last_apns_status END,
+             last_apns_reason=CASE WHEN ?11 THEN last_apns_reason END,
              last_apns_accepted_at=CASE WHEN ?11 THEN last_apns_accepted_at END",
             params![account.account_id,owner.credential_id,input.device_id,input.platform,
                 input.environment,token,enabled,preview,quiet,
@@ -455,11 +459,20 @@ fn dequeue(conn: &Connection, account: &str, credential: &str, rid: &str, seq: i
 }
 
 async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
-    let (status, unregistered_at) = match db.provider.send(&job).await {
-        Delivery::Disabled => (None, None),
-        Delivery::Unavailable => (Some(0), None),
-        Delivery::Response(code) => (Some(code.as_u16()), None),
-        Delivery::Unregistered { timestamp_ms } => (Some(410), timestamp_ms),
+    let (status, reason, unregistered_at) = match db.provider.send(&job).await {
+        Delivery::Disabled => (None, None, None),
+        Delivery::Unavailable => (Some(0), None, None),
+        Delivery::Response {
+            status,
+            reason,
+            timestamp_ms,
+        } => (
+            Some(status.as_u16()),
+            (status != StatusCode::OK).then_some(reason).flatten(),
+            (status == StatusCode::GONE)
+                .then_some(timestamp_ms)
+                .flatten(),
+        ),
     };
     let claim = db
         .transaction(Access::Write, move |conn, account| {
@@ -473,7 +486,7 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
             )?;
             if let Some(status) = status {
                 conn.execute(
-                    "UPDATE push_registrations SET last_apns_status=?1,
+                    "UPDATE push_registrations SET last_apns_status=?1,last_apns_reason=?8,
                  last_apns_accepted_at=CASE WHEN ?1=200 THEN ?2 ELSE last_apns_accepted_at END,
                  token_hex=CASE WHEN ?1!=410 THEN token_hex END,
                  push_enabled=CASE WHEN ?1=410 THEN 0 ELSE push_enabled END,
@@ -489,7 +502,8 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
                         job.credential_id,
                         job.rotated_at,
                         unregistered_at,
-                        job.registered_at
+                        job.registered_at,
+                        reason
                     ],
                 )?;
             }
