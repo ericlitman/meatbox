@@ -51,12 +51,17 @@ struct MacActionBar: View {
                 refresh: { try await store.refresh() },
                 reload: { try await store.reload() },
                 prepareAdvance: {
-                    let earlier = store.projection
+                    let (earlier, earlierUnfiltered) = (
+                        store.projection,
+                        store.unfilteredProjection
+                    )
                     return {
                         try? await store.reload()
                         workspace.coordinator?.panel.advance(
                             store.projection.destination(
-                                afterAnswering: id, correcting: false, from: earlier
+                                afterAnswering: id, correcting: false, from: earlier,
+                                unfiltered: store.unfilteredProjection,
+                                earlierUnfiltered: earlierUnfiltered
                             ),
                             answered: id, in: store
                         )

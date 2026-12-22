@@ -3,7 +3,7 @@ import { actions, string, weighted, type ActionTemplate } from "@antithesishq/bo
 import {
   activeWindow, available, command, discoverChaosControls, focusRecovers as checkFocus, label,
   loadError, matches, menuItem, nodeTexts, openInbox, press, recoverFocus, scroll, set, targets,
-  tree, type AxNode, type MacAppState,
+  tree, visibleWindows, type AxNode, type MacAppState,
 } from "./meatbox-mac.ts";
 export {
   noActionErrors, noTreeTruncation, staysRunning, staysResponsive, noCrashes, noHangs,
@@ -27,8 +27,16 @@ const syncError = /couldn['’]t|server update required|offline|can’t reach|di
 const answerError = /not sent|failed|error|read only|update answer|changed while sending/i;
 let currentTag = "";
 
+const uncountedRow = /(?:^|, | {3})(?:Update required|Snoozed|Muted)(?:$|, | {3})/;
+
+function countedRow(text: string) {
+  return !uncountedRow.test(text);
+}
+
 function expectedNext(queue: string[], answered: string) {
-  const at = queue.indexOf(answered) + 1;
+  const index = queue.indexOf(answered);
+  if (index < 0) return null;
+  const at = index + 1;
   return [...queue.slice(at), ...queue.slice(0, at)].find((key) => key !== answered) ?? null;
 }
 
@@ -61,7 +69,7 @@ function observe(state: MacAppState) {
     image: false, cobalt: false, amber: false, sendEnabled: false, position: "",
     listFocused: false,
     seededSelection: false, rows: [] as string[], queue: [] as string[], headings: [] as string[],
-    scope: "", tag: "", question: "",
+    queueKnown: false, projectScope: "", scope: "", tag: "", question: "", closed: false,
     noMatches: false, consistent: true,
     settings: (state.windows ?? []).some((w) => w.title === "Settings"), raised: false,
     moving: buttons.some((n) => n.help === "Open Meatbox"), webHeight: 0, scrollHeight: 0,
@@ -82,6 +90,9 @@ function observe(state: MacAppState) {
   }
   if (!root) {
     if (!modal) view.open = openInbox(state, nodes);
+    const onScreenWindows = visibleWindows(state).filter((w) => w.onScreen !== false);
+    view.closed = state.running === true && state.responsive === true && !modal &&
+      !state.actionError && !state.systemAlerts?.length && onScreenWindows.length === 0;
     return view;
   }
 
@@ -151,7 +162,9 @@ function observe(state: MacAppState) {
     target("clear", button("Clear search and filters") ?? button("Clear filters")
       ?? button("Clear search"));
     const scope = filter?.help?.replace(/^Filters: /, "") ?? filter?.value;
-    view.scope = typeof scope === "string" ? scope.split(" · ")[0] : "";
+    const filterParts = typeof scope === "string" ? scope.split(" · ") : [];
+    view.scope = filterParts[0] ?? "";
+    view.projectScope = filterParts[1] ?? "All projects";
     view.noMatches = texts.includes("No matches");
     target("search", buttons.find((n) => label(n) === "Search" || n.help === "Search (⌘F)"));
     target("field", search);
@@ -185,7 +198,7 @@ function observe(state: MacAppState) {
       const name = !tag ? Object.entries(questions).find(([, q]) => matches(row, q))?.[0]
         : !answered ? "disposable" : tag === currentTag ? "history" : undefined;
       view.rows.push(name ?? (answered ? "prior" : "row:" + text));
-      if (section === "To answer") view.queue.push(name ?? "row:" + text);
+      if (section === "To answer" && countedRow(text)) view.queue.push(name ?? "row:" + text);
       view.consistent &&= !!section && (!status || status === section) &&
         (!name || section === (name === "history" ? "Answered" : "To answer"));
       if (name) {
@@ -200,6 +213,8 @@ function observe(state: MacAppState) {
     }
     view.listFocused = !search?.focused && controls.some((n) =>
       n.focused && ["AXList", "AXOutline", "AXTable"].includes(n.role ?? ""));
+    view.queueKnown = !view.query && (view.scope === "All" || view.scope === "To answer") &&
+      view.projectScope === "All projects";
   } else if (chooser || other) {
     view.screen = chooser ? "chooser" : "other";
     target("inbox", button("Inbox"));
@@ -259,6 +274,14 @@ function observe(state: MacAppState) {
   const area = controls.find((n) => n.role === "AXScrollArea");
   target("scroll", area);
   view.scrollHeight = area?.frame?.height ?? 0;
+  const onScreenWindows = visibleWindows(state).filter((w) => w.onScreen !== false);
+  const hasPill = nodes.some((n) => n.help === "Open Meatbox" && available(n));
+  const hasPeek = nodes.some((n) => label(n).startsWith("Open Inbox, ") && available(n));
+  const healthy = state.running === true && state.responsive === true && !modal &&
+    !state.actionError && !state.systemAlerts?.length;
+  view.closed = healthy && (onScreenWindows.length === 0 ||
+    (onScreenWindows.length === 1 && root === onScreenWindows[0] && !inbox && !reader &&
+      !settings && !chooser && !other && !unseeded && (hasPill || hasPeek)));
   return view;
 }
 
@@ -270,7 +293,8 @@ function facts(
   const arrived = v.screen === "unseeded" && !!v.question && !!expected &&
     (expected === "row:" + v.question || expected.startsWith("row:" + v.question + ", "));
   return {
-    baseline, baselineHeadings, sent, expected, isTarget: v.isTarget,
+    baseline, baselineHeadings, sent, expected, queueKnown, closed: v.closed,
+    isTarget: v.isTarget,
     foregroundBundleId: v.foregroundBundleId,
     screen: arrived ? expected : v.screen, empty: !v.query, searched: v.query === query,
     rows: v.rows,
@@ -302,8 +326,7 @@ const results = {
   cobalt: (s: Facts) => s.screen === "disposable" && s.cobalt && !s.amber && s.send,
   send: (s: Facts) => (s.screen === "receipt" && s.cobalt) || (s.expected
     ? s.screen === s.expected
-    : s.screen === "inbox" && !s.rows.includes("disposable") &&
-      (s.scope === "To answer" || s.rows.includes("history"))),
+    : s.queueKnown && s.closed),
   expand: (s: Facts) => s.screen === "sheet",
   done: (s: Facts) => s.screen === "evidence",
   menu_inbox: (s: Facts) => s.screen === "inbox",
@@ -321,6 +344,8 @@ let sawDisposable = false;
 let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
+let unfilteredOpenQueue: string[] = [];
+let queueKnown = false;
 let sentExpected: string | null = null;
 let menuOrigin = "";
 let background = false;
@@ -380,7 +405,13 @@ function track(view: View) {
       !(completed.has("send") && view.rows.includes("disposable"));
   }
   if (screen === "inbox" && view.queue.includes("disposable")) openQueue = view.queue;
-  const expected = pending === "send" ? sentExpected : expectedNext(openQueue, "disposable");
+  if (screen === "inbox" && view.queueKnown) {
+    queueKnown = true;
+    unfilteredOpenQueue = view.queue;
+  }
+  view.queueKnown ||= queueKnown;
+  const expected = pending === "send" ? sentExpected :
+    expectedNext(openQueue, "disposable") ?? expectedNext(unfilteredOpenQueue, "disposable");
   const state = facts(view, baseline, baselineHeadings, completed.has("send"), expected);
   if (pending && results[pending](state)) {
     completed.add(pending);
