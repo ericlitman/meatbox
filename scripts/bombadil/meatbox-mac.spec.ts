@@ -293,7 +293,7 @@ function facts(
   const arrived = v.screen === "unseeded" && !!v.question && !!expected &&
     (expected === "row:" + v.question || expected.startsWith("row:" + v.question + ", "));
   return {
-    baseline, baselineHeadings, sent, expected, queueKnown: v.queueKnown, closed: v.closed,
+    baseline, baselineHeadings, sent, expected, queueKnown, closed: v.closed,
     isTarget: v.isTarget,
     foregroundBundleId: v.foregroundBundleId,
     screen: arrived ? expected : v.screen, empty: !v.query, searched: v.query === query,
@@ -345,6 +345,7 @@ let baseline: string[] = [];
 let baselineHeadings: string[] = [];
 let openQueue: string[] = [];
 let unfilteredOpenQueue: string[] = [];
+let queueKnown = false;
 let sentExpected: string | null = null;
 let menuOrigin = "";
 let background = false;
@@ -404,7 +405,11 @@ function track(view: View) {
       !(completed.has("send") && view.rows.includes("disposable"));
   }
   if (screen === "inbox" && view.queue.includes("disposable")) openQueue = view.queue;
-  if (screen === "inbox" && view.queueKnown) unfilteredOpenQueue = view.queue;
+  if (screen === "inbox" && view.queueKnown) {
+    queueKnown = true;
+    unfilteredOpenQueue = view.queue;
+  }
+  view.queueKnown ||= queueKnown;
   const expected = pending === "send" ? sentExpected :
     expectedNext(openQueue, "disposable") ?? expectedNext(unfilteredOpenQueue, "disposable");
   const state = facts(view, baseline, baselineHeadings, completed.has("send"), expected);

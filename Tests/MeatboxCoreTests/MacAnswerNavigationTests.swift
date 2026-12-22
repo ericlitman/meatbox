@@ -122,6 +122,47 @@ struct MacAnswerNavigationTests {
         #expect(navigation == nil)
     }
 
+    @Test func uncountedExhaustionRoutesByConnectionAndAttachment() throws {
+        let all = try mixedRequests()
+        let direction = try #require(all.first { $0.identity.requestId.stringValue == "direction" })
+        let record = try #require(all.first { $0.identity.requestId.stringValue == "record" })
+        let storage = try #require(all.first { $0.identity.requestId.stringValue == "storage" })
+        let updated = try altered(record, field: "requiredFeatures",
+                                  value: .array([.string("future")]))
+        let cases: [(String, [DecisionRequest], (inout InboxCache) -> Void)] = [
+            ("snoozed", [direction, record], { $0.snoozed[record.identity.requestId] = .distantFuture }),
+            ("muted", [direction, record], { $0.muted = [record.identity.projectId] }),
+            ("update", [direction, updated], { _ in }),
+            ("snoozed other project", [direction, storage],
+             { $0.snoozed[storage.identity.requestId] = .distantFuture }),
+        ]
+        for (name, source, mutation) in cases {
+            let destination = try exhaustedDestination(source, mutation: mutation)
+            #expect(destination == .inbox, "\(name)")
+            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
+                                          sameInbox: true, detached: false, focused: true, connected: true)
+                == .closeAttached, "\(name)")
+            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
+                                          sameInbox: true, detached: false, focused: true, connected: false)
+                == .attachedInbox, "\(name)")
+            #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
+                                          sameInbox: true, detached: true, focused: true, connected: true)
+                == .detachedInbox, "\(name)")
+        }
+    }
+
+    @Test func unfocusedAttachedOfflineExhaustionDoesNotNavigate() throws {
+        let all = try mixedRequests()
+        let direction = try #require(all.first { $0.identity.requestId.stringValue == "direction" })
+        let record = try #require(all.first { $0.identity.requestId.stringValue == "record" })
+        let destination = try exhaustedDestination(
+            [direction, record],
+            mutation: { $0.snoozed[record.identity.requestId] = .distantFuture }
+        )
+        #expect(destination.navigation(answered: try RequestId("direction"), showing: try RequestId("direction"),
+                                      sameInbox: true, detached: false, focused: false, connected: false) == nil)
+    }
+
     private func answering(
         _ answered: String, among ids: [String]? = nil, correcting: Bool = false, detached: Bool
     ) throws -> MacAnswerNavigation? {
@@ -158,5 +199,27 @@ struct MacAnswerNavigationTests {
             InboxOrdering.project(earlierCache, freshness: .live, filter: InboxFilter(), now: now),
             InboxOrdering.project(laterCache, freshness: .live, filter: InboxFilter(), now: now)
         )
+    }
+
+    private func exhaustedDestination(
+        _ source: [DecisionRequest], mutation: (inout InboxCache) -> Void
+    ) throws -> AnswerDestination {
+        let account = try #require(source.first?.authority.recipientId)
+        let now = try Timestamp("2026-06-10T12:00:00Z").date
+        var earlierCache = InboxCache()
+        try earlierCache.reset(snapshot(source), account: account)
+        var laterCache = InboxCache()
+        let laterRequests = source.map { request in
+            request.identity.requestId.stringValue == "direction"
+                ? request.updating(.waitingForReply) : request
+        }
+        try laterCache.reset(snapshot(laterRequests), account: account)
+        mutation(&laterCache)
+        let earlier = InboxOrdering.project(earlierCache, freshness: .live, now: now)
+        let earlierUnfiltered = earlier
+        let later = InboxOrdering.project(laterCache, freshness: .live, now: now)
+        return later.destination(afterAnswering: try RequestId("direction"), correcting: false,
+                                 from: earlier, unfiltered: later,
+                                 earlierUnfiltered: earlierUnfiltered)
     }
 }

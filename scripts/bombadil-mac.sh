@@ -821,6 +821,7 @@ for path in paths:
     stepped = None
     background = opening_bg = inline_web = scrolled = expanded = False
     selected = sent = raised = False
+    queue_known = False
     name = "banner" if is_recovery else "surface"
     setup_step = 0
     clean = True
@@ -849,6 +850,8 @@ for path in paths:
             if not isinstance(raw, dict):
                 sys.exit(f"Missing {controls} snapshot in {path}")
             after = {**raw, **after}
+            queue_known = queue_known or after.get("queueKnown") is True
+            after["queueKnown"] = queue_known
             total_states += 1
             windows = sum(not w.get("minimized") for w in state["windows"])
             max_visible_windows = max(max_visible_windows, windows)
@@ -987,7 +990,7 @@ for path in paths:
                                    and after["tag"] == seed_tag)
                         expected = origin["expected"]
                         if (receipt or (screen == expected if expected else (
-                                origin.get("queueKnown") is True and after.get("closed") is True
+                                queue_known is True and after.get("closed") is True
                                 and state.get("running") is True
                                 and state.get("responsive") is True))):
                             sent = coverage["card_submission"] = True
