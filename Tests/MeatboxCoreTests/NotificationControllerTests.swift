@@ -158,9 +158,11 @@ private func liveState() -> NotificationState {
     #expect(harness.center.badge == 1)
 }
 
-@Test @MainActor func currentDecisionReplacesGenericRemoteAlert() async throws {
+@Test(arguments: [true, false])
+@MainActor func currentDecisionReplacesGenericRemoteAlert(sounds: Bool) async throws {
     let harness = try ControllerHarness()
     let controller = harness.controller
+    await controller.setSoundsEnabled(sounds).value
     await harness.register()
     let event = NotificationEvent(request: harness.request, eventSeq: 1)
     #expect(await harness.refresh(for: event))
@@ -168,6 +170,7 @@ private func liveState() -> NotificationState {
                                              body: "New decision waiting"))
     #expect(harness.center.alerts.map(\.title) == ["Atelier"])
     #expect(harness.center.alerts.map(\.body) == ["What would you change?"])
+    #expect(harness.center.alerts.map(\.sound) == [sounds])
     let replied = try harness.request.updating(.open, updatedAt: Timestamp("2026-06-10T10:00:00Z"))
     await harness.server.publish(replied, seq: 2)
     let updated = NotificationEvent(request: replied, eventSeq: 2)
@@ -202,14 +205,16 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
     #expect(harness.center.badge == 0)
 }
 
-@Test @MainActor func stagedDeltaInPageAlertsOnce() async throws {
+@Test(arguments: [true, false])
+@MainActor func stagedDeltaInPageAlertsOnce(sounds: Bool) async throws {
     let harness = try ControllerHarness()
+    await harness.controller.setSoundsEnabled(sounds).value
     await harness.register()
     let open = harness.request
     let page = try cache([open], cursor: 3)
     await harness.controller.foregroundSync(change(open.updating(.staged), seq: 2), cache: page)
     await harness.controller.foregroundSync(change(open, seq: 3), cache: page)
-    #expect(harness.center.alerts.count == 1)
+    #expect(harness.center.alerts.map(\.sound) == [sounds])
 }
 
 @Test @MainActor func routeOnlyUpdateDoesNotAlertAgain() async throws {
@@ -255,11 +260,16 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
 
 @Test @MainActor func onlyAFreshTokenRefreshesTheRegistration() async throws {
     let harness = try ControllerHarness()
+    #expect(harness.controller.state.soundsEnabled)
     await harness.register()
     await harness.controller.setQuietArtifactsMuted(false)
+    let update = harness.controller.setSoundsEnabled(false)
+    #expect(!harness.controller.state.soundsEnabled)
+    await update.value
     let sent = await harness.server.registrations
-    #expect(sent.map(\.tokenRefreshed) == [true, false])
-    #expect(sent.map(\.quietArtifactsMuted) == [true, false])
+    #expect(sent.map(\.tokenRefreshed) == [true, false, false])
+    #expect(sent.map(\.quietArtifactsMuted) == [true, false, false])
+    #expect(sent.map(\.soundsEnabled) == [true, true, false])
 }
 
 @Test @MainActor func offlineDisconnectRetriesAfterAccountSwitch() async throws {
@@ -325,6 +335,7 @@ private func cache(_ requests: [DecisionRequest], cursor: UInt64) throws -> Inbo
         )
         await restored.reconnect()
         #expect(harness.center.prompts == 1)
+        #expect(harness.center.soundUpgrades == 0)
         #expect(restored.state.permission == (allowed ? .authorized : .denied))
         #expect(harness.center.registrations == (allowed ? 2 : 0))
     }
