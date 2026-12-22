@@ -6,10 +6,20 @@ public struct CardReadinessProbes: Sendable {
     let prepareThumbnail: Probe
 
     public init(
-        prepareSummary: @escaping Probe, prepareThumbnail: @escaping Probe
+        prepareSummary: @escaping Probe,
+        prepareThumbnail: @escaping @MainActor @Sendable (RequestId, InboxStore) async throws
+            -> Void
     ) {
         self.prepareSummary = prepareSummary
-        self.prepareThumbnail = prepareThumbnail
+        self.prepareThumbnail = { id, store in
+            while !Task.isCancelled {
+                do {
+                    return try await prepareThumbnail(id, store)
+                } catch {
+                    await Task.yield()
+                }
+            }
+        }
     }
 }
 

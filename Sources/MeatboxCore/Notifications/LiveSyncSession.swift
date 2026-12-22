@@ -2,30 +2,16 @@ import Foundation
 
 @MainActor
 public final class LiveSyncSession {
-    private struct PendingAck {
-        let sessionId: String
-        let ackSeq: UInt64
-        let events: [NotificationEvent]
-        let pushActive: Bool
-    }
-
+    private let connectionId = UUID().uuidString
     private let store: InboxStore
     private let transport: any LiveSyncTransport
-    private let notifications: @MainActor () -> NotificationController?
+    private weak var notifications: NotificationController?
     private let refresh: @MainActor () async -> Bool
-    private let waitSeconds = 25
-    private let leaseSeconds = 40
-    private let fallbackInterval: Duration = .seconds(15)
-    private let initialBackoff: Duration = .seconds(1)
-    private let maxBackoff: Duration = .seconds(30)
     private var task: Task<Void, Never>?
-    private var lease: LiveSyncSessionState?
-    private var pending: PendingAck?
 
     public init(
         store: InboxStore, transport: any LiveSyncTransport,
-        notifications: @escaping @MainActor () -> NotificationController?,
-        refresh: @escaping @MainActor () async -> Bool
+        notifications: NotificationController?, refresh: @escaping @MainActor () async -> Bool
     ) {
         self.store = store
         self.transport = transport
@@ -38,102 +24,52 @@ public final class LiveSyncSession {
         task = Task { await run() }
     }
 
-    public func stop(releaseLease: Bool) async {
+    @discardableResult
+    public func stop() -> Task<Void, Never> {
         task?.cancel()
         task = nil
-        let previous = lease?.sessionId
-        lease = nil
-        pending = nil
-        if releaseLease, let previous {
-            await transport.releaseLiveSync(sessionId: previous)
+        notifications?.stopLiveAlerts()
+        return Task { [transport, connectionId] in
+            await transport.releaseLiveSync(connectionId: connectionId)
         }
     }
 
     private func run() async {
-        var delay = initialBackoff
-        var refreshed = await refresh()
+        await notifications?.loadPermission()
+        var seen: UInt64?
+        var delay = Duration.seconds(1)
         while !Task.isCancelled {
             do {
-                guard refreshed, store.cache.cursor != nil else {
+                guard await refresh(), let cursor = store.cache.cursor else {
                     throw URLError(.cannotLoadFromNetwork)
                 }
-                let opening = lease == nil
-                let result = try await advance()
                 try Task.checkCancellation()
-                guard case let .value(state) = result else { return await fallback() }
-                lease = state.leaseActive ? state : nil
-                if let ack = pending {
-                    pending = nil
-                    let granted = ack.events.filter {
-                        !state.pushActive || $0.eventSeq <= state.grantedThroughSeq
+                if seen == nil {
+                    seen = cursor
+                }
+                guard let publications = try await transport.waitForPublications(
+                    connectionId: connectionId, cursor: cursor, seenSeq: seen ?? cursor,
+                    configVersion: store.cache.configVersion, waitSeconds: 25
+                ) else { return await fallback() }
+                try Task.checkCancellation()
+                let received = ContinuousClock.now
+                for publication in publications {
+                    seen = publication.event.eventSeq
+                    if publication.owner == .app {
+                        notifications?.receiveLive(publication, at: received, transport: transport)
                     }
-                    await notifications()?.presentLiveEvents(granted, in: store)
                 }
-                if !opening {
-                    delay = initialBackoff
-                }
+                delay = .seconds(1)
             } catch {
-                guard !Task.isCancelled else { return }
-                if let ack = pending, !ack.pushActive {
-                    pending = nil
-                    lease = nil
-                    await notifications()?.presentLiveEvents(ack.events, in: store)
-                }
                 do { try await Task.sleep(for: delay) } catch { return }
-                delay = min(delay * 2, maxBackoff)
-                refreshed = await refresh()
+                delay = min(delay * 2, .seconds(30))
             }
         }
-    }
-
-    private func advance() async throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        if let pending {
-            return try await acknowledge(pending)
-        }
-        guard let lease, let cursor = store.cache.cursor else {
-            return try await transport.openLiveSync(leaseSeconds: leaseSeconds)
-        }
-        let result = try await transport.pollLiveSync(
-            sessionId: lease.sessionId, cursor: cursor, afterSeq: lease.ackedSeq,
-            configVersion: store.cache.configVersion, waitSeconds: waitSeconds
-        )
-        guard case let .value(poll) = result else { return .unsupported }
-        try Task.checkCancellation()
-        guard poll.leaseActive else {
-            self.lease = nil
-            return try await transport.openLiveSync(leaseSeconds: leaseSeconds)
-        }
-        if poll.changed {
-            guard await refresh() else { throw URLError(.cannotLoadFromNetwork) }
-            try Task.checkCancellation()
-            if !poll.publications.isEmpty {
-                let events = await notifications()?.prepareLiveEvents(
-                    poll.publications, in: store
-                ) ?? []
-                try Task.checkCancellation()
-                guard let last = events.last else { throw URLError(.cannotLoadFromNetwork) }
-                let ack = PendingAck(sessionId: lease.sessionId, ackSeq: last.eventSeq,
-                                     events: events, pushActive: poll.pushActive)
-                pending = ack
-                return try await acknowledge(ack)
-            }
-        }
-        return try await transport.updateLiveSync(
-            sessionId: lease.sessionId, ackSeq: nil, leaseSeconds: leaseSeconds
-        )
-    }
-
-    private func acknowledge(
-        _ ack: PendingAck
-    ) async throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        try await transport.updateLiveSync(
-            sessionId: ack.sessionId, ackSeq: ack.ackSeq, leaseSeconds: leaseSeconds
-        )
     }
 
     private func fallback() async {
         while !Task.isCancelled {
-            do { try await Task.sleep(for: fallbackInterval) } catch { return }
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
             _ = await refresh()
         }
     }

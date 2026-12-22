@@ -218,11 +218,11 @@ impl Database {
             tx.execute_batch(include_str!("../migrations/0009_publisher_grants.sql"))?;
         }
         if !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=10)",
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=11)",
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tx.execute_batch(include_str!("../migrations/0010_live_sync_leases.sql"))?;
+            tx.execute_batch(include_str!("../migrations/0011_live_sync.sql"))?;
         }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;

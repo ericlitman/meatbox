@@ -54,6 +54,7 @@ import Testing
     await controller.leaveAccount()
     await controller.setActiveReview(request.identity.requestId, surface: UUID())
     await controller.resumeReview()
+    await server.waitForLeases(2)
     #expect(await server.leases == [request.identity.requestId, nil])
     #expect(controller.state.review == nil)
 }

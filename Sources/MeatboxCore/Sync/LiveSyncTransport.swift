@@ -1,33 +1,29 @@
-public struct LiveSyncSessionState: Decodable, Sendable {
-    public let sessionId: String
-    public let startSeq: UInt64
-    public let ackedSeq: UInt64
-    public let leaseExpiresAtMs: Int64
-    public let leaseActive: Bool
-    public let pushActive: Bool
-    public let grantedThroughSeq: UInt64
-}
+public struct LivePublication: Decodable, Sendable {
+    enum Owner: String, Decodable {
+        case app, apns
+    }
 
-public struct LiveSyncPollResult: Decodable, Sendable {
-    public let leaseActive: Bool
-    public let pushActive: Bool
-    public let changed: Bool
-    public let publications: [NotificationEvent]
-}
+    let event: NotificationEvent
+    let owner: Owner
+    let remainingMs: Int64?
 
-public enum LiveSyncOutcome<Value: Sendable>: Sendable {
-    case value(Value)
-    case unsupported
+    private enum CodingKeys: CodingKey {
+        case owner, remainingMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        event = try NotificationEvent(from: decoder)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        owner = try fields.decode(Owner.self, forKey: .owner)
+        remainingMs = try fields.decodeIfPresent(Int64.self, forKey: .remainingMs)
+    }
 }
 
 public protocol LiveSyncTransport: Sendable {
-    func openLiveSync(leaseSeconds: Int) async throws -> LiveSyncOutcome<LiveSyncSessionState>
-    func updateLiveSync(
-        sessionId: String, ackSeq: UInt64?, leaseSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncSessionState>
-    func pollLiveSync(
-        sessionId: String, cursor: UInt64, afterSeq: UInt64, configVersion: UInt64?,
+    func waitForPublications(
+        connectionId: String, cursor: UInt64, seenSeq: UInt64, configVersion: UInt64?,
         waitSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncPollResult>
-    func releaseLiveSync(sessionId: String) async
+    ) async throws -> [LivePublication]?
+    func handled(eventSeqs: [UInt64]) async
+    func releaseLiveSync(connectionId: String) async
 }

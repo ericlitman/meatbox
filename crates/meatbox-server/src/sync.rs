@@ -6,10 +6,8 @@ use tokio::time::{timeout_at, Instant};
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/sync", get(changes))
-        .route(
-            "/v1/sync/events",
-            get(wait_events).put(lease_events).delete(release_events),
-        )
+        .route("/v1/sync/wait", post(wait_events).delete(release_events))
+        .route("/v1/sync/handled", post(handled))
         .route("/v1/sync/snapshot", get(snapshot))
         .route(
             "/v1/requests/{id}/drafts",
@@ -60,167 +58,107 @@ fn push_active(conn: &Connection, db: &App, account: &str, credential: &str) -> 
         )?)
 }
 
+fn release_pushes(conn: &Connection, account: &str, credential: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE push_deliveries SET not_before_ms=0 WHERE account_id=? AND credential_id=?",
+        [account, credential],
+    )?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Lease {
-    session_id: Option<String>,
-    ack_seq: Option<u64>,
-    lease_seconds: Option<u64>,
-}
-
-async fn lease_events(auth: Auth, Json(input): Json<Lease>) -> Result<Response> {
-    let db = auth.db.clone();
-    auth.run(move |conn, account, caller| {
-        caller.require_owner()?;
-        let seconds = input.lease_seconds.unwrap_or(40);
-        let (_, latest) = bounds(conn, account)?;
-        if !(1..=120).contains(&seconds)
-            || input
-                .ack_seq
-                .is_some_and(|seq| input.session_id.is_none() || seq > latest)
-        {
-            return Err(INVALID);
-        }
-        let aid = &account.account_id;
-        let cid = &caller.credential_id;
-        let push = push_active(conn, &db, aid, cid)?;
-        let now = now_ms();
-        let until = now + seconds as i64 * 1000;
-        let Some(session) = input.session_id else {
-            let session = id("sync")?;
-            conn.execute(
-                "INSERT OR REPLACE INTO live_sync_leases
-                 (account_id,credential_id,session_id,start_seq,acked_seq,lease_expires_at_ms)
-                 VALUES (?1,?2,?3,?4,?4,?5)",
-                params![aid, cid, session, latest as i64, until],
-            )?;
-            return Ok(Json(
-                json!({"sessionId":session,"startSeq":latest,"ackedSeq":latest,
-                "leaseExpiresAtMs":until,"leaseActive":true,"pushActive":push,
-                "grantedThroughSeq":latest}),
-            )
-            .into_response());
-        };
-        let row = conn
-            .query_row(
-                "SELECT start_seq,acked_seq,lease_expires_at_ms FROM live_sync_leases
-             WHERE account_id=? AND credential_id=? AND session_id=?",
-                params![aid, cid, session],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (start, mut acked, mut expiry) = row.unwrap_or_default();
-        let active = expiry > now;
-        if active && input.ack_seq.is_none_or(|seq| seq as i64 > acked) {
-            if let Some(ready) = input.ack_seq {
-                conn.execute(
-                    "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=?
-                     AND event_seq>? AND event_seq<=?",
-                    params![aid, cid, acked, ready as i64],
-                )?;
-                acked = ready as i64;
-            }
-            expiry = conn.query_row(
-                "UPDATE live_sync_leases SET acked_seq=?3,
-                 lease_expires_at_ms=CASE WHEN EXISTS(SELECT 1 FROM push_deliveries
-                    WHERE account_id=?1 AND credential_id=?2 AND event_seq>?3)
-                 THEN lease_expires_at_ms ELSE ?4 END
-                 WHERE account_id=?1 AND credential_id=?2 RETURNING lease_expires_at_ms",
-                params![aid, cid, acked, until],
-                |r| r.get(0),
-            )?;
-        }
-        Ok(Json(
-            json!({"sessionId":session,"startSeq":start,"ackedSeq":acked,
-            "leaseExpiresAtMs":expiry,"leaseActive":active,"pushActive":push,
-            "grantedThroughSeq":acked}),
-        )
-        .into_response())
-    })
-    .await
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Wait {
-    session_id: String,
+    connection_id: String,
     cursor: u64,
-    after_seq: u64,
+    seen_seq: u64,
     config_version: Option<i64>,
-    wait_seconds: Option<u64>,
+    wait_seconds: u64,
 }
 
-async fn wait_events(auth: Auth, Query(query): Query<Wait>) -> Result<Response> {
-    let seconds = query.wait_seconds.unwrap_or(25);
-    if seconds > 45 {
+async fn wait_events(mut auth: Auth, Json(input): Json<Wait>) -> Result<Response> {
+    let seconds = input.wait_seconds;
+    if seconds > 25 || input.connection_id.is_empty() {
         return Err(INVALID);
     }
+    let seen = i64::try_from(input.seen_seq).map_err(|_| INVALID)?;
+    let connection = input.connection_id;
+    let opened = auth
+        .clone()
+        .run(move |conn, account, caller| {
+            caller.require_owner()?;
+            let aid = &account.account_id;
+            let cid = &caller.credential_id;
+            if conn.execute(
+                "DELETE FROM live_sync_connections
+                 WHERE account_id=? AND credential_id=? AND connection_id<>?",
+                params![aid, cid, connection],
+            )? != 0
+            {
+                release_pushes(conn, aid, cid)?;
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO live_sync_connections VALUES (?,?,?,?)",
+                params![
+                    aid,
+                    cid,
+                    connection,
+                    now_ms() + (seconds as i64 + 15) * 1000
+                ],
+            )?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        })
+        .await?;
+    if !opened.status().is_success() {
+        return Ok(opened);
+    }
+    auth.access = Access::Read;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         let notified = auth.db.changed.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
         let db = auth.db.clone();
-        let q = query.clone();
-        let mut response = auth
+        let response = auth
             .clone()
             .run(move |conn, account, caller| {
                 caller.require_owner()?;
                 let aid = &account.account_id;
                 let cid = &caller.credential_id;
                 let push = push_active(conn, &db, aid, cid)?;
-                let lease = conn
-                    .query_row(
-                        "SELECT start_seq,lease_expires_at_ms FROM live_sync_leases
-                 WHERE account_id=? AND credential_id=? AND session_id=? AND lease_expires_at_ms>?",
-                        params![aid, cid, q.session_id, now_ms()],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-                    )
-                    .optional()?;
-                let Some((start, expiry)) = lease else {
-                    return Ok(Json(json!({"leaseActive":false,"pushActive":push,
-                    "changed":false,"publications":[]}))
-                    .into_response());
-                };
-                let (min, latest) = bounds(conn, account)?;
                 let publications = values(
                     conn,
-                    "SELECT json_object('accountId',a.account_id,'requestId',n.request_id,
-                    'revision',n.revision,'eventSeq',n.event_seq,
-                    'updatedAt',a.request_json->>'$.revision.updatedAt')
-                 FROM notification_intents n JOIN active_requests a USING(request_id)
-                 WHERE a.account_id=? AND a.published AND a.current_revision=n.revision
-                 AND n.event_seq>? ORDER BY n.event_seq",
-                    params![aid, q.after_seq.max(start as u64).min(latest) as i64],
+                    "SELECT json_patch(json_object('accountId',a.account_id,'requestId',n.request_id,
+                        'revision',n.revision,'eventSeq',n.event_seq,
+                        'updatedAt',a.request_json->>'$.revision.updatedAt',
+                        'owner',CASE WHEN NOT ?4 OR d.not_before_ms>?5 THEN 'app' ELSE 'apns' END),
+                        json_object('remainingMs',CASE WHEN ?4 AND d.not_before_ms>?5
+                            THEN d.not_before_ms-?5 END))
+                     FROM notification_intents n JOIN active_requests a USING(request_id)
+                     LEFT JOIN push_deliveries d ON d.account_id=a.account_id AND d.credential_id=?2
+                        AND d.request_id=n.request_id AND d.event_seq=n.event_seq
+                     WHERE a.account_id=?1 AND a.published AND a.current_revision=n.revision
+                     AND n.event_seq>?3 ORDER BY n.event_seq",
+                    params![aid, cid, seen, push, now_ms()],
                 )?;
                 let version = account.version(conn)?;
-                let changed = !publications.is_empty()
-                    || latest > q.cursor
-                    || q.cursor < min
-                    || q.config_version.is_some_and(|v| v != version);
-                let mut response = Json(json!({"leaseActive":true,"pushActive":push,
-                "changed":changed,"publications":publications}))
-                .into_response();
-                if !changed {
-                    response.extensions_mut().insert(expiry);
+                let idle = publications.is_empty()
+                    && bounds(conn, account)?.1 <= input.cursor
+                    && input.config_version.is_none_or(|v| v == version);
+                let mut response = Json(json!({"publications":publications})).into_response();
+                if idle {
+                    response.extensions_mut().insert(());
                 }
                 Ok(response)
             })
             .await?;
-        let Some(expiry) = response.extensions_mut().remove::<i64>() else {
-            return Ok(response);
-        };
-        if Instant::now() >= deadline || auth.db.stopping.load(std::sync::atomic::Ordering::Acquire)
+        if response.extensions().get::<()>().is_none()
+            || Instant::now() >= deadline
+            || auth.db.stopping.load(std::sync::atomic::Ordering::Acquire)
         {
             return Ok(response);
         }
-        let _ = timeout_at(deadline.min(Instant::now() + remaining(expiry)), notified).await;
+        let _ = timeout_at(deadline, notified).await;
     }
 }
 
@@ -230,17 +168,44 @@ pub(super) fn remaining(expiry: i64) -> Duration {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Handled {
+    event_seqs: Vec<u64>,
+}
+
+async fn handled(auth: Auth, Json(input): Json<Handled>) -> Result<Response> {
+    auth.run(move |conn, account, caller| {
+        caller.require_owner()?;
+        conn.execute(
+            "DELETE FROM push_deliveries WHERE account_id=? AND credential_id=?
+             AND event_seq IN (SELECT value FROM json_each(?))",
+            params![
+                account.account_id,
+                caller.credential_id,
+                json!(input.event_seqs).to_string()
+            ],
+        )?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Release {
-    session_id: String,
+    connection_id: String,
 }
 
 async fn release_events(auth: Auth, Query(q): Query<Release>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         caller.require_owner()?;
-        conn.execute(
-            "DELETE FROM live_sync_leases WHERE account_id=? AND credential_id=? AND session_id=?",
-            params![account.account_id, caller.credential_id, q.session_id],
-        )?;
+        if conn.execute(
+            "DELETE FROM live_sync_connections WHERE account_id=? AND credential_id=?
+             AND connection_id=?",
+            params![account.account_id, caller.credential_id, q.connection_id],
+        )? != 0
+        {
+            release_pushes(conn, &account.account_id, &caller.credential_id)?;
+        }
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await

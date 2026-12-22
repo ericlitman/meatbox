@@ -58,7 +58,7 @@ extension MacWorkspace {
         guard !preview, liveSync == nil, let store, let transport else { return }
         liveSync = LiveSyncSession(
             store: store, transport: transport,
-            notifications: { [weak notifications] in notifications },
+            notifications: notifications,
             refresh: { [weak self, weak store] in
                 guard let self, let store, self.store === store else { return false }
                 return await refresh()
@@ -67,16 +67,15 @@ extension MacWorkspace {
         liveSync?.start()
     }
 
-    func stopLiveSync() async {
-        let session = liveSync
+    func stopLiveSync() {
+        liveSync?.stop()
         liveSync = nil
-        await session?.stop(releaseLease: true)
     }
 
-    func wake() async {
-        await stopLiveSync()
+    func wake() {
+        stopLiveSync()
         if store == nil || preview {
-            await refresh()
+            Task { await refresh() }
         } else if !switching {
             startLiveSync()
         }

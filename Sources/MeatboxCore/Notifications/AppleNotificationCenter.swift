@@ -9,7 +9,7 @@ public protocol NotificationCenterClient: AnyObject {
     func setBadge(_ count: Int) async
     func delivered() async -> [String: NotificationEvent]
     func remove(_ identifiers: [String])
-    func present(_ alert: NotificationAlert) async
+    func present(_ alert: NotificationAlert) async -> Bool
 }
 
 @MainActor
@@ -101,22 +101,25 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
-    public func present(_ alert: NotificationAlert) async {
+    public func present(_ alert: NotificationAlert) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.body = alert.body
         content.interruptionLevel = .active
         guard let data = try? JSONEncoder().encode(alert.event),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+        else { return false }
         content.userInfo = info
         let event = alert.event
         let key = "\(event.accountId.stringValue)/\(event.requestId.stringValue)"
-        try? await center.add(UNNotificationRequest(
-            identifier: key,
-            content: content,
-            trigger: nil
-        ))
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: key,
+                content: content,
+                trigger: nil
+            ))
+            return true
+        } catch { return false }
     }
 }
 

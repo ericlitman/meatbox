@@ -70,7 +70,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneWillResignActive(_: UIScene) {
         coordinator?.approval.stop()
-        coordinator?.stopLiveSync(releaseLease: true)
+        coordinator?.resignLiveSync()
     }
 
     func sceneDidBecomeActive(_: UIScene) {

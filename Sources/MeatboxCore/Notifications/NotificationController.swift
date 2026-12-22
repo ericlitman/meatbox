@@ -29,8 +29,7 @@ open class NotificationController: NSObject {
     private var removal: Task<Bool, Never>?
     private var reconnectRequested = false
     let readiness: CardReadinessCoordinator
-    var pendingForegroundPushes: [RequestId: NotificationEvent] = [:]
-    var refreshingPushes: Set<NotificationEvent> = []
+    var pendingAlerts: [RequestId: PendingAlert] = [:]
     var tapGeneration = 0
     let leaseRenewal: Duration
     var reviews: [SurfaceReview] = []
@@ -180,9 +179,10 @@ public extension NotificationController {
         let reviewing = state.review != nil
         deactivate()
         if reviewing {
-            await serialize { try? await self.transport.setActiveReview(nil, ttlSeconds: 120) }
+            Task {
+                await serialize { try? await self.transport.setActiveReview(nil, ttlSeconds: 120) }
+            }
         }
-        await writes?.value
         let events = await center.delivered()
         center.remove(events.compactMap { $1.accountId == account ? $0 : nil })
         await center.setBadge(0)
@@ -190,7 +190,10 @@ public extension NotificationController {
 
     func deactivate() {
         activeAccountId = nil
-        pendingForegroundPushes.removeAll()
+        for pending in pendingAlerts.values {
+            pending.task?.cancel()
+        }
+        pendingAlerts.removeAll()
         registrationGeneration += 1
         state.review = nil
         route = nil

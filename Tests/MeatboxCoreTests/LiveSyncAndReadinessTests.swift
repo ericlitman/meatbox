@@ -3,82 +3,12 @@ import Foundation
 import Testing
 
 @MainActor
-private final class LiveTransport: LiveSyncTransport {
-    var push = false
-    var expires = false
-    var committed = true
-    var lostResponse = false
-    var drops = 0
-    var opens = 0
-    var renewals = 0
-    var polls: [ContinuousClock.Instant] = []
-    var acknowledgements: [UInt64] = []
-    var released: [String] = []
-    var cancelled = false
-    let publications = AsyncStream.makeStream(of: [NotificationEvent].self)
-
-    func state(through seq: UInt64) -> LiveSyncSessionState {
-        LiveSyncSessionState(sessionId: "session-\(opens)", startSeq: 1, ackedSeq: seq,
-                             leaseExpiresAtMs: 0, leaseActive: !expires || opens > 1,
-                             pushActive: push, grantedThroughSeq: seq)
-    }
-
-    func openLiveSync(leaseSeconds: Int) -> LiveSyncOutcome<LiveSyncSessionState> {
-        #expect(leaseSeconds == 40)
-        opens += 1
-        return .value(state(through: 1))
-    }
-
-    func updateLiveSync(
-        sessionId: String, ackSeq: UInt64?, leaseSeconds: Int
-    ) throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        #expect(leaseSeconds == 40)
-        #expect(sessionId == "session-1")
-        guard let seq = ackSeq else {
-            renewals += 1
-            return .value(state(through: 1))
-        }
-        acknowledgements.append(seq)
-        if lostResponse, acknowledgements.count == 1 {
-            throw URLError(.networkConnectionLost)
-        }
-        return .value(state(through: committed ? seq : 1))
-    }
-
-    func pollLiveSync(
-        sessionId _: String, cursor _: UInt64, afterSeq _: UInt64, configVersion _: UInt64?,
-        waitSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncPollResult> {
-        #expect(waitSeconds == 25)
-        polls.append(.now)
-        if polls.count <= drops {
-            throw URLError(.networkConnectionLost)
-        }
-        for await events in publications.stream {
-            return .value(LiveSyncPollResult(leaseActive: true, pushActive: push,
-                                             changed: !events.isEmpty, publications: events))
-        }
-        cancelled = Task.isCancelled
-        throw CancellationError()
-    }
-
-    func releaseLiveSync(sessionId: String) {
-        released.append(sessionId)
-    }
-
-    func waitForPoll(_ number: Int) async {
-        while polls.count < number {
-            await Task.yield()
-        }
-    }
-}
-
-@MainActor
 private final class Probe {
     var continuation: CheckedContinuation<Void, Never>?
     var finished = false
 
     func hold() async {
+        guard !finished else { return }
         await withCheckedContinuation { continuation = $0 }
         finished = true
     }
@@ -104,7 +34,7 @@ private extension ControllerHarness {
     func session(
         _ transport: LiveTransport, client: NotificationController
     ) -> LiveSyncSession {
-        LiveSyncSession(store: store, transport: transport, notifications: { client },
+        LiveSyncSession(store: store, transport: transport, notifications: client,
                         refresh: { await self.refresh() })
     }
 }
@@ -129,7 +59,8 @@ struct LiveSyncAndReadinessTests {
         #expect(harness.center.alerts.isEmpty)
         let event = NotificationEvent(request: harness.request, eventSeq: 2)
         await harness.server.publish(harness.request, seq: 2)
-        transport.publications.continuation.yield([event])
+        transport.onHandled = { #expect(harness.center.alerts.map(\.event) == [event]) }
+        try transport.publications.continuation.yield([publication(event, remaining: 20000)])
         while summary.continuation == nil || thumbnail.continuation == nil {
             await Task.yield()
         }
@@ -142,52 +73,135 @@ struct LiveSyncAndReadinessTests {
         #expect(transport.acknowledgements.isEmpty)
         #expect(harness.center.alerts.isEmpty)
         (summaryFirst ? thumbnail : summary).release()
-        await transport.waitForPoll(2)
+        await transport.waitForHandled(1)
         #expect(transport.acknowledgements == [2])
         #expect(harness.center.alerts.map(\.event) == [event])
-        await client.presentLiveEvents([event], in: harness.store)
+        #expect(await !client.receiveForegroundPush(event, title: "Atelier", body: "new"))
         #expect(harness.center.alerts.count == 1)
-        await session.stop(releaseLease: true)
+        await session.stop().value
         while !transport.cancelled {
             await Task.yield()
         }
-        #expect(transport.released == ["session-1"])
+        #expect(transport.released == [transport.connections[0]])
     }
 
-    struct Acknowledgement: Sendable {
-        let push: Bool
-        let expired: Bool
-        let lost: Bool
-        let committed: Bool
-        let alerts: Int
-    }
-
-    @Test(arguments: [
-        Acknowledgement(push: false, expired: true, lost: false, committed: false, alerts: 1),
-        Acknowledgement(push: false, expired: false, lost: true, committed: false, alerts: 1),
-        Acknowledgement(push: true, expired: true, lost: false, committed: false, alerts: 0),
-        Acknowledgement(push: true, expired: true, lost: true, committed: false, alerts: 0),
-        Acknowledgement(push: true, expired: true, lost: true, committed: true, alerts: 1),
-        Acknowledgement(push: true, expired: false, lost: true, committed: true, alerts: 1),
-    ])
-    func expiryAndLostResponses(row: Acknowledgement) async throws {
+    @Test(arguments: ["app", "apns"])
+    func pastDeadlineOrAlreadyPushed(owner: String) async throws {
         let harness = try ControllerHarness()
         let transport = LiveTransport()
-        transport.push = row.push
-        transport.committed = row.committed
-        transport.lostResponse = row.lost
-        harness.controller.state.permission = .provisional
         let session = harness.session(transport, client: harness.controller)
         session.start()
         await transport.waitForPoll(1)
-        transport.expires = row.expired
-        await harness.server.publish(harness.request, seq: 2)
         let event = NotificationEvent(request: harness.request, eventSeq: 2)
-        transport.publications.continuation.yield([event])
+        await harness.server.publish(harness.request, seq: 2)
+        try transport.publications.continuation.yield([
+            publication(event, owner: owner, remaining: owner == "app" ? 2000 : nil),
+        ])
         await transport.waitForPoll(2)
-        #expect(transport.acknowledgements == (row.push && row.lost ? [2, 2] : [2]))
-        #expect(harness.center.alerts.count == row.alerts)
-        await session.stop(releaseLease: true)
+        while !harness.controller.pendingAlerts.isEmpty {
+            await Task.yield()
+        }
+        #expect(transport.seen == [1, 2])
+        #expect(harness.center.alerts.isEmpty)
+        #expect(transport.acknowledgements.isEmpty)
+        session.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func secondCardDoesNotWaitForFirst(alreadyAnswered: Bool) async throws {
+        let harness = try ControllerHarness()
+        let transport = LiveTransport()
+        let probe = Probe()
+        let first = harness.request
+        let second = try altered(first, field: "identity", key: "requestId", value: .string("new"))
+        let client = try harness.observing(CardReadinessCoordinator(probes: .init(
+            prepareSummary: { id, _ in
+                if id == first.identity.requestId {
+                    await probe.hold()
+                }
+            }, prepareThumbnail: { _, _ in }
+        )))
+        let session = harness.session(transport, client: client)
+        session.start()
+        await transport.waitForPoll(1)
+        await harness.server.publish(first, seq: 2)
+        await harness.server.publish(second, seq: 3)
+        if alreadyAnswered {
+            await harness.server.publish(first.updating(.answered), seq: 4)
+        }
+        let next = NotificationEvent(request: second, eventSeq: 3)
+        try transport.publications.continuation.yield([
+            publication(NotificationEvent(request: first, eventSeq: 2)), publication(next),
+        ])
+        await transport.waitForPoll(2)
+        if !alreadyAnswered {
+            await transport.waitForHandled(1)
+            #expect(transport.acknowledgements == [3])
+            while probe.continuation == nil {
+                await Task.yield()
+            }
+            await harness.server.publish(first.updating(.answered), seq: 4)
+            transport.publications.continuation.yield([])
+            await transport.waitForPoll(3)
+            #expect(transport.seen == [1, 3, 3])
+            probe.release()
+        }
+        await transport.waitForHandled(2)
+        #expect(transport.acknowledgements.sorted() == [2, 3])
+        #expect(harness.center.alerts.map(\.event) == [next])
+        session.stop()
+    }
+
+    @Test func failedLiveRefreshPreservesThePublication() async throws {
+        let harness = try ControllerHarness()
+        let transport = LiveTransport()
+        let session = harness.session(transport, client: harness.controller)
+        session.start()
+        await transport.waitForPoll(1)
+        #expect(harness.center.permissionChecks == 1)
+        await harness.server.failChanges(true)
+        let event = NotificationEvent(request: harness.request, eventSeq: 2)
+        await harness.server.publish(harness.request, seq: 2)
+        try transport.publications.continuation.yield([publication(event)])
+        await harness.server.waitForChangeCall(2)
+        while harness.controller.pendingAlerts[event.requestId] == nil || harness.store.refreshing {
+            await Task.yield()
+        }
+        #expect(harness.center.alerts.isEmpty)
+        #expect(transport.acknowledgements.isEmpty)
+        await harness.server.failChanges(false)
+        await transport.waitForPoll(2)
+        await transport.waitForHandled(1)
+        #expect(transport.seen == [1, 2])
+        #expect(harness.center.alerts.map(\.event) == [event])
+        session.stop()
+    }
+
+    @Test func idleWaitReplaysQueuedAnswerAfterCursorReset() async throws {
+        let request = try mixedRequests()[1]
+        let root = testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
+        let server = ReplayTransport(snapshot([request]))
+        let engine = try SyncEngine(account: account, transport: server)
+        let store = InboxStore(engine: engine)
+        let transport = LiveTransport()
+        let session = LiveSyncSession(
+            store: store, transport: transport, notifications: nil,
+            refresh: { await (try? store.refresh()) != nil }
+        )
+        session.start()
+        await transport.waitForPoll(1)
+        try await InboxActionController(engine: engine).answer(.respond("queued"), for: request)
+        await #expect(throws: URLError.self) { try await store.refresh() }
+        await server.compact(snapshot([request.updating(.answered)], cursor: 5), pages: [])
+        transport.publications.continuation.yield([])
+        await transport.waitForPoll(2)
+        #expect(await server.sends.count == 2)
+        #expect(store.cache.journal.isEmpty)
+        #expect(store.cache.cursor == 5)
+        #expect(transport.seen == [1, 1])
+        session.stop()
     }
 
     @Test func reconnectSpacesRetriesAndDoesNotAnnounceCatchUp() async throws {
@@ -207,9 +221,50 @@ struct LiveSyncAndReadinessTests {
         #expect(harness.center.refreshCalls == 3)
         transport.publications.continuation.yield([])
         await transport.waitForPoll(4)
-        #expect(transport.renewals == 1)
-        #expect(harness.center.refreshCalls == 3)
-        await session.stop(releaseLease: true)
+        #expect(transport.seen == [2, 2, 2, 2])
+        #expect(Set(transport.connections).count == 1)
+        #expect(harness.center.refreshCalls == 4)
+        await session.stop().value
+    }
+}
+
+extension LiveSyncAndReadinessTests {
+    @Test func failedPresentationDoesNotCancelThePush() async throws {
+        let harness = try ControllerHarness()
+        let client = harness.controller
+        let transport = LiveTransport()
+        let event = NotificationEvent(request: harness.request, eventSeq: 1)
+        await client.loadPermission()
+        harness.center.canPresent = false
+        try client.receiveLive(publication(event, remaining: 20000), at: .now, transport: transport)
+        let pending = try #require(client.pendingAlerts[event.requestId])
+        _ = await pending.task?.value
+        #expect(harness.center.alerts.isEmpty)
+        #expect(transport.acknowledgements.isEmpty)
+        harness.center.canPresent = true
+        #expect(await harness.refresh())
+        _ = await pending.task?.value
+        #expect(harness.center.alerts.map(\.event) == [event])
+        #expect(transport.acknowledgements == [1])
+    }
+
+    @Test func failedThumbnailIsRetriedBeforeReadiness() async throws {
+        let harness = try ControllerHarness()
+        try await harness.store.refresh()
+        var attempts = 0
+        let readiness = CardReadinessCoordinator(probes: .init(
+            prepareSummary: { _, _ in },
+            prepareThumbnail: { _, _ in
+                attempts += 1
+                if attempts == 1 {
+                    throw URLError(.networkConnectionLost)
+                }
+            }
+        ))
+        let event = NotificationEvent(request: harness.request, eventSeq: 1)
+        #expect(await readiness.waitUntilReady(for: event, in: harness.store,
+                                               activeAccountId: event.accountId) == .ready)
+        #expect(attempts == 2)
     }
 
     @Test func parkedPollDoesNotBlockConfirmation() async throws {
@@ -222,7 +277,7 @@ struct LiveSyncAndReadinessTests {
         let store = InboxStore(engine: engine)
         let transport = LiveTransport()
         let session = LiveSyncSession(
-            store: store, transport: transport, notifications: { nil },
+            store: store, transport: transport, notifications: nil,
             refresh: { await (try? store.refresh()) != nil }
         )
         session.start()
@@ -231,7 +286,7 @@ struct LiveSyncAndReadinessTests {
             .confirmPermission(for: request, approveOnce: true)
         #expect(try await engine.current().0.requests[request.identity.requestId]?
             .revision.state == .answered)
-        await session.stop(releaseLease: true)
+        await session.stop().value
     }
 
     @Test func fallbackRequiresVerifiedIdentityAndMissingAccountHeader() async throws {
@@ -242,7 +297,8 @@ struct LiveSyncAndReadinessTests {
         }
         let rejected = try await wrong.transport(root: root)
         await #expect(throws: InboxError.wrongAccount) {
-            try await rejected.openLiveSync(leaseSeconds: 40)
+            try await rejected.waitForPublications(connectionId: "mac", cursor: 0, seenSeq: 0,
+                                                   configVersion: nil, waitSeconds: 25)
         }
         let old = try RoutingServer { _ in
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
@@ -252,14 +308,14 @@ struct LiveSyncAndReadinessTests {
         harness.controller.state.permission = .authorized
         let start = ContinuousClock.now
         let session = LiveSyncSession(
-            store: harness.store, transport: transport, notifications: { harness.controller },
+            store: harness.store, transport: transport, notifications: harness.controller,
             refresh: { await harness.refresh() }
         )
         session.start()
         await harness.server.waitForChangeCall(2)
         #expect(start.duration(to: .now) >= .seconds(15))
         #expect(harness.center.alerts.isEmpty)
-        await session.stop(releaseLease: true)
+        await session.stop().value
         await transport.stop()
         await rejected.stop()
     }
@@ -322,10 +378,10 @@ struct LiveSyncAndReadinessTests {
         await harness.server.failChanges(false)
         await harness.server.publish(harness.request, seq: 2)
         #expect(await harness.refresh())
-        let pulls = await harness.server.changes
-        await client.retryDeferredForegroundPushes()
-        await client.retryDeferredForegroundPushes()
-        #expect(await harness.server.changes == pulls)
+        while harness.center.alerts.isEmpty {
+            await Task.yield()
+        }
+        #expect(await harness.refresh())
         #expect(harness.center.alerts.map(\.event) == [event])
     }
 }

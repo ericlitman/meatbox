@@ -62,12 +62,12 @@ final class IOSNotificationController: NotificationController {
 
 extension IOSAppCoordinator {
     func startLiveSync() {
-        guard !starting, UIApplication.shared.applicationState == .active,
+        guard !starting, activations == 0, UIApplication.shared.applicationState == .active,
               demo == nil, !openingSample, liveSync == nil, let inbox,
               let transport = sessions.transport else { return }
         liveSync = LiveSyncSession(
             store: inbox, transport: transport,
-            notifications: { [weak notifications] in notifications },
+            notifications: notifications,
             refresh: { [weak self, weak inbox] in
                 guard let self, let inbox, self.inbox === inbox else { return false }
                 return await refresh()
@@ -77,13 +77,26 @@ extension IOSAppCoordinator {
     }
 
     @discardableResult
-    func stopLiveSync(releaseLease: Bool) -> Task<Void, Never>? {
-        guard let session = liveSync else { return nil }
-        liveSync = nil
-        let background = UIApplication.shared.beginBackgroundTask()
-        return Task {
-            defer { UIApplication.shared.endBackgroundTask(background) }
-            await session.stop(releaseLease: releaseLease)
+    func stopLiveSync() -> Task<Void, Never>? {
+        defer { liveSync = nil }
+        return liveSync?.stop()
+    }
+
+    func resignLiveSync() {
+        guard let release = stopLiveSync() else { return }
+        var background = UIBackgroundTaskIdentifier.invalid
+        @MainActor func finish() {
+            guard background != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
+        background = UIApplication.shared.beginBackgroundTask {
+            release.cancel()
+            finish()
+        }
+        Task {
+            await release.value
+            finish()
         }
     }
 }

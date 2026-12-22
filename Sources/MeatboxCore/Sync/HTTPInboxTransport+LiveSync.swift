@@ -1,52 +1,41 @@
 import Foundation
 
 extension HTTPInboxTransport: LiveSyncTransport {
-    private struct Lease: Encodable {
-        let sessionId: String?
-        let ackSeq: UInt64?
-        let leaseSeconds: Int
-    }
-
-    public func openLiveSync(
-        leaseSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        try await lease(Lease(sessionId: nil, ackSeq: nil, leaseSeconds: leaseSeconds))
-    }
-
-    public func updateLiveSync(
-        sessionId: String, ackSeq: UInt64?, leaseSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        try await lease(Lease(sessionId: sessionId, ackSeq: ackSeq, leaseSeconds: leaseSeconds))
-    }
-
-    private func lease(_ lease: Lease) async throws -> LiveSyncOutcome<LiveSyncSessionState> {
-        let call = try await request("v1/sync/events", method: "PUT",
-                                     body: JSONEncoder().encode(lease))
-        guard let data = try await sendOptional(call) else { return .unsupported }
-        return try .value(JSONDecoder().decode(LiveSyncSessionState.self, from: data))
-    }
-
-    public func pollLiveSync(
-        sessionId: String, cursor: UInt64, afterSeq: UInt64, configVersion: UInt64?,
+    public func waitForPublications(
+        connectionId: String, cursor: UInt64, seenSeq: UInt64, configVersion: UInt64?,
         waitSeconds: Int
-    ) async throws -> LiveSyncOutcome<LiveSyncPollResult> {
-        var query = [
-            URLQueryItem(name: "sessionId", value: sessionId),
-            URLQueryItem(name: "cursor", value: String(cursor)),
-            URLQueryItem(name: "afterSeq", value: String(afterSeq)),
-            URLQueryItem(name: "waitSeconds", value: String(waitSeconds)),
-        ]
-        if let configVersion {
-            query.append(URLQueryItem(name: "configVersion", value: String(configVersion)))
+    ) async throws -> [LivePublication]? {
+        struct Wait: Encodable {
+            let connectionId: String
+            let cursor: UInt64
+            let seenSeq: UInt64
+            let configVersion: UInt64?
+            let waitSeconds: Int
         }
-        let call = try await request("v1/sync/events", query: query)
-        guard let data = try await sendOptional(call) else { return .unsupported }
-        return try .value(JSONDecoder().decode(LiveSyncPollResult.self, from: data))
+        struct Reply: Decodable {
+            let publications: [LivePublication]
+        }
+        let wait = Wait(connectionId: connectionId, cursor: cursor, seenSeq: seenSeq,
+                        configVersion: configVersion, waitSeconds: waitSeconds)
+        let call = try await request("v1/sync/wait", method: "POST",
+                                     body: JSONEncoder().encode(wait))
+        guard let data = try await sendOptional(call) else { return nil }
+        return try JSONDecoder().decode(Reply.self, from: data).publications
     }
 
-    public func releaseLiveSync(sessionId: String) async {
-        let query = [URLQueryItem(name: "sessionId", value: sessionId)]
-        _ = try? await sendOptional(request("v1/sync/events", method: "DELETE", query: query),
-                                    accepting: 204)
+    public func handled(eventSeqs: [UInt64]) async {
+        let call = try? await request("v1/sync/handled", method: "POST",
+                                      body: JSONEncoder().encode(["eventSeqs": eventSeqs]))
+        if let call {
+            _ = try? await send(call, accepting: [204])
+        }
+    }
+
+    public func releaseLiveSync(connectionId: String) async {
+        let query = [URLQueryItem(name: "connectionId", value: connectionId)]
+        guard var call = try? await request("v1/sync/wait", method: "DELETE", query: query)
+        else { return }
+        call.timeoutInterval = 5
+        _ = try? await send(call, accepting: [204])
     }
 }

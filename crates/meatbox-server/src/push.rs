@@ -269,12 +269,14 @@ pub(super) fn enqueue(
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO push_deliveries
-         SELECT account_id, credential_id, ?2, ?3 FROM push_registrations p
+         SELECT account_id, credential_id, ?2, ?3,
+            CASE WHEN c.expires_at_ms > ?6 THEN ?6 + 20000 ELSE 0 END
+         FROM push_registrations p LEFT JOIN live_sync_connections c USING(account_id,credential_id)
          WHERE account_id=?1 AND push_enabled AND token_hex IS NOT NULL AND revoked_at IS NULL
          AND NOT (?5 AND quiet_artifacts_muted)
          AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
             AND a.credential_id=p.credential_id AND a.request_id=?2 AND a.lease_expires_at>?4)",
-        params![account, rid, seq, now(), artifact],
+        params![account, rid, seq, now(), artifact, events::now_ms()],
     )?;
     Ok(())
 }
@@ -395,29 +397,23 @@ async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
     db.clone()
         .transaction(Access::Write, move |conn, account| {
             let mut claimed = Vec::new();
-            let mut earliest: Option<i64> = None;
+            let now = events::now_ms();
+            let earliest = conn.query_row(
+                "SELECT min(not_before_ms) FROM push_deliveries
+                 WHERE account_id=? AND not_before_ms>?",
+                params![account.account_id, now],
+                |r| r.get(0),
+            )?;
             let mut statement = conn.prepare(
-                "SELECT d.credential_id,d.request_id,d.event_seq,l.lease_expires_at_ms
-                 FROM push_deliveries d LEFT JOIN live_sync_leases l
-                 ON l.account_id=d.account_id AND l.credential_id=d.credential_id
-                 AND l.lease_expires_at_ms>? AND d.event_seq>l.start_seq AND d.event_seq>l.acked_seq
-                 WHERE d.account_id=? ORDER BY d.rowid",
+                "SELECT credential_id,request_id,event_seq FROM push_deliveries
+                 WHERE account_id=? AND not_before_ms<=? ORDER BY rowid",
             )?;
             let queued = statement
-                .query_map(params![events::now_ms(), account.account_id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                    ))
+                .query_map(params![account.account_id, now], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (credential_id, request_id, seq, expiry) in queued {
-                if let Some(expiry) = expiry {
-                    earliest = Some(earliest.map_or(expiry, |at| at.min(expiry)));
-                    continue;
-                }
+            for (credential_id, request_id, seq) in queued {
                 let Some(claim) = Claim::take(&pushes, &credential_id, &request_id) else {
                     continue;
                 };

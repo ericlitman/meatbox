@@ -1,5 +1,6 @@
 import Foundation
 @testable import MeatboxCore
+import Testing
 
 actor PushFixture: PushInboxTransport {
     nonisolated let accountId: AccountId?
@@ -193,6 +194,7 @@ actor PushFixture: PushInboxTransport {
 final class NotificationFixture: NotificationCenterClient {
     var events: [String: NotificationEvent] = [:]
     var alerts: [NotificationAlert] = []
+    var canPresent = true
     var badge: Int?
     var foreground = true
     var allowed = true
@@ -268,7 +270,72 @@ final class NotificationFixture: NotificationCenterClient {
         }
     }
 
-    func present(_ alert: NotificationAlert) {
+    func present(_ alert: NotificationAlert) -> Bool {
+        guard canPresent else { return false }
         alerts.append(alert)
+        return true
     }
+}
+
+@MainActor
+final class LiveTransport: LiveSyncTransport {
+    var drops = 0
+    var polls: [ContinuousClock.Instant] = []
+    var seen: [UInt64] = []
+    var connections: [String] = []
+    var acknowledgements: [UInt64] = []
+    var released: [String] = []
+    var cancelled = false
+    var onHandled: (() -> Void)?
+    let publications = AsyncStream.makeStream(of: [LivePublication].self)
+
+    func waitForPublications(
+        connectionId: String, cursor _: UInt64, seenSeq: UInt64, configVersion _: UInt64?,
+        waitSeconds: Int
+    ) async throws -> [LivePublication]? {
+        #expect(waitSeconds == 25)
+        polls.append(.now)
+        seen.append(seenSeq)
+        connections.append(connectionId)
+        if polls.count <= drops {
+            throw URLError(.networkConnectionLost)
+        }
+        for await events in publications.stream {
+            return events
+        }
+        cancelled = Task.isCancelled
+        throw CancellationError()
+    }
+
+    func handled(eventSeqs: [UInt64]) {
+        onHandled?()
+        acknowledgements.append(contentsOf: eventSeqs)
+    }
+
+    func releaseLiveSync(connectionId: String) {
+        released.append(connectionId)
+    }
+
+    func waitForPoll(_ number: Int) async {
+        while polls.count < number {
+            await Task.yield()
+        }
+    }
+
+    func waitForHandled(_ number: Int) async {
+        while acknowledgements.count < number {
+            await Task.yield()
+        }
+    }
+}
+
+func publication(
+    _ event: NotificationEvent, owner: String = "app", remaining: Int? = nil
+) throws -> LivePublication {
+    var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))
+        as? [String: Any] ?? [:]
+    fields["owner"] = owner
+    fields["remainingMs"] = remaining
+    return try JSONDecoder().decode(LivePublication.self,
+                                    from: JSONSerialization.data(withJSONObject: fields))
 }

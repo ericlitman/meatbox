@@ -25,6 +25,7 @@ final class IOSAppCoordinator {
     var unsupported: [UnsupportedEnvelope] = []
     private(set) var notifications: IOSNotificationController?
     var attachments: AttachmentStore?
+    @ObservationIgnored private(set) var activations = 0
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     @ObservationIgnored var sample = SampleSessionState()
@@ -223,7 +224,6 @@ extension IOSAppCoordinator {
         guard !joining else { return }
         cancelForeground()
         _ = try await switchAccount(account)
-        await refresh()
     }
 
     private func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
@@ -244,10 +244,15 @@ extension IOSAppCoordinator {
     }
 
     private func activate(_ account: InboxAccount) async throws {
+        activations += 1
+        defer {
+            activations -= 1
+            startLiveSync()
+        }
         approval.stop()
         path = []
         confirmation = nil
-        await stopLiveSync(releaseLease: true)?.value
+        stopLiveSync()
         await notifications?.leaveAccount()
         try Task.checkCancellation()
         interactiveDemo = false
@@ -270,7 +275,6 @@ extension IOSAppCoordinator {
         }
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
-        startLiveSync()
     }
 
     func launched(from tap: NotificationEvent) {
@@ -298,7 +302,6 @@ extension IOSAppCoordinator {
         monitorApprovals()
         await notifications?.reconcile(store.cache, freshness: store.freshness)
         guard store === inbox else { return }
-        await notifications?.retryDeferredForegroundPushes()
         for request in store.cache.requests.values where request.revision.state.isTerminal {
             guard case .buildCheck = request.interaction,
                   DeviceCheckActivityController.pinned(request) else { continue }
@@ -339,7 +342,7 @@ extension IOSAppCoordinator {
             cancelForeground()
             path = []
             summaries.clear()
-            await stopLiveSync(releaseLease: true)?.value
+            stopLiveSync()
             await notifications?.disconnect()
             notifications = nil
             attachments = nil
@@ -392,8 +395,5 @@ extension IOSAppCoordinator {
         try await activate(account)
         enrollment.finish(account.id)
         pairing = false
-        if !starting {
-            Task { await refresh() }
-        }
     }
 }

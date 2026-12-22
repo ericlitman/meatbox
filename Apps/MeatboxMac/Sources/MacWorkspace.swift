@@ -135,9 +135,6 @@ final class MacWorkspace {
             guard self.store === store else { return false }
             do { try reloadReviews() } catch { report(error) }
             await notifications?.reconcile(store.cache, freshness: store.freshness)
-            if refreshed, self.store === store {
-                await notifications?.retryDeferredForegroundPushes()
-            }
             guard self.store === store else { return false }
         } else {
             await checkLocalHealth()
@@ -259,8 +256,9 @@ extension MacWorkspace {
         while let next = requested {
             requested = nil
             do {
+                stopLiveSync()
                 await notifications?.leaveAccount()
-                try await reset(setupOwned: setupOwned && next == account)
+                try reset(setupOwned: setupOwned && next == account)
                 try await sessions.activate(next.id, endpoint: next.endpoint, key: next.key)
                 try commit(next)
             } catch {
@@ -311,8 +309,7 @@ extension MacWorkspace {
         guard !joining, setup.step != .installing,
               let account = accounts.first(where: { $0.id == id }),
               coordinator?.panel.surface.save() != false else { return }
-        do { try await activate(account) } catch { return accountFailed(error) }
-        await refresh()
+        do { try await activate(account) } catch { accountFailed(error) }
     }
 
     func revoke(_ id: AccountId) async {
@@ -328,8 +325,9 @@ extension MacWorkspace {
         guard let current, current.id == id, !switching, !joining,
               setup.step != .installing else { return }
         await updateT3(.uninstall)
+        stopLiveSync()
         await notifications?.disconnect()
-        try await reset()
+        try reset()
         await pushTransports.removeValue(forKey: current.id)?.stop()
         try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
@@ -345,8 +343,7 @@ extension MacWorkspace {
         accounts = list
     }
 
-    private func reset(setupOwned: Bool = false) async throws {
-        await stopLiveSync()
+    private func reset(setupOwned: Bool = false) throws {
         t3Integration.cancel()
         if !setupOwned {
             setup.reset()

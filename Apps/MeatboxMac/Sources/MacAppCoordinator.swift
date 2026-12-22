@@ -136,15 +136,6 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         return false
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard workspace.store != nil, !workspace.preview else { return .terminateNow }
-        Task {
-            await workspace.stopLiveSync()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
-    }
-
     func applicationWillTerminate(_: Notification) {
         updates?.cancel()
         workspace.setup.cancel()
@@ -294,7 +285,7 @@ extension MacAppCoordinator {
 
     @objc private func wake() {
         displaysChanged()
-        Task { await workspace.wake() }
+        workspace.wake()
     }
 
     @objc private func displaysChanged() {

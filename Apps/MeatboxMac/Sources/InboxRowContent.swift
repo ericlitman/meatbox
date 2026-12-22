@@ -12,7 +12,7 @@ extension CardReadinessProbes {
                   let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
                   let request = try? store.request(for: row),
                   let media = row.thumbnailMedia(in: request) else { return }
-            _ = try? await VerifiedImage.load(
+            _ = try await VerifiedImage.load(
                 media, maxPixelSize: Int((Appearance.inboxTile + 12) * 3), from: files
             )
         })
