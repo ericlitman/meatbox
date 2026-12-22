@@ -325,7 +325,8 @@ async fn migration_from_seven_retains_local_bootstrap() {
     drop(pending);
     let db = rusqlite::Connection::open(dir.path().join("meatbox.sqlite3")).unwrap();
     db.execute_batch(
-        "DROP TABLE live_sync_connections;
+        "ALTER TABLE push_registrations DROP COLUMN last_apns_reason;
+        DROP TABLE live_sync_connections;
         ALTER TABLE push_deliveries DROP COLUMN not_before_ms;
         ALTER TABLE notification_intents DROP COLUMN event_seq;
         ALTER TABLE push_registrations DROP COLUMN sounds_enabled;
@@ -345,7 +346,7 @@ async fn migration_from_seven_retains_local_bootstrap() {
         db.query_row("SELECT max(version) FROM schema_migrations", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        11
+        12
     );
     assert!(db
         .execute(

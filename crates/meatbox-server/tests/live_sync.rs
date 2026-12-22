@@ -28,7 +28,11 @@ impl PushProvider for Provider {
             if job.token_hex == "bb" {
                 self.release.notified().await;
             }
-            Delivery::Response(StatusCode::OK)
+            Delivery::Response {
+                status: StatusCode::OK,
+                reason: None,
+                timestamp_ms: None,
+            }
         })
     }
 }
