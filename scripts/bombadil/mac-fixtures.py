@@ -283,11 +283,17 @@ def summarize(bombadil, out):
                 entered = origin == "inbox" and key == card
                 successor = expected_next(
                     [k for k in frozen_queue if k == origin or k not in ready], origin)
+                exhausted = successor is None and card == "inbox" and (
+                    source["detached"] or
+                    (after["dismissed"] and state.get("running") is True
+                     and state.get("responsive") is True) or
+                    (not state.get("running") or not state.get("responsive")))
                 if (key == "submit" and origin in writable and opened in (origin, card)
                         and source["canSubmit"] and not source["receipt"]
                         and not source["correcting"]
                         and ((card == origin and after["receipt"])
-                             or card == (successor or "inbox"))):
+                             or card == successor
+                             or exhausted)):
                     ready[origin] = {
                         "choice": source["selected"],
                         "response": (origin, "Dawn") in edited,

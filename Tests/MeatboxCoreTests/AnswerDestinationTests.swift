@@ -59,6 +59,13 @@ struct AnswerDestinationTests {
         }
     }
 
+    struct Projections {
+        let earlier: InboxProjection
+        let earlierUnfiltered: InboxProjection
+        let later: InboxProjection
+        let laterUnfiltered: InboxProjection
+    }
+
     static let cases: [Case] = [
         Case("advances to next open request",
              answered: "direction",
@@ -82,11 +89,11 @@ struct AnswerDestinationTests {
              project: "harbor",
              answered: "storage",
              alsoClosed: ["verify"],
-             expected: .inbox),
+             expected: .request("study")),
         Case("kind filter limits candidates to matching kind",
              kind: .choice,
              answered: "direction",
-             expected: .inbox),
+             expected: .request("record")),
         Case("correcting stays on receipt even with open requests remaining",
              answered: "direction",
              correcting: true,
@@ -103,13 +110,26 @@ struct AnswerDestinationTests {
 
     @Test(arguments: cases)
     func destination(_ item: Case) throws {
+        let projections = try projections(for: item)
+        let answeredId = try RequestId(item.answered)
+        let actual = projections.later.destination(
+            afterAnswering: answeredId, correcting: item.correcting, from: projections.earlier,
+            unfiltered: projections.laterUnfiltered,
+            earlierUnfiltered: projections.earlierUnfiltered
+        )
+        let expected = try item.expected.destination()
+        #expect(actual == expected, "\(item.name)")
+    }
+
+    private func projections(for item: Case) throws -> Projections {
         let all = try mixedRequests()
         let selected = if let ids = item.ids {
             all.filter { ids.contains($0.identity.requestId.stringValue) }
         } else {
             all
         }
-        let account = try #require(selected.first?.authority.recipientId)
+        let source = item.ids == nil ? all : selected
+        let account = try #require(source.first?.authority.recipientId)
         let now = try Timestamp("2026-06-10T12:00:00Z").date
         let filter = try makeFilter(project: item.project, kind: item.kind)
         let earlierFilter = if let earlierProject = item.earlierProject {
@@ -119,12 +139,13 @@ struct AnswerDestinationTests {
         }
 
         var earlierCache = InboxCache()
-        try earlierCache.reset(snapshot(selected), account: account)
+        try earlierCache.reset(snapshot(source), account: account)
         let earlier = InboxOrdering.project(
             earlierCache, freshness: .live, filter: earlierFilter, now: now
         )
+        let earlierUnfiltered = InboxOrdering.project(earlierCache, freshness: .live, now: now)
 
-        var laterRequests = selected
+        var laterRequests = source
         var pending: [PendingSubmission] = []
         let answeredId = try RequestId(item.answered)
         for index in laterRequests.indices {
@@ -150,12 +171,9 @@ struct AnswerDestinationTests {
         let later = InboxOrdering.project(
             laterCache, freshness: .live, filter: filter, now: now
         )
-
-        let actual = later.destination(
-            afterAnswering: answeredId, correcting: item.correcting, from: earlier
-        )
-        let expected = try item.expected.destination()
-        #expect(actual == expected, "\(item.name)")
+        let laterUnfiltered = InboxOrdering.project(laterCache, freshness: .live, now: now)
+        return Projections(earlier: earlier, earlierUnfiltered: earlierUnfiltered,
+                           later: later, laterUnfiltered: laterUnfiltered)
     }
 
     private func makeFilter(project: String?, kind: InteractionKind?) throws -> InboxFilter {

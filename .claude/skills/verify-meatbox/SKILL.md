@@ -37,8 +37,9 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
 
 - `choice`, `response`, `permission`, `subset`, `rank`, `rate`, `build_check` and each corresponding
   `_receipt` flag require opening the reader, submitting an answer and seeing a matching receipt.
-  Submitting must open the next open card in To answer order, Inbox when none remain, or the
-  card's own receipt. The receipt counts only on that submit or when the run reopens the card's
+  `Send` opens the next counted open card, matching the active filter first and then unfiltered
+  `To answer` order. When none remain, a connected attached notch closes, while offline or
+  detached surfaces return to Inbox. The receipt counts only on that submit or when the run reopens the card's
   own row from Inbox. Permission review cancels authorization before declining.
 - `artifact`, `unsupported`, `artifact_read_only` and `unsupported_read_only` cover the reference
   image and the schema-2 sheet. `incomplete_disabled` covers the choice, response, build, ranking,

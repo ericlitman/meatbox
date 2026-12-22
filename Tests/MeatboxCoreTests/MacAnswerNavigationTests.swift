@@ -10,6 +10,7 @@ struct MacAnswerNavigationTests {
         let sameInbox: Bool
         let detached: Bool
         let focused: Bool
+        let connected: Bool
         let expected: Navigation?
 
         init(
@@ -19,6 +20,7 @@ struct MacAnswerNavigationTests {
             sameInbox: Bool = true,
             detached: Bool = false,
             focused: Bool = true,
+            connected: Bool = true,
             expected: Navigation?
         ) {
             self.name = name
@@ -27,6 +29,7 @@ struct MacAnswerNavigationTests {
             self.sameInbox = sameInbox
             self.detached = detached
             self.focused = focused
+            self.connected = connected
             self.expected = expected
         }
     }
@@ -44,7 +47,7 @@ struct MacAnswerNavigationTests {
     }
 
     enum Navigation: Sendable {
-        case attachedRecord, detachedRecord, attachedInbox, detachedInbox
+        case attachedRecord, detachedRecord, attachedInbox, detachedInbox, closeAttached
 
         func value() throws -> MacAnswerNavigation {
             switch self {
@@ -52,6 +55,7 @@ struct MacAnswerNavigationTests {
             case .detachedRecord: try .detachedReview(RequestId("record"))
             case .attachedInbox: .attachedInbox
             case .detachedInbox: .detachedInbox
+            case .closeAttached: .closeAttached
             }
         }
     }
@@ -61,10 +65,16 @@ struct MacAnswerNavigationTests {
              .record, expected: .attachedRecord),
         Case("detached window opens the next open request",
              .record, detached: true, expected: .detachedRecord),
-        Case("attached panel returns to the inbox after the last open request",
-             .inbox, expected: .attachedInbox),
+        Case("attached panel closes after the last open request",
+             .inbox, expected: .closeAttached),
+        Case("attached panel stays in the inbox after the last request offline",
+             .inbox, connected: false, expected: .attachedInbox),
+        Case("attached panel opens the next request offline",
+             .record, connected: false, expected: .attachedRecord),
         Case("detached window shows the inbox after the last open request",
              .inbox, detached: true, expected: .detachedInbox),
+        Case("detached window shows the inbox after the last request offline",
+             .inbox, detached: true, connected: false, expected: .detachedInbox),
         Case("correction stays on the receipt", .receipt, expected: nil),
         Case("detached correction stays on the receipt", .receipt, detached: true, expected: nil),
         Case("user moved to another request", .record, showing: "reply", expected: nil),
@@ -88,7 +98,7 @@ struct MacAnswerNavigationTests {
         let showing = try item.showing.map(RequestId.init)
         let actual = try item.destination.value().navigation(
             answered: answered, showing: showing, sameInbox: item.sameInbox,
-            detached: item.detached, focused: item.focused
+            detached: item.detached, focused: item.focused, connected: item.connected
         )
         #expect(try actual == item.expected?.value(), "\(item.name)")
     }
@@ -103,7 +113,7 @@ struct MacAnswerNavigationTests {
     @Test(arguments: [false, true])
     func answeringLastOpenRequestReturnsToInbox(detached: Bool) throws {
         let navigation = try answering("reply", among: ["reply", "notes"], detached: detached)
-        #expect(navigation == (detached ? .detachedInbox : .attachedInbox))
+        #expect(navigation == (detached ? .detachedInbox : .closeAttached))
     }
 
     @Test(arguments: [false, true])
@@ -117,10 +127,14 @@ struct MacAnswerNavigationTests {
     ) throws -> MacAnswerNavigation? {
         let (earlier, later) = try projections(ids: ids, answering: answered)
         let id = try RequestId(answered)
-        return later.destination(afterAnswering: id, correcting: correcting, from: earlier)
-            .navigation(
-                answered: id, showing: id, sameInbox: true, detached: detached, focused: true
-            )
+        let (earlierUnfiltered, laterUnfiltered) = (earlier, later)
+        return later.destination(
+            afterAnswering: id, correcting: correcting, from: earlier,
+            unfiltered: laterUnfiltered, earlierUnfiltered: earlierUnfiltered
+        ).navigation(
+            answered: id, showing: id, sameInbox: true, detached: detached, focused: true,
+            connected: true
+        )
     }
 
     private func projections(

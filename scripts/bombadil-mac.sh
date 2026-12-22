@@ -987,9 +987,9 @@ for path in paths:
                                    and after["tag"] == seed_tag)
                         expected = origin["expected"]
                         if (receipt or (screen == expected if expected else (
-                                screen == "inbox" and "disposable" not in after["rows"]
-                                and (after["scope"] == "To answer"
-                                     or "history" in after["rows"])))):
+                                origin.get("queueKnown") is True and after.get("closed") is True
+                                and state.get("running") is True
+                                and state.get("responsive") is True))):
                             sent = coverage["card_submission"] = True
                             coverage["send_receipt"] |= receipt
                     if (kind == "Press" and screen != source and screen != "unknown"

@@ -28,7 +28,7 @@ extension NotchPanelController {
         let navigation = destination.navigation(
             answered: answered, showing: surface.selection,
             sameInbox: workspace.store === store && !workspace.switching,
-            detached: surface.detached, focused: focused
+            detached: surface.detached, focused: focused, connected: store.freshness == .live
         )
         switch navigation {
         case nil: return
@@ -40,6 +40,7 @@ extension NotchPanelController {
             highlight(next, in: store)
         case .attachedInbox?: visit(.inbox)
         case .detachedInbox?: show(.inbox)
+        case .closeAttached?: dismiss(keyboard: true)
         }
     }
 
@@ -51,6 +52,6 @@ extension NotchPanelController {
 
     private func highlight(_ next: RequestId, in store: InboxStore) {
         guard surface.selection == next else { return }
-        surface.highlight = store.projection.rows.first { $0.id == next }
+        surface.highlight = store.unfilteredProjection.rows.first { $0.id == next }
     }
 }

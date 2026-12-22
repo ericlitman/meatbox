@@ -176,7 +176,10 @@ function observe(state: MacAppState) {
       }
       const key = Object.keys(rows).find((k) => n.role === "AXButton" && matches(n, rows[k]));
       if (key && section === "Answered") settled.push(key);
-      if (key && section === "To answer") unanswered.push(key);
+      if (key && section === "To answer" && !nodeTexts(n).some((text) =>
+        ["Update required", "Snoozed", "Muted"].some((token) => text.includes(token)))) {
+        unanswered.push(key);
+      }
     }
   } else if (menu) {
     for (const item of tree(menu)) {
