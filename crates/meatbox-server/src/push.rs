@@ -68,6 +68,7 @@ struct Registration {
     push_enabled: Option<bool>,
     preview_mode: Option<String>,
     quiet_artifacts_muted: Option<bool>,
+    sounds_enabled: Option<bool>,
     token_refreshed: Option<bool>,
 }
 
@@ -90,9 +91,16 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
         let quiet = input.quiet_artifacts_muted.unwrap_or(true);
         if !refreshed
             && conn.execute(
-                "UPDATE push_registrations SET preview_mode=?3,quiet_artifacts_muted=?4
+                "UPDATE push_registrations SET preview_mode=?3,quiet_artifacts_muted=?4,
+                 sounds_enabled=COALESCE(?5,sounds_enabled)
                  WHERE account_id=?1 AND credential_id=?2 AND token_hex IS NULL",
-                params![account.account_id, owner.credential_id, preview, quiet],
+                params![
+                    account.account_id,
+                    owner.credential_id,
+                    preview,
+                    quiet,
+                    input.sounds_enabled
+                ],
             )? == 1
         {
             return Ok(StatusCode::NO_CONTENT.into_response());
@@ -128,14 +136,16 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
             .unwrap_or(false);
         conn.execute(
             "INSERT INTO push_registrations(account_id,credential_id,device_id,platform,environment,
-             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at,registered_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
+             token_hex,push_enabled,preview_mode,quiet_artifacts_muted,rotated_at,registered_at,
+             sounds_enabled)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,COALESCE(?13,1))
              ON CONFLICT(account_id,credential_id) DO UPDATE SET
              device_id=excluded.device_id,platform=excluded.platform,
              environment=excluded.environment,
              token_hex=excluded.token_hex,push_enabled=excluded.push_enabled,
              preview_mode=excluded.preview_mode,
              quiet_artifacts_muted=excluded.quiet_artifacts_muted,revoked_at=NULL,
+             sounds_enabled=COALESCE(?13,push_registrations.sounds_enabled),
              rotated_at=CASE WHEN ?11 THEN rotated_at ELSE excluded.rotated_at END,
              registered_at=CASE WHEN ?11 AND NOT ?12 THEN registered_at
                 ELSE excluded.registered_at END,
@@ -145,7 +155,7 @@ async fn register(auth: Auth, Json(input): Json<Registration>) -> Result<Respons
             params![account.account_id,owner.credential_id,input.device_id,input.platform,
                 input.environment,token,enabled,preview,quiet,
                 OffsetDateTime::now_utc().unix_timestamp_nanos() as i64,same_destination,
-                refreshed],
+                refreshed,input.sounds_enabled],
         )?;
         if !enabled {
             conn.execute(
@@ -273,12 +283,14 @@ pub(super) fn enqueue(
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO push_deliveries
-         SELECT account_id, credential_id, ?2, ?3 FROM push_registrations p
+         SELECT account_id, credential_id, ?2, ?3,
+            CASE WHEN c.expires_at_ms > ?6 THEN ?6 + 20000 ELSE 0 END
+         FROM push_registrations p LEFT JOIN live_sync_connections c USING(account_id,credential_id)
          WHERE account_id=?1 AND push_enabled AND token_hex IS NOT NULL AND revoked_at IS NULL
          AND NOT (?5 AND quiet_artifacts_muted)
          AND NOT EXISTS (SELECT 1 FROM push_active_reviews a WHERE a.account_id=?1
             AND a.credential_id=p.credential_id AND a.request_id=?2 AND a.lease_expires_at>?4)",
-        params![account, rid, seq, now(), artifact],
+        params![account, rid, seq, now(), artifact, events::now_ms()],
     )?;
     Ok(())
 }
@@ -310,18 +322,8 @@ impl Drop for Claim {
     }
 }
 
-fn queued(conn: &Connection, account: &str) -> Result<Vec<(String, String, i64)>> {
-    let mut rows = conn.prepare(
-        "SELECT credential_id,request_id,event_seq FROM push_deliveries
-         WHERE account_id=? ORDER BY rowid",
-    )?;
-    let queued = rows
-        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(queued)
-}
-
 const ALERT_TEXT_LIMIT: usize = 160;
+const ALERT_SOUND: &str = "paper.caf";
 
 fn notification_copy(presentation: &meatbox_core::Presentation, artifact: bool) -> Value {
     fn normalized(text: &str) -> Option<String> {
@@ -366,7 +368,7 @@ fn job(
          r.current_revision,r.updated_at,r.artifact,
          (SELECT count(*) FROM actionable_requests WHERE account_id=?1),
          a.request_json->'$.presentation',
-         CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER)
+         CAST(strftime('%s',a.request_json->>'$.revision.expiresAt') AS INTEGER),p.sounds_enabled
          FROM push_registrations p JOIN credentials c USING(account_id,credential_id)
          JOIN notifiable_requests r USING(account_id)
          JOIN active_requests a USING(account_id,request_id,current_revision)
@@ -388,14 +390,17 @@ fn job(
     };
     let presentation = serde_json::from_str(&r.get::<_, String>(9)?)?;
     let alert = notification_copy(&presentation, r.get(7)?);
+    let mut aps = json!({"alert":alert,"badge":r.get::<_,i64>(8)?,"interruption-level":"active"});
+    if r.get::<_, bool>(11)? {
+        aps["sound"] = json!(ALERT_SOUND);
+    }
     Ok(Some(Notification {
         platform: r.get(0)?,
         environment: r.get(1)?,
         token_hex: r.get(2)?,
         rotated_at: r.get(3)?,
         registered_at: r.get(4)?,
-        payload: json!({"aps":{"alert":alert,"badge":r.get::<_,i64>(8)?,
-            "interruption-level":"active"},"accountId":account.account_id,
+        payload: json!({"aps":aps,"accountId":account.account_id,
             "requestId":request_id,"revision":r.get::<_,u32>(5)?,"eventSeq":seq,
             "updatedAt":r.get::<_,String>(6)?}),
         request_id: request_id.to_owned(),
@@ -405,12 +410,28 @@ fn job(
     }))
 }
 
-async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
+async fn claim(db: &App) -> Result<(Vec<(Notification, Claim)>, Option<i64>)> {
     let pushes = db.clone();
     db.clone()
         .transaction(Access::Write, move |conn, account| {
             let mut claimed = Vec::new();
-            for (credential_id, request_id, seq) in queued(conn, &account.account_id)? {
+            let now = events::now_ms();
+            let earliest = conn.query_row(
+                "SELECT min(not_before_ms) FROM push_deliveries
+                 WHERE account_id=? AND not_before_ms>?",
+                params![account.account_id, now],
+                |r| r.get(0),
+            )?;
+            let mut statement = conn.prepare(
+                "SELECT credential_id,request_id,event_seq FROM push_deliveries
+                 WHERE account_id=? AND not_before_ms<=? ORDER BY rowid",
+            )?;
+            let queued = statement
+                .query_map(params![account.account_id, now], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (credential_id, request_id, seq) in queued {
                 let Some(claim) = Claim::take(&pushes, &credential_id, &request_id) else {
                     continue;
                 };
@@ -419,7 +440,7 @@ async fn claim(db: &App) -> Result<Vec<(Notification, Claim)>> {
                     None => dequeue(conn, &account.account_id, &credential_id, &request_id, seq)?,
                 }
             }
-            Ok((claimed, true))
+            Ok(((claimed, earliest), true))
         })
         .await
 }
@@ -489,19 +510,30 @@ async fn deliver(db: App, job: Notification, claim: Claim) -> Result<()> {
     Ok(())
 }
 
-async fn drain(db: &App) -> Result<()> {
+async fn wait_for_push(changed: impl Future<Output = ()>, expiry: Option<i64>) {
+    if let Some(at) = expiry {
+        let _ = tokio::time::timeout(sync::remaining(at), changed).await;
+    } else {
+        changed.await;
+    }
+}
+
+async fn drain(db: &App) -> Result<Option<i64>> {
     let mut sends = FuturesUnordered::new();
     loop {
         let changed = db.changed.notified();
-        for (job, claim) in claim(db).await? {
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let (jobs, expiry) = claim(db).await?;
+        for (job, claim) in jobs {
             sends.push(deliver(db.clone(), job, claim));
         }
         if sends.is_empty() {
-            return Ok(());
+            return Ok(expiry);
         }
         tokio::select! {
             Some(sent) = sends.next() => sent?,
-            () = changed => {}
+            () = wait_for_push(changed, expiry) => {}
         }
     }
 }
@@ -509,16 +541,25 @@ async fn drain(db: &App) -> Result<()> {
 pub(super) async fn dispatch(db: App) {
     loop {
         let notified = db.changed.notified();
-        if let Err(error) = drain(&db).await {
-            eprintln!("Push delivery: {}", error.1);
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if db.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            return;
         }
-        notified.await;
+        let expiry = drain(&db).await.unwrap_or_else(|error| {
+            eprintln!("Push delivery: {}", error.1);
+            None
+        });
+        wait_for_push(notified, expiry).await;
     }
 }
 
 impl Service {
     pub async fn dispatch_pending_pushes(&self) -> std::result::Result<(), ServiceError> {
-        drain(&self.db).await.map_err(|error| error.1.into())
+        drain(&self.db)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.1.into())
     }
 }
 

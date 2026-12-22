@@ -163,6 +163,17 @@ public enum SettledReceiptIdentity: Hashable, Codable, Sendable {
     case terminal(requestId: RequestId, status: InboxStatus, settledAt: Timestamp)
 }
 
+public enum DraftNotice: Equatable, Sendable {
+    case unsynced, attachmentsOnly
+
+    public var label: String {
+        switch self {
+        case .unsynced: "Draft on this device"
+        case .attachmentsOnly: "Not sent yet"
+        }
+    }
+}
+
 public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let identity: Identity
     public let accountId: AccountId
@@ -183,7 +194,7 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
     public let muted: Bool
     public let snoozed: Bool
     public let updated: Bool
-    public let unsynced: Bool
+    public let draftNotice: DraftNotice?
     public let cue: RowCue?
     let searchFields: [String]
 
@@ -201,7 +212,7 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
 
     init(
         _ request: DecisionRequest, cache: InboxCache, now: Date,
-        pending: PendingSubmission.Operation?, unsynced: Bool
+        pending: PendingSubmission.Operation?, draftNotice: DraftNotice?
     ) {
         let copy = request.presentation
         let revision = request.revision
@@ -221,7 +232,7 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         evidenceAsOf = attachments.compactMap(\.asOf).max()
         searchFields = [title, copy.question, copy.projectDisplay, projectId.stringValue,
                         summary ?? ""] + attachments.compactMap(\.label) + request.searchableAnswer
-        self.unsynced = unsynced
+        self.draftNotice = draftNotice
         muted = cache.muted.contains(projectId)
         snoozed = (cache.snoozed[id] ?? .distantPast) > now
         updated = revision.revision > 1 || request.clarifications.contains { $0.reply != nil }

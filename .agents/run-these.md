@@ -4,14 +4,15 @@
 
 Run commands from the repository root. Use Xcode 16 or later with the macOS 15 and iOS 18
 SDKs or later, an iPhone simulator, and rustup. The workspace pins Rust 1.90.0 with rustfmt
-and Clippy. CI pins SwiftFormat 0.63.0 and SwiftLint 0.65.1.
+and Clippy. CI and the Gate pin SwiftFormat and SwiftLint in `scripts/swift-tools.env`,
+run locally through `scripts/swift-tool.sh`.
 Leave local signing overrides out of verification builds.
 
 ## Gate
 
 ```sh
-swiftformat --lint .
-swiftlint lint --strict
+scripts/swift-tool.sh swiftformat --lint .
+scripts/swift-tool.sh swiftlint lint --strict
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

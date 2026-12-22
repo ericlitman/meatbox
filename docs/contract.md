@@ -49,3 +49,28 @@ write rejections for a newer action, run this command from the repository root.
 cargo run -q -p meatbox-core --example contract_roundtrip -- 2026-06-10T12:00:00Z \
   < fixtures/synthetic/contract/v1/compatibility-future.json
 ```
+
+## Live inbox alerts
+
+Owners send `POST /v1/sync/wait` with a stable `connectionId`, the current inbox `cursor`,
+`seenSeq`, optional `configVersion` and `waitSeconds` from 0 to 25. Set `seenSeq` to the cursor
+after the initial refresh. Advance it only for returned publications, including those owned
+by APNs. Keep it across retries and snapshot resets. Each wait connects the credential for
+the wait duration plus 15 seconds. A log change, configuration change or unseen publication
+ends the wait early. Refresh the inbox after every reply, including an idle one.
+
+The reply lists current `publications` in sequence order. Each has `accountId`, `requestId`,
+`revision`, `eventSeq`, `updatedAt` and `owner`. An `apns` publication needs no local alert.
+For an `app` publication, `remainingMs` gives the time left on the credential's delayed push.
+Without active push service the app owns the alert and there is no deadline.
+
+A push queued while connected waits 20 seconds. Later waits cannot extend that delay.
+The app syncs the card, waits up to eight seconds for the summary and thumbnail, and checks
+the current card and notification policy before presenting. With two seconds or less
+left, it leaves delivery to APNs. After adding the alert or determining the card is obsolete
+or suppressed, it sends `POST /v1/sync/handled` with `eventSeqs` to cancel only those pushes
+for this credential. A lost acknowledgement can result in a duplicate.
+
+A new connection ID releases the preceding connection's delayed pushes.
+`DELETE /v1/sync/wait?connectionId=…` releases only the matching connection and its pushes.
+Pushes queued while disconnected go out immediately.

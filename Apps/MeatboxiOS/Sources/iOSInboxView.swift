@@ -4,7 +4,7 @@ import SwiftUI
 struct InboxSnapshot {
     let cache: InboxCache
     let freshness: SyncFreshness
-    let unsynced: Set<RequestId>
+    let draftNotices: [RequestId: DraftNotice]
 }
 
 struct KeyedEnvelope: Identifiable {
@@ -27,10 +27,11 @@ struct IOSInboxView: View {
     @State private var refreshes = 0
 
     var body: some View {
+        let inputs = app.summaries.inputs(in: store, unfiltered: true)
         NavigationStack(path: $app.path) {
             inboxContent
                 .onChange(of: store.projection.rows, initial: true) { receiveLive() }
-                .onChange(of: app.summaries.inputs(in: store), initial: true) { _, inputs in
+                .onChange(of: inputs, initial: true) { _, inputs in
                     app.summaries.update(inputs, in: store)
                 }
                 .onChange(of: store.cache.unsupported) { receiveLive() }
@@ -132,7 +133,11 @@ struct IOSInboxView: View {
 
 extension IOSInboxView {
     private var live: InboxSnapshot {
-        InboxSnapshot(cache: store.cache, freshness: store.freshness, unsynced: store.unsynced)
+        InboxSnapshot(
+            cache: store.cache,
+            freshness: store.freshness,
+            draftNotices: store.draftNotices
+        )
     }
 
     private func applyLive() {
@@ -161,7 +166,7 @@ extension IOSInboxView {
     ) -> (rows: [PendingDecisionSummary], recent: RecentAnsweredHistory?) {
         let result = InboxOrdering.project(snapshot.cache, freshness: snapshot.freshness,
                                            filter: store.filter, now: now,
-                                           unsynced: snapshot.unsynced)
+                                           draftNotices: snapshot.draftNotices)
         guard store.filter == InboxFilter() else { return (result.rows, nil) }
         let recent = InboxOrdering.recentAnswered(result, cache: snapshot.cache, now: now)
         let rows = result[.toAnswer] + recent.visible + result[.reference]

@@ -5,30 +5,28 @@ import Foundation
 public protocol NotificationCenterClient: AnyObject {
     func attach(_ controller: NotificationController)
     func permission(request: Bool) async -> NotificationPermission
+    func upgradeSoundAuthorization() async -> Bool
     func register()
     func setBadge(_ count: Int) async
     func delivered() async -> [String: NotificationEvent]
     func remove(_ identifiers: [String])
-    func present(_ alert: NotificationAlert) async
+    func present(_ alert: NotificationAlert) async -> Bool
 }
 
 @MainActor
 public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
     private let center: UNUserNotificationCenter
     private let startRegistration: @MainActor () -> Void
-    private let received: @MainActor (NotificationEvent) async -> Bool
     private weak var controller: NotificationController?
     private var launchTaps: [NotificationEvent] = []
     private var generation = 0
     private var registering: Int?
 
     public init(
-        _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void,
-        received: @escaping @MainActor (NotificationEvent) async -> Bool
+        _ center: UNUserNotificationCenter, register: @escaping @MainActor () -> Void
     ) {
         self.center = center
         startRegistration = register
-        self.received = received
         super.init()
         center.delegate = self
     }
@@ -77,7 +75,7 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 
     public func permission(request: Bool) async -> NotificationPermission {
         if request, await center.notificationSettings().authorizationStatus == .notDetermined {
-            _ = try? await center.requestAuthorization(options: [.alert, .badge])
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
         }
         switch await center.notificationSettings().authorizationStatus {
         case .authorized: return .authorized
@@ -85,6 +83,15 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         case .notDetermined: return .undetermined
         default: return .denied
         }
+    }
+
+    public func upgradeSoundAuthorization() async -> Bool {
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized else { return false }
+        if settings.soundSetting == .enabled {
+            return true
+        }
+        return await (try? center.requestAuthorization(options: [.alert, .badge, .sound])) != nil
     }
 
     public func setBadge(_ count: Int) async {
@@ -104,22 +111,29 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
-    public func present(_ alert: NotificationAlert) async {
+    public func present(_ alert: NotificationAlert) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.body = alert.body
         content.interruptionLevel = .active
+        if alert.sound {
+            let name = UNNotificationSoundName(NotificationSound.alert)
+            content.sound = UNNotificationSound(named: name)
+        }
         guard let data = try? JSONEncoder().encode(alert.event),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+        else { return false }
         content.userInfo = info
         let event = alert.event
         let key = "\(event.accountId.stringValue)/\(event.requestId.stringValue)"
-        try? await center.add(UNNotificationRequest(
-            identifier: key,
-            content: content,
-            trigger: nil
-        ))
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: key,
+                content: content,
+                trigger: nil
+            ))
+            return true
+        } catch { return false }
     }
 }
 
@@ -127,10 +141,11 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     private func presentRemotePush(
         _ event: NotificationEvent, title: String, body: String
     ) async -> Bool {
-        guard let current = controller, current.accepts(event) else { return false }
-        let refreshed = await received(event)
-        guard refreshed, controller === current, current.accepts(event) else { return false }
-        return await current.foregroundPush(event, title: title, body: body)
+        await controller?.receiveForegroundPush(event, title: title, body: body) ?? false
+    }
+
+    static func presentationOptions(soundsEnabled: Bool) -> UNNotificationPresentationOptions {
+        soundsEnabled ? [.banner, .list, .sound] : [.banner, .list]
     }
 
     private func presentationOptions(
@@ -138,7 +153,8 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let presents = remote ? await presentRemotePush(event, title: title, body: body)
             : controller?.accepts(event) == true
-        return presents ? [.banner, .list] : []
+        guard presents, let controller else { return [] }
+        return Self.presentationOptions(soundsEnabled: controller.state.soundsEnabled)
     }
 
     /// UIKit aborts unless these handlers complete on the main thread, and the async

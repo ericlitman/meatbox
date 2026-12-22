@@ -162,6 +162,42 @@ final class InboxRowSummaries {
     private var scheduler = InboxSummaryScheduler<ObjectIdentifier, InboxSummaryInput, Data>()
     @ObservationIgnored private var worker: Task<Void, Never>?
 
+    private struct SummaryKey: Hashable {
+        let store: ObjectIdentifier
+        let digest: Data
+    }
+
+    @ObservationIgnored
+    private var waiters: [SummaryKey: [UUID: CheckedContinuation<Void, Never>]] = [:]
+
+    func waitUntilReady(for id: RequestId, in store: InboxStore) async {
+        let inputs = inputs(in: store, unfiltered: true)
+        guard let input = inputs.first(where: { $0.id == id }), input.prompt != nil,
+              let key = input.cacheKey, savedText(key, for: id, in: store) == nil,
+              scheduler.acceptedText(for: key) == nil, !scheduler.hasResult(for: key),
+              !Task.isCancelled else { return }
+        let target = SummaryKey(store: ObjectIdentifier(store), digest: key)
+        let token = UUID()
+        update(inputs, in: store)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiters[target, default: [:]][token] = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                self.waiters[target]?.removeValue(forKey: token)?.resume()
+                if self.waiters[target]?.isEmpty == true {
+                    self.waiters[target] = nil
+                }
+            }
+        }
+    }
+
+    private func finish(_ key: SummaryKey) {
+        guard let pending = waiters.removeValue(forKey: key) else { return }
+        for waiter in pending.values {
+            waiter.resume()
+        }
+    }
+
     private var results: [Data: String] {
         access(keyPath: \.results)
         return scheduler.results
@@ -207,6 +243,9 @@ final class InboxRowSummaries {
     }
 
     func clear() {
+        for key in waiters.keys {
+            finish(key)
+        }
         worker?.cancel()
         if scheduler.results.isEmpty {
             scheduler.clear()
@@ -233,7 +272,14 @@ final class InboxRowSummaries {
     func update(_ inputs: [InboxSummaryInput], in store: InboxStore) {
         #if canImport(FoundationModels)
             guard #available(macOS 26.0, iOS 26.0, *) else { return }
-            switch scheduler.schedule(inputs, in: ObjectIdentifier(store)) {
+            let identity = ObjectIdentifier(store)
+            for key in waiters.keys {
+                let present = inputs.contains { $0.cacheKey == key.digest }
+                if key.store != identity || !present {
+                    finish(key)
+                }
+            }
+            switch scheduler.schedule(inputs, in: identity) {
             case .keep:
                 return
             case .cancel:
@@ -244,6 +290,11 @@ final class InboxRowSummaries {
                 worker = Task(priority: .utility) {
                     await previous?.value
                     let completed = await run(inputs, in: store, token: token)
+                    if scheduler.isActive(token), !SystemLanguageModel.default.isAvailable {
+                        for key in waiters.keys {
+                            finish(key)
+                        }
+                    }
                     scheduler.finish(token: token, completed: completed)
                 }
             }
@@ -259,6 +310,11 @@ final class InboxRowSummaries {
                 guard !Task.isCancelled, scheduler.isActive(token),
                       SystemLanguageModel.default.isAvailable else { return false }
                 guard let key = input.cacheKey, let prompt = input.prompt else { continue }
+                defer {
+                    if scheduler.isActive(token) {
+                        finish(SummaryKey(store: ObjectIdentifier(store), digest: key))
+                    }
+                }
                 let cached = scheduler.acceptedText(for: key)
                     ?? savedText(key, for: input.id, in: store)
                 if let text = cached {

@@ -16,7 +16,7 @@ struct IOSReaderDestination: View {
         let correcting = Binding(get: {
             store.cache.keepsCorrection(of: id, from: editing)
         }, set: { editing = $0 ? detail.record?.eventId : nil })
-        let draft = request.revision.state == .open && store.unsynced.contains(id)
+        let draft = request.revision.state == .open ? store.draftNotice(for: id) : nil
         let conversation = ConversationLink(request: request, launch: app.interactiveDemo ? nil : {
             let url = try await store.ensureConversation(for: id)
             guard app.inbox === store, app.path.last == id else { throw CancellationError() }
@@ -73,7 +73,9 @@ struct IOSReaderDestination: View {
     }
 
     private func advance(_ destination: AnswerDestination) {
-        guard app.path.last == request.identity.requestId, app.inbox === store else { return }
+        guard app.inbox === store else { return }
+        SoundFeedback.playSubmit(enabled: app.notifications?.state.soundsEnabled ?? true)
+        guard app.path.last == request.identity.requestId else { return }
         changed = nil
         switch destination {
         case let .request(next): app.path = [next]

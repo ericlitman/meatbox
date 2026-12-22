@@ -31,11 +31,13 @@ public struct PushRegistration: Encodable, Sendable {
     public let tokenHex: String
     public let pushEnabled: Bool
     public let quietArtifactsMuted: Bool
+    public let soundsEnabled: Bool
     public let tokenRefreshed: Bool
 
     public init(
         deviceId: DeviceId, platform: PushPlatform, environment: PushEnvironment,
-        token: Data, quietArtifactsMuted: Bool = true, tokenRefreshed: Bool = false
+        token: Data, quietArtifactsMuted: Bool = true, soundsEnabled: Bool = true,
+        tokenRefreshed: Bool = false
     ) {
         self.deviceId = deviceId
         self.platform = platform
@@ -43,6 +45,7 @@ public struct PushRegistration: Encodable, Sendable {
         tokenHex = token.map { String(format: "%02x", $0) }.joined()
         pushEnabled = true
         self.quietArtifactsMuted = quietArtifactsMuted
+        self.soundsEnabled = soundsEnabled
         self.tokenRefreshed = tokenRefreshed
     }
 }
@@ -75,6 +78,7 @@ public struct NotificationState: Sendable {
     public var permission = NotificationPermission.undetermined
     public var registration = PushRegistrationState.disabled
     public var quietArtifactsMuted = true
+    public var soundsEnabled = true
     public var capability: PushStatus?
     public var review: ActiveReview?
     public var clientObservedAt: Date?

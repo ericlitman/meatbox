@@ -1,6 +1,24 @@
 import MeatboxCore
 import SwiftUI
 
+extension CardReadinessProbes {
+    @MainActor static func app(
+        summaries: InboxRowSummaries, attachments: AttachmentStore?
+    ) -> Self {
+        Self(prepareSummary: { id, store in
+            await summaries.waitUntilReady(for: id, in: store)
+        }, prepareThumbnail: { id, store in
+            guard let files = attachments,
+                  let row = store.unfilteredProjection[.toAnswer].first(where: { $0.id == id }),
+                  let request = try? store.request(for: row),
+                  let media = row.thumbnailMedia(in: request) else { return }
+            _ = try await VerifiedImage.load(
+                media, maxPixelSize: Int((Appearance.inboxTile + 12) * 3), from: files
+            )
+        })
+    }
+}
+
 struct InboxRowButton: ButtonStyle {
     let selected: Bool
     let focused: Bool
@@ -145,8 +163,8 @@ struct InboxRowContent: View {
         case .conflict: tokens.append(Text(row.status.rawValue).foregroundStyle(palette.problem))
         default: tokens.append(Text(row.status.rawValue))
         }
-        if row.unsynced {
-            tokens.append(Text("Draft on this device"))
+        if let draft = row.draftNotice {
+            tokens.append(Text(draft.label))
         }
         if decision {
             if let expiry = row.expiresAt {

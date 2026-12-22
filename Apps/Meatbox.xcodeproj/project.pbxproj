@@ -27,6 +27,8 @@
 				B0000000000000000000013A,
 				B0000000000000000000013B,
 				B00000000000000000000147,
+				B00000000000000000000149,
+				B0000000000000000000014A,
 				B00000000000000000000004,
 				B00000000000000000000003,
 			);
@@ -113,7 +115,7 @@
 		B00000000000000000000145 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (B0000000000000000000014B, B0000000000000000000014C);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B00000000000000000000069 = {
@@ -194,7 +196,7 @@
 		B00000000000000000000146 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (B00000000000000000000148);
+			files = (B00000000000000000000148, B0000000000000000000014D, B0000000000000000000014E);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B000000000000000000000CD = {
@@ -407,6 +409,34 @@
 		B00000000000000000000148 = {
 			isa = PBXBuildFile;
 			fileRef = B00000000000000000000147;
+		};
+		B00000000000000000000149 = {
+			isa = PBXFileReference;
+			lastKnownFileType = audio.caf;
+			path = Sounds/paper.caf;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000014A = {
+			isa = PBXFileReference;
+			lastKnownFileType = audio.caf;
+			path = Sounds/stamp.caf;
+			sourceTree = "<group>";
+		};
+		B0000000000000000000014B = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000149;
+		};
+		B0000000000000000000014C = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000014A;
+		};
+		B0000000000000000000014D = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000149;
+		};
+		B0000000000000000000014E = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000014A;
 		};
 		B00000000000000000000144 = {
 			isa = PBXShellScriptBuildPhase;

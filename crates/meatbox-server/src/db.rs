@@ -222,7 +222,21 @@ impl Database {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tx.execute_batch(include_str!("../migrations/0010_push_apns_reason.sql"))?;
+            tx.execute_batch(include_str!("../migrations/0010_push_sound.sql"))?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=11)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0011_live_sync.sql"))?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=12)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0012_push_apns_reason.sql"))?;
         }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;

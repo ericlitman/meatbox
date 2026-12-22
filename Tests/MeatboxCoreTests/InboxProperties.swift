@@ -86,14 +86,14 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
         try engine.drafts.edit(privateDraft)
         try engine.drafts.receive(RemoteDraft(draftVersion: 1, draft: privateDraft,
                                               conflictBranches: []))
-        let unsynced = try await MainActor.run {
+        let draftNotices = try await MainActor.run {
             let inbox = InboxStore(engine: engine)
             let surface = UUID()
             inbox.editHere(hidden.identity.requestId, surface: surface)
             try inbox.edit(privateDraft, viewport: DraftViewport(), surface: surface)
-            return inbox.unsynced
+            return inbox.draftNotices
         }
-        try context.assert(unsynced.isEmpty)
+        try context.assert(draftNotices.isEmpty)
         let actions = InboxActionController(engine: engine)
         let question = AskBackComposerModel(text: "Which scale?")
         try await actions.askBack(question, for: hidden)
@@ -238,7 +238,11 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
     #expect(update.globalActionableCount == .live(0))
     try cache.reset(snapshot([open]), account: open.authority.recipientId)
     cache.conflicts[open.identity.requestId] = "stale_revision"
-    let result = InboxOrdering.project(cache, freshness: .live, unsynced: [open.identity.requestId])
+    let result = InboxOrdering.project(
+        cache,
+        freshness: .live,
+        draftNotices: [open.identity.requestId: .unsynced]
+    )
     #expect(result[.toAnswer].first?.status == .conflict)
     guard case let .unsupported(envelope) = try unsupportedRequest() else {
         throw InboxError.invalidMedia

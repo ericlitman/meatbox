@@ -5,12 +5,12 @@ struct AttachedCardMeasurement: View {
     let request: DecisionRequest
     let detail: RequestDetailPresentation
     let card: DecisionCardPresentation?
-    let draft: Bool
+    let draft: DraftNotice?
     let columns: Bool
 
     static func measure(
         request: DecisionRequest, detail: RequestDetailPresentation,
-        geometry: NotchGeometry, ear: CGFloat, draft: Bool
+        geometry: NotchGeometry, ear: CGFloat, draft: DraftNotice?
     ) -> NotchGeometry.Visit {
         let card = detail.card
         let layout = card?.attachedSize(ear: ear) ?? .ordinary
