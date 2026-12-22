@@ -108,7 +108,7 @@ struct SetupView<Handle: View>: View {
                 Button("Back", systemImage: "chevron.left", action: session.back)
                     .labelStyle(.iconOnly).help("Back")
             } else {
-                Image("MeatboxStatusCompact").resizable().frame(width: 16, height: 16)
+                Image("MeatboxStatus").resizable().frame(width: 16, height: 16)
                     .foregroundStyle(palette.metadata).accessibilityHidden(true)
             }
             Text(session.step.rawValue).font(Appearance.inbox).lineLimit(1)

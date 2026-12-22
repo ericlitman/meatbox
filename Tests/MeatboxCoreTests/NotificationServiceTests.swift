@@ -131,8 +131,12 @@ struct NotificationServiceTests {
         await fixture.transport.fail(scenario)
         let event = NotificationEvent(request: fixture.request,
                                       eventSeq: scenario == "uncovered" ? 2 : 1)
-        let budget: Duration = scenario == "slow" ? .milliseconds(500) : .seconds(25)
-        #expect(await fixture.process(event, probes: noProbes, budget: budget) == .original)
+        let result = await fixture.process(
+            event, probes: noProbes,
+            expireAfter: scenario == "slow" ? fixture.transport.pullStarted : nil
+        )
+        #expect(result == .original)
+        #expect(await fixture.transport.calls == ["snapshot", "changes"])
     }
 
     @Test(arguments: ["switch", "revoke", "answer"])

@@ -28,9 +28,9 @@ final class UploadServer: Sendable {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
-        let (held, parked, moved, ranges, closed, sent) = (held, parked, moved, ranges, closed,
-                                                           sent)
-        let mode = OSAllocatedUnfairLock(initialState: blob)
+        let (held, moved) = (held, moved)
+        let blobs = Blobs(mode: OSAllocatedUnfairLock(initialState: blob), parked: parked,
+                          ranges: ranges, closed: closed, sent: sent)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             connection.receiveRequest { bytes in
@@ -38,8 +38,7 @@ final class UploadServer: Sendable {
                     held.withLock { $0.append(connection) }
                     return
                 }
-                let blobs = Blobs(mode: mode, parked: parked, closed: closed, sent: sent)
-                Self.respond(connection, bytes: bytes, moved: moved, ranges: ranges, blobs: blobs)
+                Self.respond(connection, bytes: bytes, moved: moved, blobs: blobs)
             }
         }
     }
@@ -65,6 +64,7 @@ final class UploadServer: Sendable {
     private struct Blobs: Sendable {
         let mode: OSAllocatedUnfairLock<BlobReply>
         let parked: OSAllocatedUnfairLock<[NWConnection]>
+        let ranges: OSAllocatedUnfairLock<[String]>
         let closed: OSAllocatedUnfairLock<Int>
         let sent: OSAllocatedUnfairLock<Int>
     }
@@ -113,8 +113,9 @@ final class UploadServer: Sendable {
         _ connection: NWConnection,
         _ request: String,
         _ blobs: Blobs
-    ) -> String {
+    ) {
         let header = request.lowercased().firstMatch(of: /\r\nrange: ([^\r]*)/).map { String($0.1) }
+        blobs.ranges.withLock { $0.append(header ?? "") }
         let mode = blobs.mode.withLock { current in
             defer { current = current == .interruptedOnce ? .whole : current }
             return current
@@ -134,29 +135,26 @@ final class UploadServer: Sendable {
                 blobs.parked.withLock { $0.append(connection) }
                 partly(connection) { watch(connection, closed: blobs.closed) }
             }
-            return header ?? ""
+            return
         }
         guard let start = header.wholeMatch(of: /bytes=([0-5])-/).flatMap({ Int($0.1) }) else {
             reply(connection, "HTTP/1.1 416 Range Not Satisfiable", "")
-            return header
+            return
         }
         reply(connection, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-5/6",
               String("abcdef".dropFirst(start)))
-        return header
     }
 
     private static func respond(
         _ connection: NWConnection,
         bytes: Data,
         moved: OSAllocatedUnfairLock<String>,
-        ranges: OSAllocatedUnfairLock<[String]>,
         blobs: Blobs
     ) {
         guard let request = String(data: bytes, encoding: .utf8),
               let end = request.range(of: "\r\n\r\n") else { return connection.cancel() }
         if request.hasPrefix("GET /v1/blobs/") {
-            let header = blob(connection, request, blobs)
-            ranges.withLock { $0.append(header) }
+            blob(connection, request, blobs)
             return
         }
         let start = request.hasPrefix("POST ") && request.contains("/v1/uploads/init ")
