@@ -229,6 +229,15 @@ struct LiveSyncAndReadinessTests {
 }
 
 extension LiveSyncAndReadinessTests {
+    @Test func deniedPermissionForgetsTheAlert() async throws {
+        let harness = try ControllerHarness()
+        try await harness.store.refresh()
+        harness.controller.state.permission = .denied
+        let event = NotificationEvent(request: harness.request, eventSeq: 1)
+        #expect(await !harness.controller.receiveForegroundPush(event, title: "", body: ""))
+        #expect(harness.controller.pendingAlerts.isEmpty)
+    }
+
     @Test func failedPresentationDoesNotCancelThePush() async throws {
         let harness = try ControllerHarness()
         let client = harness.controller

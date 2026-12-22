@@ -16,7 +16,7 @@ public struct CardReadinessProbes: Sendable {
                 do {
                     return try await prepareThumbnail(id, store)
                 } catch {
-                    await Task.yield()
+                    try? await Task.sleep(for: .seconds(1))
                 }
             }
         }

@@ -140,7 +140,8 @@ public extension NotificationController {
         let event = pending.event
         guard !Task.isCancelled, let account = activeAccountId, store.freshness == .live,
               store.cache.coversCursorAndVersion(of: event) else { return false }
-        if let deadline = pending.deadline, ContinuousClock.now >= deadline {
+        let expired = pending.deadline.map { ContinuousClock.now >= $0 } ?? false
+        if expired || state.permission == .denied {
             pendingAlerts[event.requestId] = nil
             return false
         }
