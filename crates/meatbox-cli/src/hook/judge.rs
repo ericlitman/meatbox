@@ -57,6 +57,54 @@ fn clean(text: &str) -> String {
     out
 }
 
+fn option_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("- ")
+        || line.starts_with("* ")
+        || line.chars().next().is_some_and(|c| c.is_ascii_digit()) && line.contains('.')
+        || line.len() >= 2 && line.as_bytes()[1] == b')' && line.as_bytes()[0].is_ascii_alphabetic()
+        || line.starts_with('|')
+}
+
+fn closing_region<'a>(lines: &'a [&'a str]) -> Vec<&'a str> {
+    let Some(last_ask) = lines.iter().rposition(|line| {
+        line.contains('?')
+            || [
+                "please confirm",
+                "please approve",
+                "please choose",
+                "please pick",
+                "let me know which",
+                "let me know whether",
+                "let me know if i should",
+                "waiting for your decision",
+                "waiting on your decision",
+                "waiting for your approval",
+                "waiting on your approval",
+                "choose between",
+                "pick option",
+            ]
+            .iter()
+            .any(|phrase| line.to_ascii_lowercase().contains(phrase))
+    }) else {
+        return lines
+            .iter()
+            .rev()
+            .take_while(|line| option_line(line))
+            .copied()
+            .collect();
+    };
+    let after = &lines[last_ask + 1..];
+    if after
+        .iter()
+        .all(|line| option_line(line) || line.len() <= 80 && !line.ends_with('.'))
+    {
+        lines[last_ask..].to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn classify(text: &str) -> Classification {
     let cleaned = clean(text);
     let lower = cleaned.to_ascii_lowercase();
@@ -85,16 +133,8 @@ pub fn classify(text: &str) -> Classification {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    let tail = lines
-        .iter()
-        .rev()
-        .take(8)
-        .copied()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let closing = closing_region(&lines);
+    let tail = closing.join(" ");
     let tail_lower = tail.to_ascii_lowercase();
     let asks = [
         "should i",
@@ -138,4 +178,25 @@ pub fn classify(text: &str) -> Classification {
         return Classification::UnfiledQuestion;
     }
     Classification::NotAQuestion
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify, Classification};
+
+    #[test]
+    fn closing_questions_are_not_limited_by_line_count() {
+        let reply = (0..12)
+            .map(|index| format!("Context line {index}."))
+            .chain(["Should I proceed?".to_owned()])
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(classify(&reply), Classification::UnfiledQuestion);
+    }
+
+    #[test]
+    fn earlier_questions_followed_by_prose_are_not_closing_questions() {
+        let reply = "Should I proceed?\nI proceeded with the safer option and recorded the result.";
+        assert_eq!(classify(reply), Classification::NotAQuestion);
+    }
 }
