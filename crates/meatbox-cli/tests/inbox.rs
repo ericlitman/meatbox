@@ -150,6 +150,22 @@ async fn cli_comparisons_expand_manifest_and_flag_forms() {
     );
     assert_eq!(checked["pass"], true, "{checked}");
 
+    let mut missing = manifest.clone();
+    missing["comparisons"][0]["before"] = json!("gone.png");
+    fs::write(root.join("missing.json"), missing.to_string()).unwrap();
+    let rejected = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "missing.json"]),
+        2,
+    );
+    let message = rejected["issues"][0]["message"].as_str().unwrap();
+    assert!(message.contains("pair \"Phone\" before"), "{message}");
+    assert!(
+        message
+            .split_whitespace()
+            .any(|word| word.starts_with('/') && word.contains("gone.png")),
+        "{message}"
+    );
+
     let mut repeated = manifest.clone();
     repeated["evidence"] = json!({"attachments":[{"id":"copy","path":"before.png"}]});
     fs::write(root.join("repeated.json"), repeated.to_string()).unwrap();

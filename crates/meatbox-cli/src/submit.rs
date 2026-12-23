@@ -545,8 +545,10 @@ impl Files {
             let expanded =
                 core::comparisons::expand_comparisons(&mut *data, ComparisonSource::Cli, |token| {
                     let path = base.join(token);
-                    let (mut copy, digest, size) =
-                        copy(&path).map_err(|e| ResolveError::MissingFile(e.to_string()))?;
+                    let (mut copy, digest, size) = copy(&path).map_err(|e| {
+                        let looked = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+                        ResolveError::MissingFile(format!("{}: {e}", looked.display()))
+                    })?;
                     let image = core::comparisons::inspect_image(&mut copy, size)
                         .ok_or(ResolveError::NotImage)?;
                     let digest = digest.parse().map_err(|_| ResolveError::InvalidDigest)?;

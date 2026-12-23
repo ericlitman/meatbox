@@ -18,7 +18,7 @@ links later with authenticated `get`.
 
 ## Request creation
 
-Start with a [creation manifest](examples.md). Supply `presentation`, `evidence` and
+Start with a [creation manifest](examples.md). Supply `presentation` and
 `interaction`. Omit absent optional fields. The server assigns identity, revision and authority.
 A question mark in a field list marks an optional field and stays out of JSON.
 
@@ -36,8 +36,8 @@ A question mark in a field list marks an optional field and stays out of JSON.
   If an action is irreversible, say which costs or changes remain. A refusal describes what
   happens if permission is denied. A grant needs a named project, explicit confirmation and
   a future `expiresAt` matching the executor batch.
-- Set `evidence.attachments` to `[]` when there are no files. Otherwise give each file a
-  stable `id`, a human-readable `label` and an `accessibleDescription` of what it shows.
+- Omit `evidence` when there are no files or `comparisons` holds every image. Otherwise give
+  each file in `evidence.attachments` a stable `id`, a human-readable `label` and an `accessibleDescription` of what it shows.
 
 Successful CLI and MCP checks and authoring receipts include advisory `warnings` with
 `code`, a JSON Pointer `path`, `message` and `fix`. A clean result has `warnings: []`.
@@ -201,6 +201,7 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 For before/after images, prefer the concise `comparisons` form, with one entry per pair. In a CLI manifest use
 `{"name":"Phone","before":"phone-weekly.png","after":"phone-daily.png","changes":"Daily labels expose the outage."}`.
+Relative paths start at the manifest's folder.
 In MCP, upload each file with `prepare_upload`, then use its returned digests in the same four fields.
 
 ```json

@@ -494,7 +494,7 @@ where
             .zip([before_id.clone(), after_id.clone()])
             .zip(["before", "after"])
         {
-            attachments.push(json!({"id":id,"mediaType":image.media_type,"label":format!("{name} {side}"),"accessibleDescription":format!("{name} {side} this change: {changes}"),"widthPx":image.width_px,"heightPx":image.height_px,"blindSafe":false,"availability":{"kind":"present","digest":image.digest,"byteSize":image.byte_size}}));
+            attachments.push(json!({"id":id,"mediaType":image.media_type,"label":format!("{name} {side}"),"accessibleDescription":format!("{name}, {side}. What changed: {changes}"),"widthPx":image.width_px,"heightPx":image.height_px,"blindSafe":false,"availability":{"kind":"present","digest":image.digest,"byteSize":image.byte_size}}));
         }
         manifest_pairs.push(json!({"id":pair_id,"name":name,"beforeAttachmentId":before_id,"afterAttachmentId":after_id,"isException":false,"exceptionSummary":changes}));
     }
@@ -769,7 +769,7 @@ mod tests {
         for (index, side) in ["before", "after"].into_iter().enumerate() {
             assert_eq!(
                 manifest["evidence"]["attachments"][index]["accessibleDescription"],
-                format!("Phone weekly {side} this change: Daily labels")
+                format!("Phone weekly, {side}. What changed: Daily labels")
             );
         }
         assert_eq!(
