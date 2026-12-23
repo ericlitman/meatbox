@@ -29,7 +29,7 @@ fn manifest_schema(revision: bool) -> Value {
         "projectDisplay":text,"provenance":text,"threadUrl":text,
         "sources":{"type":"array","items":source}}});
     let brief = json!({"type":"object",
-        "description":"Use HTML when layout or tables convey more than text or images.",
+        "description":"Use HTML when layout or tables convey more than text or images. Image addresses using http, file, or relative paths fail validation. HTTPS image links pass with an advisory warning because they can change or disappear. Attach evidence images as files and use comparisons for before/after pairs. Do not embed large images. iPhone briefs are limited to 8 MiB.",
         "properties":{
             "desktopPreferred":{"type":"boolean","description":
                 "Prefer desktop review. iOS renders HTML briefs directly."},
@@ -69,8 +69,7 @@ fn manifest_schema(revision: bool) -> Value {
         "choices":{"type":"array","items":choice},"allowCustomResponse":boolean,
         "optionalScopes":strings,"recommendedChoiceId":text,"wrapUpChoiceId":text,
         "noteRequired":boolean,"comparisonManifest":{"type":"object",
-            "description":concat!("Pair before and after images for visual changes. ",
-                "Keep an unrestricted rejection choice available."),
+            "description":"Prefer concise comparisons with name, before, after, and changes. Meatbox derives attachment IDs, labels, descriptions, dimensions, counts, and layout. Use the full comparisonManifest for exceptions or missing sides. There is no layout option.",
             "properties":{"pairs":{"type":"array","items":pair}}},
         "promptHint":text,"suggestedNextSteps":strings,"allowWrapUp":boolean,
         "whatChanged":text,"sourceSummary":text,"action":text,"executorId":text,

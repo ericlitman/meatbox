@@ -1704,6 +1704,11 @@ async fn mcp_authoring_contract() {
             name == "revise"
         );
         let fields = &manifest["properties"];
+        assert!(fields["evidence"].is_object());
+        assert_eq!(
+            fields["comparisons"]["items"]["required"],
+            json!(["name", "before", "after", "changes"])
+        );
         let attachment = &fields["evidence"]["properties"]["attachments"]["items"]["properties"];
         assert!(attachment.get("path").is_none());
         let brief = &attachment["webBrief"]["properties"];
@@ -1727,6 +1732,19 @@ async fn mcp_authoring_contract() {
             interaction["comparisonManifest"]["properties"]["pairs"]["type"],
             "array"
         );
+        let brief_description = attachment["webBrief"]["description"].as_str().unwrap();
+        for phrase in ["http", "file", "relative", "HTTPS", "comparisons", "8 MiB"] {
+            assert!(brief_description.contains(phrase), "{brief_description}");
+        }
+        let comparisons_description = interaction["comparisonManifest"]["description"]
+            .as_str()
+            .unwrap();
+        for phrase in ["comparisons", "exceptions", "missing sides", "no layout"] {
+            assert!(
+                comparisons_description.contains(phrase),
+                "{comparisons_description}"
+            );
+        }
         assert_eq!(
             fields["presentation"]["properties"]["lead"]["type"],
             "string"
@@ -1769,6 +1787,237 @@ async fn mcp_authoring_contract() {
         input["manifest"]["evidence"]["attachments"] = json!([item]);
         assert_eq!(f.rpc("check", input.clone()).await["pass"], false);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
+    let f = Fixture::new(LOCAL).await;
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let comparison = f
+        .rpc(
+            "check",
+            json!({"manifest":{
+                "presentation":{"question":"Which pair?"},
+                "interaction":{"kind":"choice","choices":[
+                    {"id":"yes","label":"Yes","effect":"Keep"},
+                    {"id":"no","label":"No","effect":"Reject"}]},
+                "comparisons":[{"name":"Phone weekly","before":digest,
+                    "after":digest,"changes":"Labels" ,"layout":"side-by-side"}]
+            }}),
+        )
+        .await;
+    assert_eq!(comparison["pass"], false, "{comparison}");
+    let messages = comparison["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["message"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(messages
+        .iter()
+        .any(|message| { message.contains("Phone weekly") && message.contains("before") }));
+    assert!(messages
+        .iter()
+        .any(|message| { message.contains("Phone weekly") && message.contains("after") }));
+    assert!(messages
+        .iter()
+        .any(|message| { message.contains("Phone weekly") && message.contains("layout") }));
+
+    let comparison_case = |interaction: Value, pair: Value| {
+        let input = json!({"manifest":{"presentation":{"question":"Which pair?"},
+            "interaction":interaction,"comparisons":[pair]}});
+        f.rpc("check", input)
+    };
+    for (pair, expected) in [
+        (
+            json!({"name":"","before":digest,"after":digest,"changes":"Labels"}),
+            "name",
+        ),
+        (
+            json!({"name":"Phone weekly","before":digest,"after":digest,"changes":""}),
+            "changes",
+        ),
+        (
+            json!({"name":"Phone weekly","before":"","after":digest,"changes":"Labels"}),
+            "before",
+        ),
+        (
+            json!({"name":"Phone weekly","before":digest,"after":"","changes":"Labels"}),
+            "after",
+        ),
+    ] {
+        let result = comparison_case(json!({"kind":"choice","choices":[]}), pair).await;
+        assert_eq!(result["pass"], false, "{result}");
+        assert!(
+            result["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| { issue["message"].as_str().unwrap().contains(expected) }),
+            "{result}"
+        );
+        assert!(
+            result["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|issue| { issue["fix"].as_str().unwrap().contains("prepare_upload") }),
+            "{result}"
+        );
+    }
+    let non_choice = comparison_case(
+        json!({"kind":"response"}),
+        json!({"name":"Phone weekly","before":digest,"after":digest,"changes":"Labels"}),
+    )
+    .await;
+    assert_eq!(non_choice["pass"], false, "{non_choice}");
+    assert!(non_choice["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| { issue["message"].as_str().unwrap().contains("choice") }));
+    let invalid_digest = comparison_case(
+        json!({"kind":"choice","choices":[]}),
+        json!({"name":"Bad digest","before":"not-a-digest","after":digest,"changes":"Labels"}),
+    )
+    .await;
+    assert_eq!(invalid_digest["pass"], false, "{invalid_digest}");
+    assert!(invalid_digest["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["message"].as_str().unwrap().contains("not a valid digest")
+    }));
+    let conflict = f
+        .rpc(
+            "check",
+            json!({"manifest":{"presentation":{"question":"Which pair?"},
+                "interaction":{"kind":"choice","choices":[],"comparisonManifest":{"pairs":[]}},
+                "comparisons":[{"name":"Phone weekly","before":digest,"after":digest,"changes":"Labels"}]}}),
+        )
+        .await;
+    assert_eq!(conflict["pass"], false, "{conflict}");
+    assert!(conflict["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["message"].as_str().unwrap().contains("conflicts")
+    }));
+    let duplicate = f
+        .rpc(
+            "check",
+            json!({"manifest":{"presentation":{"question":"Which pair?"},
+                "interaction":{"kind":"choice","choices":[]},"comparisons":[
+                    {"name":"Phone weekly","before":digest,"after":digest,"changes":"Labels"},
+                    {"name":" phone   weekly ","before":digest,"after":digest,"changes":"More labels"}]}}),
+        )
+        .await;
+    assert_eq!(duplicate["pass"], false, "{duplicate}");
+    assert!(duplicate["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| { issue["code"] == "duplicate_comparison_name" }));
+
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0\0\0\0\0";
+    let foreign_digest = format!("sha256:{}", hex::encode(Sha256::digest(png)));
+    let foreign_project = f.post("/v1/projects", json!({"slug":"elsewhere"})).await;
+    let upload = f
+        .post(
+            "/v1/uploads/init",
+            json!({"project":"elsewhere","operationKind":"replyAttachment",
+                "files":[{"digest":foreign_digest,"byteSize":png.len(),"mediaType":"image/png"}]}),
+        )
+        .await;
+    assert_eq!(foreign_project["slug"], "elsewhere");
+    f.api(
+        "PUT",
+        &format!(
+            "/v1/uploads/{}",
+            upload["uploads"][0]["uploadId"].as_str().unwrap()
+        ),
+        png.as_slice(),
+    )
+    .await;
+    let foreign = f
+        .rpc(
+            "check",
+            json!({"manifest":{"presentation":{"question":"Which pair?"},
+                "interaction":{"kind":"choice","choices":[]},"comparisons":[
+                    {"name":"Foreign","before":foreign_digest,"after":foreign_digest,"changes":"Labels"}]}}),
+        )
+        .await;
+    assert_eq!(foreign["pass"], false, "{foreign}");
+    assert!(foreign["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| { issue["message"].as_str().unwrap().contains("Foreign") }));
+
+    let html_manifest = |content: &str| {
+        json!({"presentation":{"question":"Review the brief"},
+            "evidence":{"attachments":[{"id":"brief","label":"brief.html",
+                "accessibleDescription":"Review brief","mediaType":"text/html",
+                "blindSafe":false,"contentText":content}]},
+            "interaction":{"kind":"response"}})
+    };
+    let bad_addresses = [
+        "http://example.invalid/a.png",
+        "file:///tmp/b.png",
+        "../c.png",
+    ];
+    let bad = f
+        .rpc(
+            "check",
+            json!({"manifest":html_manifest(
+                "<img src=\"http://example.invalid/a.png\"><img src=\"file:///tmp/b.png\"><img src=\"../c.png\">"
+            )}),
+        )
+        .await;
+    assert_eq!(bad["pass"], false, "{bad}");
+    let issue = bad["issues"][0]["message"].as_str().unwrap();
+    for address in bad_addresses {
+        assert!(issue.contains(address), "{issue}");
+    }
+
+    let linked_manifest = html_manifest("<a href=\"http://example.invalid\">ordinary link</a><img src=\"https://cdn.example.invalid/a.png\">");
+    let linked_check = f.rpc("check", json!({"manifest":linked_manifest})).await;
+    assert_eq!(linked_check["pass"], true, "{linked_check}");
+    assert!(linked_check["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning["code"] == "linked_brief_images"));
+    let ask_args = json!({"idempotencyKey":"html-warning",
+        "manifest":linked_manifest});
+    let ask = f.rpc("ask", ask_args.clone()).await;
+    assert_eq!(ask["warnings"], linked_check["warnings"]);
+    let replay = f.rpc("ask", ask_args).await;
+    assert_eq!(replay["warnings"], ask["warnings"]);
+    assert_eq!(
+        f.number("SELECT count(*) FROM idempotency_keys WHERE result_json LIKE '%warnings%'"),
+        0
+    );
+
+    let embedded = f
+        .rpc(
+            "check",
+            json!({"manifest":html_manifest(
+                "<img src=\"data:image/png;base64,AA==\"><img src=\"data:image/png;base64,BB==\">"
+            )}),
+        )
+        .await;
+    assert_eq!(embedded["pass"], true, "{embedded}");
+    assert!(embedded["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning["code"] == "embedded_brief_images"));
+
+    let mut revision_manifest = linked_manifest;
+    revision_manifest["changeSummary"] = json!("Keep the linked image warning.");
+    let revised = f
+        .rpc(
+            "revise",
+            json!({"requestId":ask["requestId"],"baseRevision":1,
+                "manifest":revision_manifest}),
+        )
+        .await;
+    assert_eq!(revised["warnings"], ask["warnings"], "{revised}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -80,6 +80,9 @@ fn jpeg<R: Read>(reader: &mut R) -> Option<ImageInfo> {
             return None;
         }
         if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            if length < 7 {
+                return None;
+            }
             let mut frame = [0; 5];
             read_exact(reader, &mut frame)?;
             let height = u16::from_be_bytes([frame[1], frame[2]]) as u32;
@@ -114,10 +117,15 @@ fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
             if data[3..6] != [0x9d, 0x01, 0x2a] {
                 return None;
             }
+            let width = u16::from_le_bytes([data[6], data[7]]) as u32 & 0x3fff;
+            let height = u16::from_le_bytes([data[8], data[9]]) as u32 & 0x3fff;
+            if width == 0 || height == 0 {
+                return None;
+            }
             Some(ImageInfo {
                 media_type: "image/webp",
-                width_px: u16::from_le_bytes([data[6], data[7]]) as u32 & 0x3fff,
-                height_px: u16::from_le_bytes([data[8], data[9]]) as u32 & 0x3fff,
+                width_px: width,
+                height_px: height,
             })
         }
         b"VP8L" => {
@@ -464,6 +472,21 @@ mod tests {
             ("image/png", 2, 3)
         );
         assert!(inspect_image(&mut Cursor::new(b"<svg/>".to_vec()), 6).is_none());
+    }
+
+    #[test]
+    fn rejects_short_jpeg_sof_and_zero_dimension_vp8() {
+        let short_sof = [0xff, 0xd8, 0xff, 0xc0, 0, 2];
+        assert!(
+            inspect_image(&mut Cursor::new(short_sof.to_vec()), short_sof.len() as u64).is_none()
+        );
+
+        let zero_width_vp8 = b"RIFF\x12\0\0\0WEBPVP8 \0\0\0\x9d\x01\x2a\0\0\x01\0".to_vec();
+        assert!(inspect_image(
+            &mut Cursor::new(zero_width_vp8.clone()),
+            zero_width_vp8.len() as u64
+        )
+        .is_none());
     }
 
     #[test]
