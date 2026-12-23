@@ -123,7 +123,7 @@ private struct ComparisonInspection: View {
                     Text(position
                         .total > 1 ?
                         "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
-                    ZoomControls(review: review, canSwitchLayout: review.isPairFlipMode)
+                    ZoomControls(review: review)
                     CanvasTools(review: review)
                     done
                 }
@@ -131,10 +131,11 @@ private struct ComparisonInspection: View {
                     Text(position
                         .total > 1 ?
                         "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
-                    HStack { ZoomControls(
-                        review: review,
-                        canSwitchLayout: review.isPairFlipMode
-                    ); CanvasTools(review: review); done }
+                    HStack {
+                        ZoomControls(review: review)
+                        CanvasTools(review: review)
+                        done
+                    }
                 }
             }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
         } else {
@@ -182,13 +183,17 @@ private struct ComparisonInspection: View {
                 }
             #else
                 HStack(spacing: 4) {
-                    Button("Previous") { review.stepPair(-1) }
-                        .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
-                        .frame(minHeight: Appearance.target)
+                    Button { review.stepPair(-1) } label: {
+                        Text("Previous").frame(minHeight: Appearance.target)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
                     BeforeAfterSwitch(review: review)
-                    Button("Next") { review.stepPair(1) }
-                        .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
-                        .frame(minHeight: Appearance.target)
+                    Button { review.stepPair(1) } label: {
+                        Text("Next").frame(minHeight: Appearance.target)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
                 }
             #endif
         }.padding(Appearance.inset)

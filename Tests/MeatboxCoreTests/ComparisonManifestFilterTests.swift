@@ -1,4 +1,4 @@
-import MeatboxCore
+@testable import MeatboxCore
 import Testing
 
 struct ComparisonFilterCase {
