@@ -1,6 +1,7 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import os
 
 public enum CloudAlertPolicy {
     public static func alertable(
@@ -29,6 +30,7 @@ public struct CloudAlertContent: Sendable {
 }
 
 public actor CloudKitAlerts {
+    public static let log = Logger(subsystem: "Meatbox", category: "CloudAlerts")
     private static let zone = CKRecordZone.ID(zoneName: "Alerts")
     private static let phone = CKRecord.ID(recordName: "phone", zoneID: zone)
     private static let subscription = "alert"
@@ -36,7 +38,6 @@ public actor CloudKitAlerts {
     private let container: CKContainer
     private var records: [String: CKRecord] = [:]
     private var token: CKServerChangeToken?
-    private var syncing = false
 
     private var database: CKDatabase {
         container.privateCloudDatabase
@@ -97,9 +98,6 @@ public actor CloudKitAlerts {
     public func sync(_ cache: InboxCache, account: AccountId, now: Date = Date()) async throws
         -> Bool
     {
-        guard !syncing else { return false }
-        syncing = true
-        defer { syncing = false }
         do { try await pull() } catch let error as CKError
             where [.zoneNotFound, .userDeletedZone, .changeTokenExpired].contains(error.code)
         {

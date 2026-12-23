@@ -107,6 +107,27 @@ sqlite3 -readonly meatbox.sqlite3 'SELECT platform, environment, push_enabled,
 A status of 200 means Apple accepted the alert. A zero means no HTTP response arrived.
 The reason is empty when Apple accepts the alert or supplies no readable reason.
 
+## iPhone alerts through iCloud
+
+Without an APNs key on the server, the Mac app can send alerts through the user's own private
+iCloud database. The iPhone needs no connection to the server. Both devices must use the same
+Apple Account, and the Mac app must be running.
+
+Create an iCloud container and enable iCloud with CloudKit for `.mac`, `.ios` and
+`.ios.notification-service`. Refresh their profiles. Set these values.
+
+```xcconfig
+MEATBOX_ICLOUD_CONTAINER = iCloud.com.example.meatbox
+MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPushCloud.entitlements
+MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPushCloud.entitlements
+MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/MeatboxNotificationServiceSignedCloud.entitlements
+```
+
+A development build creates the record types on first use. Deploy the schema to Production in
+CloudKit Console before you distribute a build. In GitHub Actions, set the repository variable
+`MEATBOX_ICLOUD_CONTAINER`, and the workflows select these files and the Production environment.
+With the container empty, the apps never contact iCloud.
+
 ## T3 delivery on Mac
 
 Enable Keychain Sharing for the signed Mac target. Select `MeatboxMacSigned.entitlements`

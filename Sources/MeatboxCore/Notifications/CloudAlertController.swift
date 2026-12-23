@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 @preconcurrency import UserNotifications
 
 @MainActor @Observable
@@ -25,7 +26,12 @@ public final class CloudAlertController {
            await (try? center.requestAuthorization(options: [.alert, .sound, .badge])) == true
         {
             register()
-            registered = await (try? alerts.registerPhone()) != nil
+            do {
+                try await alerts.registerPhone()
+                registered = true
+            } catch {
+                CloudKitAlerts.log.error("Registering for alerts failed: \(error)")
+            }
         }
         guard let settled = try? await alerts.settledRecordNames(), !settled.isEmpty
         else { return }

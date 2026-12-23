@@ -151,9 +151,12 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     private func presentationOptions(
         for event: NotificationEvent, title: String, body: String, remote: Bool
     ) async -> UNNotificationPresentationOptions {
+        guard let controller else {
+            return remote ? Self.presentationOptions(soundsEnabled: true) : []
+        }
         let presents = remote ? await presentRemotePush(event, title: title, body: body)
-            : controller?.accepts(event) == true
-        guard presents, let controller else { return [] }
+            : controller.accepts(event)
+        guard presents else { return [] }
         return Self.presentationOptions(soundsEnabled: controller.state.soundsEnabled)
     }
 

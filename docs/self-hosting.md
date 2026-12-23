@@ -155,8 +155,9 @@ you do not recognize.
 
 ## Optional delivery services
 
-Without [APNs](signing-and-packaging.md#configure-apns), there is no remote push alert or
-background push wake. The running Mac app and foreground iPhone app use
+Without [APNs](signing-and-packaging.md#configure-apns), the server sends no push alert or
+background wake. A Mac app built with [iCloud alerts](signing-and-packaging.md#iphone-alerts-through-icloud)
+sends iPhone alerts instead. The running Mac app and foreground iPhone app use
 [live sync](contract.md#live-inbox-alerts) and can show local alerts with notification
 permission. With an older server that lacks live sync, they poll every 15 seconds and
 leave alerts to APNs.

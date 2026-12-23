@@ -12,6 +12,8 @@
         <string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
         <string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
     </array>
+    <key>com.apple.developer.icloud-container-environment</key>
+    <string>$(MEATBOX_ICLOUD_ENVIRONMENT)</string>
     <key>com.apple.developer.icloud-services</key>
     <array>
         <string>CloudKit</string>

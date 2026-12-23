@@ -32,6 +32,7 @@ final class MacWorkspace {
     private(set) var notifications: MacNotificationController?
     @ObservationIgnored var alerts: AppleNotificationCenter?
     @ObservationIgnored private let cloudAlerts = CloudKitAlerts()
+    @ObservationIgnored private var cloudSync: Task<Void, Never>?
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
@@ -154,7 +155,14 @@ final class MacWorkspace {
                 refreshed = true
                 if let current, let transport {
                     let cache = store.cache
-                    Task { try? await syncCloudAlerts(cache, for: current.id, over: transport) }
+                    cloudSync = Task { [cloudSync] in
+                        await cloudSync?.value
+                        do {
+                            try await syncCloudAlerts(cache, for: current.id, over: transport)
+                        } catch {
+                            CloudKitAlerts.log.error("Sending alerts failed: \(error)")
+                        }
+                    }
                 }
             } catch {
                 if self.store === store, store.failure == nil {
