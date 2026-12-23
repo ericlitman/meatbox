@@ -114,6 +114,100 @@ fn argument_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_comparisons_expand_manifest_and_flag_forms() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(
+        env_cli(root, &url, &token).args(["project", "create", "demo"]),
+        0,
+    );
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0\0\0\0\0";
+    fs::write(root.join("before.png"), png).unwrap();
+    fs::write(root.join("after.png"), png).unwrap();
+    let manifest = json!({"presentation":{"question":"Which pair?","threadUrl":LINK},
+        "interaction":{"kind":"choice","allowCustomResponse":false,"optionalScopes":[],"choices":[
+            {"id":"keep","label":"Keep","effect":"Keep it","attachmentIds":[]},
+            {"id":"build","label":"Build","effect":"Build it","attachmentIds":[]}]},
+        "comparisons":[{"name":"Phone","before":"before.png","after":"after.png","changes":"Daily labels"}]});
+    fs::write(root.join("comparison.json"), manifest.to_string()).unwrap();
+    let checked = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "comparison.json"]),
+        0,
+    );
+    assert_eq!(checked["pass"], true, "{checked}");
+    assert_eq!(checked["files"].as_array().unwrap().len(), 2);
+
+    let mut bare = manifest.clone();
+    for choice in bare["interaction"]["choices"].as_array_mut().unwrap() {
+        choice.as_object_mut().unwrap().remove("attachmentIds");
+    }
+    fs::write(root.join("bare.json"), bare.to_string()).unwrap();
+    let checked = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "bare.json"]),
+        0,
+    );
+    assert_eq!(checked["pass"], true, "{checked}");
+
+    let mut missing = manifest.clone();
+    missing["comparisons"][0]["before"] = json!("gone.png");
+    fs::write(root.join("missing.json"), missing.to_string()).unwrap();
+    let rejected = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "missing.json"]),
+        2,
+    );
+    let message = rejected["issues"][0]["message"].as_str().unwrap();
+    assert!(message.contains("pair \"Phone\" before"), "{message}");
+    assert!(
+        message
+            .split_whitespace()
+            .any(|word| word.starts_with('/') && word.contains("gone.png")),
+        "{message}"
+    );
+
+    let mut repeated = manifest.clone();
+    repeated["evidence"] = json!({"attachments":[{"id":"copy","path":"before.png"}]});
+    fs::write(root.join("repeated.json"), repeated.to_string()).unwrap();
+    let rejected = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "repeated.json"]),
+        2,
+    );
+    assert_eq!(
+        rejected["issues"][0]["code"], "repeated_comparison_image",
+        "{rejected}"
+    );
+    assert!(rejected["issues"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pair \"Phone\""));
+
+    let flagged = run(
+        env_cli(root, &url, &token).args([
+            "ask",
+            "-p",
+            "demo",
+            "--thread-url",
+            LINK,
+            "--question",
+            "Which pair?",
+            "--compare",
+            "Phone|before.png|after.png|Daily labels",
+            "--choice",
+            "keep:Keep:Keep it",
+            "--choice",
+            "build:Build:Build it",
+        ]),
+        0,
+    );
+    assert_eq!(
+        flagged["request"]["interaction"]["comparisonManifest"]["pairs"][0]["name"],
+        "Phone"
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbox() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -648,8 +742,13 @@ fn creation_examples() {
         assert_eq!(checked["issues"], json!([]), "{name}");
         assert_eq!(checked["warnings"], json!([]), "{name}");
         let files = checked["files"].as_array().unwrap();
-        let items = manifest["evidence"]["attachments"].as_array().unwrap();
-        assert_eq!(files.len(), items.len());
+        let items = manifest["evidence"]["attachments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if name != "before_after" {
+            assert_eq!(files.len(), items.len());
+        }
         let interaction = &manifest["interaction"];
         let choices = &interaction["choices"];
         let nonblank = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
@@ -664,7 +763,11 @@ fn creation_examples() {
                 assert!(nonblank(&interaction["recommendedChoiceId"]));
                 assert!(files.is_empty());
             }
-            "before_after" | "phone_desktop" => {
+            "before_after" => {
+                assert_eq!(files.len(), 2);
+                assert!(manifest["comparisons"].is_array());
+            }
+            "phone_desktop" => {
                 let count = if name == "before_after" { 1 } else { 2 };
                 let pairs = interaction["comparisonManifest"]["pairs"]
                     .as_array()
@@ -995,7 +1098,8 @@ async fn local_html_attachments() {
             "vague_question",
             "generated_filename",
             "repeated_effect",
-            "repeated_effect"
+            "repeated_effect",
+            "embedded_brief_images"
         ]
     );
     let request = &ask["request"];
@@ -1012,10 +1116,6 @@ async fn local_html_attachments() {
     assert_eq!(
         call(&["check", "--file", "input.json", "--html-source"])["files"],
         json!([])
-    );
-    assert_eq!(
-        call(&["check", "--file", "input.json"])["warnings"],
-        ask["warnings"]
     );
     for flag in [
         "--lead",

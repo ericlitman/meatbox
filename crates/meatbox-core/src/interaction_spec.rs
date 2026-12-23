@@ -58,6 +58,7 @@ pub struct Choice {
     pub id: String,
     pub label: String,
     pub effect: String,
+    #[serde(default)]
     pub attachment_ids: Vec<AttachmentId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub non_binding_estimate: Option<NonBindingEstimate>,
