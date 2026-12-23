@@ -112,6 +112,9 @@ private func url(_ value: String) throws -> URL {
         ("[run](/workflows?run=1) is **bold**", [
             .text("[run](/workflows?run=1) is "), .strong("bold"),
         ]),
+        ("[empty](foo:)", [.text("[empty](foo:)")]),
+        ("[empty](foo://)", [.text("[empty](foo://)")]),
+        ("[empty](mailto:)", [.text("[empty](mailto:)")]),
         ("`[code](https://example.com)`", [.code("[code](https://example.com)")]),
         ("https://www.Example.com/path, obsidian://open!", [
             .link(label: "example.com", destination: url("https://www.Example.com/path")),

@@ -83,6 +83,8 @@ public enum BackgroundRun: Equatable, Sendable {
                       .isASCII &&
                       ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }),
               let url = URL(string: value), url.scheme != nil else { return nil }
+        let target = value[value.index(after: colon)...]
+        guard !target.allSatisfy({ $0 == "/" }) else { return nil }
         if scheme.lowercased() == "http" || scheme.lowercased() == "https" {
             guard let host = url.host, !host.isEmpty else { return nil }
         }

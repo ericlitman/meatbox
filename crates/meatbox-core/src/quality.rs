@@ -106,6 +106,10 @@ fn absolute_url(value: &str) -> Option<Url> {
     if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
+    let target = value.get(value.find(':')? + 1..)?;
+    if target.is_empty() || target.bytes().all(|byte| byte == b'/') {
+        return None;
+    }
     let url = Url::parse(value).ok()?;
     if matches!(url.scheme(), "http" | "https") && url.host_str().is_none_or(str::is_empty) {
         return None;
@@ -547,7 +551,7 @@ impl DecisionRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::scan_visible_markdown;
+    use super::{absolute_url, scan_visible_markdown};
     use crate::*;
     use serde_json::json;
 
@@ -585,6 +589,9 @@ mod tests {
                         .any(|url| url == "https://example.com"),
                 "{source}"
             );
+        }
+        for source in ["foo:", "foo://", "mailto:"] {
+            assert!(absolute_url(source).is_none(), "{source}");
         }
     }
 
