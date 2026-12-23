@@ -273,7 +273,7 @@ impl DecisionRequest {
                         "ungrouped_images",
                         "/evidence/attachments".into(),
                         "Multiple present images belong to no comparison pair or choice.",
-                        "Use comparisons for before/after pairs or choices[].attachmentIds for visual alternatives.",
+                        "Use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs or choices[].attachmentIds for alternatives.",
                     );
                 }
                 let mut effects = HashSet::new();
@@ -554,6 +554,32 @@ mod tests {
         });
         r.evidence.attachments[0].accessible_description.clear();
         assert!(codes(&r).is_empty());
+    }
+
+    #[test]
+    fn warns_on_two_present_ungrouped_images() {
+        let mut r: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/single_choice.json"
+        ))
+        .unwrap();
+        let mut source: DecisionRequest = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/permission.json"
+        ))
+        .unwrap();
+        let mut image = source.evidence.attachments.pop().unwrap();
+        image.id = "image-one".parse().unwrap();
+        image.media_type = "image/png".into();
+        image.label = Some("one.png".into());
+        let mut second = image.clone();
+        second.id = "image-two".parse().unwrap();
+        r.evidence.attachments = vec![image, second];
+        assert!(codes(&r).contains(&"ungrouped_images"));
+        let warning = r
+            .quality_warnings()
+            .into_iter()
+            .find(|warning| warning.code == "ungrouped_images")
+            .unwrap();
+        assert!(warning.fix.contains("comparisons"));
     }
 
     #[test]

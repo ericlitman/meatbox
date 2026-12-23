@@ -114,6 +114,56 @@ fn argument_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_comparisons_expand_manifest_and_flag_forms() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (url, token, task) = serve(&root.join("server")).await;
+    join(root, &url, &token);
+    run(
+        env_cli(root, &url, &token).args(["project", "create", "demo"]),
+        0,
+    );
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0\0\0\0\0";
+    fs::write(root.join("before.png"), png).unwrap();
+    fs::write(root.join("after.png"), png).unwrap();
+    let manifest = json!({"presentation":{"question":"Which pair?","threadUrl":LINK},
+        "interaction":{"kind":"choice","allowCustomResponse":false,"optionalScopes":[],"choices":[
+            {"id":"keep","label":"Keep","effect":"Keep it","attachmentIds":[]},
+            {"id":"build","label":"Build","effect":"Build it","attachmentIds":[]}]},
+        "comparisons":[{"name":"Phone","before":"before.png","after":"after.png","changes":"Daily labels"}]});
+    fs::write(root.join("comparison.json"), manifest.to_string()).unwrap();
+    let checked = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "comparison.json"]),
+        0,
+    );
+    assert_eq!(checked["pass"], true, "{checked}");
+    assert_eq!(checked["files"].as_array().unwrap().len(), 2);
+    let flagged = run(
+        env_cli(root, &url, &token).args([
+            "ask",
+            "-p",
+            "demo",
+            "--thread-url",
+            LINK,
+            "--question",
+            "Which pair?",
+            "--compare",
+            "Phone|before.png|after.png|Daily labels",
+            "--choice",
+            "keep:Keep:Keep it",
+            "--choice",
+            "build:Build:Build it",
+        ]),
+        0,
+    );
+    assert_eq!(
+        flagged["request"]["interaction"]["comparisonManifest"]["pairs"][0]["name"],
+        "Phone"
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbox() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

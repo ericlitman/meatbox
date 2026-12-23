@@ -201,13 +201,18 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 For a before/after pair, prefer the concise `comparisons` form. In a CLI manifest use
 `{"name":"Phone","before":"phone-weekly.png","after":"phone-daily.png","changes":"Daily labels expose the outage."}`.
-In MCP, upload each file with `prepare_upload` and use its `sha256:` digest in the same four fields.
+In MCP, upload each file with `prepare_upload`, then use its returned digests in the same four fields.
+
+```json
+{"comparisons":[{"name":"Phone","before":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","after":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changes":"Daily labels expose the outage."}]}
+```
+
 Meatbox derives attachment IDs, labels, descriptions, dimensions, `declaredItemCount` and
 `comparisonManifest`. There is no layout option. Use the full `comparisonManifest` form for
 exceptions or missing sides.
 
 For competing designs, give each choice a name and point its `attachmentIds` at its images.
-For a change over time, use `interaction.comparisonManifest.pairs`. Each pair has a unique
+For exceptions or missing sides, use `interaction.comparisonManifest.pairs`. Each pair has a unique
 `id`, a `name`, `beforeAttachmentId`, `afterAttachmentId` and `isException`. Explain an
 exception in `exceptionSummary`. The reader initially shows exceptional or missing pairs
 when any exist. Include every expected pair in `evidence.declaredItemCount`.

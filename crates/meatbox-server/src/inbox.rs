@@ -653,9 +653,9 @@ pub(super) fn create_request(
             "authority":{"recipientId":account.account_id,"publisherId":caller.credential_id},
             "presentation":{"projectDisplay":project.display_name},"returnRoute":route});
     let request = build(raw, &input, at)?;
-    let mut html_warnings = Vec::new();
+    let html_warnings =
+        blobs::inspect_html_briefs(conn, account, &request, inline.as_deref().unwrap_or(&[]))?;
     if let Some(files) = inline {
-        html_warnings = blobs::inspect_html_briefs(conn, account, &request, &files)?;
         blobs::verify_inline(conn, account, &request, files, check)?;
     }
     if check {
@@ -996,8 +996,9 @@ pub(super) fn revise_request(
         at,
     )
     .map_err(Error::validation)?;
+    let _html_warnings =
+        blobs::inspect_html_briefs(conn, account, &r, inline.as_deref().unwrap_or(&[]))?;
     if let Some(files) = inline {
-        blobs::inspect_html_briefs(conn, account, &r, &files)?;
         blobs::verify_inline(conn, account, &r, files, false)?;
     }
     conn.execute(

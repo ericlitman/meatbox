@@ -1793,6 +1793,32 @@ async fn mcp_authoring_contract() {
 async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
     let f = Fixture::new(LOCAL).await;
     let digest = format!("sha256:{}", "0".repeat(64));
+    let malformed = f
+        .rpc(
+            "check",
+            json!({"manifest":{"presentation":{"question":"Which pair?"},
+                "interaction":{"kind":"choice","choices":[]},
+                "evidence":{"attachments":null},"comparisons":[
+                    {"name":"Phone","before":digest,"after":digest,"changes":"Labels"}]}}),
+        )
+        .await;
+    assert_eq!(malformed["pass"], false, "{malformed}");
+    assert!(
+        malformed["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "invalid_evidence"),
+        "{malformed}"
+    );
+    let healthy = f
+        .rpc(
+            "check",
+            json!({"manifest":{"presentation":{"question":"Healthy?"},
+                "interaction":{"kind":"response"}}}),
+        )
+        .await;
+    assert_eq!(healthy["pass"], true, "{healthy}");
     let comparison = f
         .rpc(
             "check",
@@ -2027,6 +2053,50 @@ async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
         )
         .await;
     assert_eq!(revised["warnings"], ask["warnings"], "{revised}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rest_create_rejects_unloadable_html_briefs() {
+    let f = Fixture::new(LOCAL).await;
+    let html = b"<img src=\"http://h.test/rest.png\">";
+    let file = json!({
+        "digest": format!("sha256:{}", hex::encode(Sha256::digest(html))),
+        "byteSize": html.len(),
+        "mediaType": "text/html"
+    });
+    let init = f
+        .post(
+            "/v1/uploads/init",
+            json!({"project":"demo","operationKind":"publish","files":[file]}),
+        )
+        .await;
+    f.api(
+        "PUT",
+        &format!(
+            "/v1/uploads/{}",
+            init["uploads"][0]["uploadId"].as_str().unwrap()
+        ),
+        html.as_slice(),
+    )
+    .await;
+    let body = json!({"project":"demo","mode":"publish","idempotencyKey":"rest-html",
+        "presentation":{"question":"Review the brief"},"interaction":{"kind":"artifact",
+            "whatChanged":"Review brief","sourceSummary":"REST test"},
+        "evidence":{"attachments":[{"id":"brief","mediaType":"text/html",
+            "label":"brief.html","accessibleDescription":"Brief","blindSafe":false,
+            "availability":{"kind":"present","digest":file["digest"],"byteSize":html.len()}}]}});
+    let (status, result) = f
+        .send(&f.owner, "POST", "/v1/requests", body.to_string())
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+    assert_eq!(result["code"], "validation_failed");
+    assert!(
+        result["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("http://h.test/rest.png"),
+        "{result}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

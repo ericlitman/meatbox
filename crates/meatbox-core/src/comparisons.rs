@@ -39,7 +39,9 @@ fn png<R: Read>(reader: &mut R) -> Option<ImageInfo> {
         || height == 0
         || !matches!(bit_depth, 1 | 2 | 4 | 8 | 16)
         || !matches!(color_type, 0 | 2 | 3 | 4 | 6)
-        || chunk[18..21].iter().any(|&v| v != 0)
+        || chunk[18] != 0
+        || chunk[19] != 0
+        || chunk[20] > 1
     {
         return None;
     }
@@ -102,7 +104,7 @@ fn jpeg<R: Read>(reader: &mut R) -> Option<ImageInfo> {
 }
 
 fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
-    let mut header = [0; 16];
+    let mut header = [0; 12];
     read_exact(reader, &mut header)?;
     if &header[..4] != b"RIFF"
         || u64::from(le_u32(&header[4..8])) != byte_size.checked_sub(8)?
@@ -110,8 +112,14 @@ fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
     {
         return None;
     }
-    match &header[12..16] {
+    let mut chunk = [0; 8];
+    read_exact(reader, &mut chunk)?;
+    let chunk_size = le_u32(&chunk[4..8]) as usize;
+    match &chunk[..4] {
         b"VP8 " => {
+            if chunk_size < 10 {
+                return None;
+            }
             let mut data = [0; 10];
             read_exact(reader, &mut data)?;
             if data[3..6] != [0x9d, 0x01, 0x2a] {
@@ -129,6 +137,9 @@ fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
             })
         }
         b"VP8L" => {
+            if chunk_size < 5 {
+                return None;
+            }
             let mut data = [0; 5];
             read_exact(reader, &mut data)?;
             if data[0] != 0x2f {
@@ -142,6 +153,9 @@ fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
             })
         }
         b"VP8X" => {
+            if chunk_size < 10 {
+                return None;
+            }
             let mut data = [0; 10];
             read_exact(reader, &mut data)?;
             let width =
@@ -213,8 +227,8 @@ pub enum ResolveError {
 
 fn form(source: ComparisonSource) -> &'static str {
     match source {
-        ComparisonSource::Cli => "Use a manifest path or --compare NAME|BEFORE|AFTER|CHANGES.",
-        ComparisonSource::Mcp => "Use a prepare_upload sha256: digest for before and after.",
+        ComparisonSource::Cli => "Use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} or --compare 'Name|BEFORE|AFTER|CHANGES'.",
+        ComparisonSource::Mcp => "Use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"sha256:...\",\"after\":\"sha256:...\",\"changes\":\"What changed\"}]} with prepare_upload.",
     }
 }
 
@@ -404,6 +418,26 @@ where
             ));
         }
     }
+    if let Some(evidence) = manifest.get("evidence") {
+        if !evidence.is_object() {
+            issues.push(ValidationIssue::new(
+                "invalid_evidence",
+                "/evidence",
+                "evidence must be an object with an attachments array.",
+                "Set evidence to {\"attachments\":[]}.",
+            ));
+        } else if evidence
+            .get("attachments")
+            .is_some_and(|attachments| !attachments.is_array())
+        {
+            issues.push(ValidationIssue::new(
+                "invalid_evidence",
+                "/evidence/attachments",
+                "evidence.attachments must be an array.",
+                "Set evidence.attachments to an array of attachment objects.",
+            ));
+        }
+    }
     if !issues.is_empty() {
         return Err(issues);
     }
@@ -411,13 +445,23 @@ where
     let evidence = object
         .entry("evidence")
         .or_insert_with(|| json!({"attachments":[]}));
-    let attachments = evidence
-        .as_object_mut()
-        .unwrap()
-        .entry("attachments")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .unwrap();
+    let Some(evidence) = evidence.as_object_mut() else {
+        return Err(vec![ValidationIssue::new(
+            "invalid_evidence",
+            "/evidence",
+            "evidence must be an object with an attachments array.",
+            "Set evidence to {\"attachments\":[]}.",
+        )]);
+    };
+    let attachments = evidence.entry("attachments").or_insert_with(|| json!([]));
+    let Some(attachments) = attachments.as_array_mut() else {
+        return Err(vec![ValidationIssue::new(
+            "invalid_evidence",
+            "/evidence/attachments",
+            "evidence.attachments must be an array.",
+            "Set evidence.attachments to an array of attachment objects.",
+        )]);
+    };
     let mut used = attachments
         .iter()
         .filter_map(|a| a["id"].as_str())
@@ -450,7 +494,7 @@ where
         }
         manifest_pairs.push(json!({"id":pair_id,"name":name,"beforeAttachmentId":before_id,"afterAttachmentId":after_id,"isException":false,"exceptionSummary":changes}));
     }
-    evidence["declaredItemCount"] = json!(manifest_pairs.len());
+    manifest["evidence"]["declaredItemCount"] = json!(manifest_pairs.len());
     manifest["interaction"]["comparisonManifest"] = json!({"pairs":manifest_pairs});
     manifest.as_object_mut().unwrap().remove("comparisons");
     Ok(())
@@ -481,12 +525,170 @@ mod tests {
             inspect_image(&mut Cursor::new(short_sof.to_vec()), short_sof.len() as u64).is_none()
         );
 
-        let zero_width_vp8 = b"RIFF\x12\0\0\0WEBPVP8 \0\0\0\x9d\x01\x2a\0\0\x01\0".to_vec();
+        let zero_width_vp8 =
+            b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\x9d\x01\x2a\0\0\x30\0\0\0".to_vec();
         assert!(inspect_image(
             &mut Cursor::new(zero_width_vp8.clone()),
             zero_width_vp8.len() as u64
         )
         .is_none());
+    }
+
+    #[test]
+    fn inspects_webp_variants_and_interlaced_png() {
+        let vp8 = b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x40\0\x30\0".to_vec();
+        let vp8l_bits = (63u32) | (47u32 << 14);
+        let vp8l = [
+            b"RIFF\x11\0\0\0WEBPVP8L".as_slice(),
+            &5u32.to_le_bytes(),
+            &[0x2f],
+            &vp8l_bits.to_le_bytes(),
+        ]
+        .concat();
+        let mut vp8x = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0".to_vec();
+        vp8x.extend_from_slice(&[0, 0, 0, 0, 63, 0, 0, 47, 0, 0]);
+        let vp8_info = inspect_image(&mut Cursor::new(vp8), 30).unwrap();
+        let vp8l_info = inspect_image(&mut Cursor::new(vp8l), 25).unwrap();
+        assert_eq!((vp8_info.width_px, vp8l_info.height_px), (64, 48));
+        let info = inspect_image(&mut Cursor::new(vp8x.clone()), vp8x.len() as u64).unwrap();
+        assert_eq!((info.width_px, info.height_px), (64, 48));
+
+        let interlaced = [
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            &13u32.to_be_bytes(),
+            b"IHDR",
+            &2u32.to_be_bytes(),
+            &3u32.to_be_bytes(),
+            &[8, 6, 0, 0, 1],
+            &[0; 4],
+        ]
+        .concat();
+        let info = inspect_image(
+            &mut Cursor::new(interlaced.clone()),
+            interlaced.len() as u64,
+        )
+        .unwrap();
+        assert_eq!((info.width_px, info.height_px), (2, 3));
+    }
+
+    #[test]
+    fn malformed_evidence_is_reported_without_panicking() {
+        let digest: ContentDigest =
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .parse()
+                .unwrap();
+        for evidence in [json!({"attachments":null}), json!({"attachments":{}})] {
+            let mut manifest = json!({"interaction":{"kind":"choice"},
+                "evidence":evidence,"comparisons":[
+                    {"name":"Phone","before":"before","after":"after","changes":"Labels"}]});
+            let error = expand_comparisons(&mut manifest, ComparisonSource::Cli, |_| {
+                Ok(ResolvedImage {
+                    digest: digest.clone(),
+                    byte_size: 1,
+                    media_type: "image/png",
+                    width_px: 1,
+                    height_px: 1,
+                })
+            })
+            .unwrap_err();
+            assert!(error.iter().any(|issue| issue.code == "invalid_evidence"));
+        }
+    }
+
+    #[test]
+    fn reports_each_comparison_error_with_pair_and_field() {
+        let digest: ContentDigest =
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .parse()
+                .unwrap();
+        let mut resolve = |token: &str| match token {
+            "missing" => Err(ResolveError::MissingFile("missing".into())),
+            "svg" => Err(ResolveError::NotImage),
+            "bad" => Err(ResolveError::InvalidDigest),
+            _ => Ok(ResolvedImage {
+                digest: digest.clone(),
+                byte_size: 1,
+                media_type: "image/png",
+                width_px: 1,
+                height_px: 1,
+            }),
+        };
+        let cases = [
+            (
+                json!({"name":"","before":"ok","after":"ok","changes":"x"}),
+                "missing_comparison_name",
+                "name",
+            ),
+            (
+                json!({"name":"Phone","before":"ok","after":"ok","changes":""}),
+                "missing_comparison_changes",
+                "changes",
+            ),
+            (
+                json!({"name":"Phone","before":"","after":"ok","changes":"x"}),
+                "missing_comparison_image",
+                "before",
+            ),
+            (
+                json!({"name":"Phone","before":"ok","after":"","changes":"x"}),
+                "missing_comparison_image",
+                "after",
+            ),
+            (
+                json!({"name":"Phone","before":"missing","after":"ok","changes":"x"}),
+                "missing_comparison_file",
+                "before",
+            ),
+            (
+                json!({"name":"Phone","before":"svg","after":"ok","changes":"x"}),
+                "invalid_comparison_image",
+                "before",
+            ),
+            (
+                json!({"name":"Phone","before":"bad","after":"ok","changes":"x"}),
+                "missing_comparison_file",
+                "before",
+            ),
+        ];
+        for (pair, code, field) in cases {
+            let mut manifest = json!({"interaction":{"kind":"choice"},"comparisons":[pair]});
+            let issues =
+                expand_comparisons(&mut manifest, ComparisonSource::Mcp, &mut resolve).unwrap_err();
+            let pair_name = if code == "missing_comparison_name" {
+                "pair #1"
+            } else {
+                "Phone"
+            };
+            assert!(
+                issues.iter().any(|issue| issue.code == code
+                    && issue.message.contains(pair_name)
+                    && issue.message.contains(field)
+                    && issue.fix.contains("comparisons")),
+                "{issues:?}"
+            );
+        }
+        let mut duplicate = json!({"interaction":{"kind":"choice"},"comparisons":[
+            {"name":"Phone","before":"ok","after":"ok","changes":"x"},
+            {"name":" phone ","before":"ok","after":"ok","changes":"y"}]});
+        let issues =
+            expand_comparisons(&mut duplicate, ComparisonSource::Mcp, &mut resolve).unwrap_err();
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "duplicate_comparison_name"
+                && issue.message.contains("phone")
+                && issue.message.contains("name")));
+        let mut conflict = json!({"interaction":{"kind":"choice","comparisonManifest":{"pairs":[]}},
+            "comparisons":[{"name":"Phone","before":"ok","after":"ok","changes":"x"}]});
+        let issues =
+            expand_comparisons(&mut conflict, ComparisonSource::Mcp, &mut resolve).unwrap_err();
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "comparisons_conflict"));
+        let mut non_choice = json!({"interaction":{"kind":"response"},
+            "comparisons":[{"name":"Phone","before":"ok","after":"ok","changes":"x"}]});
+        let issues =
+            expand_comparisons(&mut non_choice, ComparisonSource::Mcp, &mut resolve).unwrap_err();
+        assert!(issues.iter().any(|issue| issue.message.contains("choice")));
     }
 
     #[test]

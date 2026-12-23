@@ -633,13 +633,13 @@ impl Session<'_> {
                                 code: "embedded_brief_images",
                                 path,
                                 message: "The HTML brief embeds multiple images.",
-                                fix: "Attach the images as files and use comparisons for before/after pairs.",
+                                fix: "Attach the images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for before/after pairs.",
                             },
                             "linked_brief_images" => meatbox_core::QualityWarning {
                                 code: "linked_brief_images",
                                 path,
                                 message: "Linked HTTPS images can change or disappear after the decision.",
-                                fix: "Attach linked images as files when they are evidence, using comparisons for before/after pairs.",
+                                fix: "Attach linked images as files when they are evidence, using {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs.",
                             },
                             _ => return None,
                         })
