@@ -31,15 +31,18 @@ struct PairTabs: View {
 
     private func tab(_ pair: ComparisonPair, compact: Bool) -> some View {
         Button { review.show(pair: pair) } label: {
-            #if os(iOS)
-                VStack(spacing: 4) { thumbnail(pair, side: 104, height: 64); label(pair) }
-                    .frame(width: 116, height: 104)
-            #else
-                HStack(spacing: 6) { thumbnail(pair, side: 36, height: 28); label(pair) }
-                    .frame(maxWidth: .infinity, minHeight: Appearance.target)
-            #endif
+            Group {
+                #if os(iOS)
+                    VStack(spacing: 4) { thumbnail(pair, side: 104, height: 64); label(pair) }
+                        .frame(width: 116, height: 104)
+                #else
+                    HStack(spacing: 6) { thumbnail(pair, side: 36, height: 28); label(pair) }
+                        .frame(maxWidth: .infinity, minHeight: Appearance.target)
+                #endif
+            }
+            .padding(.horizontal, compact ? 4 : 8)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, compact ? 4 : 8)
         .background(review.pair == pair ? Color.meatbox.opacity(0.15) : .clear,
                     in: .rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(
