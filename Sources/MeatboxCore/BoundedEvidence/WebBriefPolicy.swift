@@ -47,6 +47,25 @@ public struct WebBriefPolicy: Hashable, Sendable {
     }
     """
 
+    /// WebKit can leave a large image unpainted when it decodes it asynchronously, and it draws a
+    /// full-width image that failed to load as a tall square.
+    public static let imageRendering = """
+    new MutationObserver(() => {
+      for (const image of document.querySelectorAll('img:not([decoding="sync"])')) {
+        image.decoding = 'sync';
+      }
+    }).observe(document, { childList: true, subtree: true });
+    document.addEventListener('error', ({ target: image }) => {
+      if (!(image instanceof HTMLImageElement) || !image.hasAttribute('src')) return;
+      const { display } = image.style;
+      image.removeAttribute('srcset');
+      image.removeAttribute('src');
+      image.style.display = 'none';
+      image.offsetHeight;
+      image.style.display = display;
+    }, true);
+    """
+
     public let url: URL
     public let html: Data
     private let images: [URL: Resource]

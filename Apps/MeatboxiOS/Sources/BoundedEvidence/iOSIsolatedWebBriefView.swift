@@ -116,12 +116,12 @@ private struct BriefWebView: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    private func configuration(for coordinator: Coordinator) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
         config.ignoresViewportScaleLimits = interactive
         config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
-        config.userContentController.add(context.coordinator, contentWorld: .defaultClient,
+        config.setURLSchemeHandler(coordinator, forURLScheme: WebBriefPolicy.scheme)
+        config.userContentController.add(coordinator, contentWorld: .defaultClient,
                                          name: Self.readyChannel)
         config.userContentController.addUserScript(WKUserScript(
             source: """
@@ -135,12 +135,16 @@ private struct BriefWebView: UIViewRepresentable {
             """,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
         ))
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebBriefPolicy.imageRendering,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient
+        ))
         switch policy.mode {
         case .legacyStatic:
             config.defaultWebpagePreferences.allowsContentJavaScript = false
         case .declared:
             if interactive {
-                config.userContentController.add(context.coordinator, name: WebBriefPolicy.channel)
+                config.userContentController.add(coordinator, name: WebBriefPolicy.channel)
             }
             config.userContentController.addUserScript(WKUserScript(
                 source: WebBriefPolicy.networkLockdown,
@@ -148,7 +152,13 @@ private struct BriefWebView: UIViewRepresentable {
                 forMainFrameOnly: false
             ))
         }
-        let webView = WKWebView(frame: .zero, configuration: config)
+        return config
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let webView = WKWebView(
+            frame: .zero, configuration: configuration(for: context.coordinator)
+        )
         webView.isOpaque = true
         webView.alpha = 0
         setBackground(webView)

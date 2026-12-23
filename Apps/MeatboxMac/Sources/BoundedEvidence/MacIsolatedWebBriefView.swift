@@ -84,13 +84,12 @@ private struct BriefWebView: NSViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
         config.userContentController.addUserScript(WKUserScript(
-            source: """
-            \(BriefStyle.injectionScript(for: palette.tokens))
-            for (const image of document.images) {
-              image.decoding = 'sync';
-            }
-            """,
+            source: BriefStyle.injectionScript(for: palette.tokens),
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+        config.userContentController.addUserScript(WKUserScript(
+            source: WebBriefPolicy.imageRendering,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient
         ))
         switch policy.mode {
         case .legacyStatic:
