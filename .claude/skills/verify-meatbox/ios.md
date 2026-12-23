@@ -1,6 +1,6 @@
 # Verify Meatbox on iOS Simulator
 
-Use a dedicated, booted iPhone simulator with Xcode 16 or later and the iOS 18 SDK or later.
+Use a dedicated, booted iPhone simulator with Xcode 26 or later and an iOS 18 or later runtime.
 Lease a slim simulator with Simlock. For a simulator you create yourself, run
 `simslim on <udid>` before its first boot.
 
