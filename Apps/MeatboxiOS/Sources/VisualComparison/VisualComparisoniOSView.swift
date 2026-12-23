@@ -14,10 +14,10 @@ struct PlatformComparison: View {
 
     private func comparison(_ frame: VisualFrame) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
-                    Text(summary).lineLimit(2)
-                } else if !review.isBeforeAfter, review.frames.count > 1 {
+                    Text(summary).fixedSize(horizontal: false, vertical: true)
+                } else if !review.isPairFlipMode, review.frames.count > 1 {
                     CompareButton(review: review)
                 }
                 Spacer(minLength: 0)
@@ -27,7 +27,7 @@ struct PlatformComparison: View {
                 containerWidth: width, aspectRatio: review.pairAspectRatio,
                 availableHeight: nil, phone: true
             )
-            if review.isBeforeAfter {
+            if review.isPairFlipMode {
                 ComparisonCanvas(review: review, frame: frame,
                                  fixedSize: CGSize(width: size.width, height: size.height),
                                  inset: 0, showFrameLabel: false,
@@ -36,7 +36,7 @@ struct PlatformComparison: View {
                 ComparisonCanvas(review: review, frame: frame)
                     .modifier(CanvasGestures(review: review))
             }
-            if review.isBeforeAfter {
+            if review.isPairFlipMode {
                 BeforeAfterSwitch(review: review)
             } else if review.frames.count > 1 {
                 Alternatives(review: review)

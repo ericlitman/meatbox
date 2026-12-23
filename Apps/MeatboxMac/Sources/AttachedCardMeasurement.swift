@@ -94,10 +94,10 @@ struct AttachedCardMeasurement: View {
             if engine.showsExceptionsFilter {
                 Color.clear.frame(height: Appearance.target)
             }
-            if manifest.pairs.count > 1 {
+            if engine.visiblePairs.count > 1 {
                 Color.clear.frame(height: Appearance.target)
             }
-            let ratio = aspectRatio(manifest.pairs.first, in: evidence)
+            let ratio = aspectRatio(engine.visiblePairs.first, in: evidence)
             Color.clear.frame(height: 48 + CGFloat(
                 ComparisonLayout.pairImageSize(containerWidth: 800, aspectRatio: ratio,
                                                availableHeight: nil, phone: false).height
@@ -112,9 +112,12 @@ struct AttachedCardMeasurement: View {
     private func aspectRatio(_ pair: ComparisonPair?, in evidence: Evidence) -> Double {
         let ids = [pair?.afterAttachmentId, pair?.beforeAttachmentId].compactMap(\.self)
         let items = ids.compactMap { id in evidence.attachments.first { $0.id == id } }
-        guard let width = items.first?.widthPx, let height = items.first?.heightPx, height > 0
-        else { return 1.6 }
-        return Double(width) / Double(height)
+        return items.lazy.compactMap { item in
+            guard let width = item.widthPx, let height = item.heightPx, height > 0 else {
+                return nil
+            }
+            return Double(width) / Double(height)
+        }.first ?? 1.6
     }
 
     @ViewBuilder private func controls(_ card: DecisionCardPresentation) -> some View {

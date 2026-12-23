@@ -29,7 +29,18 @@ struct PlatformComparison: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !review.isBeforeAfter {
+            if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
+                Text(summary)
+            }
+            if review.isPairFlipMode {
+                HStack {
+                    if flipping {
+                        BeforeAfterSwitch(review: review)
+                    }
+                    ZoomControls(review: review, canSwitchLayout: !automatic)
+                    CanvasTools(review: review)
+                }
+            } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
                         navigation
@@ -43,30 +54,20 @@ struct PlatformComparison: View {
                 .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
             }
             if flipping, let frame = review.displayedFrame {
-                if review.isBeforeAfter, let pair = review.pair {
-                    if let summary = pair.exceptionSummary {
-                        Text(summary)
-                    }
-                    HStack {
-                        BeforeAfterSwitch(review: review)
-                        ZoomControls(review: review, canSwitchLayout: !automatic)
-                        CanvasTools(review: review)
-                    }
-                }
                 let pairSize = ComparisonLayout.pairImageSize(
                     containerWidth: width, aspectRatio: review.pairAspectRatio,
                     availableHeight: availablePairHeight.map(Double.init), phone: false
                 )
                 ComparisonCanvas(review: review, frame: frame,
-                                 fixedSize: review.isBeforeAfter
+                                 fixedSize: review.isPairFlipMode
                                      ? CGSize(width: pairSize.width, height: pairSize.height) : nil,
-                                 inset: review.isBeforeAfter ? 0 : 8,
-                                 showFrameLabel: !review.isBeforeAfter,
-                                 onFlip: review.isBeforeAfter ? { review.flipPairSide() } : nil)
-                    .frame(maxWidth: review.isBeforeAfter ? pairSize.width : previewWidth(frame))
+                                 inset: review.isPairFlipMode ? 0 : 8,
+                                 showFrameLabel: !review.isPairFlipMode,
+                                 onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil)
+                    .frame(maxWidth: review.isPairFlipMode ? pairSize.width : previewWidth(frame))
                     .frame(maxWidth: .infinity)
                     .background {
-                        if review.isBeforeAfter {
+                        if review.isPairFlipMode {
                             GeometryReader { proxy in
                                 Color.clear.preference(key: PairBudgetMeasurements.self,
                                                        value: .init(imageHeight: proxy.size.height))
@@ -76,7 +77,7 @@ struct PlatformComparison: View {
                     .focusable()
                     .focused($focused)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
-                        if review.isBeforeAfter {
+                        if review.isPairFlipMode {
                             if press.phase == .down {
                                 review.flipPairSide()
                             }
@@ -90,9 +91,9 @@ struct PlatformComparison: View {
                             review.peek(false)
                         }
                     }
-                if !review.isBeforeAfter || review.activeSource(frame) != nil {
+                if !review.isPairFlipMode || review.activeSource(frame) != nil {
                     VStack(alignment: .leading, spacing: 6) {
-                        if review.frames.count > 1, !review.isBeforeAfter {
+                        if review.frames.count > 1, !review.isPairFlipMode {
                             Alternatives(review: review)
                         }
                         FrameChoices(review: review, frame: frame,
@@ -102,9 +103,6 @@ struct PlatformComparison: View {
                 NoteEditor(review: review, displayed: [frame])
             } else {
                 let frames = review.frames
-                if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
-                    Text(summary)
-                }
                 if let first = frames.first {
                     HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
                         ForEach(frames.indices, id: \.self) { index in
@@ -145,7 +143,7 @@ struct PlatformComparison: View {
             ComparisonCanvas(review: review, frame: comparing ? first : frame,
                              framed: false)
                 .allowsHitTesting(!comparing)
-            FrameChoices(review: review, frame: frame)
+            FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
                 .padding(.horizontal, 8).disabled(comparing)
         }
         .padding(.bottom, 8)

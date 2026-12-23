@@ -15,8 +15,7 @@ extension View {
                 let visible = NSScreen.main?.visibleFrame.size
                 let source = review.maxInspectorSourceSize
                 let chrome = PixelSize(width: 0,
-                                       height: review.isPairFlipMode && review.pairOptions.count > 1
-                                           ? 112 : 100)
+                                       height: review.isPairFlipMode ? 120 : 100)
                 let size = ComparisonLayout.macInspectorSize(
                     source: source,
                     visible: visible.map { PixelSize(width: $0.width, height: $0.height) },
@@ -28,8 +27,6 @@ extension View {
                 #if os(macOS)
                     .frame(width: size.width, height: size.height)
                     .presentationSizing(.fitted)
-                #else
-                    .frame(minWidth: 480, minHeight: 540)
                 #endif
             }
         #endif
@@ -216,7 +213,7 @@ struct CanvasGestures: ViewModifier {
                 }
             }.onEnded { drag in
                 defer { claimed = false }
-                guard !review.isBeforeAfter, !review.inspectFillHeight,
+                guard !review.isBeforeAfter,
                       !claimed, !review.dragging, review.zoom == 1, !review.actualPixels,
                       !review.annotating,
                       abs(drag.translation.width) > abs(drag.translation.height) else { return }

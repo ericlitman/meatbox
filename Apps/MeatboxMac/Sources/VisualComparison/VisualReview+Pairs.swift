@@ -51,7 +51,7 @@ extension VisualReview {
 
     func showSide(_ index: Int) {
         guard isPairFlipMode, frames.indices.contains(index) else { return }
-        frameIndex = index
+        inspect(index)
         if let position = pairPosition {
             let name = pair?.name ?? "Pair"
             let place = "\(position.index) of \(position.total)"
@@ -64,9 +64,7 @@ extension VisualReview {
         guard let position = pairPosition, delta != 0 else { return }
         let index = min(max(0, position.index - 1 + delta), pairOptions.count - 1)
         guard index != position.index - 1 else { return }
-        let side = frameIndex
-        present(pairOptions[index])
-        frameIndex = min(side, max(0, frames.count - 1))
+        show(pair: pairOptions[index])
     }
 
     func canStepPair(_ delta: Int) -> Bool {
