@@ -1,6 +1,8 @@
 public enum ComparisonLayout {
     public static let spacing = 12.0
     public static let pairImageMaxWidth = 800.0
+    public static let pairImageMinHeight = 180.0
+    public static let readableInspectScale = 0.6
 
     public static func requiredWidth(count: Int) -> Double {
         Double(max(0, count)) * 280 + Double(max(0, count - 1)) * spacing
@@ -23,7 +25,7 @@ public enum ComparisonLayout {
         let widthLimit = max(0, containerWidth)
         let maxWidth = phone ? widthLimit : min(widthLimit, pairImageMaxWidth)
         let idealHeight = maxWidth / ratio
-        let heightCap = availableHeight.map { max(phone ? 180 : 200, $0) }
+        let heightCap = availableHeight.map { max(pairImageMinHeight, $0) }
             ?? (phone ? 440 : 560)
         let height = min(idealHeight, heightCap)
         return PixelSize(width: min(maxWidth, height * ratio), height: height)
@@ -42,15 +44,5 @@ public enum ComparisonLayout {
         let maxWidth = visible.width > 48 ? visible.width - 48 : visible.width
         let maxHeight = visible.height > 48 ? visible.height - 48 : visible.height
         return PixelSize(width: min(maxWidth, ideal.width), height: min(maxHeight, ideal.height))
-    }
-
-    public static func readableInspectZoom(
-        source: PixelSize, viewport: PixelSize, minimumFraction: Double = 0.6
-    ) -> Double {
-        guard source.valid, viewport.valid, minimumFraction > 0, minimumFraction.isFinite else {
-            return 1
-        }
-        let fillScale = max(viewport.width / source.width, viewport.height / source.height)
-        return fillScale >= minimumFraction ? 1 : minimumFraction / fillScale
     }
 }

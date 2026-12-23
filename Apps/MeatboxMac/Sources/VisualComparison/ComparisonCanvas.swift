@@ -78,7 +78,8 @@ struct ComparisonCanvas: View {
             }
             .padding(inset)
             .frame(width: fixedSize?.width, height: fixedSize?.height ?? fixedHeight ?? height)
-            .background(palette.well, in: .rect(cornerRadius: review.inspecting ? 0 : 12))
+            .background(palette.well)
+            .clipShape(.rect(cornerRadius: review.inspecting ? 0 : 12, style: .continuous))
             .overlay {
                 let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                 if framed {

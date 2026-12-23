@@ -17,7 +17,7 @@ import Testing
         for orientation in ExifOrientation.allCases {
             let modes: [SourceCoordinateMapper.FitMode] = [
                 .fit,
-                .fill,
+                .fill(minimumScale: 0.6),
                 .actualPixels(displayScale: 2),
             ]
             for mode in modes {

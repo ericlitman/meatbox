@@ -52,22 +52,11 @@ private struct ComparisonInspection: View {
                                      )
                                      : nil,
                                  inset: review.isPairFlipMode ? 0 : 8,
-                                 defaultFitMode: review.inspectFillHeight ? .fill : .fit,
+                                 defaultFitMode: review.inspectFillHeight
+                                     ? .fill(minimumScale: ComparisonLayout.readableInspectScale)
+                                     : .fit,
                                  showFrameLabel: !review.isPairFlipMode,
                                  onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil)
-                #if os(iOS)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport in
-                        guard review.inspectFillHeight, review.zoom == 1,
-                              let image = review.image(for: frame) else { return }
-                        let floor = ComparisonLayout.readableInspectZoom(
-                            source: image.orientedSize,
-                            viewport: PixelSize(width: viewport.width, height: viewport.height)
-                        )
-                        if floor > review.zoom {
-                            review.zoom = floor
-                        }
-                    }
-                #endif
                     .overlay(alignment: .topLeading) {
                         if chrome, review.chosen(frame) {
                             Label("Your choice", systemImage: "checkmark.circle.fill")

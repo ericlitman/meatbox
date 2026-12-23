@@ -197,7 +197,7 @@ struct ZoomControls: View {
     var canSwitchLayout = false
 
     private var scale: String {
-        let base = review.actualPixels ? "1:1" : "Fit"
+        let base = review.actualPixels ? "1:1" : review.inspectFillHeight ? "Fill" : "Fit"
         let factor = review.zoom.formatted(.number.precision(.fractionLength(0 ... 2)))
         return review.zoom == 1 ? base : "\(base) × \(factor)"
     }

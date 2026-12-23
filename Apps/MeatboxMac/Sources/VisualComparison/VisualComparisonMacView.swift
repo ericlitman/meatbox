@@ -90,12 +90,15 @@ struct PlatformComparison: View {
                             review.peek(false)
                         }
                     }
-                VStack(alignment: .leading, spacing: 6) {
-                    if review.frames.count > 1, !review.isBeforeAfter {
-                        Alternatives(review: review)
-                    }
-                    FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
-                }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
+                if !review.isBeforeAfter || review.activeSource(frame) != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if review.frames.count > 1, !review.isBeforeAfter {
+                            Alternatives(review: review)
+                        }
+                        FrameChoices(review: review, frame: frame,
+                                     showChoices: !review.isBeforeAfter)
+                    }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
+                }
                 NoteEditor(review: review, displayed: [frame])
             } else {
                 let frames = review.frames

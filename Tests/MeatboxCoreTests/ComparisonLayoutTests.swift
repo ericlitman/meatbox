@@ -40,7 +40,7 @@ import Testing
             == PixelSize(width: 361, height: 225.625))
 }
 
-@Test func inspectorGeometryAndReadableZoom() {
+@Test func inspectorGeometry() {
     #expect(ComparisonLayout.macInspectorSize(
         source: PixelSize(width: 1440, height: 900),
         visible: PixelSize(width: 1920, height: 1000),
@@ -49,15 +49,11 @@ import Testing
     #expect(ComparisonLayout.macInspectorSize(source: nil, visible: nil,
                                               chrome: PixelSize(width: 0, height: 0))
             == PixelSize(width: 1280, height: 840))
-    #expect(ComparisonLayout.readableInspectZoom(
-        source: PixelSize(width: 2880, height: 1800),
-        viewport: PixelSize(width: 393, height: 663)
-    ) > 1.6)
 }
 
 @Test(arguments: [
     (1920.0, 1.6, Optional(300.0), false, PixelSize(width: 480, height: 300)),
-    (1920.0, 1.6, Optional(120.0), false, PixelSize(width: 320, height: 200)),
+    (1920.0, 1.6, Optional(120.0), false, PixelSize(width: 288, height: 180)),
     (280.0, 1.6, Double?.none, false, PixelSize(width: 280, height: 175)),
     (1920.0, 4.0, Double?.none, false, PixelSize(width: 800, height: 200)),
     (800.0, 0.88, Double?.none, false, PixelSize(width: 492.8, height: 560)),
@@ -89,15 +85,18 @@ func inspectorGeometryTable(
 }
 
 @Test(arguments: [
-    (PixelSize(width: 1440, height: 900), PixelSize(width: 393, height: 663), 1.0),
-    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 551), 1.0),
-    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 500), 1.08),
-    (PixelSize(width: 2880, height: 1800), PixelSize(width: 393, height: 663), 1.629),
-    (PixelSize(width: 520, height: 590), PixelSize(width: 520, height: 590), 1.0),
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 393, height: 663), 1060.8),
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 551), 881.6),
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 500), 864.0),
+    (PixelSize(width: 2880, height: 1800), PixelSize(width: 393, height: 663), 1728.0),
+    (PixelSize(width: 520, height: 590), PixelSize(width: 520, height: 590), 520.0),
 ])
-func readableInspectZoomTable(source: PixelSize, viewport: PixelSize, expected: Double) {
-    #expect(abs(ComparisonLayout.readableInspectZoom(source: source, viewport: viewport) - expected)
-        < 0.002)
+func inspectOpensReadable(source: PixelSize, viewport: PixelSize, width: Double) throws {
+    let mapper = try #require(SourceCoordinateMapper(
+        sourcePixelSize: source, exifOrientation: .upright, viewportSize: viewport,
+        fitMode: .fill(minimumScale: ComparisonLayout.readableInspectScale)
+    ))
+    #expect(abs(mapper.imageSize.width - width) < 0.0001)
 }
 
 @Test(arguments: [0, 1, 2, 3, 4])
