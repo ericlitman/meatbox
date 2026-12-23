@@ -225,6 +225,7 @@ public struct DraftViewport: Codable, Equatable, Sendable {
     public var scrollAnchor: String?
     public var viewedCandidateId: String?
     public var pairId: String?
+    public var viewedPairIds: [String]?
     public var showingAllPairs: Bool?
     public var actualPixels: Bool?
     public var flipInPlace: Bool?

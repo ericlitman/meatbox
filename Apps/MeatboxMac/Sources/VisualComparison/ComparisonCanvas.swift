@@ -12,6 +12,11 @@ struct ComparisonCanvas: View {
     let frame: VisualFrame
     var framed = true
     var fixedHeight: CGFloat?
+    var fixedSize: CGSize?
+    var inset: CGFloat = 8
+    var defaultFitMode: SourceCoordinateMapper.FitMode = .fit
+    var showFrameLabel = true
+    var onFlip: (() -> Void)?
     @GestureState private var dragStart: NormalizedPoint?
     @GestureState private var movingPin = false
     @Environment(\.displayScale) private var displayScale
@@ -35,7 +40,7 @@ struct ComparisonCanvas: View {
                 let image = review.image(for: frame)
                 if let image, let mapper = mapper(image, size: geometry.size) {
                     ZStack(alignment: .topLeading) {
-                        imageLayer(image, mapper: mapper)
+                        imageLayer(image, mapper: mapper, viewport: geometry.size)
                         if let source = review.activeSource(frame) {
                             ForEach(review.annotations.pins(for: source), id: \.number) { pin in
                                 pinMarker(pin, mapper: mapper)
@@ -49,6 +54,12 @@ struct ComparisonCanvas: View {
                     .contentShape(Rectangle())
                 } else if loading {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if !review.annotating {
+                                onFlip?()
+                            }
+                        }
                 } else {
                     ContentUnavailableView(
                         frame.attachment?.mediaType.hasPrefix("image/") == false
@@ -60,8 +71,8 @@ struct ComparisonCanvas: View {
             .onChange(of: dragStart != nil || movingPin) { _, active in
                 review.dragging = active
             }
-            .padding(8)
-            .frame(height: fixedHeight ?? height)
+            .padding(inset)
+            .frame(width: fixedSize?.width, height: fixedSize?.height ?? fixedHeight ?? height)
             .background(palette.well, in: .rect(cornerRadius: review.inspecting ? 0 : 12))
             .overlay {
                 let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -98,7 +109,7 @@ struct ComparisonCanvas: View {
                 sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
                 viewportSize: viewport,
                 fitMode: review.showsSourcePixels(frame)
-                    ? .actualPixels(displayScale: displayScale) : .fit,
+                    ? .actualPixels(displayScale: displayScale) : defaultFitMode,
                 zoomScale: review.zoom, panOffset: panOffset
             )
         }
@@ -110,11 +121,11 @@ struct ComparisonCanvas: View {
     }
 
     private func imageLayer(
-        _ image: VerifiedImage, mapper: SourceCoordinateMapper
+        _ image: VerifiedImage, mapper: SourceCoordinateMapper, viewport: CGSize
     ) -> some View {
         ZStack(alignment: .topLeading) {
             Image(image.pixels, scale: 1, orientation: .up,
-                  label: Text(frame.attachment?.accessibleDescription ?? frame.label))
+                  label: Text(accessibilityLabel))
                 .resizable().interpolation(.high)
                 .frame(width: mapper.imageSize.width, height: mapper.imageSize.height)
                 .offset(x: mapper.imageOrigin.horizontal, y: mapper.imageOrigin.vertical)
@@ -122,17 +133,40 @@ struct ComparisonCanvas: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { location in
-                    guard review.editable, review.annotating,
-                          let source = review.activeSource(frame),
-                          let point = mapper.viewportToSource(.init(x: location.x, y: location.y))
-                    else { return }
-                    review.annotations.placePin(on: source, at: point)
+                    if review.annotating {
+                        guard review.editable, let source = review.activeSource(frame),
+                              let point = mapper.viewportToSource(.init(
+                                  x: location.x,
+                                  y: location.y
+                              ))
+                        else {
+                            return
+                        }
+                        review.annotations.placePin(on: source, at: point)
+                    } else {
+                        onFlip?()
+                    }
                 }
                 .gesture(
                     panGesture(mapper),
-                    including: review.zoom > 1 || review.actualPixels ? .all : .subviews
+                    including: mapper.imageSize.width > viewport.width + 0.5
+                        || mapper.imageSize.height > viewport.height + 0.5 ? .all : .subviews
                 )
+                .accessibilityAction(named: "Show \(review.frameIndex == 0 ? "After" : "Before")") {
+                    onFlip?()
+                }
         }
+    }
+
+    private var accessibilityLabel: String {
+        guard review.isBeforeAfter, let pair = review.pair,
+              let position = review.pairPosition
+        else {
+            return frame.attachment?.accessibleDescription ?? frame.label
+        }
+        return ["\(pair.name), \(frame.label), \(position.index) of \(position.total)",
+                frame.attachment?.accessibleDescription]
+            .compactMap(\.self).joined(separator: ". ")
     }
 
     private func panGesture(_ mapper: SourceCoordinateMapper) -> some Gesture {
@@ -203,10 +237,11 @@ struct ComparisonCanvas: View {
 struct FrameChoices: View {
     let review: VisualReview
     let frame: VisualFrame
+    var showChoices = true
 
     var body: some View {
         CandidatePicker(review: review, frame: frame)
-        ForEach(frame.sources, id: \.key) { source in
+        ForEach(showChoices ? frame.sources : [], id: \.key) { source in
             if let choice = review.choice(for: source) {
                 ChoiceButton(review: review, choice: choice)
             }

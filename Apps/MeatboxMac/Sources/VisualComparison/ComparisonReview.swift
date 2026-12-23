@@ -79,7 +79,7 @@ private struct ReviewBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if review.annotations.manifest != nil {
-                ManifestInspector(review: review)
+                ManifestInspector(review: review, showCaption: receipt)
             }
             alignment.font(Appearance.metadata)
             if !review.frames.isEmpty {
@@ -87,9 +87,14 @@ private struct ReviewBody: View {
                     receiptEvidence
                 } else {
                     PlatformComparison(review: review)
+                    if review.isBeforeAfter {
+                        ForEach(review.choices, id: \.id) { choice in
+                            ChoiceButton(review: review, choice: choice)
+                        }
+                    }
                 }
             }
-            if !receipt {
+            if !receipt, !review.isBeforeAfter {
                 let extras = review.extraChoices
                 ForEach(extras.indices, id: \.self) { index in
                     ChoiceButton(review: review, choice: extras[index])

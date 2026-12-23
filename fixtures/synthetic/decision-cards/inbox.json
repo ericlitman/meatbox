@@ -1360,5 +1360,209 @@
         }
       }
     }
+  },
+  {
+    "request": {
+      "schemaVersion": 1,
+      "identity": {
+        "requestId": "screens",
+        "workspaceId": "studio",
+        "projectId": "atelier",
+        "conversationId": "screens"
+      },
+      "revision": {
+        "revision": 1,
+        "state": "open",
+        "receivedAt": "2026-06-10T09:01:02.123456789Z",
+        "updatedAt": "2026-06-10T09:01:02.123456789Z",
+        "contentDigest": "sha256:4267f83c3ea4b2d417477c24e9672b5d3d7ca4957889cb601278c8d5ec598c0c"
+      },
+      "presentation": {
+        "question": "Use the revised proof screens?",
+        "projectDisplay": "Atelier",
+        "lead": "Review four synthetic before and after screen pairs."
+      },
+      "evidence": {
+        "declaredItemCount": 8,
+        "attachments": [
+          {
+            "id": "screens-overview-before",
+            "mediaType": "image/png",
+            "accessibleDescription": "Overview Before",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:f52dea2d52108e0e0b0d1156f95a8df7c053c02c2f79ce0ba42220e5ab6669e5",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-overview-after",
+            "mediaType": "image/png",
+            "accessibleDescription": "Overview After",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:2570174914fd7028b724edbca75e3be538660d558a41b3815c37928eac2e317a",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-catalog-before",
+            "mediaType": "image/png",
+            "accessibleDescription": "Catalog Before",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:52f107cf20d31284242144a8a2b6670537e5206b9ce13017e6d126698578802b",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-catalog-after",
+            "mediaType": "image/png",
+            "accessibleDescription": "Catalog After",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:443ab65db24e419795d6e3ff857d154a29d4e12a04a925b72bd0f75fef8d218e",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-profiles-before",
+            "mediaType": "image/png",
+            "accessibleDescription": "Profiles Before",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:b47b51903bf24cce546670e11b979e88465b02b17b5777db59712c06f600fde8",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-profiles-after",
+            "mediaType": "image/png",
+            "accessibleDescription": "Profiles After",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:c42b2365bcd9ebb36930962e700ed7803cc55eda30fc6959112abd091142fbf0",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-settings-before",
+            "mediaType": "image/png",
+            "accessibleDescription": "Settings Before",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:dd563f2337c68d538c062e77c3a909f9824f19e1391dca93d0071d7c1c48ff94",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          },
+          {
+            "id": "screens-settings-after",
+            "mediaType": "image/png",
+            "accessibleDescription": "Settings After",
+            "blindSafe": false,
+            "availability": {
+              "kind": "present",
+              "digest": "sha256:af32362f4192b91d8f805d47c8040378a1c9d00682a0bc8a37434ab50956408b",
+              "byteSize": 5216
+            },
+            "widthPx": 1440,
+            "heightPx": 900
+          }
+        ]
+      },
+      "authority": {
+        "recipientId": "reviewer",
+        "publisherId": "studio",
+        "kind": "advisoryDecision",
+        "explicitProjectConfirmed": false
+      },
+      "returnRoute": {
+        "routeRevision": 1,
+        "ownerConsumerId": "sample",
+        "transport": "outboundConsumer"
+      },
+      "interaction": {
+        "kind": "choice",
+        "allowCustomResponse": true,
+        "optionalScopes": [],
+        "choices": [
+          {
+            "id": "screens-keep",
+            "label": "Keep current",
+            "effect": "Keep current screens",
+            "attachmentIds": []
+          },
+          {
+            "id": "screens-revised",
+            "label": "Use revised screens",
+            "effect": "Use revised screens",
+            "attachmentIds": []
+          },
+          {
+            "id": "screens-followup",
+            "label": "Request follow-up",
+            "effect": "Request follow-up",
+            "attachmentIds": []
+          }
+        ],
+        "comparisonManifest": {
+          "pairs": [
+            {
+              "id": "screens-overview",
+              "name": "Overview",
+              "beforeAttachmentId": "screens-overview-before",
+              "afterAttachmentId": "screens-overview-after",
+              "isException": false,
+              "exceptionSummary": "Overview before and after review"
+            },
+            {
+              "id": "screens-catalog",
+              "name": "Catalog",
+              "beforeAttachmentId": "screens-catalog-before",
+              "afterAttachmentId": "screens-catalog-after",
+              "isException": false,
+              "exceptionSummary": "Catalog before and after review"
+            },
+            {
+              "id": "screens-profiles",
+              "name": "Profiles",
+              "beforeAttachmentId": "screens-profiles-before",
+              "afterAttachmentId": "screens-profiles-after",
+              "isException": false,
+              "exceptionSummary": "Profiles before and after review"
+            },
+            {
+              "id": "screens-settings",
+              "name": "Settings",
+              "beforeAttachmentId": "screens-settings-before",
+              "afterAttachmentId": "screens-settings-after",
+              "isException": false,
+              "exceptionSummary": "Settings before and after review"
+            }
+          ]
+        }
+      }
+    }
   }
 ]

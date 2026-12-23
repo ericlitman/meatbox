@@ -14,6 +14,7 @@ let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-card
     let rows = try JSONDecoder().decode([CardFixture].self, from: data)
     let expected: [String: DecisionCardPresentation.Composition] = [
         "cover": .visualAlternatives, "raw-404": .htmlBrief, "revision": .beforeAfter,
+        "screens": .beforeAfter,
         "semantic": .htmlBrief, "tokens": .htmlBrief, "artwork": .htmlBrief, "legacy": .htmlBrief,
         "record": .permission, "response": .openResponse, "long": .advisoryChoice,
         "missing": .advisoryChoice, "collection": .htmlBrief,
@@ -209,9 +210,9 @@ func comparisonOwnershipAndWidth(extra: Int) throws {
     for ear: CGFloat in [0, 10] {
         let size = card.attachedSize(ear: ear)
         #expect(size.body == .wide)
-        #expect(size.width == [840, 904 + 2 * ear, 1104, 1104, 1104][extra])
+        #expect(size.width == [840 + 2 * ear, 904 + 2 * ear, 1104, 1104, 1104][extra])
         #expect(size.size(measuredHeight: 0).height == 480)
-        #expect(size.size(measuredHeight: 1000).height == 800)
+        #expect(size.size(measuredHeight: 1000).height == 1000)
     }
 }
 

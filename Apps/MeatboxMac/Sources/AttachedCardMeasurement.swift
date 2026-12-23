@@ -89,9 +89,41 @@ struct AttachedCardMeasurement: View {
         switch card.request.interaction {
         case let .choice(spec):
             if card.request.reviewsVisually {
-                Color.clear.frame(height: Appearance.comparisonHeight(
-                    NotchGeometry.visualHeightRange.upperBound
-                ))
+                if card.composition == .beforeAfter {
+                    let manifest = spec.comparisonManifest
+                    let pairCount = manifest?.pairs.count ?? 0
+                    let first = manifest?.pairs.first
+                    let attachment = [first?.afterAttachmentId, first?.beforeAttachmentId]
+                        .compactMap(\.self)
+                        .compactMap { id in
+                            card.request.evidence.attachments.first { $0.id == id }
+                        }
+                        .first
+                    let ratio = attachment.flatMap { item in
+                        guard let width = item.widthPx, let height = item.heightPx,
+                              height > 0
+                        else {
+                            return nil
+                        }
+                        return CGFloat(width) / CGFloat(height)
+                    } ?? 1.6
+                    if manifest?.pairs.contains(where: \.isException) == true,
+                       manifest?.pairs.contains(where: { !$0.isException }) == true
+                    {
+                        Color.clear.frame(height: Appearance.target)
+                    }
+                    if pairCount > 1 {
+                        Color.clear.frame(height: Appearance.target)
+                    }
+                    Color.clear.frame(height: 48 + CGFloat(
+                        ComparisonLayout.pairImageSize(containerWidth: 800, aspectRatio: ratio,
+                                                       availableHeight: nil, phone: false).height
+                    ))
+                } else {
+                    Color.clear.frame(height: Appearance.comparisonHeight(
+                        NotchGeometry.visualHeightRange.upperBound
+                    ))
+                }
             }
             OptionsGroup(options: spec.options(selected: nil), select: { _ in })
             OptionalAddonsSection(scopes: spec.optionalScopes) { _ in .constant(false) }

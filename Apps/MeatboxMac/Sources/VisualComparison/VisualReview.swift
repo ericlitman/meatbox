@@ -30,6 +30,8 @@ final class VisualReview {
     var frameIndex = 0
     var pairKey: Data?
     var actualPixels = false
+    var viewedPairKeys: Set<Data> = []
+    var inspectFillHeight = false
     @ObservationIgnored private var savedPairId: String?
     @ObservationIgnored private var savedItemId: String?
 
@@ -59,6 +61,19 @@ final class VisualReview {
         annotations.manifest?.pairs.first { Data($0.id.utf8) == pairKey }
     }
 
+    var isBeforeAfter: Bool {
+        annotations.manifest != nil
+    }
+
+    var isPairFlipMode: Bool {
+        isBeforeAfter && frames.count == 2
+    }
+
+    var pairPosition: (index: Int, total: Int)? {
+        guard let pair, let index = pairOptions.firstIndex(of: pair) else { return nil }
+        return (index + 1, pairOptions.count)
+    }
+
     var pairOptions: [ComparisonPair] {
         guard let manifest = annotations.manifest else { return [] }
         let visible = Set(manifest.visiblePairs.map { Data($0.id.utf8) })
@@ -76,10 +91,82 @@ final class VisualReview {
 
     private func present(_ pair: ComparisonPair?) {
         annotations.endNoteEdit()
+        let side = frames.indices.contains(frameIndex) ? frameIndex : (isBeforeAfter ? 1 : 0)
         pairKey = pair.map { Data($0.id.utf8) }
-        frameIndex = 0
+        frameIndex = min(side, max(0, frames.count - 1))
         baseline = false
         peeking = false
+        if let pair {
+            viewedPairKeys.insert(Data(pair.id.utf8))
+        }
+    }
+
+    func flipPairSide() {
+        guard isPairFlipMode else { return }
+        showSide(frameIndex == 0 ? 1 : 0)
+    }
+
+    func showSide(_ index: Int) {
+        guard isPairFlipMode, frames.indices.contains(index) else { return }
+        frameIndex = index
+        if let position = pairPosition {
+            AccessibilityNotification.Announcement(
+                "\(pair?.name ?? "Pair"), \(frames[index].label), \(position.index) of \(position.total)"
+            ).post()
+        }
+    }
+
+    func stepPair(_ delta: Int) {
+        guard let position = pairPosition, delta != 0 else { return }
+        let index = min(max(0, position.index - 1 + delta), pairOptions.count - 1)
+        guard index != position.index - 1 else { return }
+        let side = frameIndex
+        present(pairOptions[index])
+        frameIndex = min(side, max(0, frames.count - 1))
+    }
+
+    func canStepPair(_ delta: Int) -> Bool {
+        guard let position = pairPosition, delta != 0 else { return false }
+        return (0 ..< pairOptions.count).contains(position.index - 1 + delta)
+    }
+
+    func isPairViewed(_ pair: ComparisonPair) -> Bool {
+        viewedPairKeys.contains(Data(pair.id.utf8))
+    }
+
+    var pairAspectRatio: Double {
+        guard let pair else { return 1.6 }
+        for id in [pair.afterAttachmentId, pair.beforeAttachmentId].compactMap(\.self) {
+            if let size = cache.dimensions[id], size.height > 0 {
+                return size.width / size.height
+            }
+            if let attachment = annotations.evidence.attachments.first(where: { $0.id == id }),
+               let width = attachment.widthPx, let height = attachment.heightPx, height > 0
+            {
+                return Double(width) / Double(height)
+            }
+        }
+        return 1.6
+    }
+
+    var maxInspectorSourceSize: PixelSize? {
+        let items = annotations.manifest?.pairs.flatMap { pairFrames($0) } ?? frames
+        let sizes = items.compactMap { frame -> PixelSize? in
+            guard let id = frame.attachment?.id else { return nil }
+            if let size = cache.dimensions[id] {
+                return size
+            }
+            guard let width = frame.attachment?.widthPx,
+                  let height = frame.attachment?.heightPx
+            else {
+                return nil
+            }
+            return PixelSize(width: Double(width), height: Double(height))
+        }
+        guard let width = sizes.map(\.width).max(), let height = sizes.map(\.height).max() else {
+            return nil
+        }
+        return PixelSize(width: width, height: height)
     }
 
     var frames: [VisualFrame] {
@@ -336,7 +423,14 @@ extension VisualReview {
         value.inspecting = inspecting
         value.pairId = savedPairId ?? pair?.id
         value.showingAllPairs = annotations.manifest?.showingAllChoice
+        value.viewedPairIds = manifestViewedPairIds
         return value
+    }
+
+    private var manifestViewedPairIds: [String]? {
+        let ids = annotations.manifest?.pairs.map(\.id)
+            .filter { viewedPairKeys.contains(Data($0.utf8)) } ?? []
+        return ids.isEmpty ? nil : ids
     }
 
     private func restore(_ saved: DraftViewport) {
@@ -346,6 +440,10 @@ extension VisualReview {
         let restored = pairs.first { Data($0.id.utf8) == requested }
         pairKey = (restored ?? pairs.first).map { Data($0.id.utf8) }
         savedPairId = saved.pairId
+        viewedPairKeys = Set((saved.viewedPairIds ?? []).map { Data($0.utf8) })
+        if let active = pairKey {
+            viewedPairKeys.insert(active)
+        }
         if let item = saved.viewedItemId, let index = frames.firstIndex(where: {
             $0.attachment?.id.stringValue == item
         }) {
@@ -358,7 +456,10 @@ extension VisualReview {
         zoom = max(1, saved.zoomScale)
         focus = saved.panOffset ?? .center
         actualPixels = saved.actualPixels == true
-        flipInPlace = saved.flipInPlace == true
+        flipInPlace = saved.flipInPlace ?? isBeforeAfter
+        if saved.viewedItemId == nil, isBeforeAfter, frames.indices.contains(1) {
+            frameIndex = 1
+        }
         inspecting = saved.inspecting == true
     }
 }
@@ -372,6 +473,9 @@ extension VisualReview {
     }
 
     var displayedChoiceIds: [String] {
+        if isBeforeAfter {
+            return choices.map(\.id)
+        }
         var seen: Set<Data> = []
         return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))
             .filter { seen.insert(Data($0.utf8)).inserted }

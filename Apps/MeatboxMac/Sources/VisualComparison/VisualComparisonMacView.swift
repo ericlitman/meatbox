@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PlatformComparison: View {
     @Bindable var review: VisualReview
+    var availablePairHeight: CGFloat?
     @State private var width: CGFloat = 0
     @State private var hovered: Int?
     @FocusState private var focused: Bool
@@ -40,13 +41,30 @@ struct PlatformComparison: View {
             }
             .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
             if flipping, let frame = review.displayedFrame {
-                ComparisonCanvas(review: review, frame: frame)
+                if review.isBeforeAfter, let pair = review.pair {
+                    if let summary = pair.exceptionSummary {
+                        Text(summary)
+                    }
+                    HStack {
+                        BeforeAfterSwitch(review: review)
+                        ZoomControls(review: review, canSwitchLayout: !automatic)
+                        CanvasTools(review: review)
+                    }
+                }
+                ComparisonCanvas(review: review, frame: frame,
+                                 inset: review.isBeforeAfter ? 0 : 8,
+                                 showFrameLabel: !review.isBeforeAfter,
+                                 onFlip: review.isBeforeAfter ? { review.flipPairSide() } : nil)
                     .frame(maxWidth: previewWidth(frame))
                     .frame(maxWidth: .infinity)
                     .focusable()
                     .focused($focused)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
-                        review.peek(press.phase != .up)
+                        if review.isBeforeAfter {
+                            review.flipPairSide()
+                        } else {
+                            review.peek(press.phase != .up)
+                        }
                         return .handled
                     }
                     .onChange(of: focused) {
@@ -55,10 +73,10 @@ struct PlatformComparison: View {
                         }
                     }
                 VStack(alignment: .leading, spacing: 6) {
-                    if review.frames.count > 1 {
+                    if review.frames.count > 1, !review.isBeforeAfter {
                         Alternatives(review: review)
                     }
-                    FrameChoices(review: review, frame: frame)
+                    FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
                 }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
                 NoteEditor(review: review, displayed: [frame])
             } else {

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ManifestInspector: View {
     let review: VisualReview
+    var showCaption = false
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -13,13 +14,15 @@ struct ManifestInspector: View {
                                   review.show(pair: review.annotations.manifest?.visiblePairs.first)
                               })
             let title = "All pairs (\(manifest.pairs.count))"
-            if size.isAccessibilitySize {
-                Picker("Review", selection: all) {
-                    Text("Exceptions").tag(false)
-                    Text(title).tag(true)
-                }.pickerStyle(.menu)
-            } else {
-                ReviewModes(all: all, title: title)
+            if manifest.showsExceptionsFilter {
+                if size.isAccessibilitySize {
+                    Picker("Review", selection: all) {
+                        Text("Exceptions").tag(false)
+                        Text(title).tag(true)
+                    }.pickerStyle(.menu)
+                } else {
+                    ReviewModes(all: all, title: title)
+                }
             }
             if case let .incomplete(missing) = manifest.coverageStatus {
                 let count = manifest.declaredItemCount.map { " of \($0)" } ?? ""
@@ -35,8 +38,6 @@ struct ManifestInspector: View {
             }
             if let pair = review.pair {
                 pairControls(pair, manifest)
-            } else {
-                Text("No exceptions")
             }
         }
     }
@@ -46,34 +47,100 @@ struct ManifestInspector: View {
     ) -> some View {
         let flagged = manifest.isFlagged(pair.id)
         let pairs = review.pairOptions
-        HStack {
-            Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: { key in
-                review.show(pair: pairs.first { Data($0.id.utf8) == key })
-            })) {
-                ForEach(pairs.indices, id: \.self) { index in
-                    let item = pairs[index]
-                    let flag = manifest.isFlagged(item.id) ? "Flagged · " : ""
-                    Text("\(flag)\(item.name)").tag(Data(item.id.utf8))
-                }
-            }
-            Spacer()
-            if review.editable {
-                Button {
-                    review.annotations.manifest?.toggleFlag(pair.id)
-                } label: {
-                    Label(
-                        flagged ? "Unflag" : "Flag frame",
-                        systemImage: flagged ? "flag.fill" : "flag"
-                    )
-                }
-            }
+        if review.pairOptions.count > 1 {
+            PairTabs(review: review)
         }
-        if let summary = pair.exceptionSummary {
+        if showCaption, let summary = pair.exceptionSummary {
             Text(summary)
         }
         if !manifest.hasBothImages(pair) {
             Label("Missing or unverified image", systemImage: "exclamationmark.triangle")
         }
+    }
+}
+
+struct PairTabs: View {
+    let review: VisualReview
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(review.pairOptions, id: \.id) { pair in
+                    Button {
+                        review.show(pair: pair)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let id = pair.afterAttachmentId,
+                               let attachment = review.annotations.evidence.attachments
+                               .first(where: { $0.id == id }),
+                               case let .present(media) = attachment.availability
+                            {
+                                RowThumbnail(
+                                    media: media,
+                                    files: review.attachments,
+                                    side: 36,
+                                    height: 28
+                                )
+                                .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: "photo")
+                                    .frame(width: 36, height: 28)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(pair.name).lineLimit(1)
+                            if review.isPairViewed(pair) {
+                                Image(systemName: "checkmark").foregroundStyle(palette.received)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: Appearance.target)
+                        .padding(.horizontal, 8)
+                        .background(review.pair == pair ? Color.meatbox.opacity(0.15) : .clear,
+                                    in: .rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                            review.pair == pair ? Color.meatbox : palette.separator, lineWidth: 1
+                        ))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        "\(pair.name), \(position(pair)) of \(review.pairOptions.count)"
+                    )
+                    .accessibilityValue(review.isPairViewed(pair) ? "Viewed" : "")
+                    .accessibilityAddTraits(review.pair == pair ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func position(_ pair: ComparisonPair) -> Int {
+        (review.pairOptions.firstIndex(of: pair) ?? 0) + 1
+    }
+}
+
+struct BeforeAfterSwitch: View {
+    let review: VisualReview
+
+    var body: some View {
+        HStack(spacing: 4) {
+            side("Before", 0)
+            side("After", 1)
+        }
+        .padding(4).background(.quaternary, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Before or after")
+    }
+
+    private func side(_ title: String, _ index: Int) -> some View {
+        let selected = review.frameIndex == index
+        return Button(title) { review.showSide(index) }
+            .buttonStyle(ReaderButton(
+                primary: selected,
+                selected: selected,
+                height: Appearance.target
+            ))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -223,11 +290,23 @@ struct ZoomControls: View {
 
     var body: some View {
         Menu {
-            Button("Fit") { review.reset() }
+            Button("Fit") {
+                review.inspectFillHeight = false
+                review.reset()
+            }
             Button("1:1") {
+                review.inspectFillHeight = false
                 review.reset()
                 review.actualPixels = true
             }
+            #if os(iOS)
+                if review.inspecting, review.isBeforeAfter {
+                    Button("Fill") {
+                        review.reset()
+                        review.inspectFillHeight = true
+                    }
+                }
+            #endif
             Divider()
             Button("Zoom in", systemImage: "plus.magnifyingglass") { review.zoom *= 2 }
             Button("Zoom out", systemImage: "minus.magnifyingglass") { review.zoomOut() }
@@ -275,6 +354,12 @@ struct CanvasTools: View {
             .buttonStyle(CanvasTool(active: review.annotating))
             .help("Place a pin")
             .accessibilityAddTraits(review.annotating ? .isSelected : [])
+        }
+        if review.isBeforeAfter, review.editable, let pair = review.pair {
+            let flagged = review.annotations.manifest?.isFlagged(pair.id) == true
+            Button(flagged ? "Unflag" : "Flag", systemImage: flagged ? "flag.fill" : "flag") {
+                review.annotations.manifest?.toggleFlag(pair.id)
+            }.buttonStyle(CanvasTool(active: flagged))
         }
         if !review.inspecting {
             Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
