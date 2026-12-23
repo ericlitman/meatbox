@@ -146,7 +146,7 @@ fn named_link(chars: &[char], cursor: usize) -> Option<(InlineRun, usize)> {
         }
         end += 1;
     }
-    if end >= chars.len() {
+    if end >= chars.len() || matches!(chars.get(end), Some('\n' | '\r')) {
         let mut frag = close + 2;
         while frag < chars.len()
             && !chars[frag].is_whitespace()
@@ -236,6 +236,17 @@ fn strong(chars: &[char], cursor: usize) -> Option<(InlineRun, usize)> {
     }
     let mut j = cursor + 2;
     while j + 1 < chars.len() {
+        if matches!(chars[j], '\n' | '\r') {
+            return None;
+        }
+        if let Some(end) = code_end(chars, j) {
+            j = end + 1;
+            continue;
+        }
+        if let Some((InlineRun::Link { .. }, end)) = named_link(chars, j) {
+            j = end;
+            continue;
+        }
         if chars[j] == '*'
             && chars[j + 1] == '*'
             && j > cursor + 2
@@ -261,9 +272,24 @@ fn emphasis(chars: &[char], cursor: usize) -> Option<(InlineRun, usize)> {
     {
         return None;
     }
-    for j in cursor + 1..chars.len() {
-        if chars[j] == '*'
-            && j > cursor + 1
+    let mut j = cursor + 1;
+    while j < chars.len() {
+        if matches!(chars[j], '\n' | '\r') {
+            return None;
+        }
+        if let Some(end) = code_end(chars, j) {
+            j = end + 1;
+            continue;
+        }
+        if let Some((InlineRun::Link { .. }, end)) = named_link(chars, j) {
+            j = end;
+            continue;
+        }
+        if chars[j] != '*' {
+            j += 1;
+            continue;
+        }
+        if j > cursor + 1
             && !chars[j - 1].is_whitespace()
             && !matches!(chars[j - 1], '*' | '/')
             && delimiter_after(chars.get(j + 1).copied())
@@ -271,6 +297,7 @@ fn emphasis(chars: &[char], cursor: usize) -> Option<(InlineRun, usize)> {
             let inner = parse_inline(&chars[cursor + 1..j].iter().collect::<String>());
             return Some((InlineRun::Emphasis(inner), j + 1));
         }
+        return None;
     }
     None
 }

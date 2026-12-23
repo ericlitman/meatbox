@@ -145,13 +145,14 @@ public enum BackgroundRun: Equatable, Sendable {
     private static func bareLinkEnd(from start: Int, characters: [Character]) -> Int {
         var end = start
         var depth = 0
+        var brackets = 0
         while end < characters.count {
             let character = characters[end]
             let control = character.unicodeScalars.contains { $0.value < 32 }
             if character.isWhitespace || control {
                 break
             }
-            if character == "\"" || character == "'" || character == ">" {
+            if character == "\"" || character == "'" || character == "<" || character == ">" {
                 break
             }
             if character == "(" {
@@ -161,6 +162,14 @@ public enum BackgroundRun: Equatable, Sendable {
                 if depth == 0 {
                     break
                 }; depth -= 1
+            }
+            if character == "[" {
+                brackets += 1
+            }
+            if character == "]" {
+                if brackets == 0 {
+                    break
+                }; brackets -= 1
             }
             end += 1
         }
@@ -241,6 +250,18 @@ public enum BackgroundRun: Equatable, Sendable {
 }
 
 private extension BackgroundRun {
+    private static func formattingSkipEnd(
+        at index: Int, characters: [Character]
+    ) -> Int? {
+        if let end = codeEnd(at: index, characters: characters) {
+            return end + 1
+        }
+        if let (run, end) = namedLink(at: index, characters: characters), case .link = run {
+            return end
+        }
+        return nil
+    }
+
     private static func strongRun(
         at cursor: Int, characters: [Character]
     ) -> (BackgroundRun, Int)? {
@@ -253,15 +274,25 @@ private extension BackgroundRun {
         else {
             return nil
         }
-        let candidates = (cursor + 2 ..< characters.count - 1)
-            .filter { characters[$0] == "*" && characters[$0 + 1] == "*" }
-        for end in candidates {
+        var end = cursor + 2
+        while end + 1 < characters.count {
+            if characters[end].isNewline {
+                break
+            }
+            if let skip = formattingSkipEnd(at: end, characters: characters) {
+                end = skip
+                continue
+            }
+            guard characters[end] == "*", characters[end + 1] == "*" else {
+                end += 1
+                continue
+            }
             guard !characters[end - 1].isWhitespace, !"*/".contains(characters[end - 1]),
                   !characters[(cursor + 2) ..< end].contains(where: \.isNewline),
                   end + 2 == characters.count || !"_/*".contains(characters[end + 2]) &&
                   !characters[end + 2].isLetter && !characters[end + 2].isNumber
             else {
-                continue
+                end += 1; continue
             }
             let inner = runs(in: String(characters[(cursor + 2) ..< end]))
             if inner.count == 1, case let .text(text) = inner[0] {
@@ -284,18 +315,33 @@ private extension BackgroundRun {
         else {
             return nil
         }
-        guard let end = (cursor + 1 ..< characters.count).first(where: { characters[$0] == "*" }),
-              end > cursor + 1, !characters[end - 1].isWhitespace else { return nil }
-        guard !characters[(cursor + 1) ..< end].contains(where: \.isNewline),
-              end + 1 == characters.count || !"_/*"
-              .contains(characters[end + 1]) && !characters[end + 1]
-              .isLetter && !characters[end + 1]
-              .isNumber else { return nil }
-        let inner = runs(in: String(characters[(cursor + 1) ..< end]))
-        if inner.count == 1, case let .text(text) = inner[0] {
-            return (.emphasis([.text(text)]), end + 1)
+        var end = cursor + 1
+        while end < characters.count {
+            if characters[end].isNewline {
+                return nil
+            }
+            if let skip = formattingSkipEnd(at: end, characters: characters) {
+                end = skip
+                continue
+            }
+            guard characters[end] == "*" else {
+                end += 1
+                continue
+            }
+            guard end > cursor + 1, !characters[end - 1].isWhitespace,
+                  !"*/".contains(characters[end - 1]),
+                  end + 1 == characters.count || !"_/*".contains(characters[end + 1]) &&
+                  !characters[end + 1].isLetter && !characters[end + 1].isNumber
+            else {
+                return nil
+            }
+            let inner = runs(in: String(characters[(cursor + 1) ..< end]))
+            if inner.count == 1, case let .text(text) = inner[0] {
+                return (.emphasis([.text(text)]), end + 1)
+            }
+            return (.emphasis(inner), end + 1)
         }
-        return (.emphasis(inner), end + 1)
+        return nil
     }
 
     private static func codeEnd(at cursor: Int, characters: [Character]) -> Int? {

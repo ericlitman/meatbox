@@ -458,6 +458,13 @@ mod tests {
                 false,
             ),
             (
+                Some(format!(
+                    "`unpaired [short](https://example.com/{})",
+                    "a".repeat(500)
+                )),
+                false,
+            ),
+            (
                 Some(format!("[{}](https://example.com)", "界".repeat(241))),
                 true,
             ),
@@ -526,6 +533,9 @@ mod tests {
             include_str!("../../../skills/meatbox/references/examples/blinded_study.json"),
             include_str!("../../../skills/meatbox/references/examples/media_review.json"),
             include_str!("../../../skills/meatbox/references/examples/multi_select.json"),
+            include_str!("../../../skills/meatbox/references/examples/open_response.json"),
+            include_str!("../../../skills/meatbox/references/examples/permission.json"),
+            include_str!("../../../skills/meatbox/references/examples/approval.json"),
         ] {
             let mut request: DecisionRequest = serde_json::from_str(record).unwrap();
             request.presentation.question = "Choose an outcome.".into();

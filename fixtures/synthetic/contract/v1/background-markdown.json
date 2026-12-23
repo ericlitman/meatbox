@@ -23,7 +23,7 @@
   },
   {
     "name": "named app links",
-    "input": "[thread](t3-thread://v2/env/thread) [code](t3code://open/1) [issue](linear://issue/MEAT-164) [notes](obsidian://open?vault=Notes) [mail](mailto:user@example.com)",
+    "input": "[thread](t3-thread://v2/env/thread) [code](t3code://open/1) [issue](linear://issue/MEAT-164) [notes](obsidian://open?vault=Notes) [mail](mailto:user@example.com) [app](meatbox://request/1)",
     "runs": [
       {
         "link": {
@@ -66,9 +66,18 @@
           "label": "mail",
           "destination": "mailto:user@example.com"
         }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "app",
+          "destination": "meatbox://request/1"
+        }
       }
     ],
-    "visible": "thread code issue notes mail",
+    "visible": "thread code issue notes mail app",
     "bareUrls": 0,
     "rawIds": 0
   },
@@ -355,6 +364,150 @@
     ],
     "visible": "`unpaired x.com and 0123456789abcdef0123456789abcdef",
     "bareUrls": 1,
+    "rawIds": 1
+  },
+  {
+    "name": "invalid matched link with URLs",
+    "input": "[run](https://a.com https://b.com)",
+    "runs": [
+      {
+        "text": "[run](https://a.com https://b.com)"
+      }
+    ],
+    "visible": "[run](https://a.com https://b.com)",
+    "bareUrls": 2,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL before closing bracket",
+    "input": "[source: https://example.com/a]",
+    "runs": [
+      {
+        "text": "[source: "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/a"
+        }
+      },
+      {
+        "text": "]"
+      }
+    ],
+    "visible": "[source: example.com]",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unfinished link before newline",
+    "input": "[run](https://example.com/x\nlater text",
+    "runs": [
+      {
+        "text": "[run](https://example.com/x\nlater text"
+      }
+    ],
+    "visible": "[run](https://example.com/x\nlater text",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unpaired backtick before named link",
+    "input": "`unpaired [docs](https://x.com/long)",
+    "runs": [
+      {
+        "text": "`unpaired "
+      },
+      {
+        "link": {
+          "label": "docs",
+          "destination": "https://x.com/long"
+        }
+      }
+    ],
+    "visible": "`unpaired docs",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "formatting skips links and code",
+    "input": "*See [docs](https://x.com/*) now* *Run `a*` now* **Run `a**` now**",
+    "runs": [
+      {
+        "emphasis": [
+          {
+            "text": "See "
+          },
+          {
+            "link": {
+              "label": "docs",
+              "destination": "https://x.com/*"
+            }
+          },
+          {
+            "text": " now"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "emphasis": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "a*"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "strong": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "a**"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      }
+    ],
+    "visible": "See docs now Run a* now Run a** now",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "literal emphasis slash cases",
+    "input": "*src/* files *a*b c*",
+    "runs": [
+      {
+        "text": "*src/* files *a*b c*"
+      }
+    ],
+    "visible": "*src/* files *a*b c*",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "UUID suffix boundary",
+    "input": "123e4567-e89b-12d3-a456-426614174000-retry",
+    "runs": [
+      {
+        "text": "123e4567-e89b-12d3-a456-426614174000-retry"
+      }
+    ],
+    "visible": "123e4567-e89b-12d3-a456-426614174000-retry",
+    "bareUrls": 0,
     "rawIds": 1
   }
 ]

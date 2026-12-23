@@ -131,6 +131,7 @@ private struct CardLinksModifier: ViewModifier {
             .onDisappear {
                 openTask?.cancel()
                 openTask = nil
+                failed = nil
             }
             .alert("Couldn’t open the link", isPresented: Binding(
                 get: { failed != nil }, set: {
