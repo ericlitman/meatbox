@@ -165,7 +165,6 @@ func copy(_ url: URL) {
 
 struct RequestLinks: View {
     let request: DecisionRequest
-
     var body: some View {
         if let url = try? InboxActionController.copyLink(for: request) {
             Button("Copy request link", systemImage: "link") { copy(url) }
@@ -268,12 +267,16 @@ extension View {
 
 struct DecisionBackground: View {
     let request: DecisionRequest
+    @State private var expanded: Bool
     @Environment(\.palette) private var palette
+    init(request: DecisionRequest, expanded: Bool) {
+        self.request = request; _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
         let copy = request.presentation
         if request.backgroundText != nil || copy.legacyContext != nil {
-            DisclosureGroup("Background") {
+            DisclosureGroup("Background", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 8) {
                     if let context = request.backgroundText {
                         BackgroundCopy(source: context)

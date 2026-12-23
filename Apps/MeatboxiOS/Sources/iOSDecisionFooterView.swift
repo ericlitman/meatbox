@@ -41,7 +41,7 @@ struct IOSDecisionFooterView: View {
         }
         .disabled(sending)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, inline ? Appearance.inset : nil)
+        .padding(.horizontal, inline ? 0 : nil)
         .padding(.vertical, 8)
         if inline {
             controls
