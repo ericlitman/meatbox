@@ -66,6 +66,11 @@ struct ComparisonCanvas: View {
                             ? "Not an image" : "Image unavailable",
                         systemImage: "photo"
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard !review.annotating, let onFlip else { return }
+                        onFlip()
+                    }
                 }
             }
             .onChange(of: dragStart != nil || movingPin) { _, active in

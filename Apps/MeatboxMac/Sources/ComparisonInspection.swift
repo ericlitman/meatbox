@@ -184,35 +184,32 @@ struct CanvasGestures: ViewModifier {
     @State private var claimed = false
 
     func body(content: Content) -> some View {
-        if review.isBeforeAfter || review.inspectFillHeight {
-            content
-        } else {
-            content
-                .simultaneousGesture(MagnifyGesture().onChanged { value in
-                    if start == nil {
-                        start = review.zoom
-                    }
-                    review.zoom = max(1, (start ?? 1) * value.magnification)
-                }.onEnded { _ in start = nil })
-                .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    guard !review.annotating else { return }
-                    if review.zoom > 1 || review.actualPixels {
-                        review.reset()
-                    } else {
-                        review.zoom = 2
-                    }
-                })
-                .simultaneousGesture(DragGesture(minimumDistance: 32).onChanged { _ in
-                    if review.dragging {
-                        claimed = true
-                    }
-                }.onEnded { drag in
-                    defer { claimed = false }
-                    guard !claimed, !review.dragging, review.zoom == 1, !review.actualPixels,
-                          !review.annotating,
-                          abs(drag.translation.width) > abs(drag.translation.height) else { return }
-                    review.inspect(review.displayedIndex + (drag.translation.width < 0 ? 1 : -1))
-                })
-        }
+        content
+            .simultaneousGesture(MagnifyGesture().onChanged { value in
+                if start == nil {
+                    start = review.zoom
+                }
+                review.zoom = max(1, (start ?? 1) * value.magnification)
+            }.onEnded { _ in start = nil })
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard !review.annotating else { return }
+                if review.zoom > 1 || review.actualPixels {
+                    review.reset()
+                } else {
+                    review.zoom = 2
+                }
+            })
+            .simultaneousGesture(DragGesture(minimumDistance: 32).onChanged { _ in
+                if review.dragging {
+                    claimed = true
+                }
+            }.onEnded { drag in
+                defer { claimed = false }
+                guard !review.isBeforeAfter, !review.inspectFillHeight,
+                      !claimed, !review.dragging, review.zoom == 1, !review.actualPixels,
+                      !review.annotating,
+                      abs(drag.translation.width) > abs(drag.translation.height) else { return }
+                review.inspect(review.displayedIndex + (drag.translation.width < 0 ? 1 : -1))
+            })
     }
 }

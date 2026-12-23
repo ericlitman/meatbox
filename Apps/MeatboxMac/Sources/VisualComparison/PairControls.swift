@@ -45,7 +45,7 @@ struct PairTabs: View {
             review.pair == pair ? Color.meatbox : palette.separator, lineWidth: 1
         ))
         .buttonStyle(.plain)
-        .accessibilityLabel("\(pair.name), \(position(pair)) of \(review.pairOptions.count)")
+        .accessibilityLabel(accessibilityLabel(pair))
         .accessibilityValue(review.isPairViewed(pair) ? "Viewed" : "")
         .accessibilityAddTraits(review.pair == pair ? .isSelected : [])
     }
@@ -71,6 +71,13 @@ struct PairTabs: View {
     private func label(_ pair: ComparisonPair) -> some View {
         HStack(spacing: 4) {
             Text(pair.name).lineLimit(1)
+            if review.annotations.manifest?.isFlagged(pair.id) == true {
+                Image(systemName: "flag.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            }
+            if review.annotations.manifest?.hasBothImages(pair) == false {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).accessibilityHidden(true)
+            }
             if review.isPairViewed(pair) {
                 Image(systemName: "checkmark").foregroundStyle(palette.received)
                     .accessibilityHidden(true)
@@ -80,6 +87,17 @@ struct PairTabs: View {
 
     private func position(_ pair: ComparisonPair) -> Int {
         (review.pairOptions.firstIndex(of: pair) ?? 0) + 1
+    }
+
+    private func accessibilityLabel(_ pair: ComparisonPair) -> String {
+        var label = "\(pair.name), \(position(pair)) of \(review.pairOptions.count)"
+        if review.annotations.manifest?.isFlagged(pair.id) == true {
+            label += ", flagged"
+        }
+        if review.annotations.manifest?.hasBothImages(pair) == false {
+            label += ", missing"
+        }
+        return label
     }
 }
 
