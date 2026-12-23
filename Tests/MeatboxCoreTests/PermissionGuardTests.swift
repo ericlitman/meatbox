@@ -122,7 +122,7 @@ func permissionWithOpaqueIds() throws -> DecisionRequest {
         ),
     ]
     let contexts = changed + blocked
-    try await checkPropertyAsync(Gen.int(in: 0 ... (contexts.count - 1))) { check, index in
+    try await checkAsyncProperty(Gen.int(in: 0 ... (contexts.count - 1))) { check, index in
         let rejected = try await MainActor.run {
             let session = try #require(PermissionReviewSession(reviewing: live))
             let token = try #require(session.activateConfirmation(in: live))

@@ -160,7 +160,7 @@ actor ReplayTransport: InboxTransport {
 
 @Test func cursorRecovery() async throws {
     let requests = try mixedRequests()
-    try await checkPropertyAsync(Gen.int(in: 2 ... 10000), seed: 10, maxRuns: 24) { context, seed in
+    try await checkAsyncProperty(Gen.int(in: 2 ... 10000), seed: 10, maxRuns: 24) { context, seed in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let row = requests[seed % requests.count]
@@ -203,7 +203,7 @@ actor ReplayTransport: InboxTransport {
     let newer = try altered(request, field: "revision", key: "revision", value: .number(2))
     let dotted = try altered(request, field: "identity", key: "requestId", value: .string("."))
     let codes = ["committed", "already_answered", "stale_revision", "expired", "not_found"]
-    try await checkPropertyAsync(Gen.int(in: 0 ... 9999), seed: 11, maxRuns: 32) { context, seed in
+    try await checkAsyncProperty(Gen.int(in: 0 ... 9999), seed: 11, maxRuns: 32) { context, seed in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
