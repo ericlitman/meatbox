@@ -54,7 +54,7 @@ fn manifest_schema(revision: bool) -> Value {
     let choice = json!({"type":"object","properties":{
         "id":text,"label":text,"effect":{"type":"string","description":"What changes if selected."},
         "attachmentIds":{"type":"array","items":text,"description":
-            "For visual alternatives, list the candidate image IDs for this choice."},
+            "Optional. For visual alternatives, list the candidate image IDs for this choice. Omit it for before/after pairs."},
         "requiresFullCoverage":{"type":"boolean","description":
             "Require both images for every expected pair in comparisonManifest."},
         "nonBindingEstimate":{"type":"object","properties":{
@@ -96,7 +96,16 @@ fn manifest_schema(revision: bool) -> Value {
         .as_object_mut()
         .unwrap()
         .extend(specialized.as_object().unwrap().clone());
-    let comparisons = json!({"type":"array","items":{"type":"object","required":["name","before","after","changes"],"properties":{"name":text,"before":text,"after":text,"changes":text}}});
+    let comparisons = json!({"type":"array",
+        "description":"Before/after images, one entry per pair. Meatbox attaches both images and shows them as one pair. Do not repeat them in evidence.attachments or a choice's attachmentIds.",
+        "items":{"type":"object","required":["name","before","after","changes"],"properties":{
+            "name":{"type":"string","description":"Name what the pair shows, such as Phone."},
+            "before":{"type":"string","description":
+                "The sha256: digest from prepare_upload of the image before the change."},
+            "after":{"type":"string","description":
+                "The sha256: digest from prepare_upload of the image after the change."},
+            "changes":{"type":"string","description":
+                "Say in one sentence what differs between the two images."}}}});
     let mut properties = json!({"schemaVersion":integer,"project":text,"comparisons":comparisons,
         "presentation":presentation,"interaction":interaction,"requiredFeatures":strings,
         "explicitProjectConfirmed":boolean,"expiresAt":text,"contentDigest":text,

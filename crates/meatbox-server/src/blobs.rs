@@ -1051,7 +1051,13 @@ pub(super) fn expand_comparisons(
             height_px: info.height_px,
         })
     })
-    .map_err(Error::validation)
+    .map_err(Error::validation)?;
+    let repeated = meatbox_core::comparisons::repeated_images(manifest);
+    if repeated.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::validation(repeated))
+    }
 }
 
 pub(super) fn inspect_html_briefs(

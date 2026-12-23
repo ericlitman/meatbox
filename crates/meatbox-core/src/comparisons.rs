@@ -504,6 +504,55 @@ where
     Ok(())
 }
 
+pub fn repeated_images(expanded: &Value) -> Vec<ValidationIssue> {
+    let empty = Vec::new();
+    let list = |path| {
+        expanded
+            .pointer(path)
+            .and_then(Value::as_array)
+            .unwrap_or(&empty)
+    };
+    let attachments = list("/evidence/attachments");
+    let digest = |attachment: &Value| {
+        attachment["availability"]["digest"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let mut paired = std::collections::HashMap::new();
+    let mut paired_ids = std::collections::HashSet::new();
+    for pair in list("/interaction/comparisonManifest/pairs") {
+        for (side, key) in [
+            ("before", "beforeAttachmentId"),
+            ("after", "afterAttachmentId"),
+        ] {
+            let Some(id) = pair[key].as_str() else {
+                continue;
+            };
+            paired_ids.insert(id);
+            if let Some(digest) = attachments.iter().find(|a| a["id"] == id).and_then(digest) {
+                paired
+                    .entry(digest)
+                    .or_insert((pair["name"].as_str().unwrap_or_default(), side));
+            }
+        }
+    }
+    attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a["id"].as_str().is_none_or(|id| !paired_ids.contains(id)))
+        .filter_map(|(index, a)| {
+            let (name, side) = paired.get(&digest(a)?)?;
+            let id = a["id"].as_str().unwrap_or("without an id");
+            Some(ValidationIssue::new(
+                "repeated_comparison_image",
+                format!("/evidence/attachments/{index}"),
+                format!("Attachment {id} repeats the {side} image of pair \"{name}\"."),
+                "comparisons already attaches its images. Remove this attachment and its ID from every choice's attachmentIds.",
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,5 +869,25 @@ mod tests {
                 "{issues:?}"
             );
         }
+    }
+
+    #[test]
+    fn names_the_pair_an_attachment_repeats() {
+        let present = |id: &str, fill: &str| json!({"id":id,"availability":{"kind":"present","digest":format!("sha256:{}", fill.repeat(64))}});
+        let mut manifest = named(&["Phone"]);
+        manifest["evidence"] =
+            json!({"attachments":[present("copy", "a"),present("other", "b"),{"id":"gone"}]});
+        expand_comparisons(&mut manifest, ComparisonSource::Cli, resolved).unwrap();
+        let issues = repeated_images(&manifest);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].path, "/evidence/attachments/0");
+        assert_eq!(
+            issues[0].message,
+            "Attachment copy repeats the before image of pair \"Phone\"."
+        );
+
+        let mut shared = named(&["Phone", "Desktop"]);
+        expand_comparisons(&mut shared, ComparisonSource::Cli, resolved).unwrap();
+        assert!(repeated_images(&shared).is_empty());
     }
 }

@@ -19,8 +19,9 @@ description: >-
    [HTML brief](references/formats.md#html-briefs).
 4. Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
    comparisons neutral. For consequential actions, write the risk and how to recover.
-5. Name each attachment and describe what it shows. For before/after pairs, start with one
-   `comparisons` entry containing `name`, `before`, `after` and `changes`. Follow the
+5. For before/after images, add one `comparisons` entry per pair with `name`, `before`, `after`
+   and `changes`. Meatbox attaches those images, so leave them out of `evidence.attachments`
+   and `attachmentIds`. Name every other attachment and describe what it shows. Follow the
    [evidence fields](references/formats.md#visual-evidence). HTML images must be attached when
    their addresses are not loadable. HTTPS links pass with a warning.
 6. Run `check` on the manifest in the intended project. Fix every validation issue and rerun
@@ -53,7 +54,8 @@ the latest revision with `get` on `stale_revision`. For inline evidence, permiss
 To attach local files, call `prepare_upload` with the thread context, optional project, and
 each file's SHA-256 `digest`, exact `byteSize` and `mediaType`. For every `uploadRequired`
 entry, run `curl -fsS -T <file> "<uploadUrl>"`, then pass its returned `availability` object
-in `manifest.evidence.attachments` to `check`, `ask` or `revise`. Keep upload URLs private and
+in `manifest.evidence.attachments` to `check`, `ask` or `revise`. For before/after pairs, pass
+the `sha256:` digests as `before` and `after` in `manifest.comparisons` instead. Keep upload URLs private and
 out of human-facing messages. Do not copy file bytes into tool calls or switch to a CLI
 credential. If an upload fails or evidence cannot attach, report the failure and do not submit
 a request whose question depends on that evidence.

@@ -1983,6 +1983,34 @@ async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
         .iter()
         .any(|issue| { issue["message"].as_str().unwrap().contains("Foreign") }));
 
+    let copy = json!({"id":"copy","label":"Phone","mediaType":"image/png",
+        "accessibleDescription":"Phone screenshot","blindSafe":false,
+        "contentBase64":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png)});
+    let attached = f
+        .rpc(
+            "ask",
+            json!({"idempotencyKey":"attach-image","manifest":{
+                "presentation":{"question":"Does the phone view work?"},
+                "evidence":{"attachments":[copy]},"interaction":{"kind":"response"}}}),
+        )
+        .await;
+    assert!(attached["requestId"].is_string(), "{attached}");
+    let mut pairs = json!({"presentation":{"question":"Which pair?"},
+        "interaction":{"kind":"choice","allowCustomResponse":false,"optionalScopes":[],"choices":[
+            {"id":"yes","label":"Yes","effect":"Keep"},
+            {"id":"no","label":"No","effect":"Reject"}]},
+        "comparisons":[{"name":"Phone weekly","before":foreign_digest,
+            "after":foreign_digest,"changes":"Labels"}]});
+    let paired = f.rpc("check", json!({"manifest":pairs})).await;
+    assert_eq!(paired["pass"], true, "{paired}");
+    pairs["evidence"] = json!({"attachments":[copy]});
+    let repeated = f.rpc("check", json!({"manifest":pairs})).await;
+    assert_eq!(repeated["pass"], false, "{repeated}");
+    assert_eq!(
+        repeated["issues"][0]["code"], "repeated_comparison_image",
+        "{repeated}"
+    );
+
     let html_manifest = |content: &str| {
         json!({"presentation":{"question":"Review the brief"},
             "evidence":{"attachments":[{"id":"brief","label":"brief.html",

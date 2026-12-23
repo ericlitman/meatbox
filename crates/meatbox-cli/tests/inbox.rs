@@ -138,6 +138,34 @@ async fn cli_comparisons_expand_manifest_and_flag_forms() {
     );
     assert_eq!(checked["pass"], true, "{checked}");
     assert_eq!(checked["files"].as_array().unwrap().len(), 2);
+
+    let mut bare = manifest.clone();
+    for choice in bare["interaction"]["choices"].as_array_mut().unwrap() {
+        choice.as_object_mut().unwrap().remove("attachmentIds");
+    }
+    fs::write(root.join("bare.json"), bare.to_string()).unwrap();
+    let checked = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "bare.json"]),
+        0,
+    );
+    assert_eq!(checked["pass"], true, "{checked}");
+
+    let mut repeated = manifest.clone();
+    repeated["evidence"] = json!({"attachments":[{"id":"copy","path":"before.png"}]});
+    fs::write(root.join("repeated.json"), repeated.to_string()).unwrap();
+    let rejected = run(
+        env_cli(root, &url, &token).args(["check", "-p", "demo", "--file", "repeated.json"]),
+        2,
+    );
+    assert_eq!(
+        rejected["issues"][0]["code"], "repeated_comparison_image",
+        "{rejected}"
+    );
+    assert!(rejected["issues"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pair \"Phone\""));
+
     let flagged = run(
         env_cli(root, &url, &token).args([
             "ask",

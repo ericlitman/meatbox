@@ -539,7 +539,8 @@ impl Files {
             copies: vec![],
             html_warnings: vec![],
         };
-        if !full && data.get("comparisons").is_some() {
+        let compared = !full && data.get("comparisons").is_some();
+        if compared {
             let mut comparison_files = Vec::new();
             let expanded =
                 core::comparisons::expand_comparisons(&mut *data, ComparisonSource::Cli, |token| {
@@ -701,6 +702,12 @@ impl Files {
         }
         if !errors.is_empty() {
             return Err(issues(json!(errors)));
+        }
+        if compared {
+            let repeated = core::comparisons::repeated_images(data);
+            if !repeated.is_empty() {
+                return Err(issues(json!(repeated)));
+            }
         }
         Ok(files)
     }
