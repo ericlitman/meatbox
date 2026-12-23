@@ -120,7 +120,7 @@ public enum BackgroundRun: Equatable, Sendable {
               !label.contains(where: { $0 == "[" || $0 == "]" || $0.isNewline }) else { return nil }
         var depth = 1
         var end = close + 2
-        while end < characters.count {
+        while end < characters.count, !characters[end].isNewline {
             if characters[end] == "(" {
                 depth += 1
             }
@@ -131,7 +131,7 @@ public enum BackgroundRun: Equatable, Sendable {
             }
             end += 1
         }
-        guard end < characters.count,
+        guard end < characters.count, !characters[end].isNewline,
               let url = validAbsoluteURL(String(characters[(close + 2) ..< end])
                   .trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
         return (.link(label: label, destination: url), end + 1)
@@ -359,7 +359,7 @@ private extension BackgroundRun {
               characters[close + 1] == "(" else { return nil }
         var depth = 1
         var end = close + 2
-        while end < characters.count {
+        while end < characters.count, !characters[end].isNewline {
             if characters[end] == "(" {
                 depth += 1
             }

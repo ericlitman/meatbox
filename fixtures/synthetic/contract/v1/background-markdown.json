@@ -412,6 +412,27 @@
     "rawIds": 0
   },
   {
+    "name": "unfinished link preserves later link after newline",
+    "input": "[run](https://example.com\n[other](https://y.com))",
+    "runs": [
+      {
+        "text": "[run](https://example.com\n"
+      },
+      {
+        "link": {
+          "label": "other",
+          "destination": "https://y.com"
+        }
+      },
+      {
+        "text": ")"
+      }
+    ],
+    "visible": "[run](https://example.com\nother)",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
     "name": "unpaired backtick before named link",
     "input": "`unpaired [docs](https://x.com/long)",
     "runs": [
