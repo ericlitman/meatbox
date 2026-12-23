@@ -20,7 +20,6 @@ public final class CloudAlertController {
             availability = .unavailable
             return
         }
-        availability = .available
         let center = UNUserNotificationCenter.current()
         let allowed = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         if allowed == true, !registered {
@@ -32,6 +31,7 @@ public final class CloudAlertController {
                 CloudKitAlerts.log.error("Registering for alerts failed: \(error)")
             }
         }
+        availability = registered ? .available : .failed
         guard let settled = try? await alerts.settledRecordNames(), !settled.isEmpty
         else { return }
         let delivered = await center.deliveredNotifications()

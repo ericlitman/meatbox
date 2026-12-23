@@ -4,12 +4,18 @@ import Foundation
 import os
 
 public enum CloudAlertPolicy {
-    public static func alertable(
-        _ request: DecisionRequest, since firstSaved: Date, now: Date = Date()
-    ) -> Bool {
-        [.open, .reference].contains(request.revision.state)
-            && request.revision.updatedAt.date >= firstSaved
-            && request.revision.expiresAt?.date ?? .distantFuture > now
+    static func content(
+        for request: DecisionRequest, in cache: InboxCache, account: AccountId,
+        since firstSaved: Date, now: Date = Date()
+    ) throws -> CloudAlertContent? {
+        let event = NotificationEvent(request: request, eventSeq: cache.cursor ?? 0)
+        guard request.revision.updatedAt.date >= firstSaved,
+              let copy = NotificationPolicyEngine.alertCopy(
+                  for: event, activeAccountId: account, cache: cache, allowArtifacts: false,
+                  now: now
+              ) else { return nil }
+        return try CloudAlertContent(title: copy.title, body: copy.body,
+                                     event: JSONEncoder().encode(event))
     }
 
     public static func key(for request: DecisionRequest) -> String {
@@ -97,8 +103,10 @@ public actor CloudKitAlerts {
         return Set(records.values.filter { $0["settledAt"] != nil }.map(\.recordID.recordName))
     }
 
-    /// Returns whether a phone has asked for alerts.
-    public func sync(_ cache: InboxCache, account: AccountId) async throws -> Bool {
+    /// Returns whether a phone depends on this Mac for alerts.
+    public func sync(
+        _ cache: InboxCache, account: AccountId, serverSendsAlerts: Bool
+    ) async throws -> Bool {
         do {
             try await pull()
         } catch let error as CKError where Self.staleZone.contains(error.code) {
@@ -109,13 +117,14 @@ public actor CloudKitAlerts {
         let now = Date()
         guard let since = records[Self.phone.recordName]?["firstSavedAt"] as? Date
         else { return false }
-        let requests = cache.requests.values
-            .filter { CloudAlertPolicy.alertable($0, since: since, now: now) }
-        let current = Dictionary(uniqueKeysWithValues: requests.map {
-            (CloudAlertPolicy.key(for: $0), $0)
-        })
-        for (name, request) in current where records[name] == nil {
-            try await create(alert(request, name: name, cursor: cache.cursor ?? 0))
+        var current: [String: CloudAlertContent] = [:]
+        for request in cache.requests.values {
+            current[CloudAlertPolicy.key(for: request)] = try CloudAlertPolicy.content(
+                for: request, in: cache, account: account, since: since, now: now
+            )
+        }
+        for (name, content) in current where records[name] == nil && !serverSendsAlerts {
+            try await create(alert(content, name: name, account: account))
         }
         let past = records.filter { name, record in
             record["account"] == account.stringValue && current[name] == nil
@@ -130,25 +139,18 @@ public actor CloudKitAlerts {
                 _ = try await database.save(record)
             }
         }
-        return true
+        return !serverSendsAlerts
     }
 
     private func alert(
-        _ request: DecisionRequest, name: String, cursor: UInt64
-    ) throws -> CKRecord {
+        _ content: CloudAlertContent, name: String, account: AccountId
+    ) -> CKRecord {
         let record = CKRecord(recordType: "Alert",
                               recordID: CKRecord.ID(recordName: name, zoneID: Self.zone))
-        let artifact = if case .artifact = request.interaction {
-            true
-        } else {
-            false
-        }
-        let copy = request.presentation.notificationCopy(artifact: artifact)
-        record["account"] = request.authority.recipientId.stringValue
-        record.encryptedValues["title"] = copy.title
-        record.encryptedValues["body"] = copy.body
-        record.encryptedValues["event"] = try JSONEncoder()
-            .encode(NotificationEvent(request: request, eventSeq: cursor))
+        record["account"] = account.stringValue
+        record.encryptedValues["title"] = content.title
+        record.encryptedValues["body"] = content.body
+        record.encryptedValues["event"] = content.event
         return record
     }
 

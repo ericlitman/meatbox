@@ -81,7 +81,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             coordinator.startLiveSync()
         }
         coordinator.monitorApprovals()
-        Task { await coordinator.cloudAlerts.activate() }
+        Task {
+            await coordinator.cloudAlerts.activate()
+            await coordinator.notifications?.refreshStatus()
+        }
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }

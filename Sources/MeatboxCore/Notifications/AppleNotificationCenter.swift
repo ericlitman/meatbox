@@ -138,10 +138,16 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
 }
 
 extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
-    private func presentRemotePush(
-        _ event: NotificationEvent, title: String, body: String
-    ) async -> Bool {
-        await controller?.receiveForegroundPush(event, title: title, body: body) ?? false
+    private enum Source {
+        case local, server, cloud
+
+        init(_ request: UNNotificationRequest) {
+            if CloudKitAlerts.recordName(from: request.content.userInfo) != nil {
+                self = .cloud
+            } else {
+                self = request.trigger is UNPushNotificationTrigger ? .server : .local
+            }
+        }
     }
 
     static func presentationOptions(soundsEnabled: Bool) -> UNNotificationPresentationOptions {
@@ -149,13 +155,16 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     }
 
     private func presentationOptions(
-        for event: NotificationEvent, title: String, body: String, remote: Bool
+        for event: NotificationEvent, title: String, body: String, source: Source
     ) async -> UNNotificationPresentationOptions {
         guard let controller else {
-            return remote ? Self.presentationOptions(soundsEnabled: true) : []
+            return source == .cloud ? Self.presentationOptions(soundsEnabled: true) : []
         }
-        let presents = remote ? await presentRemotePush(event, title: title, body: body)
-            : controller.accepts(event)
+        let presents = switch source {
+        case .local: controller.accepts(event)
+        case .server: await controller.receiveForegroundPush(event, title: title, body: body)
+        case .cloud: await controller.receiveCloudAlert(event, title: title, body: body)
+        }
         guard presents else { return [] }
         return Self.presentationOptions(soundsEnabled: controller.state.soundsEnabled)
     }
@@ -170,15 +179,15 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
         let content = notification.request.content
         let event = NotificationEvent(userInfo: content.userInfo)
         let (title, body) = (content.title, content.body)
-        let remote = notification.request.trigger is UNPushNotificationTrigger
+        let source = Source(notification.request)
         nonisolated(unsafe) let complete = completionHandler
         Task { @MainActor in
-            if remote, title.isEmpty, body.isEmpty {
+            if source != .local, title.isEmpty, body.isEmpty {
                 return complete([])
             }
             guard let event else { return complete([]) }
             await complete(presentationOptions(for: event, title: title, body: body,
-                                               remote: remote))
+                                               source: source))
         }
     }
 

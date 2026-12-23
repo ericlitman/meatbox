@@ -89,6 +89,15 @@ public extension NotificationController {
         await start(PendingAlert(event), refresh: true, remote: (title, body))?.value ?? false
     }
 
+    internal func receiveCloudAlert(
+        _ event: NotificationEvent, title: String, body: String
+    ) async -> Bool {
+        guard accepts(event), let store, store.freshness == .live,
+              store.cache.coversCursorAndVersion(of: event)
+        else { return policy.observe(event) }
+        return await foregroundPush(event, title: title, body: body)
+    }
+
     internal func foregroundPush(
         _ event: NotificationEvent, title: String, body: String
     ) async -> Bool {

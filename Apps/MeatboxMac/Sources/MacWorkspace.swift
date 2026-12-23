@@ -186,9 +186,11 @@ final class MacWorkspace {
     private func syncCloudAlerts(
         _ cache: InboxCache, for account: AccountId, over transport: HTTPInboxTransport
     ) async throws {
-        guard let cloudAlerts, try await !transport.notificationStatus().pushAvailable,
-              try await cloudAlerts.sync(cache, account: account),
-              !UserDefaults.standard.bool(forKey: "openedAtLoginForAlerts") else { return }
+        guard let cloudAlerts else { return }
+        let serverSendsAlerts = try await transport.notificationStatus().pushAvailable
+        guard try await cloudAlerts.sync(cache, account: account,
+                                         serverSendsAlerts: serverSendsAlerts),
+            !UserDefaults.standard.bool(forKey: "openedAtLoginForAlerts") else { return }
         try SMAppService.mainApp.register()
         UserDefaults.standard.set(true, forKey: "openedAtLoginForAlerts")
     }

@@ -3,22 +3,32 @@ import Foundation
 import Testing
 
 struct CloudAlertPolicyTests {
-    @Test func alertsForPublishedRequestsSinceThePhoneAsked() throws {
-        let open = try mixedRequests()[1]
+    @Test func followsTheAlertPolicySinceThePhoneAsked() throws {
+        let request = try mixedRequests()[1]
+        let account = request.authority.recipientId
         let asked = try Timestamp("2026-06-10T00:00:00Z")
         let earlier = try Timestamp("2026-06-09T00:00:00Z")
         let later = try Timestamp("2026-06-11T00:00:00Z")
-        let cases: [(DecisionRequest, Bool)] = [
-            (open.updating(.open, updatedAt: asked), true),
-            (open.updating(.open, updatedAt: later), true),
-            (open.updating(.reference, updatedAt: later), true),
-            (open.updating(.answered, updatedAt: later), false),
-            (open.updating(.open, updatedAt: earlier), false),
-        ]
-        for (request, expected) in cases {
-            #expect(CloudAlertPolicy.alertable(request, since: asked.date, now: later.date)
-                == expected)
+        func content(
+            _ state: RequestState, _ updatedAt: Timestamp,
+            change: (inout InboxCache) -> Void = { _ in }
+        ) throws -> CloudAlertContent? {
+            let request = try request.updating(state, updatedAt: updatedAt)
+            var cache = InboxCache()
+            try cache.reset(snapshot([request], cursor: 1), account: account)
+            change(&cache)
+            return try CloudAlertPolicy.content(for: request, in: cache, account: account,
+                                                since: asked.date, now: later.date)
         }
+        #expect(try content(.open, asked)?.body == "What would you change?")
+        #expect(try content(.open, later) != nil)
+        #expect(try content(.open, earlier) == nil)
+        #expect(try content(.answered, later) == nil)
+        #expect(try content(.reference, later) == nil)
+        #expect(try content(.open, later) { $0.muted.insert(request.identity.projectId) } == nil)
+        #expect(try content(.open, later) {
+            $0.snoozed[request.identity.requestId] = Date.distantFuture
+        } == nil)
     }
 
     @Test func keyChangesOnlyWithAPublication() throws {
@@ -28,5 +38,26 @@ struct CloudAlertPolicyTests {
         )
         #expect(CloudAlertPolicy.key(for: request) == CloudAlertPolicy.key(for: request))
         #expect(CloudAlertPolicy.key(for: request) != CloudAlertPolicy.key(for: republished))
+    }
+
+    @Test @MainActor func showsOnceWhenTheInboxIsNotCurrent() async throws {
+        let harness = try ControllerHarness()
+        await harness.register()
+        let event = NotificationEvent(request: harness.request, eventSeq: 1)
+        #expect(harness.store.freshness != .live)
+        #expect(await harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
+        #expect(harness.center.refreshCalls == 0)
+        #expect(await harness.refresh(for: event))
+        #expect(await !harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
+        #expect(harness.center.alerts.isEmpty)
+    }
+
+    @Test @MainActor func staysQuietWhenTheInboxKnowsTheQuestionIsSettled() async throws {
+        let request = try mixedRequests()[1]
+        let harness = try ControllerHarness([request.updating(.answered)], cursor: 2)
+        await harness.register()
+        #expect(await harness.refresh())
+        let event = NotificationEvent(request: request, eventSeq: 1)
+        #expect(await !harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
     }
 }

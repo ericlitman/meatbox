@@ -21,7 +21,7 @@ public enum NotificationPermission: Sendable {
 }
 
 public enum CloudAlertAvailability: Sendable {
-    case notConfigured, unavailable, available
+    case notConfigured, unavailable, failed, available
 }
 
 public enum PushRegistrationState: Sendable, Equatable {
@@ -161,6 +161,7 @@ public extension NotificationState {
             switch cloudAlerts {
             case .available: return "Alerts on"
             case .unavailable: return "Sign in to iCloud to get alerts"
+            case .failed: return "Couldn’t save to iCloud"
             case .notConfigured: return "This server isn’t sending alerts"
             }
         }
