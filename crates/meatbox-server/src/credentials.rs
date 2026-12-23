@@ -149,6 +149,43 @@ pub(super) fn authenticate(
     Ok(caller)
 }
 
+pub(super) fn load_active(
+    conn: &Connection,
+    account: &Account,
+    credential_id: &str,
+) -> Result<Option<Credential>> {
+    let (kind, label, ops, all): (String, String, String, bool) = match conn
+        .query_row(
+            "SELECT kind,label,allowed_operations_json,allow_all_projects
+             FROM credentials WHERE account_id=? AND credential_id=? AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at>?)",
+            params![account.account_id, credential_id, now()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+    {
+        Some(row) => row,
+        None => return Ok(None),
+    };
+    let allowed_project_ids = conn
+        .prepare(
+            "SELECT project_id FROM credential_project_grants WHERE account_id=? AND credential_id=?
+             ORDER BY project_id",
+        )?
+        .query_map(params![account.account_id, credential_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(Credential {
+        credential_id: credential_id.to_owned(),
+        grants: Grants {
+            credential_kind: kind,
+            label,
+            allowed_operations: serde_json::from_str(&ops)?,
+            allow_all_projects: all,
+            allowed_project_ids,
+        },
+    }))
+}
+
 pub(super) fn verify(
     conn: &Connection,
     account: &Account,
@@ -167,36 +204,24 @@ pub(super) fn verify(
     let (prefix, secret) = token.split_once('.').ok_or(UNAUTHORIZED)?;
     let (_, suffix) = prefix.split_once("_cred_").ok_or(UNAUTHORIZED)?;
     let credential_id = format!("cred_{suffix}");
-    let (kind, label, hash, ops, all): (String, String, Vec<u8>, String, bool) = conn
+    let hash: Vec<u8> = conn
         .query_row(
-            "SELECT kind,label,secret_hash,allowed_operations_json,allow_all_projects
+            "SELECT secret_hash
          FROM credentials WHERE account_id=? AND credential_id=? AND revoked_at IS NULL
          AND (expires_at IS NULL OR expires_at>?)",
             params![account.account_id, credential_id, now()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| r.get(0),
         )
         .optional()?
         .ok_or(UNAUTHORIZED)?;
+    let caller = load_active(conn, account, &credential_id)?.ok_or(UNAUTHORIZED)?;
     if secret.len() != 43
-        || prefix != format!("mbx_{kind}_{credential_id}")
+        || prefix != format!("mbx_{}_{}", caller.grants.credential_kind, credential_id)
         || !bool::from(hash.ct_eq(&Sha256::digest(token)[..]))
     {
         return Err(UNAUTHORIZED);
     }
-    let allowed_project_ids = conn.prepare(
-        "SELECT project_id FROM credential_project_grants WHERE account_id=? AND credential_id=?
-         ORDER BY project_id")?.query_map(params![account.account_id,credential_id],|r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(Credential {
-        credential_id,
-        grants: Grants {
-            credential_kind: kind,
-            label,
-            allowed_operations: serde_json::from_str(&ops)?,
-            allow_all_projects: all,
-            allowed_project_ids,
-        },
-    })
+    Ok(caller)
 }
 
 pub(super) async fn session(auth: Auth) -> Result<Response> {

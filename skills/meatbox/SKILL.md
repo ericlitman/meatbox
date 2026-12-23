@@ -48,6 +48,14 @@ records `cancelled` by default. Optionally pass an owned `replacementRequestId` 
 the latest revision with `get` on `stale_revision`. For inline evidence, permissions,
 `revise` or `cancel`, see [HTTP MCP](references/formats.md#http-mcp).
 
+To attach local files, call `prepare_upload` with the thread context, optional project, and
+each file's SHA-256 `digest`, exact `byteSize` and `mediaType`. For every `uploadRequired`
+entry, run `curl -fsS -T <file> "<uploadUrl>"`, then pass its returned `availability` object
+in `manifest.evidence.attachments` to `check`, `ask` or `revise`. Keep upload URLs private and
+out of human-facing messages. Do not copy file bytes into tool calls or switch to a CLI
+credential. If an upload fails or evidence cannot attach, report the failure and do not submit
+a request whose question depends on that evidence.
+
 For a staged request, choose the delivery path for this thread. Always pass the same
 `context`, `requestId` and `revision` to `connect_return_route`.
 

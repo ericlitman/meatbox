@@ -75,9 +75,18 @@ project. For permissions, name it explicitly and set `manifest.explicitProjectCo
 true on creation and revision. Add `idempotencyKey` to `ask`. Check writes no request or blob.
 
 Send `id`, `mediaType`, `accessibleDescription` and `blindSafe` for each attachment, plus
-exactly one of `contentText` (UTF-8), `contentBase64` (standard base64) or authorized
-`availability`. Optional `digest` and `byteSize` must match the bytes. The encoded request
-must fit in 8 MiB. Use the CLI for filesystem paths and larger uploads.
+exactly one of `contentText` (UTF-8), `contentBase64` (standard base64) or `availability`.
+Optional `digest` and `byteSize` must match the bytes. The encoded request must fit in 8 MiB.
+
+Call `prepare_upload` with `context`, optional `project`, and distinct-digest `files` entries
+of `{digest, byteSize, mediaType}`. Its response contains `resolvedProjectId` and `uploads[]`
+with `status`, optional `uploadUrl`, `expiresAt` and `availability`. Upload each
+`uploadRequired` file with `curl -fsS -T <file> "<uploadUrl>"`, then use the returned
+`availability` in one or more attachments. URLs last ten minutes, accept one exact digest and
+size, and are single-use. `alreadyPresent` entries have no upload URL. A failed upload or
+missing evidence must be reported without submitting a request that depends on it.
+Missing evidence returns `missing_blob` with `missingAttachments` naming the attachment ID,
+digest and byte size.
 
 For `revise`, pass `requestId`, the current `baseRevision` and a complete replacement
 manifest with `changeSummary`, `presentation`, `evidence` and `interaction`. Include
