@@ -127,6 +127,21 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     #expect(blocks[1].rows[0][2].link?.absoluteString == "https://example.org")
 }
 
+@Test func markdownEvidenceSanitizesMixedInvalidLinksAndKeepsAppSchemes() throws {
+    let item = try image("links", type: "text/markdown")
+    let source = "see [relative](/workflows?run=1), [empty](https://), [fragment](#x), " +
+        "[linear](linear://issue/1), [thread](t3-thread://thread/1), " +
+        "[notes](obsidian://open?vault=Notes)"
+    let blocks = try markdownBlocks(EvidenceText(source, item: item))
+    let links = blocks[0].text.runs.compactMap { $0.link?.absoluteString }
+    #expect(links == ["linear://issue/1", "t3-thread://thread/1", "obsidian://open?vault=Notes"])
+
+    let table = "| A | B |\n| --- | --- |\n| [relative](/run) | [linear](linear://issue/1) |"
+    let tableBlocks = try markdownBlocks(EvidenceText(table, item: item))
+    #expect(tableBlocks[0].rows[0][0].link == nil)
+    #expect(tableBlocks[0].rows[0][1].link?.absoluteString == "linear://issue/1")
+}
+
 @Test(arguments: [
     (
         "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| C | D |\n| --- | --- |\n| 3 | 4 |",

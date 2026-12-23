@@ -75,6 +75,75 @@ private func detail(
     }
 }
 
+@Test func backgroundMarkdownLinksCoverSchemesBoundariesAndFormatting() throws {
+    func url(_ value: String) throws -> URL {
+        try #require(URL(string: value))
+    }
+    let links = [
+        ("https", "https://example.com/a(b)"), ("http", "http://example.com"),
+        ("t3-thread", "t3-thread://thread/123"), ("t3code", "t3code://open/123"),
+        ("meatbox", "meatbox://request/123"), ("linear", "linear://issue/MEAT-164"),
+        ("obsidian", "obsidian://open?vault=Notes"), ("mailto", "mailto:user@example.com"),
+        ("custom", "custom://value"),
+    ]
+    for (_, destination) in links {
+        let expected = try BackgroundRun.link(label: "label", destination: url(destination))
+        #expect(try BackgroundBlock
+            .blocks(in: "[label](\(destination))") == [.paragraph([expected])])
+    }
+    let cases: [(String, [BackgroundRun])] = try [
+        ("**[bold](https://example.com)**", [
+            .strongRuns([.link(label: "bold", destination: url("https://example.com"))]),
+        ]),
+        ("*[italic](linear://issue/1)*", [
+            .emphasisRuns([.link(label: "italic", destination: url("linear://issue/1"))]),
+        ]),
+        ("[label](https://example.com/a(b))", [
+            .link(label: "label", destination: url("https://example.com/a(b)")),
+        ]),
+        ("before [label](https://example.com) **bold** `code`", [
+            .text("before "), .link(label: "label", destination: url("https://example.com")),
+            .text(" "), .strong("bold"), .text(" "), .code("code"),
+        ]),
+        ("[run](/workflows?run=1) is **bold**", [
+            .text("[run](/workflows?run=1) is "), .strong("bold"),
+        ]),
+        ("`[code](https://example.com)`", [.code("[code](https://example.com)")]),
+        ("https://www.Example.com/path, obsidian://open!", [
+            .link(label: "example.com", destination: url("https://www.Example.com/path")),
+            .text(", "), .link(label: "obsidian", destination: url("obsidian://open")),
+            .text("!"),
+        ]),
+        ("\"https://example.com/quoted\" and <https://x.com/a>", [
+            .text("\""), .link(
+                label: "example.com",
+                destination: url("https://example.com/quoted")
+            ),
+            .text("\" and <"), .link(label: "x.com", destination: url("https://x.com/a")),
+            .text(">"),
+        ]),
+        ("[label](/relative) and [unfinished](https://example.com", [
+            .text("[label](/relative) and [unfinished](https://example.com"),
+        ]),
+    ]
+    for (source, expected) in cases {
+        #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(expected)], "\(source)")
+    }
+    #expect(try BackgroundBlock.blocks(in: "# [heading](t3-thread://thread/1)") == [
+        .heading(
+            level: 1,
+            runs: [.link(label: "heading", destination: url("t3-thread://thread/1"))]
+        ),
+    ])
+    #expect(try BackgroundBlock.blocks(in: "- [item](linear://issue/1)") == [
+        .listItem(
+            marker: "•",
+            depth: 0,
+            runs: [.link(label: "item", destination: url("linear://issue/1"))]
+        ),
+    ])
+}
+
 @Test func backgroundMarkdownBlocks() throws {
     let spans: [BackgroundRun] = [
         .code("foo"), .text(" "), .strong("bar"), .text(" "), .emphasis("baz"),

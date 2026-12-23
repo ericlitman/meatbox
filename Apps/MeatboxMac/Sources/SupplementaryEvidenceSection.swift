@@ -207,6 +207,8 @@ private extension View {
                 "Link destinations",
                 Text(destinations.joined(separator: ", "))
             )
+        } else {
+            self
         }
     }
 }
@@ -216,6 +218,12 @@ private func inline(
     font: Font = Appearance.body,
     palette: ReaderPalette
 ) -> Text {
+    Text(attributed(runs, font: font, palette: palette))
+}
+
+private func attributed(
+    _ runs: [BackgroundRun], font: Font, palette: ReaderPalette
+) -> AttributedString {
     var result = AttributedString()
     for run in runs {
         switch run {
@@ -223,14 +231,25 @@ private func inline(
         case let .code(text): result += styled(text, font.monospaced())
         case let .strong(text): result += styled(text, font.bold())
         case let .emphasis(text): result += styled(text, font.italic())
+        case let .strongRuns(nested): result += attributed(
+                nested,
+                font: font.bold(),
+                palette: palette
+            )
+        case let .emphasisRuns(nested): result += attributed(
+                nested,
+                font: font.italic(),
+                palette: palette
+            )
         case let .link(label, destination):
             var span = AttributedString(label)
             span.link = destination
             span.foregroundColor = palette.accent
+            span.font = font
             result += span
         }
     }
-    return Text(result)
+    return result
 }
 
 private func styled(_ text: String, _ font: Font) -> AttributedString {

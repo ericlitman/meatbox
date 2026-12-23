@@ -66,6 +66,8 @@ public enum BackgroundRun: Equatable, Sendable {
     case code(String)
     case strong(String)
     case emphasis(String)
+    case strongRuns([BackgroundRun])
+    case emphasisRuns([BackgroundRun])
     case link(label: String, destination: URL)
 
     public static func validAbsoluteURL(_ value: String) -> URL? {
@@ -91,9 +93,11 @@ public enum BackgroundRun: Equatable, Sendable {
         validAbsoluteURL(url.absoluteString) != nil
     }
 
-    private static func namedLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
+    private static func namedLink(
+        at index: Int, characters: [Character], close: Int?
+    ) -> (BackgroundRun, Int)? {
         guard characters[index] == "[",
-              let close = (index + 1 ..< characters.count).first(where: { characters[$0] == "]" }),
+              let close, close > index,
               close + 1 < characters.count, characters[close + 1] == "(" else { return nil }
         let label = String(characters[(index + 1) ..< close])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,6 +145,9 @@ public enum BackgroundRun: Equatable, Sendable {
             if character.isWhitespace || control {
                 break
             }
+            if character == "\"" || character == "'" || character == ">" {
+                break
+            }
             if character == "(" {
                 depth += 1
             }
@@ -166,7 +173,9 @@ public enum BackgroundRun: Equatable, Sendable {
         return (.link(label: label, destination: url), index + destination.count)
     }
 
-    private static func strongRun(at cursor: Int, characters: [Character]) -> (String, Int)? {
+    private static func strongRun(at cursor: Int,
+                                  characters: [Character]) -> (BackgroundRun, Int)?
+    {
         let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
             .isNumber && !"_/*".contains(characters[cursor - 1])
         guard characters[cursor] == "*", cursor + 2 < characters.count,
@@ -180,10 +189,16 @@ public enum BackgroundRun: Equatable, Sendable {
               .contains(characters[end + 2]) && !characters[end + 2]
               .isLetter && !characters[end + 2]
               .isNumber else { return nil }
-        return (String(characters[(cursor + 2) ..< end]), end + 2)
+        let inner = runs(in: String(characters[(cursor + 2) ..< end]))
+        if inner.count == 1, case let .text(text) = inner[0] {
+            return (.strong(text), end + 2)
+        }
+        return (.strongRuns(inner), end + 2)
     }
 
-    private static func emphasisRun(at cursor: Int, characters: [Character]) -> (String, Int)? {
+    private static func emphasisRun(at cursor: Int,
+                                    characters: [Character]) -> (BackgroundRun, Int)?
+    {
         let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
             .isNumber && !"_/*".contains(characters[cursor - 1])
         guard characters[cursor] == "*", cursor + 1 < characters.count,
@@ -196,7 +211,11 @@ public enum BackgroundRun: Equatable, Sendable {
               .contains(characters[end + 1]) && !characters[end + 1]
               .isLetter && !characters[end + 1]
               .isNumber else { return nil }
-        return (String(characters[(cursor + 1) ..< end]), end + 1)
+        let inner = runs(in: String(characters[(cursor + 1) ..< end]))
+        if inner.count == 1, case let .text(text) = inner[0] {
+            return (.emphasis(text), end + 1)
+        }
+        return (.emphasisRuns(inner), end + 1)
     }
 
     private static func codeEnd(at cursor: Int, characters: [Character]) -> Int? {
@@ -207,16 +226,42 @@ public enum BackgroundRun: Equatable, Sendable {
         return end
     }
 
-    private static func unfinishedLink(at cursor: Int, characters: [Character]) -> Bool {
+    private static func invalidLinkEnd(at cursor: Int, characters: [Character],
+                                       close: Int?) -> Int?
+    {
         guard characters[cursor] == "[",
-              let close = (cursor + 1 ..< characters.count).first(where: { characters[$0] == "]" })
-        else { return false }
-        return close + 1 < characters.count && characters[close + 1] == "("
+              let close, close > cursor, close + 1 < characters.count,
+              characters[close + 1] == "(" else { return nil }
+        var depth = 1
+        var end = close + 2
+        while end < characters.count {
+            if characters[end] == "(" {
+                depth += 1
+            }
+            if characters[end] == ")" {
+                depth -= 1
+                if depth == 0 {
+                    return end + 1
+                }
+            }
+            end += 1
+        }
+        return characters.count
     }
 
     fileprivate static func runs(in source: String) -> [BackgroundRun] {
         let characters = Array(source)
         var runs: [BackgroundRun] = []
+        var nextClose = [Int?](repeating: nil, count: characters.count)
+        if !characters.isEmpty {
+            var latestClose: Int?
+            for index in stride(from: characters.count - 1, through: 0, by: -1) {
+                if characters[index] == "]" {
+                    latestClose = index
+                }
+                nextClose[index] = latestClose
+            }
+        }
         var plain = ""
         func flush() {
             guard !plain.isEmpty else { return }
@@ -234,20 +279,28 @@ public enum BackgroundRun: Equatable, Sendable {
                     .append(.code(String(characters[(cursor + 1) ..< end]))); cursor = end +
                     1; continue
             }
-            if let (run, end) = namedLink(at: cursor, characters: characters) {
+            if let (run, end) = namedLink(
+                at: cursor,
+                characters: characters,
+                close: nextClose[cursor]
+            ) {
                 flush(); runs.append(run); cursor = end; continue
             }
-            if unfinishedLink(at: cursor, characters: characters) {
-                plain += String(characters[cursor...]); break
+            if let end = invalidLinkEnd(
+                at: cursor,
+                characters: characters,
+                close: nextClose[cursor]
+            ) {
+                plain += String(characters[cursor ..< end]); cursor = end; continue
             }
             if let (run, end) = bareLink(at: cursor, characters: characters) {
                 flush(); runs.append(run); cursor = end; continue
             }
-            if let (value, end) = strongRun(at: cursor, characters: characters) {
-                flush(); runs.append(.strong(value)); cursor = end; continue
+            if let (run, end) = strongRun(at: cursor, characters: characters) {
+                flush(); runs.append(run); cursor = end; continue
             }
-            if let (value, end) = emphasisRun(at: cursor, characters: characters) {
-                flush(); runs.append(.emphasis(value)); cursor = end; continue
+            if let (run, end) = emphasisRun(at: cursor, characters: characters) {
+                flush(); runs.append(run); cursor = end; continue
             }
             plain.append(characters[cursor]); cursor += 1
         }

@@ -122,6 +122,14 @@ struct VisibleMarkdown {
 fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
     let chars: Vec<char> = text.chars().collect();
     let mut out = VisibleMarkdown::default();
+    let mut next_close = vec![None; chars.len()];
+    let mut latest_close = None;
+    for i in (0..chars.len()).rev() {
+        if chars[i] == ']' {
+            latest_close = Some(i);
+        }
+        next_close[i] = latest_close;
+    }
     let mut i = 0;
     let mut code = false;
     while i < chars.len() {
@@ -132,7 +140,7 @@ fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
             continue;
         }
         if !code && chars[i] == '[' {
-            if let Some(close) = (i + 1..chars.len()).find(|&j| chars[j] == ']') {
+            if let Some(close) = next_close[i] {
                 if close + 1 < chars.len() && chars[close + 1] == '(' {
                     let mut depth = 1;
                     let mut end = close + 2;
@@ -180,6 +188,9 @@ fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
                 let mut end = colon + 3;
                 let mut depth = 0;
                 while end < chars.len() && !chars[end].is_whitespace() {
+                    if matches!(chars[end], '"' | '\'' | '>') {
+                        break;
+                    }
                     if chars[end] == '(' {
                         depth += 1;
                     }
@@ -222,9 +233,56 @@ fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
     out
 }
 
-fn raw_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit)
+fn raw_id_count(value: &str) -> usize {
+    let chars: Vec<char> = value.chars().collect();
+    let mut count = 0;
+    let mut code = false;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            code = !code;
+            i += 1;
+            continue;
+        }
+        if code {
+            i += 1;
+            continue;
+        }
+        let mut offset = i;
+        let mut valid_uuid = i == 0 || !chars[i - 1].is_ascii_hexdigit();
+        for (segment, length) in [8, 4, 4, 4, 12].into_iter().enumerate() {
+            let end = offset + length;
+            if end > chars.len() || !chars[offset..end].iter().all(char::is_ascii_hexdigit) {
+                valid_uuid = false;
+                break;
+            }
+            offset = end;
+            if segment < 4 {
+                if offset >= chars.len() || chars[offset] != '-' {
+                    valid_uuid = false;
+                    break;
+                }
+                offset += 1;
+            }
+        }
+        if valid_uuid {
+            if offset == chars.len() || !chars[offset].is_ascii_hexdigit() {
+                count += 1;
+            }
+        }
+        if chars[i].is_ascii_hexdigit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            if i - start >= 32 {
+                count += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    count
 }
 
 fn consequential(text: &str) -> bool {
@@ -323,37 +381,13 @@ impl DecisionRequest {
                     "Use a named Markdown link such as [the relevant item](absolute-url).",
                 );
             }
-            let mut token = String::new();
-            let mut code = false;
-            for c in scanned.visible.chars().chain([' ']) {
-                if c == '`' {
-                    code = !code;
-                    token.clear();
-                    continue;
-                }
-                if code {
-                    continue;
-                }
-                if c.is_ascii_alphanumeric() || c == ':' || c == 'x' || c == '-' {
-                    token.push(c);
-                    continue;
-                }
-                if raw_id(
-                    token
-                        .strip_prefix("0x")
-                        .or_else(|| token.strip_prefix("sha256:"))
-                        .unwrap_or(&token),
-                ) || token.split('-').map(str::len).eq([8, 4, 4, 4, 12])
-                    && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-                {
-                    warn(
-                        "raw_id",
-                        path.into(),
-                        "This field contains a raw ID.",
-                        "Use a named Markdown link such as [the relevant item](absolute-url).",
-                    );
-                }
-                token.clear();
+            for _ in 0..raw_id_count(&scanned.visible) {
+                warn(
+                    "raw_id",
+                    path.into(),
+                    "This field contains a raw ID.",
+                    "Use a named Markdown link such as [the relevant item](absolute-url).",
+                );
             }
         }
         if !matches!(self.interaction, InteractionSpec::Artifact(_))
@@ -612,6 +646,14 @@ mod tests {
             (Some(format!("## Heading\n{long}")), false),
             (Some(format!("{long}\n- First")), false),
             (Some(format!("1. First\n{long}")), false),
+            (
+                Some(format!("[short](https://example.com/{})", "a".repeat(500))),
+                false,
+            ),
+            (
+                Some(format!("[{}](https://example.com)", "界".repeat(241))),
+                true,
+            ),
         ] {
             r.presentation.context = context;
             let expected = if warn { vec![warning.clone()] } else { vec![] };
@@ -621,6 +663,69 @@ mod tests {
                 "{:?}",
                 r.presentation.context
             );
+        }
+    }
+
+    #[test]
+    fn markdown_link_diagnostics_cover_visible_fields_and_ids() {
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        let hex = "0123456789abcdef0123456789abcdef01234567";
+        let values = [
+            (
+                "/presentation/question",
+                format!("See https://example.com and {uuid}"),
+            ),
+            ("/presentation/lead", format!("See id:{uuid}")),
+            ("/presentation/summary", format!("See commit:{hex}")),
+            ("/presentation/context", format!("See run-{hex}")),
+        ];
+        let mut r = choice();
+        r.presentation.question = values[0].1.clone();
+        r.presentation.lead = Some(values[1].1.clone());
+        r.presentation.summary = Some(values[2].1.clone());
+        r.presentation.context = Some(values[3].1.clone());
+        let warnings = r.quality_warnings();
+        for (path, _) in values {
+            assert!(
+                warnings.iter().any(|warning| warning.path == path),
+                "{path}"
+            );
+        }
+        assert!(warnings.iter().any(|warning| warning.code == "bare_url"));
+        assert!(warnings.iter().any(|warning| warning.code == "raw_id"));
+        assert!(warnings
+            .iter()
+            .all(|warning| warning.fix.contains("named Markdown link")));
+
+        for value in [
+            format!("0X{hex}"),
+            format!("sha512:{hex}{hex}{hex}"),
+            format!("{uuid}-retry"),
+        ] {
+            r.presentation.context = Some(value);
+            assert!(codes(&r).contains(&"raw_id"));
+        }
+        r.presentation.question = "Which interval?".into();
+        r.presentation.lead = Some("A concise lead.".into());
+        r.presentation.summary = Some("A concise summary.".into());
+        r.presentation.context = Some(format!("[the commit](https://example.com/{uuid})"));
+        assert!(!codes(&r).contains(&"raw_id"));
+        r.presentation.context = Some("[https://example.com](https://example.com)".into());
+        assert!(codes(&r).contains(&"bare_url"));
+        r.presentation.context = Some("[run](https://example.com".into());
+        assert!(codes(&r).contains(&"bare_url"));
+        for record in [
+            include_str!("../../../skills/meatbox/references/examples/artifact.json"),
+            include_str!("../../../skills/meatbox/references/examples/blinded_study.json"),
+            include_str!("../../../skills/meatbox/references/examples/media_review.json"),
+            include_str!("../../../skills/meatbox/references/examples/multi_select.json"),
+        ] {
+            let mut request: DecisionRequest = serde_json::from_str(record).unwrap();
+            request.presentation.question = "Choose an outcome.".into();
+            request.presentation.lead = Some("A lead.".into());
+            request.presentation.summary = Some("A summary.".into());
+            request.presentation.context = Some("https://example.com".into());
+            assert!(codes(&request).contains(&"bare_url"));
         }
     }
 
