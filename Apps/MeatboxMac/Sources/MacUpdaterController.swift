@@ -77,12 +77,14 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
             controller.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, _ in
                 Task { @MainActor in self?.updaterStateRevision &+= 1 }
             },
-            controller.updater.observe(\.automaticallyChecksForUpdates, options: [.new]) {
-                [weak self] _, _ in
+            controller.updater.observe(
+                \.automaticallyChecksForUpdates, options: [.new]
+            ) { [weak self] _, _ in
                 Task { @MainActor in self?.updaterStateRevision &+= 1 }
             },
-            controller.updater.observe(\.automaticallyDownloadsUpdates, options: [.new]) {
-                [weak self] _, _ in
+            controller.updater.observe(
+                \.automaticallyDownloadsUpdates, options: [.new]
+            ) { [weak self] _, _ in
                 Task { @MainActor in self?.updaterStateRevision &+= 1 }
             },
         ]
