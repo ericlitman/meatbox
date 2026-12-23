@@ -115,6 +115,15 @@ public struct NotificationServiceProcessor {
         self.now = now
     }
 
+    public func silences(_ alert: CloudAlertContent) -> Bool {
+        guard let alert = try? JSONDecoder().decode(CloudAlertEvent.self, from: alert.event),
+              let root = try? storage().root else { return false }
+        let account = AccountDirectory(root: root, accountId: alert.event.accountId)
+        let file = account.directory.appending(component: "inbox.json")
+        guard let cache = try? account.loadInbox(at: file) else { return false }
+        return cache.silences(alert.event.requestId, in: alert.projectId, at: now())
+    }
+
     public func process(
         _ event: NotificationEvent?, delivery: NotificationServiceDelivery,
         until limit: ContinuousClock.Instant

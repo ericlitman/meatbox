@@ -90,11 +90,15 @@ public extension NotificationController {
     }
 
     internal func receiveCloudAlert(
-        _ event: NotificationEvent, title: String, body: String
+        _ event: NotificationEvent, projectId: ProjectId?, title: String, body: String
     ) async -> Bool {
-        guard accepts(event), let store, store.freshness == .live,
-              store.cache.coversCursorAndVersion(of: event)
-        else { return policy.observe(event) }
+        guard accepts(event), let store else { return policy.observe(event) }
+        guard store.freshness == .live, store.cache.coversCursorAndVersion(of: event) else {
+            let silenced = projectId.map {
+                store.cache.silences(event.requestId, in: $0, at: now())
+            }
+            return silenced != true && policy.observe(event)
+        }
         return await foregroundPush(event, title: title, body: body)
     }
 

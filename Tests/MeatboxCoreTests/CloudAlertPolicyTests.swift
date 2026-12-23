@@ -73,11 +73,46 @@ struct CloudAlertPolicyTests {
         await harness.register()
         let event = NotificationEvent(request: harness.request, eventSeq: 1)
         #expect(harness.store.freshness != .live)
-        #expect(await harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
+        #expect(await harness.controller.receiveCloudAlert(event, projectId: nil, title: "Atelier",
+                                                           body: "text"))
         #expect(harness.center.refreshCalls == 0)
         #expect(await harness.refresh(for: event))
-        #expect(await !harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
+        #expect(await !harness.controller.receiveCloudAlert(event, projectId: nil, title: "Atelier",
+                                                            body: "text"))
         #expect(harness.center.alerts.isEmpty)
+    }
+
+    @Test(arguments: ["neither", "muted", "snoozed"]) @MainActor
+    func followsThePhonesOwnMutesWithoutAConnection(scenario: String) async throws {
+        let request = try mixedRequests()[1]
+        let account = request.authority.recipientId
+        let (requestId, projectId) = (request.identity.requestId, request.identity.projectId)
+        let fixture = try ServiceFixture()
+        var cache = InboxCache()
+        try cache.reset(snapshot([request], cursor: 1), account: account)
+        let content = try #require(try CloudAlertPolicy.content(
+            for: request, in: cache, account: account, since: .distantPast,
+            now: request.revision.updatedAt.date
+        ))
+        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let app = try SyncEngine(account: fixture.account, transport: fixture.transport)
+        let harness = try ControllerHarness()
+        switch scenario {
+        case "muted":
+            try await app.mute(projectId, muted: true)
+            try await harness.store.engine.mute(projectId, muted: true)
+        case "snoozed":
+            try await app.snooze(requestId, until: .distantFuture)
+            try await harness.store.engine.snooze(requestId, until: .distantFuture)
+        default: break
+        }
+        #expect(fixture.processor(probes).silences(content) == (scenario != "neither"))
+        try await harness.store.reloadFromDisk()
+        let event = NotificationEvent(request: request, eventSeq: 1)
+        #expect(harness.store.freshness != .live)
+        #expect(await harness.controller.receiveCloudAlert(
+            event, projectId: projectId, title: "Atelier", body: "text"
+        ) == (scenario == "neither"))
     }
 
     @Test @MainActor func staysQuietWhenTheInboxKnowsTheQuestionIsSettled() async throws {
@@ -86,6 +121,7 @@ struct CloudAlertPolicyTests {
         await harness.register()
         #expect(await harness.refresh())
         let event = NotificationEvent(request: request, eventSeq: 1)
-        #expect(await !harness.controller.receiveCloudAlert(event, title: "Atelier", body: "text"))
+        #expect(await !harness.controller.receiveCloudAlert(event, projectId: nil, title: "Atelier",
+                                                            body: "text"))
     }
 }

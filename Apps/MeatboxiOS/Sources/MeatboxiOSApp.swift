@@ -75,22 +75,29 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_: UIScene) {
-        guard let coordinator, coordinator.demo == nil, !coordinator.openingSample else { return }
+        guard let coordinator, !coordinator.showsSample else { return }
         Task {
             try? await coordinator.inbox?.reloadFromDisk()
             coordinator.startLiveSync()
         }
         coordinator.monitorApprovals()
-        Task {
-            await coordinator.cloudAlerts.activate()
-            await coordinator.notifications?.refreshStatus()
-        }
+        Task { await coordinator.activateCloudAlerts() }
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }
 }
 
 extension IOSAppCoordinator {
+    var showsSample: Bool {
+        demo != nil || openingSample
+    }
+
+    func activateCloudAlerts() async {
+        guard !showsSample else { return }
+        await cloudAlerts.activate(sounds: notifications?.state.soundsEnabled ?? true)
+        await notifications?.refreshStatus()
+    }
+
     func loadDemoFixtures() throws -> Bool {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "--demo-fixtures"),
@@ -148,6 +155,9 @@ private struct InboxRoot: View {
         }, set: { _ in })) { PairingPrompt(approval: app.approval) }
         .onChange(of: app.notifications?.route, initial: true) {
             app.followRoutes()
+        }
+        .onChange(of: app.notifications?.state.soundsEnabled) {
+            Task { await app.activateCloudAlerts() }
         }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {

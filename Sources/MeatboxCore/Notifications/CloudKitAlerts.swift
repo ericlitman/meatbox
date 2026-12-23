@@ -14,8 +14,12 @@ public enum CloudAlertPolicy {
                   for: event, activeAccountId: account, cache: cache, allowArtifacts: false,
                   now: now
               ) else { return nil }
-        return try CloudAlertContent(title: copy.title, body: copy.body,
-                                     event: JSONEncoder().encode(event))
+        return try CloudAlertContent(
+            title: copy.title, body: copy.body,
+            event: JSONEncoder().encode(CloudAlertEvent(
+                event: event, projectId: request.identity.projectId
+            ))
+        )
     }
 
     public static func key(for request: DecisionRequest) -> String {
@@ -33,6 +37,39 @@ public struct CloudAlertContent: Sendable {
     public let title: String
     public let body: String
     public let event: Data
+}
+
+struct CloudAlertEvent: Codable {
+    private enum CodingKeys: CodingKey {
+        case projectId
+    }
+
+    let event: NotificationEvent
+    let projectId: ProjectId
+
+    init(event: NotificationEvent, projectId: ProjectId) {
+        self.event = event
+        self.projectId = projectId
+    }
+
+    init(from decoder: any Decoder) throws {
+        event = try NotificationEvent(from: decoder)
+        projectId = try decoder.container(keyedBy: CodingKeys.self)
+            .decode(ProjectId.self, forKey: .projectId)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        try event.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(projectId, forKey: .projectId)
+    }
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: userInfo),
+              let alert = try? JSONDecoder().decode(Self.self, from: data)
+        else { return nil }
+        self = alert
+    }
 }
 
 public actor CloudKitAlerts {
@@ -75,25 +112,25 @@ public actor CloudKitAlerts {
         await (try? container.accountStatus()) == .available
     }
 
-    public func registerPhone() async throws {
+    public func registerPhone(sounds: Bool) async throws {
         _ = try await database.save(CKRecordZone(zoneID: Self.zone))
         do {
-            try await subscribe()
+            try await subscribe(sounds: sounds)
         } catch let error as CKError where error.code == .unknownItem {
             // CloudKit rejects a subscription to a record type that no record has used yet.
             try await create(CKRecord(recordType: "Alert", recordID: Self.placeholder))
-            try await subscribe()
+            try await subscribe(sounds: sounds)
         }
         let phone = CKRecord(recordType: "Phone", recordID: Self.phone)
         phone["firstSavedAt"] = Date()
         try await create(phone)
     }
 
-    private func subscribe() async throws {
+    private func subscribe(sounds: Bool) async throws {
         let info = CKSubscription.NotificationInfo()
         info.title = "Meatbox"
         info.alertBody = "New decision waiting"
-        info.soundName = "default"
+        info.soundName = sounds ? "default" : nil
         info.shouldSendMutableContent = true
         let query = CKQuerySubscription(
             recordType: "Alert", predicate: NSPredicate(value: true),

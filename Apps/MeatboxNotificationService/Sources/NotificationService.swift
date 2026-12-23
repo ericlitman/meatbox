@@ -58,6 +58,9 @@ final class NotificationService: UNNotificationServiceExtension {
             content.title = alert.title
             content.body = alert.body
             content.userInfo.merge(event) { $1 }
+            if await NotificationServiceProcessor().silences(alert) {
+                content.sound = nil
+            }
             contentHandler(content)
         }
     }
