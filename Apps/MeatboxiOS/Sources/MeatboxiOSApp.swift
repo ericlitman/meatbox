@@ -92,9 +92,15 @@ extension IOSAppCoordinator {
         demo != nil || openingSample
     }
 
+    func shareSounds(_ enabled: Bool) {
+        do { try storage?.silenceAlerts(!enabled) } catch {
+            CloudKitAlerts.log.error("Sharing the sound choice failed: \(error)")
+        }
+    }
+
     func activateCloudAlerts() async {
         guard !showsSample else { return }
-        await cloudAlerts.activate(sounds: notifications?.state.soundsEnabled ?? true)
+        await cloudAlerts.activate()
         await notifications?.refreshStatus()
     }
 
@@ -156,8 +162,10 @@ private struct InboxRoot: View {
         .onChange(of: app.notifications?.route, initial: true) {
             app.followRoutes()
         }
-        .onChange(of: app.notifications?.state.soundsEnabled) {
-            Task { await app.activateCloudAlerts() }
+        .onChange(of: app.notifications?.state.soundsEnabled, initial: true) { _, enabled in
+            if let enabled {
+                app.shareSounds(enabled)
+            }
         }
         .alert("Meatbox", isPresented: Binding(
             get: { app.error != nil }, set: {

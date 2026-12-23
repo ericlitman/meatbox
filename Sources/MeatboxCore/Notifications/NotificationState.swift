@@ -159,7 +159,7 @@ public extension NotificationState {
         guard let capability else { return "Couldn’t register" }
         guard serverSending else {
             switch cloudAlerts {
-            case .available: return "Alerts on"
+            case .available: return "Alerts come from your Mac"
             case .unavailable: return "Sign in to iCloud to get alerts"
             case .failed: return "Couldn’t save to iCloud"
             case .notConfigured: return "This server isn’t sending alerts"

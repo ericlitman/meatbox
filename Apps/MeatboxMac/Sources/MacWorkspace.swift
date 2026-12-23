@@ -155,15 +155,9 @@ final class MacWorkspace {
                 try await store.refresh(for: event)
                 refreshed = true
                 if let current, let transport {
-                    cloudSync = Task { [cloudSync] in
-                        await cloudSync?.value
-                        do {
-                            try await syncCloudAlerts(from: store, for: current.id, over: transport)
-                            cloudStorageIsFull = false
-                        } catch {
-                            CloudKitAlerts.log.error("Sending alerts failed: \(error)")
-                            reportFullCloudStorage(error)
-                        }
+                    updateCloudAlerts { [self] in
+                        try await syncCloudAlerts(from: store, for: current.id, over: transport)
+                        cloudStorageIsFull = false
                     }
                 }
             } catch {
@@ -185,10 +179,32 @@ final class MacWorkspace {
         return refreshed
     }
 
+    private func updateCloudAlerts(_ update: @escaping @MainActor () async throws -> Void) {
+        cloudSync = Task { [cloudSync] in
+            await cloudSync?.value
+            do { try await update() } catch {
+                CloudKitAlerts.log.error("Updating alerts failed: \(error)")
+                reportFullCloudStorage(error)
+            }
+        }
+    }
+
     private func reportFullCloudStorage(_ error: any Error) {
         guard CloudKitAlerts.storageIsFull(error), !cloudStorageIsFull else { return }
         cloudStorageIsFull = true
         message = "iCloud is full. Your iPhone won’t get alerts."
+    }
+
+    /// CloudKit sends the iPhone's alerts to every Mac that takes remote notifications.
+    private func takeRemoteNotifications(_ taken: Bool) {
+        let app = NSApplication.shared
+        guard notifications?.state.registration == .registered,
+              app.isRegisteredForRemoteNotifications != taken else { return }
+        if taken {
+            app.registerForRemoteNotifications()
+        } else {
+            app.unregisterForRemoteNotifications()
+        }
     }
 
     private func syncCloudAlerts(
@@ -196,6 +212,7 @@ final class MacWorkspace {
     ) async throws {
         guard let cloudAlerts else { return }
         let serverSendsAlerts = try await transport.notificationStatus().pushAvailable
+        takeRemoteNotifications(serverSendsAlerts)
         guard try await cloudAlerts.sync(store.cache, account: account,
                                          serverSendsAlerts: serverSendsAlerts),
             !UserDefaults.standard.bool(forKey: "openedAtLoginForAlerts") else { return }
@@ -392,6 +409,9 @@ extension MacWorkspace {
         try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
         try save(accounts.filter { $0.id != current.id })
+        updateCloudAlerts { [cloudAlerts] in
+            try await cloudAlerts?.deleteAlerts(for: current.id)
+        }
         if let next = accounts.first {
             try await activate(next)
         }

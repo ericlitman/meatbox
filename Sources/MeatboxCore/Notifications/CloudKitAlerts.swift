@@ -75,7 +75,6 @@ struct CloudAlertEvent: Codable {
 public actor CloudKitAlerts {
     public static let log = Logger(subsystem: "Meatbox", category: "CloudAlerts")
     private static let zone = CKRecordZone.ID(zoneName: "Alerts")
-    private static let phone = CKRecord.ID(recordName: "phone", zoneID: zone)
     private static let placeholder = CKRecord.ID(recordName: "placeholder", zoneID: zone)
     private static let subscription = "alert"
     private static let staleZone: [CKError.Code] = [
@@ -108,29 +107,43 @@ public actor CloudKitAlerts {
         (error as? CKError)?.code == .quotaExceeded
     }
 
+    public static func isDeleted(_ error: any Error) -> Bool {
+        (error as? CKError)?.code == .unknownItem
+    }
+
     public func available() async -> Bool {
         await (try? container.accountStatus()) == .available
     }
 
-    public func registerPhone(sounds: Bool) async throws {
+    public func registerPhone(_ device: DeviceId) async throws {
         _ = try await database.save(CKRecordZone(zoneID: Self.zone))
         do {
-            try await subscribe(sounds: sounds)
+            try await subscribe()
         } catch let error as CKError where error.code == .unknownItem {
             // CloudKit rejects a subscription to a record type that no record has used yet.
             try await create(CKRecord(recordType: "Alert", recordID: Self.placeholder))
-            try await subscribe(sounds: sounds)
+            try await subscribe()
         }
-        let phone = CKRecord(recordType: "Phone", recordID: Self.phone)
+        let phone = CKRecord(recordType: "Phone", recordID: Self.phone(device))
         phone["firstSavedAt"] = Date()
         try await create(phone)
     }
 
-    private func subscribe(sounds: Bool) async throws {
+    public func withdrawPhone(_ device: DeviceId) async throws {
+        do {
+            try await database.deleteRecord(withID: Self.phone(device))
+        } catch let error as CKError where Self.staleZone.contains(error.code) {}
+    }
+
+    private static func phone(_ device: DeviceId) -> CKRecord.ID {
+        CKRecord.ID(recordName: device.stringValue, zoneID: zone)
+    }
+
+    private func subscribe() async throws {
         let info = CKSubscription.NotificationInfo()
         info.title = "Meatbox"
         info.alertBody = "New decision waiting"
-        info.soundName = sounds ? "default" : nil
+        info.soundName = "default"
         info.shouldSendMutableContent = true
         let query = CKQuerySubscription(
             recordType: "Alert", predicate: NSPredicate(value: true),
@@ -167,22 +180,11 @@ public actor CloudKitAlerts {
     public func sync(
         _ cache: InboxCache, account: AccountId, serverSendsAlerts: Bool
     ) async throws -> Bool {
-        do {
-            try await pull()
-        } catch let error as CKError where Self.staleZone.contains(error.code) {
-            records = [:]
-            token = nil
-            return false
-        }
+        try await pull()
         let now = Date()
-        guard let since = records[Self.phone.recordName]?["firstSavedAt"] as? Date
-        else { return false }
-        for record in records.values {
-            guard let event = record.encryptedValues["event"] as Data?,
-                  try cache.settles(JSONDecoder().decode(NotificationEvent.self, from: event),
-                                    at: now) else { continue }
-            try await database.deleteRecord(withID: record.recordID)
-        }
+        let since = records.values.compactMap { $0["firstSavedAt"] as? Date }.min()
+        try await deleteAlerts { since == nil || cache.settles($0, at: now) }
+        guard let since else { return false }
         for request in cache.requests.values where !serverSendsAlerts {
             let name = CloudAlertPolicy.key(for: request)
             guard !announced.contains(name), let content = try CloudAlertPolicy.content(
@@ -191,6 +193,20 @@ public actor CloudKitAlerts {
             try await create(alert(content, name: name))
         }
         return !serverSendsAlerts
+    }
+
+    public func deleteAlerts(for account: AccountId) async throws {
+        try await pull()
+        try await deleteAlerts { $0.accountId == account }
+    }
+
+    private func deleteAlerts(where obsolete: (NotificationEvent) -> Bool) async throws {
+        for record in records.values {
+            guard let event = record.encryptedValues["event"] as Data?,
+                  try obsolete(JSONDecoder().decode(NotificationEvent.self, from: event))
+            else { continue }
+            try await database.deleteRecord(withID: record.recordID)
+        }
     }
 
     private func alert(_ content: CloudAlertContent, name: String) -> CKRecord {
@@ -211,6 +227,15 @@ public actor CloudKitAlerts {
     }
 
     private func pull() async throws {
+        do {
+            try await pullChanges()
+        } catch let error as CKError where Self.staleZone.contains(error.code) {
+            records = [:]
+            token = nil
+        }
+    }
+
+    private func pullChanges() async throws {
         while true {
             let page = try await database.recordZoneChanges(inZoneWith: Self.zone, since: token)
             for result in page.modificationResultsByID.values {

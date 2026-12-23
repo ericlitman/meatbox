@@ -111,7 +111,8 @@ The reason is empty when Apple accepts the alert or supplies no readable reason.
 
 Without an APNs key on the server, the Mac app can send alerts through the user's own private
 iCloud database. The iPhone needs no connection to the server. Both devices must use the same
-Apple Account, and the Mac app must be running.
+Apple Account, and the Mac app must be running. The Mac app sends alerts for the account that it
+has open, and the iPhone shows them even if it has no account or a different one.
 
 Create an iCloud container and enable iCloud with CloudKit for `.mac`, `.ios` and
 `.ios.notification-service`. Refresh their profiles. Set these values.
@@ -126,7 +127,7 @@ MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/Meatb
 A development build creates the record types on first use. Deploy the schema to Production in
 CloudKit Console before you distribute a build. In GitHub Actions, set the repository variable
 `MEATBOX_ICLOUD_CONTAINER`, and the workflows select these files and the Production environment.
-With the container empty, the apps never contact iCloud.
+With the container empty, the apps do not use CloudKit.
 
 ## T3 delivery on Mac
 

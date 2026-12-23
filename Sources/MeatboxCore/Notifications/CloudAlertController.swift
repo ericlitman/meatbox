@@ -14,16 +14,16 @@ public final class CloudAlertController {
         self.register = register
     }
 
-    public func activate(sounds: Bool) async {
+    public func activate() async {
         let next = Task { [activation] in
             await activation?.value
-            await registerAndClear(sounds: sounds)
+            await registerAndClear()
         }
         activation = next
         await next.value
     }
 
-    private func registerAndClear(sounds: Bool) async {
+    private func registerAndClear() async {
         guard let alerts else { return }
         guard await alerts.available() else {
             availability = .unavailable
@@ -35,10 +35,14 @@ public final class CloudAlertController {
         if allowed == true {
             register()
             do {
-                try await alerts.registerPhone(sounds: sounds)
+                try await alerts.registerPhone(.installed())
                 registered = true
             } catch {
                 CloudKitAlerts.log.error("Registering for alerts failed: \(error)")
+            }
+        } else if allowed == false {
+            do { try await alerts.withdrawPhone(.installed()) } catch {
+                CloudKitAlerts.log.error("Withdrawing from alerts failed: \(error)")
             }
         }
         availability = registered ? .available : .failed

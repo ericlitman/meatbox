@@ -47,17 +47,22 @@ final class NotificationService: UNNotificationServiceExtension {
     ) {
         nonisolated(unsafe) let original = request.content
         Task {
-            guard let alert = try? await CloudKitAlerts()?.content(for: name),
-                  let event = try? JSONSerialization.jsonObject(with: alert.event)
-                  as? [String: Any],
-                  let content = original.mutableCopy() as? UNMutableNotificationContent
-            else {
-                contentHandler(original)
-                return
+            let content = original.mutableCopy() as? UNMutableNotificationContent
+                ?? UNMutableNotificationContent()
+            var alert: CloudAlertContent?
+            do { alert = try await CloudKitAlerts()?.content(for: name) } catch {
+                CloudKitAlerts.log.error("Reading an alert failed: \(error)")
+                if CloudKitAlerts.isDeleted(error) {
+                    content.body = "No longer active"
+                    content.sound = nil
+                }
             }
-            content.title = alert.title
-            content.body = alert.body
-            content.userInfo.merge(event) { $1 }
+            if let alert {
+                content.title = alert.title
+                content.body = alert.body
+                let event = try? JSONSerialization.jsonObject(with: alert.event)
+                content.userInfo.merge(event as? [String: Any] ?? [:]) { $1 }
+            }
             if await NotificationServiceProcessor().silences(alert) {
                 content.sound = nil
             }

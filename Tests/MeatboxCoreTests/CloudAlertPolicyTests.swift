@@ -115,6 +115,17 @@ struct CloudAlertPolicyTests {
         ) == (scenario == "neither"))
     }
 
+    @Test @MainActor func followsThePhonesSoundChoiceWithoutReadingTheQuestion() throws {
+        let fixture = try ServiceFixture()
+        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let processor = fixture.processor(probes)
+        #expect(!processor.silences(nil))
+        try fixture.storage.silenceAlerts(true)
+        #expect(processor.silences(nil))
+        try fixture.storage.silenceAlerts(false)
+        #expect(!processor.silences(nil))
+    }
+
     @Test @MainActor func staysQuietWhenTheInboxKnowsTheQuestionIsSettled() async throws {
         let request = try mixedRequests()[1]
         let harness = try ControllerHarness([request.updating(.answered)], cursor: 2)
