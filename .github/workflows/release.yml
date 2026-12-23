@@ -552,8 +552,11 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern Meatbox.dmg
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern appcast.xml
           grep -E '  Meatbox[.]dmg$' SHA256SUMS.txt > dmg.sha256
+          grep -E '  appcast[.]xml$' SHA256SUMS.txt > appcast.sha256
           [ "$(wc -l < dmg.sha256)" -eq 1 ]
+          [ "$(wc -l < appcast.sha256)" -eq 1 ]
           shasum -a 256 -c dmg.sha256
+          shasum -a 256 -c appcast.sha256
           xcrun stapler validate Meatbox.dmg
           spctl -a -t open --context context:primary-signature -v Meatbox.dmg
           "$GITHUB_WORKSPACE/scripts/apple-signing.sh" verify-appcast appcast.xml Meatbox.dmg \
