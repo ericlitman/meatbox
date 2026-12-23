@@ -163,7 +163,6 @@ func copy(_ url: URL) {
 
 struct RequestLinks: View {
     let request: DecisionRequest
-
     var body: some View {
         if let url = try? InboxActionController.copyLink(for: request) {
             Button("Copy request link", systemImage: "link") { copy(url) }
@@ -343,7 +342,9 @@ struct ProjectLine: View {
 private struct CardLinksModifier: ViewModifier {
     @Environment(\.openURL) private var parentOpenURL
     @State private var failed: URL?
-    @State private var openTask: Task<Void, Never>? func body(content: Content) -> some View {
+    @State private var openTask: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
                 guard BackgroundRun.validAbsoluteURL(url) else { return .discarded }

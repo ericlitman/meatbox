@@ -150,9 +150,15 @@ fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
                     }
                     if end < chars.len() {
                         let destination: String = chars[close + 2..end].iter().collect();
-                        if absolute_url(&destination).is_some() {
-                            let label: String = chars[i + 1..close].iter().collect();
-                            out.visible.push_str(&label);
+                        let label: String = chars[i + 1..close].iter().collect();
+                        let label = label.trim();
+                        let valid_label = !label.is_empty()
+                            && !label.contains(['[', ']'])
+                            && !label.contains(['\n', '\r']);
+                        if valid_label && absolute_url(&destination).is_some() {
+                            let label_scan = scan_visible_markdown(label);
+                            out.visible.push_str(&label_scan.visible);
+                            out.bare_urls.extend(label_scan.bare_urls);
                             i = end + 1;
                             continue;
                         }
@@ -509,6 +515,7 @@ impl DecisionRequest {
 
 #[cfg(test)]
 mod tests {
+    use super::scan_visible_markdown;
     use crate::*;
     use serde_json::json;
 
@@ -525,6 +532,28 @@ mod tests {
 
     fn codes(r: &DecisionRequest) -> Vec<&'static str> {
         r.quality_warnings().into_iter().map(|w| w.code).collect()
+    }
+
+    #[test]
+    fn malformed_named_links_keep_visible_urls() {
+        for source in [
+            "[](https://valid.example)",
+            "[https://example.com](https://valid.example)",
+            "[see [https://example.com](https://valid.example)",
+        ] {
+            let scanned = scan_visible_markdown(source);
+            assert!(
+                scanned
+                    .bare_urls
+                    .iter()
+                    .any(|url| url == "https://valid.example")
+                    || scanned
+                        .bare_urls
+                        .iter()
+                        .any(|url| url == "https://example.com"),
+                "{source}"
+            );
+        }
     }
 
     #[test]
