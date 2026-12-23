@@ -34,6 +34,9 @@ public actor CloudKitAlerts {
     private static let zone = CKRecordZone.ID(zoneName: "Alerts")
     private static let phone = CKRecord.ID(recordName: "phone", zoneID: zone)
     private static let subscription = "alert"
+    private static let staleZone: [CKError.Code] = [
+        .zoneNotFound, .userDeletedZone, .changeTokenExpired,
+    ]
 
     private let container: CKContainer
     private var records: [String: CKRecord] = [:]
@@ -95,16 +98,15 @@ public actor CloudKitAlerts {
     }
 
     /// Returns whether a phone has asked for alerts.
-    public func sync(_ cache: InboxCache, account: AccountId, now: Date = Date()) async throws
-        -> Bool
-    {
-        do { try await pull() } catch let error as CKError
-            where [.zoneNotFound, .userDeletedZone, .changeTokenExpired].contains(error.code)
-        {
+    public func sync(_ cache: InboxCache, account: AccountId) async throws -> Bool {
+        do {
+            try await pull()
+        } catch let error as CKError where Self.staleZone.contains(error.code) {
             records = [:]
             token = nil
             return false
         }
+        let now = Date()
         guard let since = records[Self.phone.recordName]?["firstSavedAt"] as? Date
         else { return false }
         let requests = cache.requests.values
@@ -115,9 +117,10 @@ public actor CloudKitAlerts {
         for (name, request) in current where records[name] == nil {
             try await create(alert(request, name: name, cursor: cache.cursor ?? 0))
         }
-        for (name, record) in records
-            where record["account"] == account.stringValue && current[name] == nil
-        {
+        let past = records.filter { name, record in
+            record["account"] == account.stringValue && current[name] == nil
+        }
+        for record in past.values {
             if let settled = record["settledAt"] as? Date {
                 if now.timeIntervalSince(settled) > 86400 {
                     try await database.deleteRecord(withID: record.recordID)
@@ -130,9 +133,9 @@ public actor CloudKitAlerts {
         return true
     }
 
-    private func alert(_ request: DecisionRequest, name: String, cursor: UInt64) throws
-        -> CKRecord
-    {
+    private func alert(
+        _ request: DecisionRequest, name: String, cursor: UInt64
+    ) throws -> CKRecord {
         let record = CKRecord(recordType: "Alert",
                               recordID: CKRecord.ID(recordName: name, zoneID: Self.zone))
         let artifact = if case .artifact = request.interaction {

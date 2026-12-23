@@ -22,9 +22,8 @@ public final class CloudAlertController {
         }
         availability = .available
         let center = UNUserNotificationCenter.current()
-        if !registered,
-           await (try? center.requestAuthorization(options: [.alert, .sound, .badge])) == true
-        {
+        let allowed = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        if allowed == true, !registered {
             register()
             do {
                 try await alerts.registerPhone()
