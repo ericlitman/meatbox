@@ -648,8 +648,13 @@ fn creation_examples() {
         assert_eq!(checked["issues"], json!([]), "{name}");
         assert_eq!(checked["warnings"], json!([]), "{name}");
         let files = checked["files"].as_array().unwrap();
-        let items = manifest["evidence"]["attachments"].as_array().unwrap();
-        assert_eq!(files.len(), items.len());
+        let items = manifest["evidence"]["attachments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if name != "before_after" {
+            assert_eq!(files.len(), items.len());
+        }
         let interaction = &manifest["interaction"];
         let choices = &interaction["choices"];
         let nonblank = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
@@ -664,7 +669,11 @@ fn creation_examples() {
                 assert!(nonblank(&interaction["recommendedChoiceId"]));
                 assert!(files.is_empty());
             }
-            "before_after" | "phone_desktop" => {
+            "before_after" => {
+                assert_eq!(files.len(), 2);
+                assert!(manifest["comparisons"].is_array());
+            }
+            "phone_desktop" => {
                 let count = if name == "before_after" { 1 } else { 2 };
                 let pairs = interaction["comparisonManifest"]["pairs"]
                     .as_array()
@@ -995,7 +1004,8 @@ async fn local_html_attachments() {
             "vague_question",
             "generated_filename",
             "repeated_effect",
-            "repeated_effect"
+            "repeated_effect",
+            "embedded_brief_images"
         ]
     );
     let request = &ask["request"];
@@ -1012,10 +1022,6 @@ async fn local_html_attachments() {
     assert_eq!(
         call(&["check", "--file", "input.json", "--html-source"])["files"],
         json!([])
-    );
-    assert_eq!(
-        call(&["check", "--file", "input.json"])["warnings"],
-        ask["warnings"]
     );
     for flag in [
         "--lead",

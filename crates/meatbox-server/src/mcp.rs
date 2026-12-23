@@ -97,12 +97,13 @@ fn manifest_schema(revision: bool) -> Value {
         .as_object_mut()
         .unwrap()
         .extend(specialized.as_object().unwrap().clone());
-    let mut properties = json!({"schemaVersion":integer,"project":text,
+    let comparisons = json!({"type":"array","items":{"type":"object","required":["name","before","after","changes"],"properties":{"name":text,"before":text,"after":text,"changes":text}}});
+    let mut properties = json!({"schemaVersion":integer,"project":text,"comparisons":comparisons,
         "presentation":presentation,"interaction":interaction,"requiredFeatures":strings,
         "explicitProjectConfirmed":boolean,"expiresAt":text,"contentDigest":text,
         "evidence":{"type":"object","properties":{"declaredItemCount":integer,
             "attachments":{"type":"array","items":attachment}}}});
-    let mut required = vec!["presentation", "evidence", "interaction"];
+    let mut required = vec!["presentation", "interaction"];
     if revision {
         properties["changeSummary"] = text;
         properties["invalidatedIds"] = strings;
@@ -402,12 +403,7 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 )
             });
             let (data, failed) = match outcome {
-                Ok(mut v) => {
-                    if matches!(name, "ask" | "revise") {
-                        v["warnings"] = warnings(&v);
-                    }
-                    (v, false)
-                }
+                Ok(v) => (v, false),
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
                 Err(Error(_, code, mut details)) => {
                     details["code"] = json!(code);
@@ -623,9 +619,40 @@ impl Session<'_> {
                 .unwrap_or(json!("check"));
             let mut result =
                 inbox::create_request(conn, account, caller, input, Some(files), check)?;
+            if let Ok(request) =
+                serde_json::from_value::<meatbox_core::DecisionRequest>(result["request"].clone())
+            {
+                let html_warnings = result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|warning| {
+                        let code = warning["code"].as_str()?;
+                        let path = warning["path"].as_str()?.to_owned();
+                        Some(match code {
+                            "embedded_brief_images" => meatbox_core::QualityWarning {
+                                code: "embedded_brief_images",
+                                path,
+                                message: "The HTML brief embeds multiple images.",
+                                fix: "Attach the images as files and use comparisons for before/after pairs.",
+                            },
+                            "linked_brief_images" => meatbox_core::QualityWarning {
+                                code: "linked_brief_images",
+                                path,
+                                message: "Linked HTTPS images can change or disappear after the decision.",
+                                fix: "Attach linked images as files when they are evidence, using comparisons for before/after pairs.",
+                            },
+                            _ => return None,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                result["warnings"] = json!(
+                    meatbox_core::AuthoringDiagnostics::collect(&request, html_warnings).warnings
+                );
+            }
             if check {
                 return Ok(json!({"pass":true,"issues":[],"resolvedProject":project,
-                "warnings":warnings(&result),
+                "warnings":result.get("warnings").cloned().unwrap_or_else(|| warnings(&result)),
                 "attachments":result["request"]["evidence"]["attachments"],
                 "routeReady":ready}));
             }
@@ -640,7 +667,20 @@ impl Session<'_> {
             if result["published"] == false && result["state"] == "staged" {
                 if ready {
                     let revision = json!({"revision":result["revision"]});
-                    return inbox::publish_request(conn, account, caller, rid, revision, None);
+                    let mut published =
+                        inbox::publish_request(conn, account, caller, rid, revision, None)?;
+                    if let Ok(request) = serde_json::from_value::<meatbox_core::DecisionRequest>(
+                        published["request"].clone(),
+                    ) {
+                        published["warnings"] = json!(
+                            meatbox_core::AuthoringDiagnostics::collect(
+                                &request,
+                                blobs::html_brief_warnings(conn, account, &request)
+                            )
+                            .warnings
+                        );
+                    }
+                    return Ok(published);
                 }
                 setup(&mut result, origin.is_some())?;
             }
@@ -671,6 +711,15 @@ impl Session<'_> {
             "revise" => {
                 let mut result =
                     inbox::revise_request(conn, account, caller, &rid, args, Some(files))?;
+                let request: meatbox_core::DecisionRequest =
+                    serde_json::from_value(result["request"].clone()).map_err(|_| INTERNAL)?;
+                result["warnings"] = json!(
+                    meatbox_core::AuthoringDiagnostics::collect(
+                        &request,
+                        blobs::html_brief_warnings(conn, account, &request)
+                    )
+                    .warnings
+                );
                 if result["state"] == "staged" {
                     let outbound = !self
                         .t3_projects(result["projectId"].as_str().ok_or(INTERNAL)?)?

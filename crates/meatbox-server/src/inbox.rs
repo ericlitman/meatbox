@@ -509,11 +509,11 @@ pub(super) fn create_request(
     conn: &Connection,
     account: &Account,
     caller: &Credential,
-    input: Value,
+    mut input: Value,
     inline: Option<Vec<blobs::Inline>>,
     check: bool,
 ) -> Result<Value> {
-    let key = input["idempotencyKey"].as_str().ok_or(INVALID)?;
+    let key = input["idempotencyKey"].as_str().ok_or(INVALID)?.to_owned();
     let mut normalized;
     let replay_input = if inline.is_some() {
         normalized = input.clone();
@@ -522,7 +522,7 @@ pub(super) fn create_request(
     } else {
         &input
     };
-    let replay = Replay::new(account, caller, "create", key, replay_input)?;
+    let replay = Replay::new(account, caller, "create", &key, replay_input)?;
     if !check {
         if let Some(mut response) = replay.read(conn, "replayed")? {
             if response["published"] == false {
@@ -536,6 +536,13 @@ pub(super) fn create_request(
                 )?;
                 response = receipt(&current);
                 response["replayed"] = json!(true);
+                response["warnings"] = json!(
+                    meatbox_core::AuthoringDiagnostics::collect(
+                        &current,
+                        blobs::html_brief_warnings(conn, account, &current),
+                    )
+                    .warnings
+                );
                 response["published"] = json!(published);
                 let staged = current.revision.state == RequestState::Staged
                     && !matches!(current.interaction, InteractionSpec::Artifact(_));
@@ -552,13 +559,31 @@ pub(super) fn create_request(
                 }
             } else {
                 ensure_links(&mut response, &account.account_id)?;
+                if let Ok(current) =
+                    serde_json::from_value::<DecisionRequest>(response["request"].clone())
+                {
+                    response["warnings"] = json!(
+                        meatbox_core::AuthoringDiagnostics::collect(
+                            &current,
+                            blobs::html_brief_warnings(conn, account, &current),
+                        )
+                        .warnings
+                    );
+                }
             }
             return Ok(response);
         }
     }
-    let kind = input["interaction"]["kind"].as_str().ok_or(INVALID)?;
-    caller.operation(kind)?;
-    let project = resolve(conn, account, caller, &input, kind)?;
+    let kind = input["interaction"]["kind"]
+        .as_str()
+        .ok_or(INVALID)?
+        .to_owned();
+    caller.operation(&kind)?;
+    let project = resolve(conn, account, caller, &input, &kind)?;
+    if input.get("evidence").is_none() {
+        input["evidence"] = json!({"attachments":[]});
+    }
+    blobs::expand_comparisons(conn, account, caller, &project.project_id, &mut input)?;
     let mut state = match input["mode"].as_str() {
         Some("staged") => RequestState::Staged,
         Some("publish") => published_state(&input["interaction"]["kind"]),
@@ -628,11 +653,15 @@ pub(super) fn create_request(
             "authority":{"recipientId":account.account_id,"publisherId":caller.credential_id},
             "presentation":{"projectDisplay":project.display_name},"returnRoute":route});
     let request = build(raw, &input, at)?;
+    let mut html_warnings = Vec::new();
     if let Some(files) = inline {
+        html_warnings = blobs::inspect_html_briefs(conn, account, &request, &files)?;
         blobs::verify_inline(conn, account, &request, files, check)?;
     }
     if check {
-        return Ok(receipt(&request));
+        let mut result = receipt(&request);
+        result["warnings"] = json!(html_warnings);
+        return Ok(result);
     }
     conn.execute(
         "INSERT INTO requests(request_id,account_id,project_id,publisher_id,conversation_id,
@@ -651,7 +680,11 @@ pub(super) fn create_request(
     if setup {
         result["routeReady"] = json!(false);
     }
-    replay.save(conn, &project.project_id, result)
+    let mut saved = result.clone();
+    saved.as_object_mut().unwrap().remove("warnings");
+    let mut result = replay.save(conn, &project.project_id, saved)?;
+    result["warnings"] = json!(html_warnings);
+    Ok(result)
 }
 
 fn t3_link(route: &core::ReturnRoute) -> Option<&str> {
@@ -886,6 +919,16 @@ pub(super) fn revise_request(
         if r.authority.explicit_project_confirmed {
             manifest["explicitProjectConfirmed"] = json!(true);
         }
+        if manifest.get("evidence").is_none() {
+            manifest["evidence"] = json!({"attachments":[]});
+        }
+        blobs::expand_comparisons(
+            conn,
+            account,
+            caller,
+            r.identity.project_id.as_str(),
+            &mut manifest,
+        )?;
         build(raw, &manifest, clock()?)?
     };
     let kind = &json!(replacement.interaction)["kind"];
@@ -954,7 +997,9 @@ pub(super) fn revise_request(
     )
     .map_err(Error::validation)?;
     if let Some(files) = inline {
+        let warnings = blobs::inspect_html_briefs(conn, account, &r, &files)?;
         blobs::verify_inline(conn, account, &r, files, false)?;
+        let _ = warnings;
     }
     conn.execute(
         "UPDATE requests SET current_revision=? WHERE request_id=?",

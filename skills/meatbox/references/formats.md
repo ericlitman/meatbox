@@ -199,6 +199,13 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 ## Visual evidence
 
+For a before/after pair, prefer the concise `comparisons` form. In a CLI manifest use
+`{"name":"Phone","before":"phone-weekly.png","after":"phone-daily.png","changes":"Daily labels expose the outage."}`.
+In MCP, upload each file with `prepare_upload` and use its `sha256:` digest in the same four fields.
+Meatbox derives attachment IDs, labels, descriptions, dimensions, `declaredItemCount` and
+`comparisonManifest`. There is no layout option. Use the full `comparisonManifest` form for
+exceptions or missing sides.
+
 For competing designs, give each choice a name and point its `attachmentIds` at its images.
 For a change over time, use `interaction.comparisonManifest.pairs`. Each pair has a unique
 `id`, a `name`, `beforeAttachmentId`, `afterAttachmentId` and `isException`. Explain an
@@ -217,6 +224,9 @@ screenshots. See the [phone and desktop example](examples/create/phone_desktop.j
 
 Attach self-contained UTF-8 HTML as `text/html`. Put a viewport declaration in `<head>`.
 Keep answer controls native. iOS renders HTML briefs directly, inline and full screen.
+Images with `http`, `file` or relative addresses cannot load and fail `check`. HTTPS images pass
+with a warning. Attach evidence images as files and use `comparisons` for pairs. iPhone briefs
+are limited to 8 MiB.
 On Mac, `webBrief.minimumWidthPt` sizes desktop inspection in points. Set `desktopPreferred`
 to true for a desktop review. A focus proposal must match an entry in `allowedFocusIds`
 exactly. Use `[]` without focus proposals. See the [themed table](examples/create/comparison.html).
@@ -264,6 +274,8 @@ Repeat `--issue 'LABEL|TITLE|URL'` or `--pr 'LABEL|URL'` to append links to a re
 including one read from a file. Either flag accepts an optional title.
 Use `--note-required` to require a nonblank `note` with `selectedChoiceId`. An allowed
 `customResponse` stands alone. Use `meatbox answer <request-id> --choice d --note 'Keep weekends.'`.
+Repeat `--compare 'NAME|BEFORE|AFTER|CHANGES'` for local before/after files. Use
+`meatbox example before_after` (or `comparisons`) for the concise form.
 
 Choice and response answers may include an ordered `attachments` array. Each entry contains
 `digest` (`sha256:` plus 64 lowercase hex digits), `filename`, `mediaType` and `byteSize`.

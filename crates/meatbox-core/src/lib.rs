@@ -4,10 +4,12 @@ pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7420";
 
 mod answer_payload;
 mod answers;
+pub mod comparisons;
 mod compatibility;
 mod decision_request;
 mod digest;
 mod events;
+pub mod html_brief;
 mod interaction_spec;
 mod lifecycle;
 mod primitives;
@@ -22,7 +24,7 @@ pub use digest::*;
 pub use events::*;
 pub use interaction_spec::*;
 pub use primitives::*;
-pub use quality::QualityWarning;
+pub use quality::{AuthoringDiagnostics, QualityWarning};
 pub use validate::*;
 
 pub mod migration;

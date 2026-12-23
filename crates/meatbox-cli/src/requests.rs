@@ -185,14 +185,15 @@ impl Command {
                     )
                     .into());
                 }
-                let replacement =
+                let (replacement, html_warnings) =
                     submit::revision(client, &file, request, &authoring, html_source)?;
                 let mut body = json!({"requestId":request_id,"baseRevision":expected_revision,
                     "replacement":replacement});
                 if let Some(event) = reply_to_event {
                     body["replyToEventId"] = json!(event);
                 }
-                post(&request_id, "revisions", body).map(submit::with_warnings)
+                post(&request_id, "revisions", body)
+                    .map(|receipt| submit::with_warnings(receipt, &html_warnings))
             }
             Self::Cancel {
                 request_id,

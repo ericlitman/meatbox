@@ -10,6 +10,18 @@ pub struct QualityWarning {
     pub fix: &'static str,
 }
 
+pub struct AuthoringDiagnostics {
+    pub warnings: Vec<QualityWarning>,
+}
+
+impl AuthoringDiagnostics {
+    pub fn collect(request: &DecisionRequest, html_warnings: Vec<QualityWarning>) -> Self {
+        let mut warnings = request.quality_warnings();
+        warnings.extend(html_warnings);
+        Self { warnings }
+    }
+}
+
 fn normalized(text: &str) -> String {
     text.trim_end_matches(|c: char| c.is_whitespace() || ".?!:;,…。？！".contains(c))
         .split_whitespace()
@@ -232,6 +244,38 @@ impl DecisionRequest {
         match &self.interaction {
             InteractionSpec::Permission(_) => action = true,
             InteractionSpec::Choice(spec) => {
+                let mut grouped = HashSet::new();
+                if let Some(manifest) = &spec.comparison_manifest {
+                    for pair in &manifest.pairs {
+                        grouped.extend(pair.before_attachment_id.iter());
+                        grouped.extend(pair.after_attachment_id.iter());
+                    }
+                }
+                for choice in &spec.choices {
+                    grouped.extend(choice.attachment_ids.iter());
+                }
+                let ungrouped = self
+                    .evidence
+                    .attachments
+                    .iter()
+                    .filter(|a| matches!(a.availability, Availability::Present(_)))
+                    .filter(|a| {
+                        a.media_type
+                            .split(';')
+                            .next()
+                            .unwrap_or_default()
+                            .starts_with("image/")
+                    })
+                    .filter(|a| !grouped.contains(&a.id))
+                    .count();
+                if ungrouped >= 2 {
+                    warn(
+                        "ungrouped_images",
+                        "/evidence/attachments".into(),
+                        "Multiple present images belong to no comparison pair or choice.",
+                        "Use comparisons for before/after pairs or choices[].attachmentIds for visual alternatives.",
+                    );
+                }
                 let mut effects = HashSet::new();
                 for (i, choice) in spec.choices.iter().enumerate() {
                     let effect = normalized(&choice.effect);

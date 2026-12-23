@@ -1,6 +1,11 @@
 use super::*;
 use meatbox_core::routing::Directory;
 use meatbox_core::{self as core, DecisionRequest, Timestamp, Transport};
+use meatbox_core::{
+    comparisons::{ComparisonSource, ResolveError, ResolvedImage},
+    html_brief::inspect_html_brief,
+    AuthoringDiagnostics, QualityWarning,
+};
 use meatbox_harness::{
     HarnessAdapter, StandaloneHarnessAdapter, T3HarnessAdapter, T3WorkflowHarnessAdapter,
 };
@@ -237,6 +242,12 @@ pub struct Input {
         help = "Link a pull request (repeatable)"
     )]
     pr: Vec<String>,
+    #[arg(
+        long,
+        value_name = "NAME|BEFORE|AFTER|CHANGES",
+        help = "Add a before/after image pair (repeatable)"
+    )]
+    compare: Vec<String>,
     #[command(flatten)]
     authoring: Authoring,
     #[arg(long, help = "Send local HTML as plain text source")]
@@ -353,6 +364,9 @@ fn example(kind: &str) -> Result<Value> {
         "visual_comparison" => {
             include_str!("../../../skills/meatbox/references/examples/visual_comparison.json")
         }
+        "before_after" | "comparisons" => {
+            include_str!("../../../skills/meatbox/references/examples/create/before_after.json")
+        }
         "blinded_study" => {
             include_str!("../../../skills/meatbox/references/examples/blinded_study.json")
         }
@@ -370,8 +384,8 @@ fn example(kind: &str) -> Result<Value> {
         _ => {
             return Err(invalid(
                 "Choose one of: single_choice multi_select approval permission \
-                 visual_comparison blinded_study media_review open_response artifact ask_back \
-                 staged_then_publish",
+                 visual_comparison before_after comparisons blinded_study media_review open_response \
+                 artifact ask_back staged_then_publish",
             ))
         }
     };
@@ -444,6 +458,7 @@ fn copy(path: &Path) -> io::Result<(fs::File, String, u64)> {
 struct Files {
     specs: Vec<Value>,
     copies: Vec<fs::File>,
+    html_warnings: Vec<QualityWarning>,
 }
 
 fn issues(items: Value) -> ServiceError {
@@ -486,8 +501,75 @@ impl Files {
             ));
         }
         let base = file.and_then(Path::parent).unwrap_or(Path::new(""));
+        if full && data.get("comparisons").is_some() {
+            return Err(issues(
+                json!([{"code":"invalid_comparisons","path":"/comparisons","message":"comparisons is only accepted on creation manifests"}]),
+            ));
+        }
         if data.get("evidence").is_none() && !full {
             data["evidence"] = json!({"attachments":[]});
+        }
+        {
+            let attachments = data["evidence"]
+                .get_mut("attachments")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| {
+                    issues(json!([{"code":"invalid_evidence","path":"/evidence/attachments"}]))
+                })?;
+            for (i, path) in extra.attach.iter().chain(&extra.brief).enumerate() {
+                let path = env::current_dir()?.join(path);
+                let path = path
+                    .to_str()
+                    .ok_or_else(|| invalid("Attachment paths must be UTF-8"))?;
+                let mut item = json!({"path":path});
+                if i >= extra.attach.len() {
+                    item["mediaType"] = json!("text/html");
+                }
+                if let Some(label) = extra.attach_label.get(i) {
+                    item["label"] = json!(label);
+                }
+                if let Some(description) = extra.attach_description.get(i) {
+                    item["accessibleDescription"] = json!(description);
+                }
+                attachments.push(item);
+            }
+        }
+        let mut files = Self {
+            specs: vec![],
+            copies: vec![],
+            html_warnings: vec![],
+        };
+        if !full && data.get("comparisons").is_some() {
+            let mut comparison_files = Vec::new();
+            let expanded =
+                core::comparisons::expand_comparisons(&mut *data, ComparisonSource::Cli, |token| {
+                    let path = base.join(token);
+                    let (mut copy, digest, size) =
+                        copy(&path).map_err(|e| ResolveError::MissingFile(e.to_string()))?;
+                    let image = core::comparisons::inspect_image(&mut copy, size)
+                        .ok_or(ResolveError::NotImage)?;
+                    let digest = digest.parse().map_err(|_| ResolveError::InvalidDigest)?;
+                    copy.rewind()
+                        .map_err(|e| ResolveError::MissingFile(e.to_string()))?;
+                    comparison_files.push((
+                        json!({"digest":digest,"byteSize":size,"mediaType":image.media_type}),
+                        copy,
+                    ));
+                    Ok(ResolvedImage {
+                        digest,
+                        byte_size: size,
+                        media_type: image.media_type,
+                        width_px: image.width_px,
+                        height_px: image.height_px,
+                    })
+                });
+            if let Err(errors) = expanded {
+                return Err(issues(json!(errors)));
+            }
+            for (spec, copy) in comparison_files {
+                files.specs.push(spec);
+                files.copies.push(copy);
+            }
         }
         let attachments = data["evidence"]
             .get_mut("attachments")
@@ -495,27 +577,6 @@ impl Files {
             .ok_or_else(|| {
                 issues(json!([{"code":"invalid_evidence","path":"/evidence/attachments"}]))
             })?;
-        for (i, path) in extra.attach.iter().chain(&extra.brief).enumerate() {
-            let path = env::current_dir()?.join(path);
-            let path = path
-                .to_str()
-                .ok_or_else(|| invalid("Attachment paths must be UTF-8"))?;
-            let mut item = json!({"path":path});
-            if i >= extra.attach.len() {
-                item["mediaType"] = json!("text/html");
-            }
-            if let Some(label) = extra.attach_label.get(i) {
-                item["label"] = json!(label);
-            }
-            if let Some(description) = extra.attach_description.get(i) {
-                item["accessibleDescription"] = json!(description);
-            }
-            attachments.push(item);
-        }
-        let mut files = Self {
-            specs: vec![],
-            copies: vec![],
-        };
         let mut errors = vec![];
         let mut ids: HashSet<String> = attachments
             .iter()
@@ -610,14 +671,33 @@ impl Files {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Attachment")));
             fields.entry("blindSafe").or_insert(json!(false));
-            let mut spec = json!({"digest":digest,"byteSize":size,"mediaType":item["mediaType"]});
+            let media_type_value = fields.get("mediaType").cloned().unwrap_or(Value::Null);
+            let mut spec = json!({"digest":digest,"byteSize":size,"mediaType":media_type_value});
             for key in ["widthPx", "heightPx", "durationMs"] {
-                if let Some(value) = item.get(key) {
+                if let Some(value) = fields.get(key) {
                     spec[key] = value.clone()
                 }
             }
             files.specs.push(spec);
             files.copies.push(copy);
+            if html && !html_source {
+                let mut html_copy = files.copies.last().unwrap().try_clone()?;
+                html_copy.rewind()?;
+                let mut source = String::new();
+                html_copy.read_to_string(&mut source)?;
+                let report = inspect_html_brief(
+                    &source,
+                    index,
+                    fields
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("HTML brief"),
+                );
+                if !report.issues.is_empty() {
+                    return Err(issues(json!(report.issues)));
+                }
+                files.html_warnings.extend(report.warnings);
+            }
         }
         if !errors.is_empty() {
             return Err(issues(json!(errors)));
@@ -749,9 +829,11 @@ fn validate(data: &Value, at: Timestamp) -> Result<DecisionRequest> {
     core::checked_request(&raw, at).map_err(|e| issues(json!(e)))
 }
 
-pub fn with_warnings(mut receipt: Value) -> Value {
+pub fn with_warnings(mut receipt: Value, html_warnings: &[QualityWarning]) -> Value {
     let request = DecisionRequest::deserialize(&receipt["request"]);
-    receipt["warnings"] = json!(request.map(|r| r.quality_warnings()).unwrap_or_default());
+    receipt["warnings"] = json!(request
+        .map(|r| AuthoringDiagnostics::collect(&r, html_warnings.to_vec()).warnings)
+        .unwrap_or_default());
     receipt
 }
 
@@ -790,7 +872,7 @@ pub fn revision(
     request: &Value,
     authoring: &Authoring,
     html_source: bool,
-) -> Result<Value> {
+) -> Result<(Value, Vec<QualityWarning>)> {
     let mut data = submission(read(file)?)?;
     data["project"] = request["identity"]["projectId"].clone();
     let files = Files::prepare(&mut data, Some(file), authoring, html_source)?;
@@ -847,7 +929,7 @@ pub fn revision(
     }
     validate(&replacement, now()?)?;
     files.upload(client, &data)?;
-    Ok(replacement)
+    Ok((replacement, files.html_warnings))
 }
 
 impl Command {
@@ -979,7 +1061,7 @@ impl Command {
                 }
                 let request = validate(&data, clock.unwrap_or(now()?))?;
                 let mut result = json!({"pass":true,"issues":[],"projectId":id,
-                    "warnings":request.quality_warnings(),
+                    "warnings":AuthoringDiagnostics::collect(&request, files.html_warnings.clone()).warnings,
                     "files":files.specs,"routeReady":route_ready});
                 if !route_ready {
                     result["routeHint"] = json!(routes::WEBHOOK_HINT);
@@ -1065,6 +1147,23 @@ impl Command {
         };
         if let Some(file) = &input.file {
             data = submission(read(file)?)?;
+        }
+        if !input.compare.is_empty() {
+            let cwd = env::current_dir()?;
+            let entries = data
+                .as_object_mut()
+                .ok_or_else(|| invalid("manifest must be an object"))?
+                .entry("comparisons")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or_else(|| invalid("comparisons must be an array"))?;
+            for value in &input.compare {
+                let parts = value.splitn(4, '|').map(str::trim).collect::<Vec<_>>();
+                if parts.len() != 4 {
+                    return Err(invalid("Use --compare NAME|BEFORE|AFTER|CHANGES"));
+                }
+                entries.push(json!({"name":parts[0],"before":if parts[1].is_empty(){"".into()}else{cwd.join(parts[1]).to_string_lossy().into_owned()},"after":if parts[2].is_empty(){"".into()}else{cwd.join(parts[2]).to_string_lossy().into_owned()},"changes":parts[3]}));
+            }
         }
         if let Some(expiry) = &input.expires_at {
             let at = OffsetDateTime::parse(expiry, &Rfc3339).map_err(invalid)?;
@@ -1325,7 +1424,7 @@ impl Command {
             Ok(result)
         };
         finish()
-            .map(with_warnings)
+            .map(|receipt| with_warnings(receipt, &files.html_warnings))
             .map_err(|error| with_key(error, &key, id.as_ref()))
     }
 }

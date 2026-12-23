@@ -1,0 +1,496 @@
+use crate::{ContentDigest, ValidationIssue};
+use serde_json::{json, Value};
+use std::io::{Read, Seek, SeekFrom};
+
+pub struct ImageInfo {
+    pub media_type: &'static str,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+fn read_exact<R: Read>(reader: &mut R, bytes: &mut [u8]) -> Option<()> {
+    reader.read_exact(bytes).ok()
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes.try_into().unwrap())
+}
+
+fn le_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn png<R: Read>(reader: &mut R) -> Option<ImageInfo> {
+    let mut header = [0; 8];
+    read_exact(reader, &mut header)?;
+    if header != *b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut chunk = [0; 25];
+    read_exact(reader, &mut chunk)?;
+    if be_u32(&chunk[..4]) != 13 || &chunk[4..8] != b"IHDR" {
+        return None;
+    }
+    let width = be_u32(&chunk[8..12]);
+    let height = be_u32(&chunk[12..16]);
+    let bit_depth = chunk[16];
+    let color_type = chunk[17];
+    if width == 0
+        || height == 0
+        || !matches!(bit_depth, 1 | 2 | 4 | 8 | 16)
+        || !matches!(color_type, 0 | 2 | 3 | 4 | 6)
+        || chunk[18..21].iter().any(|&v| v != 0)
+    {
+        return None;
+    }
+    Some(ImageInfo {
+        media_type: "image/png",
+        width_px: width,
+        height_px: height,
+    })
+}
+
+fn jpeg<R: Read>(reader: &mut R) -> Option<ImageInfo> {
+    let mut soi = [0; 2];
+    read_exact(reader, &mut soi)?;
+    if soi != [0xff, 0xd8] {
+        return None;
+    }
+    loop {
+        let mut byte = [0; 1];
+        read_exact(reader, &mut byte)?;
+        while byte[0] != 0xff {
+            read_exact(reader, &mut byte)?;
+        }
+        read_exact(reader, &mut byte)?;
+        while byte[0] == 0xff {
+            read_exact(reader, &mut byte)?;
+        }
+        let marker = byte[0];
+        if marker == 0xda || marker == 0xd9 {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let mut length = [0; 2];
+        read_exact(reader, &mut length)?;
+        let length = u16::from_be_bytes(length);
+        if length < 2 {
+            return None;
+        }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            let mut frame = [0; 5];
+            read_exact(reader, &mut frame)?;
+            let height = u16::from_be_bytes([frame[1], frame[2]]) as u32;
+            let width = u16::from_be_bytes([frame[3], frame[4]]) as u32;
+            if width > 0 && height > 0 {
+                return Some(ImageInfo {
+                    media_type: "image/jpeg",
+                    width_px: width,
+                    height_px: height,
+                });
+            }
+            return None;
+        }
+        let mut remaining = vec![0; usize::from(length - 2)];
+        read_exact(reader, &mut remaining)?;
+    }
+}
+
+fn webp<R: Read>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
+    let mut header = [0; 16];
+    read_exact(reader, &mut header)?;
+    if &header[..4] != b"RIFF"
+        || u64::from(le_u32(&header[4..8])) != byte_size.checked_sub(8)?
+        || &header[8..12] != b"WEBP"
+    {
+        return None;
+    }
+    match &header[12..16] {
+        b"VP8 " => {
+            let mut data = [0; 10];
+            read_exact(reader, &mut data)?;
+            if data[3..6] != [0x9d, 0x01, 0x2a] {
+                return None;
+            }
+            Some(ImageInfo {
+                media_type: "image/webp",
+                width_px: u16::from_le_bytes([data[6], data[7]]) as u32 & 0x3fff,
+                height_px: u16::from_le_bytes([data[8], data[9]]) as u32 & 0x3fff,
+            })
+        }
+        b"VP8L" => {
+            let mut data = [0; 5];
+            read_exact(reader, &mut data)?;
+            if data[0] != 0x2f {
+                return None;
+            }
+            let bits = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            Some(ImageInfo {
+                media_type: "image/webp",
+                width_px: (bits & 0x3fff) + 1,
+                height_px: ((bits >> 14) & 0x3fff) + 1,
+            })
+        }
+        b"VP8X" => {
+            let mut data = [0; 10];
+            read_exact(reader, &mut data)?;
+            let width =
+                1 + u32::from(data[4]) + (u32::from(data[5]) << 8) + (u32::from(data[6]) << 16);
+            let height =
+                1 + u32::from(data[7]) + (u32::from(data[8]) << 8) + (u32::from(data[9]) << 16);
+            Some(ImageInfo {
+                media_type: "image/webp",
+                width_px: width,
+                height_px: height,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn gif<R: Read>(reader: &mut R) -> Option<ImageInfo> {
+    let mut header = [0; 10];
+    read_exact(reader, &mut header)?;
+    if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
+        return None;
+    }
+    let width = u16::from_le_bytes([header[6], header[7]]) as u32;
+    let height = u16::from_le_bytes([header[8], header[9]]) as u32;
+    (width > 0 && height > 0).then_some(ImageInfo {
+        media_type: "image/gif",
+        width_px: width,
+        height_px: height,
+    })
+}
+
+pub fn inspect_image<R: Read + Seek>(reader: &mut R, byte_size: u64) -> Option<ImageInfo> {
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let mut prefix = [0; 12];
+    read_exact(reader, &mut prefix)?;
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    if prefix.starts_with(b"\x89PNG") {
+        png(reader)
+    } else if prefix.starts_with(&[0xff, 0xd8]) {
+        jpeg(reader)
+    } else if prefix.starts_with(b"RIFF") {
+        webp(reader, byte_size)
+    } else if prefix.starts_with(b"GIF") {
+        gif(reader)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ComparisonSource {
+    Cli,
+    Mcp,
+}
+
+pub struct ResolvedImage {
+    pub digest: ContentDigest,
+    pub byte_size: u64,
+    pub media_type: &'static str,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+pub enum ResolveError {
+    InvalidDigest,
+    MissingFile(String),
+    NotImage,
+}
+
+fn form(source: ComparisonSource) -> &'static str {
+    match source {
+        ComparisonSource::Cli => "Use a manifest path or --compare NAME|BEFORE|AFTER|CHANGES.",
+        ComparisonSource::Mcp => "Use a prepare_upload sha256: digest for before and after.",
+    }
+}
+
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+fn slug(name: &str, index: usize) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            if separator && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+            separator = false;
+        } else {
+            separator = true;
+        }
+    }
+    if out.is_empty() {
+        format!("pair-{}", index + 1)
+    } else {
+        out
+    }
+}
+
+pub fn expand_comparisons<F>(
+    manifest: &mut Value,
+    source: ComparisonSource,
+    mut resolve: F,
+) -> Result<(), Vec<ValidationIssue>>
+where
+    F: FnMut(&str) -> Result<ResolvedImage, ResolveError>,
+{
+    let Some(raw) = manifest.get("comparisons").cloned() else {
+        return Ok(());
+    };
+    let mut issues = Vec::new();
+    if manifest
+        .pointer("/interaction/comparisonManifest")
+        .is_some_and(|v| !v.is_null())
+    {
+        issues.push(ValidationIssue::new(
+            "comparisons_conflict",
+            "/comparisons",
+            "comparisons conflicts with interaction.comparisonManifest. Pick one form.",
+            form(source),
+        ));
+    }
+    if manifest.pointer("/interaction/kind") != Some(&json!("choice")) {
+        issues.push(ValidationIssue::new(
+            "invalid_comparisons",
+            "/comparisons",
+            "comparisons requires a choice interaction.",
+            form(source),
+        ));
+    }
+    let Some(items) = raw.as_array() else {
+        issues.push(ValidationIssue::new(
+            "invalid_comparisons",
+            "/comparisons",
+            "comparisons must be a non-empty array of {name, before, after, changes}.",
+            form(source),
+        ));
+        return Err(issues);
+    };
+    if items.is_empty() {
+        issues.push(ValidationIssue::new(
+            "invalid_comparisons",
+            "/comparisons",
+            "comparisons must be a non-empty array of {name, before, after, changes}.",
+            form(source),
+        ));
+        return Err(issues);
+    }
+    let mut pairs = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for (i, item) in items.iter().enumerate() {
+        let label = text(&item["name"]).map_or_else(
+            || format!("pair #{}", i + 1),
+            |s| format!("pair \"{}\"", s.trim()),
+        );
+        let Some(object) = item.as_object() else {
+            issues.push(ValidationIssue::new(
+                "invalid_comparisons",
+                format!("/comparisons/{i}"),
+                format!("{label} must be an object with name, before, after and changes."),
+                form(source),
+            ));
+            continue;
+        };
+        for key in object
+            .keys()
+            .filter(|key| !matches!(key.as_str(), "name" | "before" | "after" | "changes"))
+        {
+            issues.push(ValidationIssue::new(
+                "unknown_field",
+                format!("/comparisons/{i}/{key}"),
+                format!("{label} has unknown field {key}. Use name, before, after and changes."),
+                form(source),
+            ));
+        }
+        let name = text(&item["name"]);
+        let changes = text(&item["changes"]);
+        for (field, value, code) in [
+            ("name", name, "missing_comparison_name"),
+            ("changes", changes, "missing_comparison_changes"),
+        ] {
+            if value.is_none() {
+                issues.push(ValidationIssue::new(
+                    code,
+                    format!("/comparisons/{i}/{field}"),
+                    format!("{label} requires a non-blank {field}."),
+                    form(source),
+                ));
+            }
+        }
+        if let Some(name) = name {
+            let key = name.split_whitespace().collect::<String>().to_lowercase();
+            if !names.insert(key) {
+                issues.push(ValidationIssue::new(
+                    "duplicate_comparison_name",
+                    format!("/comparisons/{i}/name"),
+                    format!("{label} repeats a comparison name."),
+                    form(source),
+                ));
+            }
+        }
+        let (Some(name), Some(changes), Some(before), Some(after)) =
+            (name, changes, text(&item["before"]), text(&item["after"]))
+        else {
+            for (field, value) in [("before", &item["before"]), ("after", &item["after"])] {
+                if text(value).is_none() {
+                    issues.push(ValidationIssue::new(
+                        "missing_comparison_image",
+                        format!("/comparisons/{i}/{field}"),
+                        format!("{label} requires a non-blank {field} image."),
+                        form(source),
+                    ));
+                }
+            }
+            continue;
+        };
+        let mut images = Vec::new();
+        for (field, token) in [("before", before), ("after", after)] {
+            match resolve(token) {
+                Ok(image) => images.push((field, image)),
+                Err(ResolveError::InvalidDigest) => issues.push(ValidationIssue::new(
+                    "missing_comparison_file",
+                    format!("/comparisons/{i}/{field}"),
+                    format!("{label} {field} is not a valid digest: {token}."),
+                    form(source),
+                )),
+                Err(ResolveError::MissingFile(reason)) => issues.push(ValidationIssue::new(
+                    "missing_comparison_file",
+                    format!("/comparisons/{i}/{field}"),
+                    format!("{label} {field} is missing: {reason}."),
+                    form(source),
+                )),
+                Err(ResolveError::NotImage) => issues.push(ValidationIssue::new(
+                    "invalid_comparison_image",
+                    format!("/comparisons/{i}/{field}"),
+                    format!("{label} {field} is not a supported raster image: {token}."),
+                    form(source),
+                )),
+            }
+        }
+        if images.len() == 2 {
+            pairs.push((name.trim().to_owned(), changes.trim().to_owned(), images));
+        }
+    }
+    if let Some(count) = manifest
+        .pointer("/evidence/declaredItemCount")
+        .and_then(Value::as_u64)
+    {
+        if count != pairs.len() as u64 {
+            issues.push(ValidationIssue::new(
+                "incomplete_baseline",
+                "/evidence/declaredItemCount",
+                format!(
+                    "declaredItemCount is {count}, but comparisons contains {} pairs.",
+                    pairs.len()
+                ),
+                "Set declaredItemCount to the number of comparison pairs.",
+            ));
+        }
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let object = manifest.as_object_mut().unwrap();
+    let evidence = object
+        .entry("evidence")
+        .or_insert_with(|| json!({"attachments":[]}));
+    let attachments = evidence
+        .as_object_mut()
+        .unwrap()
+        .entry("attachments")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .unwrap();
+    let mut used = attachments
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .map(str::to_owned)
+        .collect::<std::collections::HashSet<_>>();
+    let mut manifest_pairs = Vec::new();
+    for (index, (name, changes, images)) in pairs.into_iter().enumerate() {
+        let base = slug(&name, index);
+        let mut suffix = 1;
+        let (pair_id, before_id, after_id) = loop {
+            let id = if suffix == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{suffix}")
+            };
+            let before = format!("{id}-before");
+            let after = format!("{id}-after");
+            if ![&id, &before, &after].into_iter().any(|v| used.contains(v)) {
+                break (id, before, after);
+            }
+            suffix += 1;
+        };
+        used.extend([pair_id.clone(), before_id.clone(), after_id.clone()]);
+        for (((_, image), id), side) in images
+            .into_iter()
+            .zip([before_id.clone(), after_id.clone()])
+            .zip(["before", "after"])
+        {
+            attachments.push(json!({"id":id,"mediaType":image.media_type,"label":format!("{name} {side}"),"accessibleDescription":format!("{name} {side} changes: {changes}"),"widthPx":image.width_px,"heightPx":image.height_px,"blindSafe":false,"availability":{"kind":"present","digest":image.digest,"byteSize":image.byte_size}}));
+        }
+        manifest_pairs.push(json!({"id":pair_id,"name":name,"beforeAttachmentId":before_id,"afterAttachmentId":after_id,"isException":false,"exceptionSummary":changes}));
+    }
+    evidence["declaredItemCount"] = json!(manifest_pairs.len());
+    manifest["interaction"]["comparisonManifest"] = json!({"pairs":manifest_pairs});
+    manifest.as_object_mut().unwrap().remove("comparisons");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn inspects_headers_from_any_cursor_position() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0\0\0\0\0";
+        let mut cursor = Cursor::new(png.to_vec());
+        cursor.set_position(4);
+        let info = inspect_image(&mut cursor, png.len() as u64).unwrap();
+        assert_eq!(
+            (info.media_type, info.width_px, info.height_px),
+            ("image/png", 2, 3)
+        );
+        assert!(inspect_image(&mut Cursor::new(b"<svg/>".to_vec()), 6).is_none());
+    }
+
+    #[test]
+    fn expands_a_pair_deterministically() {
+        let digest: ContentDigest =
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .parse()
+                .unwrap();
+        let mut manifest = json!({"interaction":{"kind":"choice"},"comparisons":[{"name":"Phone weekly","before":"before.png","after":"after.png","changes":"Daily labels"}]});
+        expand_comparisons(&mut manifest, ComparisonSource::Cli, |_| {
+            Ok(ResolvedImage {
+                digest: digest.clone(),
+                byte_size: 10,
+                media_type: "image/png",
+                width_px: 2,
+                height_px: 3,
+            })
+        })
+        .unwrap();
+        assert!(manifest.get("comparisons").is_none());
+        assert_eq!(
+            manifest["evidence"]["attachments"][0]["id"],
+            "phone-weekly-before"
+        );
+        assert_eq!(
+            manifest["interaction"]["comparisonManifest"]["pairs"][0]["exceptionSummary"],
+            "Daily labels"
+        );
+    }
+}

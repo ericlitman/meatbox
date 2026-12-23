@@ -19,8 +19,10 @@ description: >-
    [HTML brief](references/formats.md#html-briefs).
 4. Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
    comparisons neutral. For consequential actions, write the risk and how to recover.
-5. Name each attachment and describe what it shows. For before/after pairs, competing designs
-   or HTML briefs, follow the [evidence fields](references/formats.md#visual-evidence).
+5. Name each attachment and describe what it shows. For before/after pairs, start with one
+   `comparisons` entry containing `name`, `before`, `after` and `changes`. Follow the
+   [evidence fields](references/formats.md#visual-evidence). HTML images must be attached when
+   their addresses are not loadable. HTTPS links pass with a warning.
 6. Run `check` on the manifest in the intended project. Fix every validation issue and rerun
    until `pass` is true. Check `routeReady` before assuming the decision will reach the inbox.
 7. Review every warning and its suggested fix. Recheck any edits. Submit the checked content
