@@ -30,6 +30,14 @@ extension InboxCache {
               request.authority.recipientId == event.accountId else { return nil }
         return request
     }
+
+    func settles(_ event: NotificationEvent, at now: Date) -> Bool {
+        guard let revision = coveredRequest(for: event, accountId: event.accountId)?.revision
+        else { return false }
+        return revision.state != .open || revision.revision != event.revision ||
+            revision.updatedAt != event.updatedAt ||
+            (revision.expiresAt?.date ?? .distantFuture) <= now
+    }
 }
 
 public enum NotificationRouteResolver {

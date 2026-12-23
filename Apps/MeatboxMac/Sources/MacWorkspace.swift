@@ -155,11 +155,10 @@ final class MacWorkspace {
                 try await store.refresh(for: event)
                 refreshed = true
                 if let current, let transport {
-                    let cache = store.cache
                     cloudSync = Task { [cloudSync] in
                         await cloudSync?.value
                         do {
-                            try await syncCloudAlerts(cache, for: current.id, over: transport)
+                            try await syncCloudAlerts(from: store, for: current.id, over: transport)
                             cloudStorageIsFull = false
                         } catch {
                             CloudKitAlerts.log.error("Sending alerts failed: \(error)")
@@ -193,11 +192,11 @@ final class MacWorkspace {
     }
 
     private func syncCloudAlerts(
-        _ cache: InboxCache, for account: AccountId, over transport: HTTPInboxTransport
+        from store: InboxStore, for account: AccountId, over transport: HTTPInboxTransport
     ) async throws {
         guard let cloudAlerts else { return }
         let serverSendsAlerts = try await transport.notificationStatus().pushAvailable
-        guard try await cloudAlerts.sync(cache, account: account,
+        guard try await cloudAlerts.sync(store.cache, account: account,
                                          serverSendsAlerts: serverSendsAlerts),
             !UserDefaults.standard.bool(forKey: "openedAtLoginForAlerts") else { return }
         try SMAppService.mainApp.register()

@@ -31,6 +31,34 @@ struct CloudAlertPolicyTests {
         } == nil)
     }
 
+    @Test func onlyACurrentInboxSettlesAnAlert() throws {
+        let asked = try altered(mixedRequests()[1], field: "revision", key: "expiresAt",
+                                value: .string("2026-06-12T00:00:00Z"))
+        let account = asked.authority.recipientId
+        let event = NotificationEvent(request: asked, eventSeq: 2)
+        let republished = try Timestamp("2026-06-11T00:00:00Z")
+        func settles(
+            _ requests: [DecisionRequest], cursor: UInt64 = 2, at now: Date = republished.date,
+            change: (inout InboxCache) -> Void = { _ in }
+        ) throws -> Bool {
+            var cache = InboxCache()
+            try cache.reset(snapshot(requests, cursor: cursor), account: account)
+            change(&cache)
+            return cache.settles(event, at: now)
+        }
+        #expect(try !settles([asked]))
+        #expect(try !settles([asked]) { $0.muted.insert(asked.identity.projectId) })
+        #expect(try !settles([asked]) {
+            $0.snoozed[asked.identity.requestId] = Date.distantFuture
+        })
+        #expect(try !settles([]))
+        #expect(try !settles([asked.updating(.answered)], cursor: 1))
+        #expect(try settles([asked.updating(.answered)]))
+        #expect(try settles([asked.updating(.waitingForReply)]))
+        #expect(try settles([asked.updating(.open, updatedAt: republished)]))
+        #expect(try settles([asked], at: Date.distantFuture))
+    }
+
     @Test func keyChangesOnlyWithAPublication() throws {
         let request = try mixedRequests()[1]
         let republished = try request.updating(

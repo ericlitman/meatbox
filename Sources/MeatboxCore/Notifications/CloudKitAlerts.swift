@@ -39,6 +39,7 @@ public actor CloudKitAlerts {
     public static let log = Logger(subsystem: "Meatbox", category: "CloudAlerts")
     private static let zone = CKRecordZone.ID(zoneName: "Alerts")
     private static let phone = CKRecord.ID(recordName: "phone", zoneID: zone)
+    private static let placeholder = CKRecord.ID(recordName: "placeholder", zoneID: zone)
     private static let subscription = "alert"
     private static let staleZone: [CKError.Code] = [
         .zoneNotFound, .userDeletedZone, .changeTokenExpired,
@@ -46,6 +47,7 @@ public actor CloudKitAlerts {
 
     private let container: CKContainer
     private var records: [String: CKRecord] = [:]
+    private var announced: Set<String> = []
     private var token: CKServerChangeToken?
 
     private var database: CKDatabase {
@@ -75,15 +77,15 @@ public actor CloudKitAlerts {
 
     public func registerPhone() async throws {
         _ = try await database.save(CKRecordZone(zoneID: Self.zone))
-        let phone = CKRecord(recordType: "Phone", recordID: Self.phone)
-        phone["firstSavedAt"] = Date()
         do {
             try await subscribe()
         } catch let error as CKError where error.code == .unknownItem {
             // CloudKit rejects a subscription to a record type that no record has used yet.
-            try await create(phone)
-            throw error
+            try await create(CKRecord(recordType: "Alert", recordID: Self.placeholder))
+            try await subscribe()
         }
+        let phone = CKRecord(recordType: "Phone", recordID: Self.phone)
+        phone["firstSavedAt"] = Date()
         try await create(phone)
     }
 
@@ -112,9 +114,16 @@ public actor CloudKitAlerts {
         return CloudAlertContent(title: title, body: body, event: event)
     }
 
-    public func settledRecordNames() async throws -> Set<String> {
-        try await pull()
-        return Set(records.values.filter { $0["settledAt"] != nil }.map(\.recordID.recordName))
+    public func deleted(among recordNames: [String]) async throws -> Set<String> {
+        let results = try await database.records(
+            for: recordNames.map { CKRecord.ID(recordName: $0, zoneID: Self.zone) },
+            desiredKeys: []
+        )
+        return Set(results.compactMap { id, result in
+            guard case let .failure(error as CKError) = result, error.code == .unknownItem
+            else { return nil }
+            return id.recordName
+        })
     }
 
     /// Returns whether a phone depends on this Mac for alerts.
@@ -131,37 +140,25 @@ public actor CloudKitAlerts {
         let now = Date()
         guard let since = records[Self.phone.recordName]?["firstSavedAt"] as? Date
         else { return false }
-        var current: [String: CloudAlertContent] = [:]
-        for request in cache.requests.values {
-            current[CloudAlertPolicy.key(for: request)] = try CloudAlertPolicy.content(
+        for record in records.values {
+            guard let event = record.encryptedValues["event"] as Data?,
+                  try cache.settles(JSONDecoder().decode(NotificationEvent.self, from: event),
+                                    at: now) else { continue }
+            try await database.deleteRecord(withID: record.recordID)
+        }
+        for request in cache.requests.values where !serverSendsAlerts {
+            let name = CloudAlertPolicy.key(for: request)
+            guard !announced.contains(name), let content = try CloudAlertPolicy.content(
                 for: request, in: cache, account: account, since: since, now: now
-            )
-        }
-        for (name, content) in current where records[name] == nil && !serverSendsAlerts {
-            try await create(alert(content, name: name, account: account))
-        }
-        let past = records.filter { name, record in
-            record["account"] == account.stringValue && current[name] == nil
-        }
-        for record in past.values {
-            if let settled = record["settledAt"] as? Date {
-                if now.timeIntervalSince(settled) > 86400 {
-                    try await database.deleteRecord(withID: record.recordID)
-                }
-            } else {
-                record["settledAt"] = now
-                _ = try await database.save(record)
-            }
+            ) else { continue }
+            try await create(alert(content, name: name))
         }
         return !serverSendsAlerts
     }
 
-    private func alert(
-        _ content: CloudAlertContent, name: String, account: AccountId
-    ) -> CKRecord {
+    private func alert(_ content: CloudAlertContent, name: String) -> CKRecord {
         let record = CKRecord(recordType: "Alert",
                               recordID: CKRecord.ID(recordName: name, zoneID: Self.zone))
-        record["account"] = account.stringValue
         record.encryptedValues["title"] = content.title
         record.encryptedValues["body"] = content.body
         record.encryptedValues["event"] = content.event
@@ -182,9 +179,11 @@ public actor CloudKitAlerts {
             for result in page.modificationResultsByID.values {
                 let record = try result.get().record
                 records[record.recordID.recordName] = record
+                announced.insert(record.recordID.recordName)
             }
             for deletion in page.deletions {
                 records[deletion.recordID.recordName] = nil
+                announced.insert(deletion.recordID.recordName)
             }
             token = page.changeToken
             guard page.moreComing else { return }

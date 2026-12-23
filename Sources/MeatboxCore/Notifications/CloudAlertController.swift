@@ -32,12 +32,15 @@ public final class CloudAlertController {
             }
         }
         availability = registered ? .available : .failed
-        guard let settled = try? await alerts.settledRecordNames(), !settled.isEmpty
+        let delivered = await center.deliveredNotifications().reduce(into: [:]) {
+            $0[$1.request.identifier] = CloudKitAlerts
+                .recordName(from: $1.request.content.userInfo)
+        }
+        guard !delivered.isEmpty,
+              let deleted = try? await alerts.deleted(among: Array(delivered.values))
         else { return }
-        let delivered = await center.deliveredNotifications()
-        center.removeDeliveredNotifications(withIdentifiers: delivered.filter {
-            CloudKitAlerts.recordName(from: $0.request.content.userInfo)
-                .map(settled.contains) ?? false
-        }.map(\.request.identifier))
+        center.removeDeliveredNotifications(
+            withIdentifiers: delivered.filter { deleted.contains($0.value) }.map(\.key)
+        )
     }
 }
