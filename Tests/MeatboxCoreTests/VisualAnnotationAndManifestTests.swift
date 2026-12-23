@@ -39,7 +39,7 @@ private func baseRequest() throws -> DecisionRequest {
 
 func request(
     _ options: ChoiceSpec, _ evidence: Evidence, revision: UInt32? = nil, account: String? = nil,
-    features: [String] = [], expiresAt: Timestamp? = nil
+    features: [String] = [], expiresAt: Timestamp? = nil, state: RequestState? = nil
 ) throws -> DecisionRequest {
     let base = try baseRequest()
     let current = base.revision
@@ -50,7 +50,7 @@ func request(
     } ?? base.authority
     return DecisionRequest(
         schemaVersion: 1, requiredFeatures: features, identity: base.identity,
-        revision: Revision(revision: revision ?? current.revision, state: current.state,
+        revision: Revision(revision: revision ?? current.revision, state: state ?? current.state,
                            receivedAt: current.receivedAt, updatedAt: current.updatedAt,
                            expiresAt: expiresAt ?? current.expiresAt,
                            contentDigest: current.contentDigest,

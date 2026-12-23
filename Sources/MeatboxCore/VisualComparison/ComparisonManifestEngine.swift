@@ -24,8 +24,17 @@ public struct ComparisonManifestEngine: Sendable {
     }
 
     public var showingAll: Bool {
-        get { showingAllChoice ?? !pairs.contains { $0.isException || !hasBothImages($0) } }
+        get { showingAllChoice ?? !pairs.contains(where: needsAttention) }
         set { showingAllChoice = newValue }
+    }
+
+    private func needsAttention(_ pair: ComparisonPair) -> Bool {
+        pair.isException || !hasBothImages(pair)
+    }
+
+    public var showsExceptionsFilter: Bool {
+        let count = pairs.filter(needsAttention).count
+        return count > 0 && count < pairs.count
     }
 
     public var coverageStatus: CoverageStatus {
@@ -38,7 +47,7 @@ public struct ComparisonManifestEngine: Sendable {
     }
 
     public var visiblePairs: [ComparisonPair] {
-        showingAll ? pairs : pairs.filter { $0.isException || !hasBothImages($0) }
+        !showsExceptionsFilter || showingAll ? pairs : pairs.filter(needsAttention)
     }
 
     public func hasBothImages(_ pair: ComparisonPair) -> Bool {

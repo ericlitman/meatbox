@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PlatformComparison: View {
     @Bindable var review: VisualReview
+    var availablePairHeight: CGFloat?
     @State private var width: CGFloat = 0
     @State private var hovered: Int?
     @FocusState private var focused: Bool
@@ -28,25 +29,61 @@ struct PlatformComparison: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) {
-                    navigation
-                    tools
-                }.fixedSize()
-                VStack(alignment: .leading, spacing: 16) {
-                    navigation
-                    tools
-                }
+            if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
+                Text(summary)
             }
-            .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
+            if review.isPairFlipMode {
+                HStack {
+                    if flipping {
+                        BeforeAfterSwitch(review: review)
+                    }
+                    ZoomControls(review: review, canSwitchLayout: !automatic)
+                    CanvasTools(review: review)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        navigation
+                        tools
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 16) {
+                        navigation
+                        tools
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
+            }
             if flipping, let frame = review.displayedFrame {
-                ComparisonCanvas(review: review, frame: frame)
-                    .frame(maxWidth: previewWidth(frame))
+                let pairSize = ComparisonLayout.pairImageSize(
+                    containerWidth: width, aspectRatio: review.pairAspectRatio,
+                    availableHeight: availablePairHeight.map(Double.init), phone: false
+                )
+                ComparisonCanvas(review: review, frame: frame,
+                                 fixedSize: review.isPairFlipMode
+                                     ? CGSize(width: pairSize.width, height: pairSize.height) : nil,
+                                 inset: review.isPairFlipMode ? 0 : 8,
+                                 showFrameLabel: !review.isPairFlipMode,
+                                 onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil)
+                    .frame(maxWidth: review.isPairFlipMode ? pairSize.width : previewWidth(frame))
                     .frame(maxWidth: .infinity)
+                    .background {
+                        if review.isPairFlipMode {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: PairBudgetMeasurements.self,
+                                                       value: .init(imageHeight: proxy.size.height))
+                            }
+                        }
+                    }
                     .focusable()
                     .focused($focused)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
-                        review.peek(press.phase != .up)
+                        if review.isPairFlipMode {
+                            if press.phase == .down {
+                                review.flipPairSide()
+                            }
+                        } else {
+                            review.peek(press.phase != .up)
+                        }
                         return .handled
                     }
                     .onChange(of: focused) {
@@ -54,12 +91,15 @@ struct PlatformComparison: View {
                             review.peek(false)
                         }
                     }
-                VStack(alignment: .leading, spacing: 6) {
-                    if review.frames.count > 1 {
-                        Alternatives(review: review)
-                    }
-                    FrameChoices(review: review, frame: frame)
-                }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
+                if !review.isPairFlipMode || review.activeSource(frame) != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if review.frames.count > 1, !review.isPairFlipMode {
+                            Alternatives(review: review)
+                        }
+                        FrameChoices(review: review, frame: frame,
+                                     showChoices: !review.isBeforeAfter)
+                    }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
+                }
                 NoteEditor(review: review, displayed: [frame])
             } else {
                 let frames = review.frames
@@ -103,7 +143,7 @@ struct PlatformComparison: View {
             ComparisonCanvas(review: review, frame: comparing ? first : frame,
                              framed: false)
                 .allowsHitTesting(!comparing)
-            FrameChoices(review: review, frame: frame)
+            FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
                 .padding(.horizontal, 8).disabled(comparing)
         }
         .padding(.bottom, 8)
