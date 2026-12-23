@@ -40,8 +40,7 @@ fn manifest_schema(revision: bool) -> Value {
             "allowedFocusIds":{"type":"array","items":text,"description":
                 "List exact IDs for focus proposals. Use [] for none."}}});
     let attachment = json!({"type":"object",
-        "description":concat!("Supply exactly one of contentText (UTF-8), contentBase64 ",
-            "(standard base64) or authorized availability. Digest and byteSize must match."),
+        "description":"Supply exactly one of contentText (UTF-8), contentBase64 (standard base64) or availability from prepare_upload (or already attached). Digest and byteSize must match.",
         "properties":{"id":text,"mediaType":text,
         "label":{"type":"string","description":
             "Use a human-readable name, never a generated filename."},
@@ -132,30 +131,27 @@ fn tools() -> Vec<Value> {
         ),
         (
             "check",
-            concat!(
-                "Validate a creation manifest and inline attachments without writing. ",
-                "Run before ask. Returns advisory presentation warnings."
-            ),
+            "Validate a creation manifest and attachments without writing. Run before ask. Returns advisory presentation warnings.",
             "manifest",
             "project",
         ),
         (
             "ask",
-            concat!(
-                "Submit the checked decision, staging it privately until delivery is ready. ",
-                "Returns advisory warnings without blocking valid requests."
-            ),
+            "Submit the checked decision, staging it privately until delivery is ready. Do not submit a request whose question depends on missing evidence. Returns advisory warnings without blocking valid requests.",
             "manifest idempotencyKey",
             "project",
         ),
         (
             "revise",
-            concat!(
-                "Replace the current revision at baseRevision. Requires manifest.changeSummary ",
-                "and, when answering a clarification, replyToEventId. Returns advisory warnings."
-            ),
+            "Replace the current revision at baseRevision, including attachments staged with prepare_upload. Requires manifest.changeSummary and, when answering a clarification, replyToEventId. Returns advisory warnings.",
             "requestId baseRevision manifest",
             "replyToEventId project",
+        ),
+        (
+            "prepare_upload",
+            "Stage local files for check, ask or revise and return short-lived, single-use upload URLs plus availability objects. Upload each uploadRequired file with curl -fsS -T before calling check, ask or revise.",
+            "files",
+            "project",
         ),
         (
             "cancel",
@@ -208,6 +204,14 @@ fn tools() -> Vec<Value> {
             {
                 properties[key] = match key {
                     "manifest" => manifest_schema(name == "revise"),
+                    "files" => json!({"type":"array","minItems":1,"items":{"type":"object",
+                        "additionalProperties":false,"required":["digest","byteSize","mediaType"],
+                        "properties":{"digest":{"type":"string","minLength":1,
+                        "description":"SHA-256 digest as sha256:<64 lowercase hex>."},
+                        "byteSize":{"type":"integer","minimum":0,
+                        "description":"Exact byte length of the file."},
+                        "mediaType":{"type":"string","minLength":1,
+                        "description":"MIME type such as image/png or text/html."}}}}),
                     "revision" | "baseRevision" => json!({"type":"integer","minimum":1}),
                     "handledElsewhere" => json!({"type":"boolean"}),
                     _ => json!({"type":"string","minLength":1}),
@@ -223,17 +227,37 @@ fn tools() -> Vec<Value> {
 }
 
 fn valid(value: &Value, schema: &Value) -> bool {
+    if let Some(variants) = schema["anyOf"].as_array() {
+        return variants.iter().any(|variant| valid(value, variant));
+    }
     match schema["type"].as_str() {
-        Some("string") => value.as_str().is_some_and(|s| !s.trim().is_empty()),
-        Some("integer") => value.as_u64().is_some_and(|n| n > 0),
+        Some("string") => value.as_str().is_some_and(|s| {
+            !s.trim().is_empty()
+                && schema["minLength"]
+                    .as_u64()
+                    .is_none_or(|min| s.chars().count() as u64 >= min)
+        }),
+        Some("integer") => value
+            .as_i64()
+            .is_some_and(|n| schema["minimum"].as_i64().is_none_or(|min| n >= min)),
         Some("boolean") => value.is_boolean(),
-        Some("array") => value.is_array(),
+        Some("array") => value.as_array().is_some_and(|items| {
+            schema["minItems"]
+                .as_u64()
+                .is_none_or(|min| items.len() as u64 >= min)
+                && (schema["items"].is_null()
+                    || items.iter().all(|item| valid(item, &schema["items"])))
+        }),
         Some("object") => value.as_object().is_some_and(|obj| {
             schema["additionalProperties"] != false
-                || schema["required"].as_array().is_some_and(|keys| {
+                || (schema["required"].as_array().is_none_or(|keys| {
                     keys.iter()
                         .all(|k| value.get(k.as_str().unwrap()).is_some())
-                }) && obj.iter().all(|(k, v)| valid(v, &schema["properties"][k]))
+                }) && obj.iter().all(|(k, v)| {
+                    schema["properties"]
+                        .get(k)
+                        .is_some_and(|property| valid(v, property))
+                }))
         }),
         _ => false,
     }
@@ -516,6 +540,17 @@ impl Session<'_> {
             }
             Ok(())
         };
+        if name == "prepare_upload" {
+            let input = json!({
+                "explicitProject": args.get("project").cloned().unwrap_or(Value::Null),
+                "project": mapped
+            });
+            let project = inbox::resolve(conn, account, caller, &input, "publish")?;
+            if mapped.as_ref().is_some_and(|id| &project.project_id != id) {
+                return Err(FORBIDDEN);
+            }
+            return blobs::prepare_mcp(conn, account, caller, &project, &args["files"]);
+        }
         if matches!(name, "context" | "ask" | "check") {
             let mut input = args.get("manifest").cloned().unwrap_or(json!({}));
             let permission = input["interaction"]["kind"] == "permission";
@@ -680,6 +715,59 @@ impl Session<'_> {
             ),
             "reply" => inbox::reply_to(conn, account, caller, rid, eid.into(), args.clone()),
             _ => Err(INVALID),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid;
+    use serde_json::json;
+
+    #[test]
+    fn valid_schema_decisions() {
+        let file_schema = json!({"type":"object","additionalProperties":false,
+            "required":["digest","byteSize","mediaType"],
+            "properties":{"digest":{"type":"string","minLength":1},
+            "byteSize":{"type":"integer","minimum":0},
+            "mediaType":{"type":"string","minLength":1}}});
+        let cases = [
+            (json!(0), json!({"type":"integer","minimum":1}), false),
+            (json!(1), json!({"type":"integer","minimum":1}), true),
+            (json!(-1), json!({"type":"integer","minimum":0}), false),
+            (json!(0), json!({"type":"integer","minimum":0}), true),
+            (json!(0), json!({"type":"integer"}), true),
+            (json!(2), json!({"type":"integer"}), true),
+            (json!("2"), json!({"type":"integer"}), false),
+            (json!([]), json!({"type":"array","minItems":1}), false),
+            (
+                json!({"digest":"sha256:x","byteSize":1}),
+                file_schema.clone(),
+                false,
+            ),
+            (
+                json!({"digest":"sha256:x","byteSize":1,"mediaType":""}),
+                file_schema.clone(),
+                false,
+            ),
+            (
+                json!({"digest":"sha256:x","byteSize":1,"mediaType":"image/png","extra":1}),
+                file_schema.clone(),
+                false,
+            ),
+            (
+                json!({"digest":"sha256:x","byteSize":0,"mediaType":"image/png"}),
+                file_schema,
+                true,
+            ),
+            (
+                json!("ok"),
+                json!({"anyOf":[{"type":"integer"},{"type":"string"}]}),
+                true,
+            ),
+        ];
+        for (value, schema, expected) in cases {
+            assert_eq!(valid(&value, &schema), expected, "{value} against {schema}");
         }
     }
 }
