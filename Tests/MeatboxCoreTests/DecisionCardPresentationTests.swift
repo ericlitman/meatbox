@@ -14,10 +14,9 @@ let cardsFolder = contractRoot.appending(path: "fixtures/synthetic/decision-card
     let rows = try JSONDecoder().decode([CardFixture].self, from: data)
     let expected: [String: DecisionCardPresentation.Composition] = [
         "cover": .visualAlternatives, "raw-404": .htmlBrief, "revision": .beforeAfter,
-        "screens": .beforeAfter,
         "semantic": .htmlBrief, "tokens": .htmlBrief, "artwork": .htmlBrief, "legacy": .htmlBrief,
         "record": .permission, "response": .openResponse, "long": .advisoryChoice,
-        "missing": .advisoryChoice, "collection": .htmlBrief,
+        "missing": .advisoryChoice, "collection": .htmlBrief, "screens": .beforeAfter,
         "cover-answered": .visualAlternatives, "raw-404-answered": .htmlBrief,
     ]
     #expect(rows.count == expected.count + 1)
@@ -190,34 +189,6 @@ private func markdownSummary(_ block: EvidenceText.Block) -> String {
         return
     }
     #expect(text == source)
-}
-
-@Test(arguments: [0, 1, 2, 3, 4])
-func comparisonOwnershipAndWidth(extra: Int) throws {
-    let before = try image("before")
-    let pair = ComparisonPair(id: "a", name: "Proof", beforeAttachmentId: before.id,
-                              afterAttachmentId: nil, isException: false, exceptionSummary: nil)
-    let others = try (0 ..< extra).map { try image("other-\($0)") }
-    let text = try image("notes", type: "text/plain")
-    let options = spec([choice("a", [before.id, text.id] + others.map(\.id)),
-                        choice("b", [text.id])], pairs: [pair])
-    let files = Evidence(declaredItemCount: nil, attachments: [before, text] + others)
-    let card = try DecisionCardPresentation(request(options, files))
-    let notes = try #require(card.evidence.choices.first { $0.id == text.id })
-    #expect(notes.labels.count == 2)
-    #expect(!card.evidence.comparisonIDs.contains(text.id))
-    #expect(card.evidence.supplementary.isEmpty)
-    for ear: CGFloat in [0, 10] {
-        let size = card.attachedSize(ear: ear)
-        #expect(size.body == .wide)
-        #expect(size.width == [840 + 2 * ear, 904 + 2 * ear, 1104, 1104, 1104][extra])
-        #expect(size.size(measuredHeight: 0).height == 480)
-        #expect(size.size(measuredHeight: 1000).height == 1000)
-    }
-    let receipt = try DecisionCardPresentation(
-        request(options, files, state: .answered)
-    )
-    #expect(receipt.attachedSize(ear: 0).size(measuredHeight: 1000).height == 800)
 }
 
 @Test(arguments: [640, 300], [0, 240])

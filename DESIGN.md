@@ -28,9 +28,9 @@ Measure the attached Mac reader once before opening. Ordinary cards are 620 pt w
 pair tabs that show after thumbnails and viewed checks. The Exceptions filter appears only when
 attention is mixed. Mac cards can grow past 800 pt when the screen permits and shrink the image
 before options leave the first view. Side by side remains available from the Mac Zoom menu. Inspect
-fits the source to the Mac screen and supports pair navigation and arrow keys. iPhone Inspect fills
-at least 60% of the source height and preserves zoom and position while flipping.
-Visual reviews are 840–1,104 pt wide and 480–800 pt high.
+fits the source to the Mac screen and supports pair navigation and arrow keys. iPhone Inspect opens
+at 60% of source size or more and preserves zoom and position while flipping.
+Other visual reviews are 840–1,104 pt wide and 480–800 pt high.
 Cards with supplementary images, video or HTML briefs and ranking and rating cards
 can grow to 820 pt high. Allow 280 pt per
 comparison frame and 12 pt between frames. Include margins and ears. A declared brief

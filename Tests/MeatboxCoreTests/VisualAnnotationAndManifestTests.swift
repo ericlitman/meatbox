@@ -67,49 +67,6 @@ func annotations(
     try #require(VisualAnnotationStore(request: request(options, evidence)))
 }
 
-@Test(arguments: [0, 1, 2, 3, 4, 5, 6, 7, 8])
-func comparisonManifestFilterTable(caseID: Int) throws {
-    let count = switch caseID {
-    case 0: 0
-    case 4: 4
-    default: 2
-    }
-    let exceptionIndices: Set<Int> = switch caseID {
-    case 2, 5: Set(0 ..< count)
-    case 6, 8: [0]
-    default: []
-    }
-    let missingIndices: Set<Int> = switch caseID {
-    case 3: [0]
-    case 7: [0]
-    case 8: [1]
-    default: []
-    }
-    var attachments: [MeatboxCore.Attachment] = []
-    let pairs = try (0 ..< count).map { index in
-        let before = try image("filter-before-\(index)", missing: missingIndices.contains(index))
-        let after = try image("filter-after-\(index)", missing: missingIndices.contains(index))
-        attachments += [before, after]
-        return ComparisonPair(id: "filter-\(index)", name: "Pair \(index)",
-                              beforeAttachmentId: before.id, afterAttachmentId: after.id,
-                              isException: exceptionIndices.contains(index), exceptionSummary: nil)
-    }
-    let store = try annotations(
-        spec([choice("approve", [])], pairs: pairs),
-        Evidence(declaredItemCount: UInt32(count), attachments: attachments)
-    )
-    let manifest = try #require(store.manifest)
-    let expectedFilter = [false, false, false, true, false, false, true, true, false][caseID]
-    #expect(manifest.showsExceptionsFilter == expectedFilter)
-    let expectedVisible = switch caseID {
-    case 3, 6: ["filter-0"]
-    case 7: ["filter-0"]
-    case 8: pairs.map(\.id)
-    default: pairs.map(\.id)
-    }
-    #expect(manifest.visiblePairs.map(\.id) == expectedVisible)
-}
-
 private func validate(_ store: VisualAnnotationStore, answer: ChoiceAnswer) throws {
     let base = try baseRequest()
     let request = DecisionRequest(

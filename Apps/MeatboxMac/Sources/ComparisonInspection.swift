@@ -184,9 +184,11 @@ private struct ComparisonInspection: View {
                 HStack(spacing: 4) {
                     Button("Previous") { review.stepPair(-1) }
                         .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
+                        .frame(minHeight: Appearance.target)
                     BeforeAfterSwitch(review: review)
                     Button("Next") { review.stepPair(1) }
                         .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
+                        .frame(minHeight: Appearance.target)
                 }
             #endif
         }.padding(Appearance.inset)

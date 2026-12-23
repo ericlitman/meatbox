@@ -1,3 +1,4 @@
+import Foundation
 import MeatboxCore
 import Testing
 
@@ -55,20 +56,19 @@ import Testing
 }
 
 @Test(arguments: [
-    (1920.0, 1.6, Optional(300.0), false, 480.0, 300.0),
-    (1920.0, 1.6, Optional(120.0), false, 320.0, 200.0),
-    (280.0, 1.6, Double?.none, false, 280.0, 175.0),
-    (1920.0, 4.0, Double?.none, false, 800.0, 200.0),
-    (800.0, 0.88, Double?.none, false, 492.8, 560.0),
+    (1920.0, 1.6, Optional(300.0), false, PixelSize(width: 480, height: 300)),
+    (1920.0, 1.6, Optional(120.0), false, PixelSize(width: 320, height: 200)),
+    (280.0, 1.6, Double?.none, false, PixelSize(width: 280, height: 175)),
+    (1920.0, 4.0, Double?.none, false, PixelSize(width: 800, height: 200)),
+    (800.0, 0.88, Double?.none, false, PixelSize(width: 492.8, height: 560)),
 ])
 func pairImageGeometryTable(
-    width: Double, ratio: Double, available: Double?, phone: Bool, expectedWidth: Double,
-    expectedHeight: Double
+    width: Double, ratio: Double, available: Double?, phone: Bool, expected: PixelSize
 ) {
     let result = ComparisonLayout.pairImageSize(containerWidth: width, aspectRatio: ratio,
                                                 availableHeight: available, phone: phone)
-    #expect(abs(result.width - expectedWidth) < 0.0001)
-    #expect(abs(result.height - expectedHeight) < 0.0001)
+    #expect(abs(result.width - expected.width) < 0.0001)
+    #expect(abs(result.height - expected.height) < 0.0001)
 }
 
 @Test(arguments: [
@@ -98,4 +98,30 @@ func inspectorGeometryTable(
 func readableInspectZoomTable(source: PixelSize, viewport: PixelSize, expected: Double) {
     #expect(abs(ComparisonLayout.readableInspectZoom(source: source, viewport: viewport) - expected)
         < 0.002)
+}
+
+@Test(arguments: [0, 1, 2, 3, 4])
+func comparisonOwnershipAndWidth(extra: Int) throws {
+    let before = try image("before")
+    let pair = ComparisonPair(id: "a", name: "Proof", beforeAttachmentId: before.id,
+                              afterAttachmentId: nil, isException: false, exceptionSummary: nil)
+    let others = try (0 ..< extra).map { try image("other-\($0)") }
+    let text = try image("notes", type: "text/plain")
+    let options = spec([choice("a", [before.id, text.id] + others.map(\.id)),
+                        choice("b", [text.id])], pairs: [pair])
+    let files = Evidence(declaredItemCount: nil, attachments: [before, text] + others)
+    let card = try DecisionCardPresentation(request(options, files))
+    let notes = try #require(card.evidence.choices.first { $0.id == text.id })
+    #expect(notes.labels.count == 2)
+    #expect(!card.evidence.comparisonIDs.contains(text.id))
+    #expect(card.evidence.supplementary.isEmpty)
+    for ear: CGFloat in [0, 10] {
+        let size = card.attachedSize(ear: ear)
+        #expect(size.body == .wide)
+        #expect(size.width == [840 + 2 * ear, 904 + 2 * ear, 1104, 1104, 1104][extra])
+        #expect(size.size(measuredHeight: 0).height == 480)
+        #expect(size.size(measuredHeight: 1000).height == 1000)
+    }
+    let receipt = try DecisionCardPresentation(request(options, files, state: .answered))
+    #expect(receipt.attachedSize(ear: 0).size(measuredHeight: 1000).height == 800)
 }
