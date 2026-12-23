@@ -996,8 +996,7 @@ pub(super) fn revise_request(
         at,
     )
     .map_err(Error::validation)?;
-    let _html_warnings =
-        blobs::inspect_html_briefs(conn, account, &r, inline.as_deref().unwrap_or(&[]))?;
+    blobs::inspect_html_briefs(conn, account, &r, inline.as_deref().unwrap_or(&[]))?;
     if let Some(files) = inline {
         blobs::verify_inline(conn, account, &r, files, false)?;
     }
