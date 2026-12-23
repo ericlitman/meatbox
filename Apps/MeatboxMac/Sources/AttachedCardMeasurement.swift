@@ -85,45 +85,43 @@ struct AttachedCardMeasurement: View {
         return min(ReaderMeasurements.maximum, max(ReaderMeasurements.minimumText, estimate))
     }
 
+    @ViewBuilder private func visualPlaceholder(
+        _ card: DecisionCardPresentation, manifest: ComparisonManifest?
+    ) -> some View {
+        if card.composition == .beforeAfter, let manifest {
+            let evidence = card.request.evidence
+            let engine = ComparisonManifestEngine(manifest: manifest, evidence: evidence)
+            if engine.showsExceptionsFilter {
+                Color.clear.frame(height: Appearance.target)
+            }
+            if manifest.pairs.count > 1 {
+                Color.clear.frame(height: Appearance.target)
+            }
+            let ratio = aspectRatio(manifest.pairs.first, in: evidence)
+            Color.clear.frame(height: 48 + CGFloat(
+                ComparisonLayout.pairImageSize(containerWidth: 800, aspectRatio: ratio,
+                                               availableHeight: nil, phone: false).height
+            ))
+        } else {
+            Color.clear.frame(height: Appearance.comparisonHeight(
+                NotchGeometry.visualHeightRange.upperBound
+            ))
+        }
+    }
+
+    private func aspectRatio(_ pair: ComparisonPair?, in evidence: Evidence) -> Double {
+        let ids = [pair?.afterAttachmentId, pair?.beforeAttachmentId].compactMap(\.self)
+        let items = ids.compactMap { id in evidence.attachments.first { $0.id == id } }
+        guard let width = items.first?.widthPx, let height = items.first?.heightPx, height > 0
+        else { return 1.6 }
+        return Double(width) / Double(height)
+    }
+
     @ViewBuilder private func controls(_ card: DecisionCardPresentation) -> some View {
         switch card.request.interaction {
         case let .choice(spec):
             if card.request.reviewsVisually {
-                if card.composition == .beforeAfter {
-                    let manifest = spec.comparisonManifest
-                    let pairCount = manifest?.pairs.count ?? 0
-                    let first = manifest?.pairs.first
-                    let attachment = [first?.afterAttachmentId, first?.beforeAttachmentId]
-                        .compactMap(\.self)
-                        .compactMap { id in
-                            card.request.evidence.attachments.first { $0.id == id }
-                        }
-                        .first
-                    let ratio = attachment.flatMap { item in
-                        guard let width = item.widthPx, let height = item.heightPx,
-                              height > 0
-                        else {
-                            return nil
-                        }
-                        return CGFloat(width) / CGFloat(height)
-                    } ?? 1.6
-                    if manifest?.pairs.contains(where: \.isException) == true,
-                       manifest?.pairs.contains(where: { !$0.isException }) == true
-                    {
-                        Color.clear.frame(height: Appearance.target)
-                    }
-                    if pairCount > 1 {
-                        Color.clear.frame(height: Appearance.target)
-                    }
-                    Color.clear.frame(height: 48 + CGFloat(
-                        ComparisonLayout.pairImageSize(containerWidth: 800, aspectRatio: ratio,
-                                                       availableHeight: nil, phone: false).height
-                    ))
-                } else {
-                    Color.clear.frame(height: Appearance.comparisonHeight(
-                        NotchGeometry.visualHeightRange.upperBound
-                    ))
-                }
+                visualPlaceholder(card, manifest: spec.comparisonManifest)
             }
             OptionsGroup(options: spec.options(selected: nil), select: { _ in })
             OptionalAddonsSection(scopes: spec.optionalScopes) { _ in .constant(false) }

@@ -84,52 +84,24 @@ private struct ComparisonInspection: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if chrome {
-                if review.isBeforeAfter, let pair = review.pair,
-                   let position = review.pairPosition
-                {
-                    ViewThatFits {
-                        HStack(spacing: 8) {
-                            Text(position
-                                .total > 1 ?
-                                "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
-                            ZoomControls(review: review, canSwitchLayout: review.isPairFlipMode)
-                            CanvasTools(review: review)
-                            done
-                        }
-                        VStack {
-                            Text(position
-                                .total > 1 ?
-                                "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
-                            HStack { ZoomControls(
-                                review: review,
-                                canSwitchLayout: review.isPairFlipMode
-                            ); CanvasTools(review: review); done }
-                        }
-                    }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                } else {
-                    ViewThatFits {
-                        HStack(spacing: 8) { ZoomControls(review: review); tools }
-                        VStack { HStack { tools }; ZoomControls(review: review) }
-                    }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
-                }
+                topBar
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            let shown = review.displayedFrame
             if chrome, review.isPairFlipMode {
                 pairNavigation
-            } else if chrome, let frame = shown,
-                      review.frames.count > 1 || frame.sources.count > 1
-            {
-                VStack(spacing: 8) {
-                    CandidatePicker(review: review, frame: frame)
-                    if review.frames.count > 1 {
-                        ScrollView {
-                            Alternatives(review: review)
-                        }.scrollBounceBehavior(.basedOnSize)
-                            .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
-                    }
-                }.padding(Appearance.inset)
+            } else if chrome, let frame = review.displayedFrame {
+                if review.frames.count > 1 || frame.sources.count > 1 {
+                    VStack(spacing: 8) {
+                        CandidatePicker(review: review, frame: frame)
+                        if review.frames.count > 1 {
+                            ScrollView {
+                                Alternatives(review: review)
+                            }.scrollBounceBehavior(.basedOnSize)
+                                .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.padding(Appearance.inset)
+                }
             }
         }
         .task(id: review.rasters(review.flipFrames)) { await review.prepare(review.flipFrames) }
@@ -139,6 +111,35 @@ private struct ComparisonInspection: View {
             .statusBarHidden(!chrome)
             .persistentSystemOverlays(chrome ? .automatic : .hidden)
         #endif
+    }
+
+    @ViewBuilder private var topBar: some View {
+        if review.isBeforeAfter, let pair = review.pair, let position = review.pairPosition {
+            ViewThatFits {
+                HStack(spacing: 8) {
+                    Text(position
+                        .total > 1 ?
+                        "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
+                    ZoomControls(review: review, canSwitchLayout: review.isPairFlipMode)
+                    CanvasTools(review: review)
+                    done
+                }
+                VStack {
+                    Text(position
+                        .total > 1 ?
+                        "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
+                    HStack { ZoomControls(
+                        review: review,
+                        canSwitchLayout: review.isPairFlipMode
+                    ); CanvasTools(review: review); done }
+                }
+            }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+        } else {
+            ViewThatFits {
+                HStack(spacing: 8) { ZoomControls(review: review); tools }
+                VStack { HStack { tools }; ZoomControls(review: review) }
+            }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
+        }
     }
 
     @ViewBuilder private var tools: some View {
