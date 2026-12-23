@@ -106,16 +106,16 @@ struct IOSRequestReaderView: View {
                         Label("Update Meatbox to review this request.",
                               systemImage: "arrow.up.circle")
                     }
-                    DecisionBackground(request: request)
+                    if inline, showsFooter {
+                        footer
+                    }
+                    DecisionBackground(request: request, expanded: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)
                 .readerTypography(scheme)
                 .readerContent()
                 .environment(\.evidencePlayers, players)
-                if inline, showsFooter {
-                    footer
-                }
             }
             .modifier(ReaderScroll(
                 viewport: lifetime != nil && request.reviewsVisually ? draft.position : nil,
