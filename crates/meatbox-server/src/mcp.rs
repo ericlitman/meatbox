@@ -629,18 +629,12 @@ impl Session<'_> {
                         let code = warning["code"].as_str()?;
                         let path = warning["path"].as_str()?.to_owned();
                         Some(match code {
-                            "embedded_brief_images" => meatbox_core::QualityWarning {
-                                code: "embedded_brief_images",
-                                path,
-                                message: "The HTML brief embeds multiple images.",
-                                fix: "Attach the images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for before/after pairs.",
-                            },
-                            "linked_brief_images" => meatbox_core::QualityWarning {
-                                code: "linked_brief_images",
-                                path,
-                                message: "Linked HTTPS images can change or disappear after the decision.",
-                                fix: "Attach linked images as files when they are evidence, using {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs.",
-                            },
+                            "embedded_brief_images" => {
+                                meatbox_core::html_brief::embedded_brief_images(path)
+                            }
+                            "linked_brief_images" => {
+                                meatbox_core::html_brief::linked_brief_images(path)
+                            }
                             _ => return None,
                         })
                     })

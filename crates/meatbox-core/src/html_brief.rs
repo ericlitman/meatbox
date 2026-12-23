@@ -113,18 +113,61 @@ fn descriptor_looks_like_url(value: &str) -> bool {
     !descriptor
 }
 
+fn opens_tag(value: &str) -> bool {
+    value
+        .as_bytes()
+        .get(1)
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'/' | b'!' | b'?'))
+}
+
 fn tag_end(value: &str) -> Option<usize> {
-    let bytes = value.as_bytes();
     let mut quote = None;
-    for (index, byte) in bytes.iter().enumerate() {
+    let mut starts_value = false;
+    for (index, byte) in value.bytes().enumerate() {
         match (quote, byte) {
-            (Some(current), value) if current == *value => quote = None,
-            (None, b'\'' | b'"') => quote = Some(*byte),
+            (Some(current), byte) if current == byte => quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"') if starts_value => quote = Some(byte),
             (None, b'>') => return Some(index),
             _ => {}
         }
+        if !byte.is_ascii_whitespace() {
+            starts_value = quote.is_none() && byte == b'=';
+        }
     }
     None
+}
+
+fn closing_tag(value: &str, name: &str) -> Option<usize> {
+    value
+        .match_indices("</")
+        .map(|(index, _)| index)
+        .find(|index| {
+            let rest = &value.as_bytes()[index + 2..];
+            rest.get(..name.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+                && rest
+                    .get(name.len())
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
+        })
+}
+
+pub fn embedded_brief_images(path: String) -> QualityWarning {
+    QualityWarning {
+        code: "embedded_brief_images",
+        path,
+        message: "The HTML brief embeds multiple images.",
+        fix: "Attach the images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for before/after pairs.",
+    }
+}
+
+pub fn linked_brief_images(path: String) -> QualityWarning {
+    QualityWarning {
+        code: "linked_brief_images",
+        path,
+        message: "Linked HTTPS images can change or disappear after the decision.",
+        fix: "Attach linked images as files when they are evidence, using {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs.",
+    }
 }
 
 fn attrs(tag: &str) -> Vec<(String, String)> {
@@ -191,6 +234,10 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
     while let Some(offset) = html[position..].find('<') {
         let start = position + offset;
         let rest = &html[start..];
+        if !opens_tag(rest) {
+            position = start + 1;
+            continue;
+        }
         if rest.starts_with("<!--") {
             position = start + rest.find("-->").map_or(rest.len(), |n| n + 3);
             continue;
@@ -211,12 +258,8 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
             .next()
             .unwrap_or_default();
         if matches!(tag_name, "script" | "style" | "textarea" | "title") && !closing {
-            let close = format!("</{tag_name}");
-            position = start
-                + html[start + end + 1..]
-                    .to_ascii_lowercase()
-                    .find(&close)
-                    .map_or(html.len() - start, |n| end + 1 + n);
+            let body = start + end + 1;
+            position = closing_tag(&html[body..], tag_name).map_or(html.len(), |n| body + n);
             continue;
         }
         if tag_name == "picture" {
@@ -269,16 +312,12 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
         issues.push(ValidationIssue::new("unloadable_brief_image", format!("/evidence/attachments/{attachment_index}"), format!("HTML brief {name} contains images that cannot load: {}.", unloadable.join(", ")), "Attach images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]}. Do not embed large images because iPhone briefs are limited to 8 MiB."));
     }
     let mut warnings = Vec::new();
+    let path = format!("/evidence/attachments/{attachment_index}");
     if embedded >= 2 {
-        warnings.push(QualityWarning {
-            code: "embedded_brief_images",
-            path: format!("/evidence/attachments/{attachment_index}"),
-            message: "The HTML brief embeds multiple images.",
-            fix: "Attach the images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for before/after pairs.",
-        });
+        warnings.push(embedded_brief_images(path.clone()));
     }
     if has_https {
-        warnings.push(QualityWarning { code: "linked_brief_images", path: format!("/evidence/attachments/{attachment_index}"), message: "Linked HTTPS images can change or disappear after the decision.", fix: "Attach linked images as files when they are evidence, using {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs." });
+        warnings.push(linked_brief_images(path));
     }
     HtmlBriefReport { issues, warnings }
 }
@@ -332,5 +371,55 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.code == "linked_brief_images"));
+    }
+    #[test]
+    fn classifies_brief_images() {
+        let png = "data:image/png;base64,a";
+        let cases: Vec<(&str, String, &[&str], &[&str])> = vec![
+            ("http", r#"<img src="http://h.test/a.png">"#.into(), &["http://h.test/a.png"], &[]),
+            ("file", r#"<img src="file:///tmp/a.png">"#.into(), &["file:///tmp/a.png"], &[]),
+            ("relative", r#"<img src="shots/a.png">"#.into(), &["shots/a.png"], &[]),
+            ("protocol-relative", r#"<img src="//h.test/a.png">"#.into(), &["//h.test/a.png"], &[]),
+            ("unquoted", "<img src=shots/a.png>".into(), &["shots/a.png"], &[]),
+            ("https", r#"<img src="https://h.test/a.png">"#.into(), &[], &["linked_brief_images"]),
+            ("no image", "<p>Text</p>".into(), &[], &[]),
+            ("ordinary link", r#"<a href="http://h.test/">x</a>"#.into(), &[], &[]),
+            ("one embedded", format!(r#"<img src="{png}">"#), &[], &[]),
+            (
+                "two embedded",
+                format!(r#"<img src="{png}"><img src="{png}">"#),
+                &[],
+                &["embedded_brief_images"],
+            ),
+            ("comment", r#"<!-- <img src="a.png"> -->"#.into(), &[], &[]),
+            ("script", r#"<script>"<img src='a.png'>"</script>"#.into(), &[], &[]),
+            ("style", r#"<style>/* <img src="a.png"> */</STYLE >"#.into(), &[], &[]),
+            (
+                "image after a script",
+                r#"<script>a</scripted></SCRIPT><img src="a.png">"#.into(),
+                &["a.png"],
+                &[],
+            ),
+            (
+                "less-than before an apostrophe",
+                r#"<p>p95 < 200 ms, so it's fine</p><img src="http://h.test/a.png"><img src="b.png">"#
+                    .into(),
+                &["http://h.test/a.png", "b.png"],
+                &[],
+            ),
+            ("less-than before a tag", r#"<p>p95 < <img src="a.png"></p>"#.into(), &["a.png"], &[]),
+            ("less-than before a digit", r#"1 <2 it's <img src="a.png">"#.into(), &["a.png"], &[]),
+            ("trailing less-than", r#"<img src="a.png"> <"#.into(), &["a.png"], &[]),
+            ("stray quote in a tag", r#"<p it's><img src="a.png">"#.into(), &["a.png"], &[]),
+        ];
+        for (case, html, addresses, codes) in cases {
+            let report = inspect_html_brief(&html, 0, "brief");
+            assert_eq!(report.issues.is_empty(), addresses.is_empty(), "{case}");
+            for address in addresses {
+                assert!(report.issues[0].message.contains(address), "{case}");
+            }
+            let found: Vec<_> = report.warnings.iter().map(|warning| warning.code).collect();
+            assert_eq!(found, codes, "{case}");
+        }
     }
 }

@@ -558,28 +558,71 @@ mod tests {
 
     #[test]
     fn warns_on_two_present_ungrouped_images() {
-        let mut r: DecisionRequest = serde_json::from_str(include_str!(
+        let base: serde_json::Value = serde_json::from_str(include_str!(
             "../../../skills/meatbox/references/examples/single_choice.json"
         ))
         .unwrap();
-        let mut source: DecisionRequest = serde_json::from_str(include_str!(
-            "../../../skills/meatbox/references/examples/permission.json"
-        ))
-        .unwrap();
-        let mut image = source.evidence.attachments.pop().unwrap();
-        image.id = "image-one".parse().unwrap();
-        image.media_type = "image/png".into();
-        image.label = Some("one.png".into());
-        let mut second = image.clone();
-        second.id = "image-two".parse().unwrap();
-        r.evidence.attachments = vec![image, second];
-        assert!(codes(&r).contains(&"ungrouped_images"));
-        let warning = r
-            .quality_warnings()
-            .into_iter()
-            .find(|warning| warning.code == "ungrouped_images")
-            .unwrap();
-        assert!(warning.fix.contains("comparisons"));
+        let present = serde_json::json!({
+            "kind":"present","digest":format!("sha256:{}", "a".repeat(64)),"byteSize":1});
+        let missing = serde_json::json!({"kind":"missing","reason":"Not captured"});
+        let pair = serde_json::json!({"comparisonManifest":{"pairs":[{"id":"p","name":"Phone",
+            "beforeAttachmentId":"image-0","afterAttachmentId":"image-1","isException":false}]}});
+        let none = serde_json::json!({});
+        let response = serde_json::json!({"kind":"response"});
+        let cases = [
+            ("no images", vec![], &none, false, false),
+            ("one image", vec![&present], &none, false, false),
+            ("two images", vec![&present, &present], &none, false, true),
+            ("one missing", vec![&present, &missing], &none, false, false),
+            ("paired", vec![&present, &present], &pair, false, false),
+            ("pair and one image", vec![&present; 3], &pair, false, false),
+            ("pair and two images", vec![&present; 4], &pair, false, true),
+            (
+                "attached to a choice",
+                vec![&present, &present],
+                &none,
+                true,
+                false,
+            ),
+            (
+                "response",
+                vec![&present, &present],
+                &response,
+                false,
+                false,
+            ),
+        ];
+        for (case, images, interaction, on_choice, warns) in cases {
+            let mut value = base.clone();
+            let ids: Vec<_> = (0..images.len()).map(|i| format!("image-{i}")).collect();
+            value["evidence"]["attachments"] = ids
+                .iter()
+                .zip(images)
+                .map(|(id, availability)| {
+                    serde_json::json!({"id":id,"mediaType":"image/png","label":id,
+                        "accessibleDescription":"Chart","blindSafe":false,
+                        "availability":availability})
+                })
+                .collect();
+            if on_choice {
+                value["interaction"]["choices"][0]["attachmentIds"] = serde_json::json!(ids);
+            }
+            if interaction.get("kind").is_some() {
+                value["interaction"] = interaction.clone();
+            } else if let Some(manifest) = interaction.get("comparisonManifest") {
+                value["interaction"]["comparisonManifest"] = manifest.clone();
+            }
+            let request: DecisionRequest = serde_json::from_value(value).unwrap();
+            let found = request
+                .quality_warnings()
+                .into_iter()
+                .find(|warning| warning.code == "ungrouped_images");
+            assert_eq!(found.is_some(), warns, "{case}");
+            assert!(
+                found.is_none_or(|warning| warning.fix.contains("comparisons")),
+                "{case}"
+            );
+        }
     }
 
     #[test]

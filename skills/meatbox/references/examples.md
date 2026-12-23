@@ -33,8 +33,9 @@ for the actual project ID, inputs, caps and expiry. Submit decisions with
 `meatbox ask --file "$examples/advisory_choice.json"` or a grant with
 `meatbox request-permission --file "$examples/permission.json"` after adapting the files.
 For [HTTP MCP](formats.md#http-mcp), call `prepare_upload` for local files, upload every
-`uploadRequired` entry with `curl -fsS -T <file> "<uploadUrl>"`, and replace each `path` with
-the returned `availability`. Reserve `contentText` and `contentBase64` for small inline
+`uploadRequired` entry with `curl -fsS -T <file> "<uploadUrl>"`, and replace each attachment
+`path` with the returned `availability`. In `comparisons`, replace the `before` and `after`
+paths with the returned `sha256:` digests. Reserve `contentText` and `contentBase64` for small inline
 content. Keep the attachment IDs and report failures without submitting evidence-dependent
 requests.
 

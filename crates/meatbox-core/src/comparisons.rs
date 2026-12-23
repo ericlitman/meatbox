@@ -349,7 +349,11 @@ where
             }
         }
         if let Some(name) = name {
-            let key = name.split_whitespace().collect::<String>().to_lowercase();
+            let key = name
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             if !names.insert(key) {
                 issues.push(ValidationIssue::new(
                     "duplicate_comparison_name",
@@ -717,5 +721,98 @@ mod tests {
             manifest["interaction"]["comparisonManifest"]["pairs"][0]["exceptionSummary"],
             "Daily labels"
         );
+    }
+    #[test]
+    fn recognizes_images_by_content() {
+        let jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 3, 0, 2, 1, 1, 0x11, 0];
+        let cases: [(&str, &[u8], Option<&str>); 6] = [
+            ("jpeg", &jpeg, Some("image/jpeg")),
+            ("gif87a", b"GIF87a\x02\0\x03\0\0\0\0", Some("image/gif")),
+            ("gif89a", b"GIF89a\x02\0\x03\0\0\0\0", Some("image/gif")),
+            ("text", b"Weekly averages hide the outage.", None),
+            ("html", b"<!doctype html><title>Brief</title>", None),
+            ("empty", b"", None),
+        ];
+        for (case, bytes, media_type) in cases {
+            let info = inspect_image(&mut Cursor::new(bytes), bytes.len() as u64);
+            assert_eq!(info.as_ref().map(|i| i.media_type), media_type, "{case}");
+            if let Some(info) = info {
+                assert_eq!((info.width_px, info.height_px), (2, 3), "{case}");
+            }
+        }
+    }
+
+    fn resolved(_: &str) -> Result<ResolvedImage, ResolveError> {
+        Ok(ResolvedImage {
+            digest: format!("sha256:{}", "a".repeat(64)).parse().unwrap(),
+            byte_size: 1,
+            media_type: "image/png",
+            width_px: 1,
+            height_px: 1,
+        })
+    }
+
+    fn named(names: &[&str]) -> Value {
+        let pairs: Vec<_> = names
+            .iter()
+            .map(|name| json!({"name":name,"before":"b","after":"a","changes":"x"}))
+            .collect();
+        json!({"interaction":{"kind":"choice"},"comparisons":pairs})
+    }
+
+    #[test]
+    fn derives_distinct_pair_ids() {
+        for (names, ids) in [
+            (["Log in", "Login"], ["log-in", "login"]),
+            (["Log in", "Log-in"], ["log-in", "log-in-2"]),
+            (["週間", "日別"], ["pair-1", "pair-2"]),
+        ] {
+            let mut manifest = named(&names);
+            expand_comparisons(&mut manifest, ComparisonSource::Cli, resolved).unwrap();
+            let pairs = &manifest["interaction"]["comparisonManifest"]["pairs"];
+            for (index, id) in ids.iter().enumerate() {
+                assert_eq!(pairs[index]["id"], *id);
+                assert_eq!(pairs[index]["name"], names[index]);
+                assert_eq!(pairs[index]["beforeAttachmentId"], format!("{id}-before"));
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_existing_attachments_and_avoids_their_ids() {
+        let existing = json!({"id":"phone-before","label":"Existing"});
+        let mut manifest = named(&["Phone"]);
+        manifest["evidence"] = json!({"attachments":[existing],"declaredItemCount":1});
+        expand_comparisons(&mut manifest, ComparisonSource::Cli, resolved).unwrap();
+        let attachments = manifest["evidence"]["attachments"].as_array().unwrap();
+        assert_eq!(attachments.len(), 3);
+        assert_eq!(attachments[0], existing);
+        assert_eq!(attachments[1]["id"], "phone-2-before");
+        assert_eq!(manifest["evidence"]["declaredItemCount"], 1);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_wrong_counts() {
+        let mut layout = named(&["Phone"]);
+        layout["comparisons"][0]["layout"] = json!("stacked");
+        let mut count = named(&["Phone"]);
+        count["evidence"] = json!({"attachments":[],"declaredItemCount":2});
+        for (mut manifest, code, text) in [
+            (
+                layout,
+                "unknown_field",
+                "pair \"Phone\" has unknown field layout",
+            ),
+            (count, "incomplete_baseline", "declaredItemCount is 2"),
+        ] {
+            let issues =
+                expand_comparisons(&mut manifest, ComparisonSource::Cli, resolved).unwrap_err();
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.code == code && i.message.contains(text)),
+                "{issues:?}"
+            );
+        }
     }
 }
