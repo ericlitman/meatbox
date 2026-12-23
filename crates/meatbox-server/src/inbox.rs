@@ -997,9 +997,8 @@ pub(super) fn revise_request(
     )
     .map_err(Error::validation)?;
     if let Some(files) = inline {
-        let warnings = blobs::inspect_html_briefs(conn, account, &r, &files)?;
+        blobs::inspect_html_briefs(conn, account, &r, &files)?;
         blobs::verify_inline(conn, account, &r, files, false)?;
-        let _ = warnings;
     }
     conn.execute(
         "UPDATE requests SET current_revision=? WHERE request_id=?",
