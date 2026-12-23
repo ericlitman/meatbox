@@ -31,7 +31,7 @@ private struct NewerEditDuringUpload: DraftTransport {
     let request = try mixedRequests()[0]
     let id = request.identity.requestId
     let notes = Gen.string(charset: .unicode)
-    try await checkPropertyAsync(notes, seed: 12, maxRuns: 24) { context, note in
+    try await checkAsyncProperty(notes, seed: 12, maxRuns: 24) { context, note in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
@@ -82,7 +82,7 @@ private struct NewerEditDuringUpload: DraftTransport {
     let request = try mixedRequests()[0]
     let id = request.identity.requestId
     let notes = Gen.string(charset: .unicode)
-    try await checkPropertyAsync(notes, seed: 18, maxRuns: 12) { context, note in
+    try await checkAsyncProperty(notes, seed: 18, maxRuns: 12) { context, note in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let account = AccountDirectory(root: root, accountId: request.authority.recipientId)
@@ -103,7 +103,7 @@ private struct NewerEditDuringUpload: DraftTransport {
 @Test func accountIsolation() async throws {
     let request = try mixedRequests()[1]
     let id = request.identity.requestId
-    try await checkPropertyAsync(Gen.int(in: 0 ... 9999), seed: 13, maxRuns: 24) { context, seed in
+    try await checkAsyncProperty(Gen.int(in: 0 ... 9999), seed: 13, maxRuns: 24) { context, seed in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let account = AccountDirectory(root: root, accountId: request.authority.recipientId)

@@ -71,7 +71,7 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
 
 @Test func blindedSearchAndAskBack() async throws {
     let requests = try mixedRequests()
-    try await checkPropertyAsync(Gen.int(in: 1 ... 9999), seed: 16, maxRuns: 16) { context, seed in
+    try await checkAsyncProperty(Gen.int(in: 1 ... 9999), seed: 16, maxRuns: 16) { context, seed in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let label = "unreleased-\(seed)"
@@ -112,7 +112,7 @@ private func labelled(_ request: DecisionRequest, label: String) throws -> Decis
 
 @Test func offlineGrantSafety() async throws {
     let original = try mixedRequests()[3]
-    try await checkPropertyAsync(Gen.int(in: 1 ... 9999), seed: 17, maxRuns: 12) { context, seed in
+    try await checkAsyncProperty(Gen.int(in: 1 ... 9999), seed: 17, maxRuns: 12) { context, seed in
         let root = testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         guard case var .object(revision) = try JSONValue(encoding: original.revision) else {
