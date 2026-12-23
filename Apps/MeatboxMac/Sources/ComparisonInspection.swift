@@ -51,7 +51,9 @@ private struct ComparisonInspection: View {
                                          height: geometry.size.height
                                      )
                                      : nil,
+                                 inset: review.isPairFlipMode ? 0 : 8,
                                  defaultFitMode: review.inspectFillHeight ? .fill : .fit,
+                                 showFrameLabel: !review.isPairFlipMode,
                                  onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil)
                 #if os(iOS)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport in
@@ -61,7 +63,7 @@ private struct ComparisonInspection: View {
                             source: image.orientedSize,
                             viewport: PixelSize(width: viewport.width, height: viewport.height)
                         )
-                        if floor > 1 {
+                        if floor > review.zoom {
                             review.zoom = floor
                         }
                     }
@@ -105,6 +107,7 @@ private struct ComparisonInspection: View {
             }
         }
         .task(id: review.rasters(review.flipFrames)) { await review.prepare(review.flipFrames) }
+        .onDisappear { finishInspection() }
         .tint(.meatbox)
         #if os(iOS)
             .toolbarVisibility(chrome ? .visible : .hidden, for: .navigationBar)
@@ -145,35 +148,47 @@ private struct ComparisonInspection: View {
     @ViewBuilder private var tools: some View {
         Spacer()
         CanvasTools(review: review)
-        Button("Done") { review.inspecting = false }.buttonStyle(CanvasTool(active: false))
+        Button("Done") { finishInspection() }.buttonStyle(CanvasTool(active: false))
             .keyboardShortcut(.cancelAction)
     }
 
     private var done: some View {
-        Button("Done") { review.inspecting = false }.buttonStyle(CanvasTool(active: false))
+        Button("Done") { finishInspection() }.buttonStyle(CanvasTool(active: false))
             .keyboardShortcut(.cancelAction)
+    }
+
+    private func finishInspection() {
+        review.inspecting = false
+        if review.isBeforeAfter {
+            review.reset()
+            review.inspectFillHeight = false
+        }
     }
 
     private var pairNavigation: some View {
         VStack(spacing: 8) {
             #if os(macOS)
-                if review.pairOptions.count > 1 {
-                    PairTabs(review: review)
+                HStack {
+                    if review.pairOptions.count > 1 {
+                        PairTabs(review: review)
+                    }
+                    Button("Previous") { review.stepPair(-1) }
+                        .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                    BeforeAfterSwitch(review: review)
+                    Button("Next") { review.stepPair(1) }
+                        .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                }
+            #else
+                HStack(spacing: 4) {
+                    Button("Previous") { review.stepPair(-1) }
+                        .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
+                    BeforeAfterSwitch(review: review)
+                    Button("Next") { review.stepPair(1) }
+                        .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
                 }
             #endif
-            HStack {
-                Button("Previous") { review.stepPair(-1) }
-                    .disabled(!review.canStepPair(-1) || review.annotations.editor != nil)
-                #if os(macOS)
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                #endif
-                BeforeAfterSwitch(review: review)
-                Button("Next") { review.stepPair(1) }
-                    .disabled(!review.canStepPair(1) || review.annotations.editor != nil)
-                #if os(macOS)
-                    .keyboardShortcut(.rightArrow, modifiers: [])
-                #endif
-            }
         }.padding(Appearance.inset)
     }
 }

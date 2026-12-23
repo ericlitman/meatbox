@@ -214,6 +214,10 @@ func comparisonOwnershipAndWidth(extra: Int) throws {
         #expect(size.size(measuredHeight: 0).height == 480)
         #expect(size.size(measuredHeight: 1000).height == 1000)
     }
+    let receipt = try DecisionCardPresentation(
+        request(options, files, state: .answered)
+    )
+    #expect(receipt.attachedSize(ear: 0).size(measuredHeight: 1000).height == 800)
 }
 
 @Test(arguments: [640, 300], [0, 240])

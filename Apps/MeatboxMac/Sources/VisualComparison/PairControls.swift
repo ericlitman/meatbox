@@ -5,6 +5,7 @@ struct PairTabs: View {
     let review: VisualReview
     @Environment(\.palette) private var palette
     @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
+    @FocusState private var focusedPair: Data?
 
     var body: some View {
         #if os(iOS)
@@ -45,6 +46,9 @@ struct PairTabs: View {
             review.pair == pair ? Color.meatbox : palette.separator, lineWidth: 1
         ))
         .buttonStyle(.plain)
+        .focusable()
+        .focused($focusedPair, equals: Data(pair.id.utf8))
+        .modifier(ReaderFocusRing(active: focusedPair == Data(pair.id.utf8)))
         .accessibilityLabel(accessibilityLabel(pair))
         .accessibilityValue(review.isPairViewed(pair) ? "Viewed" : "")
         .accessibilityAddTraits(review.pair == pair ? .isSelected : [])
@@ -103,6 +107,7 @@ struct PairTabs: View {
 
 struct BeforeAfterSwitch: View {
     let review: VisualReview
+    @FocusState private var focusedSide: Int?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -116,12 +121,17 @@ struct BeforeAfterSwitch: View {
 
     private func side(_ title: String, _ index: Int) -> some View {
         let selected = review.frameIndex == index
-        return Button(title) { review.showSide(index) }
-            .buttonStyle(ReaderButton(
-                primary: selected,
-                selected: selected,
-                height: Appearance.target
-            ))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        return Button { review.showSide(index) } label: {
+            Text(title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(ReaderButton(
+            primary: selected,
+            selected: selected,
+            height: Appearance.target
+        ))
+        .focusable()
+        .focused($focusedSide, equals: index)
+        .modifier(ReaderFocusRing(active: focusedSide == index))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -147,7 +147,6 @@ private struct ReviewBody: View {
                   draft != review.annotations.draft else { return }
             review.annotations.restore(draft)
         }
-        .coordinateSpace(name: "readerContent")
         .onPreferenceChange(PairBudgetMeasurements.self) { pairBudget = $0 }
         .task(id: request.revision.expiresAt) {
             now = Date()

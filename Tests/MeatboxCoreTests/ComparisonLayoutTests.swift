@@ -53,3 +53,49 @@ import Testing
         viewport: PixelSize(width: 393, height: 663)
     ) > 1.6)
 }
+
+@Test(arguments: [
+    (1920.0, 1.6, Optional(300.0), false, 480.0, 300.0),
+    (1920.0, 1.6, Optional(120.0), false, 320.0, 200.0),
+    (280.0, 1.6, Double?.none, false, 280.0, 175.0),
+    (1920.0, 4.0, Double?.none, false, 800.0, 200.0),
+    (800.0, 0.88, Double?.none, false, 492.8, 560.0),
+])
+func pairImageGeometryTable(
+    width: Double, ratio: Double, available: Double?, phone: Bool, expectedWidth: Double,
+    expectedHeight: Double
+) {
+    let result = ComparisonLayout.pairImageSize(containerWidth: width, aspectRatio: ratio,
+                                                availableHeight: available, phone: phone)
+    #expect(abs(result.width - expectedWidth) < 0.0001)
+    #expect(abs(result.height - expectedHeight) < 0.0001)
+}
+
+@Test(arguments: [
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 1920, height: 1000),
+     PixelSize(width: 0, height: 112), PixelSize(width: 1440, height: 952)),
+    (PixelSize(width: 400, height: 300), PixelSize(width: 1920, height: 1000),
+     PixelSize(width: 0, height: 0), PixelSize(width: 480, height: 540)),
+    (PixelSize(width: 3840, height: 2160), PixelSize(width: 1920, height: 1000),
+     PixelSize(width: 0, height: 112), PixelSize(width: 1872, height: 952)),
+    (PixelSize(width: 400, height: 300), PixelSize(width: 400, height: 300),
+     PixelSize(width: 0, height: 0), PixelSize(width: 352, height: 252)),
+])
+func inspectorGeometryTable(
+    source: PixelSize, visible: PixelSize, chrome: PixelSize, expected: PixelSize
+) {
+    #expect(ComparisonLayout.macInspectorSize(source: source, visible: visible, chrome: chrome)
+        == expected)
+}
+
+@Test(arguments: [
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 393, height: 663), 1.0),
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 551), 1.0),
+    (PixelSize(width: 1440, height: 900), PixelSize(width: 375, height: 500), 1.08),
+    (PixelSize(width: 2880, height: 1800), PixelSize(width: 393, height: 663), 1.629),
+    (PixelSize(width: 520, height: 590), PixelSize(width: 520, height: 590), 1.0),
+])
+func readableInspectZoomTable(source: PixelSize, viewport: PixelSize, expected: Double) {
+    #expect(abs(ComparisonLayout.readableInspectZoom(source: source, viewport: viewport) - expected)
+        < 0.002)
+}

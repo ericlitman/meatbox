@@ -97,7 +97,7 @@ struct ComparisonCanvas: View {
                         .allowsHitTesting(false)
                 }
             }
-            if frame.sources.isEmpty, review.editable {
+            if showFrameLabel, frame.sources.isEmpty, review.editable {
                 Text(frame.label).font(Appearance.section)
             }
         }
@@ -157,9 +157,23 @@ struct ComparisonCanvas: View {
                     including: mapper.imageSize.width > viewport.width + 0.5
                         || mapper.imageSize.height > viewport.height + 0.5 ? .all : .subviews
                 )
-                .accessibilityAction(named: "Show \(review.frameIndex == 0 ? "After" : "Before")") {
-                    onFlip?()
-                }
+                .modifier(FlipAccessibilityAction(review: review, onFlip: onFlip))
+        }
+    }
+
+    private struct FlipAccessibilityAction: ViewModifier {
+        let review: VisualReview
+        let onFlip: (() -> Void)?
+
+        func body(content: Content) -> some View {
+            if review.isBeforeAfter, let onFlip {
+                content.accessibilityAction(
+                    named: "Show \(review.frameIndex == 0 ? "After" : "Before")",
+                    onFlip
+                )
+            } else {
+                content
+            }
         }
     }
 

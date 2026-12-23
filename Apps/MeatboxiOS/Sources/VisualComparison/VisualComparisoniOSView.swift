@@ -17,7 +17,7 @@ struct PlatformComparison: View {
             HStack(spacing: 8) {
                 if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
                     Text(summary).lineLimit(2)
-                } else if review.frames.count > 1 {
+                } else if !review.isBeforeAfter, review.frames.count > 1 {
                     CompareButton(review: review)
                 }
                 Spacer(minLength: 0)

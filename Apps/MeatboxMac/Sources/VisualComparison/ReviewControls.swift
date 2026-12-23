@@ -45,8 +45,6 @@ struct ManifestInspector: View {
     @ViewBuilder private func pairControls(
         _ pair: ComparisonPair, _ manifest: ComparisonManifestEngine
     ) -> some View {
-        let flagged = manifest.isFlagged(pair.id)
-        let pairs = review.pairOptions
         if review.pairOptions.count > 1 {
             PairTabs(review: review)
         }
@@ -280,6 +278,7 @@ struct CanvasTools: View {
             Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
                 review.inspecting = true
             }.labelStyle(.iconOnly).buttonStyle(CanvasTool(active: false))
+                .focusable()
                 .help("Inspect image")
         }
     }

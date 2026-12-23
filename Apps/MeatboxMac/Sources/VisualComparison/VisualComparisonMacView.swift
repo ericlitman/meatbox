@@ -29,17 +29,19 @@ struct PlatformComparison: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) {
-                    navigation
-                    tools
-                }.fixedSize()
-                VStack(alignment: .leading, spacing: 16) {
-                    navigation
-                    tools
+            if !review.isBeforeAfter {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        navigation
+                        tools
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 16) {
+                        navigation
+                        tools
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
             }
-            .frame(maxWidth: .infinity, alignment: flipping ? .center : .leading)
             if flipping, let frame = review.displayedFrame {
                 if review.isBeforeAfter, let pair = review.pair {
                     if let summary = pair.exceptionSummary {
@@ -75,7 +77,9 @@ struct PlatformComparison: View {
                     .focused($focused)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in
                         if review.isBeforeAfter {
-                            review.flipPairSide()
+                            if press.phase == .down {
+                                review.flipPairSide()
+                            }
                         } else {
                             review.peek(press.phase != .up)
                         }
@@ -95,6 +99,9 @@ struct PlatformComparison: View {
                 NoteEditor(review: review, displayed: [frame])
             } else {
                 let frames = review.frames
+                if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
+                    Text(summary)
+                }
                 if let first = frames.first {
                     HStack(alignment: .top, spacing: ComparisonLayout.spacing) {
                         ForEach(frames.indices, id: \.self) { index in
