@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MeatboxCore
 import Observation
@@ -25,6 +26,19 @@ final class MacServiceHelperController {
     private static let bindFile = URL.homeDirectory.appending(path: ".meatbox/managed-bind")
     private static let networkBind = "0.0.0.0:7420"
     var network: Bool
+
+    var agentStatus: SMAppService.Status? {
+        agent?.status
+    }
+
+    static var currentBuild: String? {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        else {
+            return nil
+        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     init(preview: Bool) {
         self.preview = preview
@@ -88,6 +102,64 @@ final class MacServiceHelperController {
         }
     }
 
+    func markExternal() {
+        if process == nil {
+            state = .externalServer
+        }
+    }
+
+    func isAgentRunning() async -> Bool {
+        guard agentStatus == .enabled, let id = Bundle.main.bundleIdentifier else { return false }
+        let service = "\(id).service"
+        return await Task.detached {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            process.arguments = ["list", service]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return false }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let text = String(data: output.fileHandleForReading.readDataToEndOfFile(),
+                                    encoding: .utf8),
+                  let match = text.range(of: #""PID" = ([0-9]+);"#, options: .regularExpression),
+                  let pid = Int32(text[match].filter(\.isNumber)), pid > 0
+            else { return false }
+            return kill(pid, 0) == 0
+        }.value
+    }
+
+    static func isLoopbackPort7420Occupied() async -> Bool {
+        await Task.detached {
+            let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+            guard descriptor >= 0 else { return false }
+            defer { close(descriptor) }
+            let flags = fcntl(descriptor, F_GETFL, 0)
+            _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = UInt16(7420).bigEndian
+            address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let result = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if result == 0 {
+                return true
+            }
+            guard errno == EINPROGRESS else { return false }
+            var pollDescriptor = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+            guard poll(&pollDescriptor, 1, 100) > 0 else { return false }
+            var error = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &length)
+            return error == 0
+        }.value
+    }
+
     func start() async {
         guard available, process == nil, state != .starting else { return }
         generation += 1
@@ -108,7 +180,9 @@ final class MacServiceHelperController {
             } else {
                 try foreground("Unsigned build.")
             }
-            UserDefaults.standard.set(false, forKey: "localServiceStopped")
+            if state == .background {
+                UserDefaults.standard.set(Self.currentBuild, forKey: "localServiceBuild")
+            }
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -150,6 +224,7 @@ final class MacServiceHelperController {
             guard current == generation else { return }
             try agent.register()
             state = .background
+            UserDefaults.standard.set(Self.currentBuild, forKey: "localServiceBuild")
         } catch {
             state = .failed(error.localizedDescription)
         }

@@ -112,6 +112,7 @@ extension NotchPanelController {
         case .cancel:
             hoverTask?.cancel()
             hoverTask = nil
+            onNotchSettled?()
         case .dismiss:
             dismiss()
         case let .expand(display):

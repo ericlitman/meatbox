@@ -27,7 +27,68 @@ else:
 print(f"MARKETING_VERSION={version}")
 print(f"PRERELEASE={str(prerelease).lower()}")
 print(f"CURRENT_PROJECT_VERSION={os.environ['GITHUB_RUN_NUMBER']}")
+if os.environ["GITHUB_EVENT_NAME"] == "push":
+    print(f"RELEASE_TAG={os.environ['GITHUB_REF_NAME']}")
+else:
+    print(f"RELEASE_TAG=v{version}-pre.{os.environ['GITHUB_RUN_ID']}.{os.environ['GITHUB_RUN_ATTEMPT']}")
 PY
+    ;;
+verify-appcast)
+    appcast=$2
+    dmg=$3
+    public_key=$4
+    expected_url=$5
+    expected_link=$6
+    expected_build=$7
+    expected_marketing=$8
+    swift - "$appcast" "$dmg" "$public_key" "$expected_url" "$expected_link" \
+        "$expected_build" "$expected_marketing" <<'SWIFT'
+import CryptoKit
+import Foundation
+
+let args = CommandLine.arguments
+guard args.count == 8 else { fatalError("verify-appcast expects seven arguments") }
+final class AppcastParser: NSObject, XMLParserDelegate {
+    var items = 0
+    var version = ""
+    var marketingVersion = ""
+    var link = ""
+    var url = ""
+    var length = ""
+    var signature = ""
+    var currentElement = ""
+    func parser(_ parser: XMLParser, didStartElement elementName: String,
+                namespaceURI: String?, qualifiedName: String?, attributes attributeDict: [String : String] = [:]) {
+        currentElement = elementName
+        if elementName == "item" { items += 1 }
+        guard elementName == "enclosure" else { return }
+        version = attributeDict["sparkle:version"] ?? ""
+        marketingVersion = attributeDict["sparkle:shortVersionString"] ?? ""
+        url = attributeDict["url"] ?? ""
+        length = attributeDict["length"] ?? ""
+        signature = attributeDict["sparkle:edSignature"] ?? ""
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if currentElement == "link" { link += string }
+    }
+    func parser(_ parser: XMLParser, didEndElement elementName: String,
+                namespaceURI: String?, qualifiedName: String?) { currentElement = "" }
+}
+let parser = AppcastParser()
+let xmlData = try Data(contentsOf: URL(fileURLWithPath: args[1]))
+let xmlParser = XMLParser(data: xmlData)
+xmlParser.delegate = parser
+guard xmlParser.parse(), parser.items == 1 else { fatalError("expected one appcast item") }
+let dmg = try Data(contentsOf: URL(fileURLWithPath: args[2]))
+let expectedLength = String(dmg.count)
+guard parser.version == args[6], parser.marketingVersion == args[7],
+      parser.url == args[4], parser.length == expectedLength,
+      parser.link.trimmingCharacters(in: .whitespacesAndNewlines) == args[5]
+else { fatalError("appcast metadata does not match expected release") }
+let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: args[3])!)
+let signature = try Data(base64Encoded: parser.signature)!
+guard key.isValidSignature(signature, for: dmg) else { fatalError("invalid DMG signature") }
+SWIFT
     ;;
 setup-keychain)
     state=$2

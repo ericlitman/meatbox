@@ -121,6 +121,9 @@ jobs:
       contents: read
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
+      tag: ${{ steps.version.outputs.RELEASE_TAG }}
+      version: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+      marketing_version: ${{ steps.version.outputs.MARKETING_VERSION }}
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       BUNDLE_PREFIX: ${{ vars.MEATBOX_BUNDLE_PREFIX }}
@@ -149,8 +152,9 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
       - name: Build universal helper
         if: steps.gate.outputs.enabled == 'true'
+        id: version
         run: |
-          scripts/apple-signing.sh version >> "$GITHUB_ENV"
+          scripts/apple-signing.sh version | tee -a "$GITHUB_ENV" "$GITHUB_OUTPUT"
           for arch in arm64 x64; do
             dir="artifacts/meatbox-darwin-$arch"
             tar -xzf "$dir/meatbox-darwin-$arch.tar.gz" -C "$dir" meatbox
@@ -179,12 +183,22 @@ jobs:
           printf '%s' "$PROFILE" > "$state/mac.b64"
           scripts/apple-signing.sh install-profile "$state" "$state/mac.b64" \
             "$APPLE_TEAM_ID" "$BUNDLE_PREFIX.mac" production provisionprofile >> "$GITHUB_OUTPUT"
+      - name: Require Sparkle keys
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          : "${SPARKLE_PUBLIC_ED_KEY:?missing SPARKLE_PUBLIC_ED_KEY}" \
+            "${SPARKLE_PRIVATE_ED_KEY:?missing SPARKLE_PRIVATE_ED_KEY}"
       - name: Build and verify Meatbox.app
         if: steps.gate.outputs.enabled == 'true'
         env:
           MAC_PROFILE_NAME: ${{ steps.profile.outputs.NAME }}
           MAC_PROFILE_PATH: ${{ steps.profile.outputs.INSTALLED_PATH }}
           APP_ID_PREFIX: ${{ steps.profile.outputs.APP_ID_PREFIX }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
         run: |
           xcodebuild build -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
             -configuration Release -destination 'generic/platform=macOS' \
@@ -196,11 +210,24 @@ jobs:
             OTHER_CODE_SIGN_FLAGS="--timestamp" MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
             MEATBOX_MAC_ENTITLEMENTS=MeatboxMac/MeatboxMacPush.entitlements \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_MAC_PROFILE_PATH="$MAC_PROFILE_PATH" \
-            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION"
+            MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
+            MEATBOX_SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" \
+            MEATBOX_SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY"
 
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Meatbox.app"
           helper="$app/Contents/Helpers/MeatboxHelper.app"
           cli="$app/Contents/Helpers/meatbox"
+          entitlements="$RUNNER_TEMP/Meatbox.entitlements.xml"
+          codesign -d --entitlements :- --xml "$app" > "$entitlements"
+          rm -rf "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
+          for nested in "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \
+            "$app/Contents/Frameworks/Sparkle.framework"; do
+            codesign --force --options runtime --timestamp --sign "Developer ID Application" "$nested"
+          done
+          codesign --force --options runtime --timestamp --entitlements "$entitlements" \
+            --sign "Developer ID Application" "$app"
+          test ! -e "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
           codesign --verify --deep --strict --verbose=2 "$app"
           cmp "$MAC_PROFILE_PATH" "$app/Contents/embedded.provisionprofile"
           cmp "$MAC_PROFILE_PATH" "$helper/Contents/embedded.provisionprofile"
@@ -212,6 +239,20 @@ jobs:
             grep -E 'flags=.*runtime' <<< "$signature"
             grep '^Timestamp=' <<< "$signature"
           done
+          for nested in "$app/Contents/Frameworks/Sparkle.framework" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater"; do
+            signature=$(codesign -dv --verbose=4 "$nested" 2>&1)
+            grep -F 'Authority=Developer ID Application:' <<< "$signature"
+            grep -E 'flags=.*runtime' <<< "$signature"
+            grep '^Timestamp=' <<< "$signature"
+            grep -F "TeamIdentifier=$APPLE_TEAM_ID" <<< "$signature"
+          done
+          /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :SUEnableAutomaticChecks' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :SUAutomaticallyUpdate' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist"
           otool -arch arm64 -L "$app/Contents/MacOS/Meatbox" | grep -F 'FoundationModels.framework'
           python3 - "$app" "$helper" "$cli" <<'PY'
           import os, plistlib, subprocess, sys
@@ -242,6 +283,8 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
         run: |
           notarize() {
             local artifact="$1" result="$RUNNER_TEMP/notary.json" submission
@@ -270,11 +313,24 @@ jobs:
           xcrun stapler staple dist/Meatbox.dmg
           xcrun stapler validate dist/Meatbox.dmg
           spctl -a -t open --context context:primary-signature -v dist/Meatbox.dmg
+          sparkle_bin=$(find "$RUNNER_TEMP/DerivedData/SourcePackages/artifacts" -path '*/bin/generate_appcast' -type f -perm -111 | head -1)
+          test -n "$sparkle_bin"
+          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | "$sparkle_bin" --ed-key-file - \
+            --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/" \
+            --link "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
+            --maximum-deltas 0 -o dist/appcast.xml dist/Meatbox.dmg
+          scripts/apple-signing.sh verify-appcast dist/appcast.xml dist/Meatbox.dmg \
+            "$SPARKLE_PUBLIC_ED_KEY" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Meatbox.dmg" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
+            "$CURRENT_PROJECT_VERSION" "$MARKETING_VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: steps.gate.outputs.enabled == 'true'
         with:
           name: meatbox-macos-dmg
-          path: dist/Meatbox.dmg
+          path: |
+            dist/Meatbox.dmg
+            dist/appcast.xml
           compression-level: 0
           if-no-files-found: error
       - name: Remove signing credentials
@@ -288,6 +344,8 @@ jobs:
     outputs:
       tag: ${{ steps.publish.outputs.tag }}
       mac_dmg_enabled: ${{ needs.mac-dmg.outputs.enabled }}
+      mac_dmg_version: ${{ needs.mac-dmg.outputs.version }}
+      mac_dmg_marketing_version: ${{ needs.mac-dmg.outputs.marketing_version }}
     env:
       MAC_DMG_ENABLED: ${{ needs.mac-dmg.outputs.enabled }}
     steps:
@@ -301,7 +359,7 @@ jobs:
           set -- meatbox-darwin-arm64.tar.gz meatbox-darwin-x64.tar.gz \
             meatbox-linux-arm64.tar.gz meatbox-linux-x64.tar.gz
           if [ "$MAC_DMG_ENABLED" = true ]; then
-            set -- "$@" Meatbox.dmg
+            set -- "$@" Meatbox.dmg appcast.xml
           fi
           expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
           actual=$(cd dist && find . -maxdepth 1 -mindepth 1 -exec basename {} \; | LC_ALL=C sort)
@@ -392,8 +450,13 @@ jobs:
             exit 1
           fi
 
+          if [ "$MAC_DMG_ENABLED" = true ] && [ "$TAG" != "${{ needs.mac-dmg.outputs.tag }}" ]; then
+            echo "DMG tag ${{ needs.mac-dmg.outputs.tag }} does not match $TAG" >&2
+            exit 1
+          fi
+
           if [ "$MAC_DMG_ENABLED" = true ]; then
-            args+=(dist/Meatbox.dmg)
+            args+=(dist/Meatbox.dmg dist/appcast.xml)
           fi
           gh "${args[@]}" \
             dist/meatbox-darwin-arm64.tar.gz \
@@ -487,11 +550,17 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/verify-release/dl"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern Meatbox.dmg
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern appcast.xml
           grep -E '  Meatbox[.]dmg$' SHA256SUMS.txt > dmg.sha256
           [ "$(wc -l < dmg.sha256)" -eq 1 ]
           shasum -a 256 -c dmg.sha256
           xcrun stapler validate Meatbox.dmg
           spctl -a -t open --context context:primary-signature -v Meatbox.dmg
+          "$GITHUB_WORKSPACE/scripts/apple-signing.sh" verify-appcast appcast.xml Meatbox.dmg \
+            "${{ vars.SPARKLE_PUBLIC_ED_KEY }}" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Meatbox.dmg" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
+            "${{ needs.publish.outputs.mac_dmg_version }}" "${{ needs.publish.outputs.mac_dmg_marketing_version }}"
       - name: Verify installer rejects invalid checksums and archives
         run: |
           python3 - "$RUNNER_TEMP/verify-release/dl" "$GITHUB_REPOSITORY" <<'PY'

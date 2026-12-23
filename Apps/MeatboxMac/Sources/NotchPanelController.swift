@@ -2,6 +2,8 @@ import AppKit
 import MeatboxCore
 import SwiftUI
 
+// swiftlint:disable file_length
+
 @MainActor
 final class NotchPanelController: NSObject, NSWindowDelegate {
     let surface: MacSurface
@@ -17,6 +19,7 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
     private(set) var hideCollapsed = true
     private(set) var hoverEnabled = false
     var hover = NotchHover()
+    var onNotchSettled: (() -> Void)?
     private var outline: NSWindow?
     private var dragging = false
     private var cancelled = false
@@ -48,6 +51,15 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
 
     var attachedOpen: Bool {
         !surface.detached && surface.page != .collapsed
+    }
+
+    var detachedWindowVisible: Bool {
+        detached?.isVisible == true
+    }
+
+    var isSettled: Bool {
+        panel.motion == nil && !panel.awaitingCrossfade && hoverTask == nil && !hover.isOpen &&
+            !dragging && pendingVisit == nil && pendingAdvance == nil
     }
 
     func displayChanged() {
@@ -218,10 +230,12 @@ final class NotchPanelController: NSObject, NSWindowDelegate {
                 screen = nil
                 position()
             }
+            onNotchSettled?()
         }
         panel.animate(to: updated, host: surface.detached ? nil : host, from: prior)
         if panel.motion == nil {
             surface.heavyAttachmentsReady = true
+            onNotchSettled?()
         }
         if !visible {
             visibilityChanged()

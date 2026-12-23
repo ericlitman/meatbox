@@ -1,7 +1,10 @@
 import AppKit
 import MeatboxCore
 
+// swiftlint:disable file_length
+
 final class NotchPanel: NSPanel {
+    private static let decorationIdentifier = "com.meatbox.notch-decoration"
     let body = NotchBodyView()
     private let decoration = NSWindow(contentRect: .zero, styleMask: .borderless,
                                       backing: .buffered, defer: true)
@@ -42,6 +45,7 @@ final class NotchPanel: NSPanel {
         contentView?.addSubview(body)
         acceptsMouseMovedEvents = true
         decoration.ignoresMouseEvents = true
+        decoration.identifier = NSUserInterfaceItemIdentifier(Self.decorationIdentifier)
         decoration.collectionBehavior = collectionBehavior
         decoration.level = level
         decoration.contentView?.wantsLayer = true
@@ -58,6 +62,10 @@ final class NotchPanel: NSPanel {
             window.isOpaque = false
             window.backgroundColor = .clear
         }
+    }
+
+    static func isDecorationWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue == decorationIdentifier
     }
 
     override func orderOut(_ sender: Any?) {
