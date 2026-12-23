@@ -95,11 +95,7 @@ public enum EvidenceText: Sendable {
         var listed = Set<Int>()
         for (intent, range) in parsed.runs[\.presentationIntent] {
             var run = AttributedString(parsed[range])
-            for (link, linkRange) in run.runs[\.link] {
-                if let link, !BackgroundRun.validAbsoluteURL(link) {
-                    run[linkRange].link = nil
-                }
-            }
+            sanitizeLinks(&run)
             while run.characters.last == "\n" {
                 run.characters.removeLast()
             }
@@ -111,6 +107,14 @@ public enum EvidenceText: Sendable {
             blocks[blocks.count - 1].append(run, components)
         }
         return blocks
+    }
+
+    private static func sanitizeLinks(_ run: inout AttributedString) {
+        for (link, range) in run.runs[\.link] {
+            if let link, !BackgroundRun.validAbsoluteURL(link) {
+                run[range].link = nil
+            }
+        }
     }
 }
 

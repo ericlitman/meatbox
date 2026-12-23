@@ -6,7 +6,7 @@ struct BackgroundCopy: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        let blocks = (try? BackgroundBlock.blocks(in: source)) ?? [.paragraph([.text(source)])]
+        let blocks = BackgroundBlock.blocks(in: source)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks.indices, id: \.self) { index in
                 block(blocks[index])
@@ -55,7 +55,7 @@ private func linkDestinations(in runs: [BackgroundRun]) -> [String] {
     runs.flatMap { run -> [String] in
         switch run {
         case let .link(_, destination): [destination.absoluteString]
-        case let .strongRuns(nested), let .emphasisRuns(nested): linkDestinations(in: nested)
+        case let .strong(nested), let .emphasis(nested): linkDestinations(in: nested)
         default: []
         }
     }
@@ -66,42 +66,46 @@ private func inline(
     font: Font = Appearance.body,
     palette: ReaderPalette
 ) -> Text {
-    Text(attributed(runs, font: font, palette: palette))
+    Text(attributed(runs, baseFont: font, palette: palette))
 }
 
 private func attributed(
-    _ runs: [BackgroundRun], font: Font, palette: ReaderPalette
+    _ runs: [BackgroundRun], baseFont: Font = Appearance.body, bold: Bool = false,
+    italic: Bool = false, palette: ReaderPalette
 ) -> AttributedString {
     var result = AttributedString()
     for run in runs {
         switch run {
-        case let .text(text): result += AttributedString(text)
-        case let .code(text): result += styled(text, font.monospaced())
-        case let .strong(text): result += styled(text, font.bold())
-        case let .emphasis(text): result += styled(text, font.italic())
-        case let .strongRuns(nested): result += attributed(
-                nested,
-                font: font.bold(),
-                palette: palette
+        case let .text(text): result += styledFont(text, baseFont, bold: bold, italic: italic)
+        case let .code(text):
+            result += styledFont(text, baseFont, bold: bold, italic: italic, monospaced: true)
+        case let .strong(nested): result += attributed(
+                nested, baseFont: baseFont, bold: true, italic: italic, palette: palette
             )
-        case let .emphasisRuns(nested): result += attributed(
-                nested,
-                font: font.italic(),
-                palette: palette
+        case let .emphasis(nested): result += attributed(
+                nested, baseFont: baseFont, bold: bold, italic: true, palette: palette
             )
         case let .link(label, destination):
-            var span = AttributedString(label)
+            var span = styledFont(label, baseFont, bold: bold, italic: italic)
             span.link = destination
             span.foregroundColor = palette.accent
-            span.font = font
             result += span
         }
     }
     return result
 }
 
-private func styled(_ text: String, _ font: Font) -> AttributedString {
+private func styledFont(
+    _ text: String, _ base: Font, bold: Bool, italic: Bool, monospaced: Bool = false
+) -> AttributedString {
     var span = AttributedString(text)
+    var font = monospaced ? base.monospaced() : base
+    if bold {
+        font = font.bold()
+    }
+    if italic {
+        font = font.italic()
+    }
     span.font = font
     return span
 }
@@ -128,35 +132,18 @@ private struct CardLinksModifier: ViewModifier {
                 openTask?.cancel()
                 openTask = nil
             }
-        #if os(iOS)
             .alert("Couldn’t open the link", isPresented: Binding(
-                get: { failed != nil }, set: { _ in failed = nil }
+                get: { failed != nil }, set: {
+                    if !$0 {
+                        failed = nil
+                    }
+                }
             ), presenting: failed) { url in
                 Button("Copy link") { copy(url) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text("Copy the link to open it manually.")
             }
-        #else
-            .onChange(of: failed) { url in
-                guard let url else { return }
-                failed = nil
-                let alert = NSAlert()
-                alert.messageText = "Couldn’t open the link"
-                alert.informativeText = "Copy the link to open it manually."
-                alert.addButton(withTitle: "Copy link")
-                alert.addButton(withTitle: "Cancel")
-                guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
-                    NSSound.beep()
-                    return
-                }
-                alert.beginSheetModal(for: window) { response in
-                    if response == .alertFirstButtonReturn {
-                        copy(url)
-                    }
-                }
-            }
-        #endif
     }
 }
 

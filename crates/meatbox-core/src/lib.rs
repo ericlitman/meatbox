@@ -12,6 +12,7 @@ mod events;
 pub mod html_brief;
 mod interaction_spec;
 mod lifecycle;
+mod markdown;
 mod primitives;
 mod quality;
 mod validate;

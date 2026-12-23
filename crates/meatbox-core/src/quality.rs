@@ -1,7 +1,6 @@
-use crate::{Availability, DecisionRequest, InteractionSpec};
+use crate::{markdown, Availability, DecisionRequest, InteractionSpec};
 use serde::Serialize;
 use std::collections::HashSet;
-use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QualityWarning {
@@ -101,192 +100,6 @@ fn generated(s: &str) -> bool {
     })
 }
 
-fn absolute_url(value: &str) -> Option<Url> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    let target = value.get(value.find(':')? + 1..)?;
-    if target.is_empty() || target.bytes().all(|byte| byte == b'/') {
-        return None;
-    }
-    let url = Url::parse(value).ok()?;
-    if matches!(url.scheme(), "http" | "https") && url.host_str().is_none_or(str::is_empty) {
-        return None;
-    }
-    Some(url)
-}
-
-#[derive(Default)]
-struct VisibleMarkdown {
-    visible: String,
-    bare_urls: Vec<String>,
-}
-
-fn scan_visible_markdown(text: &str) -> VisibleMarkdown {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = VisibleMarkdown::default();
-    let mut next_close = vec![None; chars.len()];
-    let mut latest_close = None;
-    for i in (0..chars.len()).rev() {
-        if chars[i] == ']' {
-            latest_close = Some(i);
-        }
-        next_close[i] = latest_close;
-    }
-    let mut i = 0;
-    let mut code = false;
-    while i < chars.len() {
-        if chars[i] == '`' {
-            code = !code;
-            out.visible.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        if !code && chars[i] == '[' {
-            if let Some(close) = next_close[i] {
-                if close + 1 < chars.len() && chars[close + 1] == '(' {
-                    let mut depth = 1;
-                    let mut end = close + 2;
-                    while end < chars.len() {
-                        if chars[end] == '(' {
-                            depth += 1;
-                        }
-                        if chars[end] == ')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        end += 1;
-                    }
-                    if end < chars.len() {
-                        let destination: String = chars[close + 2..end].iter().collect();
-                        let label: String = chars[i + 1..close].iter().collect();
-                        let label = label.trim();
-                        let valid_label = !label.is_empty()
-                            && !label.contains(['[', ']'])
-                            && !label.contains(['\n', '\r']);
-                        if valid_label && absolute_url(&destination).is_some() {
-                            let label_scan = scan_visible_markdown(label);
-                            out.visible.push_str(&label_scan.visible);
-                            out.bare_urls.extend(label_scan.bare_urls);
-                            i = end + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-        if !code
-            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '_')
-            && chars[i].is_ascii_alphabetic()
-        {
-            let mut colon = i + 1;
-            while colon < chars.len()
-                && (chars[colon].is_ascii_alphanumeric() || "+-.".contains(chars[colon]))
-            {
-                colon += 1;
-            }
-            if colon + 2 < chars.len() && chars[colon..colon + 3] == [':', '/', '/'] {
-                let mut end = colon + 3;
-                let mut depth = 0;
-                while end < chars.len() && !chars[end].is_whitespace() {
-                    if matches!(chars[end], '"' | '\'' | '>') {
-                        break;
-                    }
-                    if chars[end] == '(' {
-                        depth += 1;
-                    }
-                    if chars[end] == ')' {
-                        if depth == 0 {
-                            break;
-                        }
-                        depth -= 1;
-                    }
-                    end += 1;
-                }
-                let mut destination: String = chars[i..end].iter().collect();
-                while destination
-                    .chars()
-                    .last()
-                    .is_some_and(|c| ".,!?;:…？！".contains(c))
-                {
-                    destination.pop();
-                }
-                if let Some(url) = absolute_url(&destination) {
-                    let label = if matches!(url.scheme(), "http" | "https") {
-                        url.host_str()
-                            .unwrap_or(url.scheme())
-                            .trim_start_matches("www.")
-                            .to_ascii_lowercase()
-                    } else {
-                        url.scheme().to_ascii_lowercase()
-                    };
-                    out.visible.push_str(&label);
-                    let length = destination.chars().count();
-                    out.bare_urls.push(destination);
-                    i += length;
-                    continue;
-                }
-            }
-        }
-        out.visible.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
-fn raw_id_count(value: &str) -> usize {
-    let chars: Vec<char> = value.chars().collect();
-    let mut count = 0;
-    let mut code = false;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '`' {
-            code = !code;
-            i += 1;
-            continue;
-        }
-        if code {
-            i += 1;
-            continue;
-        }
-        let mut offset = i;
-        let mut valid_uuid = i == 0 || !chars[i - 1].is_ascii_hexdigit();
-        for (segment, length) in [8, 4, 4, 4, 12].into_iter().enumerate() {
-            let end = offset + length;
-            if end > chars.len() || !chars[offset..end].iter().all(char::is_ascii_hexdigit) {
-                valid_uuid = false;
-                break;
-            }
-            offset = end;
-            if segment < 4 {
-                if offset >= chars.len() || chars[offset] != '-' {
-                    valid_uuid = false;
-                    break;
-                }
-                offset += 1;
-            }
-        }
-        if valid_uuid && (offset == chars.len() || !chars[offset].is_ascii_hexdigit()) {
-            count += 1;
-        }
-        if chars[i].is_ascii_hexdigit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_hexdigit() {
-                i += 1;
-            }
-            if i - start >= 32 {
-                count += 1;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    count
-}
-
 fn consequential(text: &str) -> bool {
     let text = text.to_lowercase();
     let words: Vec<_> = text
@@ -352,7 +165,7 @@ impl DecisionRequest {
             }
         }
         let context = p.context.as_deref().unwrap_or_default().trim();
-        let visible_context = scan_visible_markdown(context).visible;
+        let visible_context = markdown::visible_text(&markdown::parse_inline(context));
         if visible_context.chars().count() > 240 && !structured(context) {
             warn(
                 "unstructured_context",
@@ -374,21 +187,21 @@ impl DecisionRequest {
                 p.context.as_deref().unwrap_or_default(),
             ),
         ] {
-            let scanned = scan_visible_markdown(value);
-            for _ in scanned.bare_urls {
+            let scanned = markdown::diagnostics(value);
+            for _ in 0..scanned.bare_url_count {
                 warn(
                     "bare_url",
                     path.into(),
                     "This field contains a bare URL.",
-                    "Use a named Markdown link such as [the relevant item](absolute-url).",
+                    "Use a named Markdown link such as [the item](url).",
                 );
             }
-            for _ in 0..raw_id_count(&scanned.visible) {
+            for _ in 0..scanned.raw_id_count {
                 warn(
                     "raw_id",
                     path.into(),
                     "This field contains a raw ID.",
-                    "Use a named Markdown link such as [the relevant item](absolute-url).",
+                    "Replace the raw ID with a human-readable label or a named Markdown link such as [the item](url).",
                 );
             }
         }
@@ -551,7 +364,7 @@ impl DecisionRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::{absolute_url, scan_visible_markdown};
+    use super::markdown;
     use crate::*;
     use serde_json::json;
 
@@ -577,21 +390,10 @@ mod tests {
             "[https://example.com](https://valid.example)",
             "[see [https://example.com](https://valid.example)",
         ] {
-            let scanned = scan_visible_markdown(source);
-            assert!(
-                scanned
-                    .bare_urls
-                    .iter()
-                    .any(|url| url == "https://valid.example")
-                    || scanned
-                        .bare_urls
-                        .iter()
-                        .any(|url| url == "https://example.com"),
-                "{source}"
-            );
+            assert!(markdown::diagnostics(source).bare_url_count > 0, "{source}");
         }
         for source in ["foo:", "foo://", "mailto:"] {
-            assert!(absolute_url(source).is_none(), "{source}");
+            assert!(markdown::absolute_url(source).is_none(), "{source}");
         }
     }
 

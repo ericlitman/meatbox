@@ -5,7 +5,7 @@ public enum BackgroundBlock: Equatable, Sendable {
     case paragraph([BackgroundRun])
     case listItem(marker: String, depth: Int, runs: [BackgroundRun])
 
-    public static func blocks(in source: String) throws -> [BackgroundBlock] {
+    public static func blocks(in source: String) -> [BackgroundBlock] {
         var blocks: [BackgroundBlock] = []
         var lines: [String] = []
         var marker: String?
@@ -64,16 +64,14 @@ public enum BackgroundBlock: Equatable, Sendable {
 public enum BackgroundRun: Equatable, Sendable {
     case text(String)
     case code(String)
-    case strong(String)
-    case emphasis(String)
-    case strongRuns([BackgroundRun])
-    case emphasisRuns([BackgroundRun])
+    case strong([BackgroundRun])
+    case emphasis([BackgroundRun])
     case link(label: String, destination: URL)
 
     public static func validAbsoluteURL(_ value: String) -> URL? {
         guard !value.isEmpty,
               !value.unicodeScalars
-              .contains(where: { $0.properties.isWhitespace || $0.value < 32 }),
+              .contains(where: { $0.properties.isWhitespace || $0.value < 32 || $0.value == 127 }),
               let colon = value.firstIndex(of: ":") else { return nil }
         let scheme = value[..<colon]
         guard let first = scheme.first, first.isASCII, first.isLetter,
@@ -95,11 +93,26 @@ public enum BackgroundRun: Equatable, Sendable {
         validAbsoluteURL(url.absoluteString) != nil
     }
 
+    private static func bracketClose(at index: Int, characters: [Character]) -> Int? {
+        guard characters[index] == "[" else { return nil }
+        var close = index + 1
+        while close < characters.count {
+            if characters[close] == "[" || characters[close].isNewline {
+                return nil
+            }
+            if characters[close] == "]" {
+                return close
+            }
+            close += 1
+        }
+        return nil
+    }
+
     private static func namedLink(
-        at index: Int, characters: [Character], close: Int?
+        at index: Int, characters: [Character]
     ) -> (BackgroundRun, Int)? {
         guard characters[index] == "[",
-              let close, close > index,
+              let close = bracketClose(at: index, characters: characters), close > index,
               close + 1 < characters.count, characters[close + 1] == "(" else { return nil }
         let label = String(characters[(index + 1) ..< close])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -198,9 +211,9 @@ public enum BackgroundRun: Equatable, Sendable {
               .isNumber else { return nil }
         let inner = runs(in: String(characters[(cursor + 2) ..< end]))
         if inner.count == 1, case let .text(text) = inner[0] {
-            return (.strong(text), end + 2)
+            return (.strong([.text(text)]), end + 2)
         }
-        return (.strongRuns(inner), end + 2)
+        return (.strong(inner), end + 2)
     }
 
     private static func emphasisRun(
@@ -220,9 +233,9 @@ public enum BackgroundRun: Equatable, Sendable {
               .isNumber else { return nil }
         let inner = runs(in: String(characters[(cursor + 1) ..< end]))
         if inner.count == 1, case let .text(text) = inner[0] {
-            return (.emphasis(text), end + 1)
+            return (.emphasis([.text(text)]), end + 1)
         }
-        return (.emphasisRuns(inner), end + 1)
+        return (.emphasis(inner), end + 1)
     }
 
     private static func codeEnd(at cursor: Int, characters: [Character]) -> Int? {
@@ -233,11 +246,10 @@ public enum BackgroundRun: Equatable, Sendable {
         return end
     }
 
-    private static func invalidLinkEnd(
-        at cursor: Int, characters: [Character], close: Int?
-    ) -> Int? {
+    private static func invalidLinkEnd(at cursor: Int, characters: [Character]) -> Int? {
         guard characters[cursor] == "[",
-              let close, close > cursor, close + 1 < characters.count,
+              let close = bracketClose(at: cursor, characters: characters), close > cursor,
+              close + 1 < characters.count,
               characters[close + 1] == "(" else { return nil }
         var depth = 1
         var end = close + 2
@@ -253,25 +265,16 @@ public enum BackgroundRun: Equatable, Sendable {
             }
             end += 1
         }
-        return characters.count
-    }
-
-    private static func nextClosingBrackets(in characters: [Character]) -> [Int?] {
-        var nextClose = [Int?](repeating: nil, count: characters.count)
-        var latestClose: Int?
-        for index in characters.indices.reversed() {
-            if characters[index] == "]" {
-                latestClose = index
-            }
-            nextClose[index] = latestClose
+        end = close + 2
+        while end < characters.count, !characters[end].isWhitespace, !characters[end].isNewline {
+            end += 1
         }
-        return nextClose
+        return end
     }
 
     fileprivate static func runs(in source: String) -> [BackgroundRun] {
         let characters = Array(source)
         var runs: [BackgroundRun] = []
-        let nextClose = nextClosingBrackets(in: characters)
         var plain = ""
         func flush() {
             guard !plain.isEmpty else { return }
@@ -291,15 +294,13 @@ public enum BackgroundRun: Equatable, Sendable {
             }
             if let (run, end) = namedLink(
                 at: cursor,
-                characters: characters,
-                close: nextClose[cursor]
+                characters: characters
             ) {
                 flush(); runs.append(run); cursor = end; continue
             }
             if let end = invalidLinkEnd(
                 at: cursor,
-                characters: characters,
-                close: nextClose[cursor]
+                characters: characters
             ) {
                 plain += String(characters[cursor ..< end]); cursor = end; continue
             }
@@ -315,5 +316,25 @@ public enum BackgroundRun: Equatable, Sendable {
             plain.append(characters[cursor]); cursor += 1
         }
         flush(); return runs
+    }
+}
+
+public extension BackgroundRun {
+    var visibleText: String {
+        switch self {
+        case let .text(text), let .code(text): text
+        case let .strong(runs), let .emphasis(runs): runs.visibleText
+        case let .link(label, _): label
+        }
+    }
+
+    static func visibleText(_ runs: [BackgroundRun]) -> String {
+        runs.visibleText
+    }
+}
+
+public extension [BackgroundRun] {
+    var visibleText: String {
+        map(\.visibleText).joined()
     }
 }

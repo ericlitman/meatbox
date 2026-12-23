@@ -63,23 +63,23 @@ private func detail(
                 .text(" <b>x</b>"),
             ]
         ),
-        ("**bold**", [.strong("bold")]),
-        ("*it*", [.emphasis("it")]),
-        ("(*note*)", [.text("("), .emphasis("note"), .text(")")]),
-        ("**a * b**", [.strong("a * b")]),
-        ("**path/to/x**", [.strong("path/to/x")]),
+        ("**bold**", [.strong([.text("bold")])]),
+        ("*it*", [.emphasis([.text("it")])]),
+        ("(*note*)", [.text("("), .emphasis([.text("note")]), .text(")")]),
+        ("**a * b**", [.strong([.text("a * b")])]),
+        ("**path/to/x**", [.strong([.text("path/to/x")])]),
         ("`a_b*c`", [.code("a_b*c")]),
     ]
     for (source, runs) in literal.map({ ($0, [BackgroundRun.text($0)]) }) + formatted {
-        #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(runs)], "\(source)")
+        #expect(BackgroundBlock.blocks(in: source) == [.paragraph(runs)], "\(source)")
     }
 }
 
-private func url(_ value: String) throws -> URL {
-    try #require(URL(string: value))
+private func url(_ value: String) -> URL {
+    URL(string: value)!
 }
 
-@Test func backgroundMarkdownLinksAcceptAnyScheme() throws {
+@Test func backgroundMarkdownLinksAcceptAnyScheme() {
     let links = [
         ("https", "https://example.com/a(b)"), ("http", "http://example.com"),
         ("t3-thread", "t3-thread://thread/123"), ("t3code", "t3code://open/123"),
@@ -88,29 +88,29 @@ private func url(_ value: String) throws -> URL {
         ("custom", "custom://value"),
     ]
     for (_, destination) in links {
-        let expected = try BackgroundRun.link(label: "label", destination: url(destination))
-        #expect(try BackgroundBlock
+        let expected = BackgroundRun.link(label: "label", destination: url(destination))
+        #expect(BackgroundBlock
             .blocks(in: "[label](\(destination))") == [.paragraph([expected])])
     }
 }
 
-@Test func backgroundMarkdownLinkFormattingAndBoundaries() throws {
-    let cases: [(String, [BackgroundRun])] = try [
+@Test func backgroundMarkdownLinkFormattingAndBoundaries() {
+    let cases: [(String, [BackgroundRun])] = [
         ("**[bold](https://example.com)**", [
-            .strongRuns([.link(label: "bold", destination: url("https://example.com"))]),
+            .strong([.link(label: "bold", destination: url("https://example.com"))]),
         ]),
         ("*[italic](linear://issue/1)*", [
-            .emphasisRuns([.link(label: "italic", destination: url("linear://issue/1"))]),
+            .emphasis([.link(label: "italic", destination: url("linear://issue/1"))]),
         ]),
         ("[label](https://example.com/a(b))", [
             .link(label: "label", destination: url("https://example.com/a(b)")),
         ]),
         ("before [label](https://example.com) **bold** `code`", [
             .text("before "), .link(label: "label", destination: url("https://example.com")),
-            .text(" "), .strong("bold"), .text(" "), .code("code"),
+            .text(" "), .strong([.text("bold")]), .text(" "), .code("code"),
         ]),
         ("[run](/workflows?run=1) is **bold**", [
-            .text("[run](/workflows?run=1) is "), .strong("bold"),
+            .text("[run](/workflows?run=1) is "), .strong([.text("bold")]),
         ]),
         ("[empty](foo:)", [.text("[empty](foo:)")]),
         ("[empty](foo://)", [.text("[empty](foo://)")]),
@@ -134,18 +134,18 @@ private func url(_ value: String) throws -> URL {
         ]),
     ]
     for (source, expected) in cases {
-        #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(expected)], "\(source)")
+        #expect(BackgroundBlock.blocks(in: source) == [.paragraph(expected)], "\(source)")
     }
 }
 
-@Test func backgroundMarkdownLinksInHeadingsAndLists() throws {
-    #expect(try BackgroundBlock.blocks(in: "# [heading](t3-thread://thread/1)") == [
+@Test func backgroundMarkdownLinksInHeadingsAndLists() {
+    #expect(BackgroundBlock.blocks(in: "# [heading](t3-thread://thread/1)") == [
         .heading(
             level: 1,
             runs: [.link(label: "heading", destination: url("t3-thread://thread/1"))]
         ),
     ])
-    #expect(try BackgroundBlock.blocks(in: "- [item](linear://issue/1)") == [
+    #expect(BackgroundBlock.blocks(in: "- [item](linear://issue/1)") == [
         .listItem(
             marker: "•",
             depth: 0,
@@ -154,9 +154,9 @@ private func url(_ value: String) throws -> URL {
     ])
 }
 
-@Test func backgroundMarkdownBlocks() throws {
+@Test func backgroundMarkdownBlocks() {
     let spans: [BackgroundRun] = [
-        .code("foo"), .text(" "), .strong("bar"), .text(" "), .emphasis("baz"),
+        .code("foo"), .text(" "), .strong([.text("bar")]), .text(" "), .emphasis([.text("baz")]),
     ]
     let formatted = "`foo` **bar** *baz*"
     let cases: [(String, [BackgroundBlock])] = [
@@ -202,15 +202,15 @@ private func url(_ value: String) throws -> URL {
         ]),
     ]
     for (source, expected) in cases {
-        #expect(try BackgroundBlock.blocks(in: source) == expected, "\(source)")
+        #expect(BackgroundBlock.blocks(in: source) == expected, "\(source)")
     }
 }
 
-@Test func backgroundHeadingLevels() throws {
+@Test func backgroundHeadingLevels() {
     for level in 1 ... 6 {
         let source = String(repeating: "#", count: level) + " Title"
         let heading = BackgroundBlock.heading(level: level, runs: [.text("Title")])
-        #expect(try BackgroundBlock.blocks(in: source) == [heading])
+        #expect(BackgroundBlock.blocks(in: source) == [heading])
     }
 }
 
