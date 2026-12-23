@@ -32,8 +32,11 @@ For a live request, replace the sample facts and project. Recompute the executor
 for the actual project ID, inputs, caps and expiry. Submit decisions with
 `meatbox ask --file "$examples/advisory_choice.json"` or a grant with
 `meatbox request-permission --file "$examples/permission.json"` after adapting the files.
-For [HTTP MCP](formats.md#http-mcp), replace each `path` with `contentText` for HTML or
-`contentBase64` for images. Keep the attachment IDs.
+For [HTTP MCP](formats.md#http-mcp), call `prepare_upload` for local files, upload every
+`uploadRequired` entry with `curl -fsS -T <file> "<uploadUrl>"`, and replace each `path` with
+the returned `availability`. Reserve `contentText` and `contentBase64` for small inline
+content. Keep the attachment IDs and report failures without submitting evidence-dependent
+requests.
 
 ## Full records
 

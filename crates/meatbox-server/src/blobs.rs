@@ -3,6 +3,7 @@ use axum::{body::Body, http::header, routing::put};
 use futures_util::{stream, StreamExt};
 use meatbox_core::{AnswerPayload, Availability, ContentDigest, DecisionRequest, TerminalOutcome};
 use std::{
+    collections::HashSet,
     fs,
     io::{ErrorKind, Seek, SeekFrom},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -13,6 +14,7 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/v1/uploads/init", post(init))
         .route("/v1/uploads/{upload_id}", put(upload).delete(abort))
+        .route("/v1/mcp/uploads/{upload_id}", put(upload_mcp))
         .route("/v1/blobs/{sha256_hex}", get(download))
 }
 
@@ -52,10 +54,15 @@ struct FileSpec {
 }
 
 const UPLOAD_IDLE_SECONDS: i64 = 3600;
+const MCP_UPLOAD_OPERATION: &str = "mcpUpload";
+const UPLOAD_TOKEN_TTL_SECONDS: i64 = 600;
 
 async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     auth.run(move |conn, account, caller| {
         let operation = input["operationKind"].as_str().ok_or(INVALID)?;
+        if operation == MCP_UPLOAD_OPERATION {
+            return Err(INVALID);
+        }
         let owner_upload = match operation {
             "replyAttachment" => {
                 caller.require_owner()?;
@@ -129,6 +136,86 @@ async fn init(auth: Auth, Json(input): Json<Value>) -> Result<Response> {
     .await
 }
 
+pub(super) fn prepare_mcp(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    project: &meatbox_core::routing::Project,
+    raw_files: &Value,
+) -> Result<Value> {
+    caller.operation("publish")?;
+    let files: Vec<FileSpec> = serde_json::from_value(raw_files.clone()).map_err(|_| INVALID)?;
+    if files.is_empty() {
+        return Err(INVALID);
+    }
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: &project.project_id,
+        credential: &caller.credential_id,
+        owner_uploads: false,
+    };
+    let mut seen = HashSet::new();
+    let mut present = Vec::with_capacity(files.len());
+    for file in &files {
+        if file.byte_size < 0 || file.media_type.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let hex = &file.digest.as_str()[7..];
+        if !seen.insert(hex) {
+            return Err(INVALID);
+        }
+        let size = claimant.attachable_size(conn, hex)?;
+        if size.is_some_and(|n| n != file.byte_size) {
+            return Err(INVALID);
+        }
+        present.push(size);
+    }
+    let mut uploads = Vec::with_capacity(files.len());
+    for (file, size) in files.into_iter().zip(present) {
+        let hex = &file.digest.as_str()[7..];
+        let already = size.is_some();
+        let upload = if already {
+            id("upl")?
+        } else {
+            format!("upl_{}", B64.encode(random::<32>()?))
+        };
+        let expires = now()
+            + if already {
+                UPLOAD_IDLE_SECONDS
+            } else {
+                UPLOAD_TOKEN_TTL_SECONDS
+            };
+        conn.execute(
+            "INSERT INTO staged_uploads (upload_id,account_id,project_id,credential_id,
+             sha256_hex,byte_size,status,expires_at,operation_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![
+                upload,
+                account.account_id,
+                project.project_id,
+                caller.credential_id,
+                hex,
+                file.byte_size,
+                if already { "uploaded" } else { "pending" },
+                expires,
+                MCP_UPLOAD_OPERATION
+            ],
+        )?;
+        let mut entry = json!({
+            "digest": file.digest,
+            "byteSize": file.byte_size,
+            "mediaType": file.media_type,
+            "status": if already { "alreadyPresent" } else { "uploadRequired" },
+            "expiresAt": timestamp(expires)?,
+            "availability": {"kind":"present", "digest":file.digest, "byteSize":file.byte_size}
+        });
+        if !already {
+            entry["uploadUrl"] = json!(format!("{}/v1/mcp/uploads/{upload}", account.public_url));
+        }
+        uploads.push(entry);
+    }
+    Ok(json!({"resolvedProjectId": project.project_id, "uploads": uploads}))
+}
+
 struct Pending {
     hex: String,
     size: u64,
@@ -146,8 +233,14 @@ fn pending(
         .query_row(
             "SELECT sha256_hex,byte_size,project_id,expires_at FROM staged_uploads
             WHERE account_id=? AND credential_id=? AND upload_id=? AND
-            status='pending' AND expires_at>?",
-            params![account.account_id, caller.credential_id, upload, at],
+            status='pending' AND coalesce(operation_kind,'')!=? AND expires_at>?",
+            params![
+                account.account_id,
+                caller.credential_id,
+                upload,
+                MCP_UPLOAD_OPERATION,
+                at
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?
@@ -172,11 +265,68 @@ async fn still_pending(auth: &Auth, upload: &str) -> Result<Pending> {
         .await
 }
 
-async fn extend(auth: &Auth, upload: &str, arrived: i64) -> Result<i64> {
-    let headers = auth.headers.clone();
+fn pending_mcp(conn: &Connection, account: &Account, upload: &str, at: i64) -> Result<Pending> {
+    let (hex, size, project, credential_id, expires): (String, i64, String, String, i64) = conn
+        .query_row(
+            "SELECT sha256_hex,byte_size,project_id,credential_id,expires_at
+             FROM staged_uploads WHERE account_id=? AND upload_id=?
+             AND operation_kind=? AND status='pending' AND expires_at>?",
+            params![account.account_id, upload, MCP_UPLOAD_OPERATION, at],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+        .ok_or(MISSING)?;
+    let caller = credentials::load_active(conn, account, &credential_id)?.ok_or(FORBIDDEN)?;
+    caller.operation("publish")?;
+    caller.project(&project)?;
+    let installed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM t3_installations WHERE account_id=? AND credential_id=?
+         AND revoked_at IS NULL)",
+        params![account.account_id, credential_id],
+        |r| r.get(0),
+    )?;
+    if !installed {
+        return Err(FORBIDDEN);
+    }
+    Ok(Pending {
+        hex,
+        size: size as u64,
+        expires,
+    })
+}
+
+#[derive(Clone)]
+enum StreamKind {
+    Credentialed(HeaderMap),
+    Mcp,
+}
+
+async fn current_pending(db: &App, kind: &StreamKind, upload: &str) -> Result<Pending> {
     let upload = upload.to_owned();
-    auth.db
-        .clone()
+    match kind {
+        StreamKind::Credentialed(headers) => {
+            let headers = headers.clone();
+            db.clone()
+                .transaction(Access::Read, move |conn, account| {
+                    let caller = credentials::authenticate(conn, account, &headers)?;
+                    Ok((pending(conn, account, &caller, &upload, now())?, true))
+                })
+                .await
+        }
+        StreamKind::Mcp => {
+            db.clone()
+                .transaction(Access::Read, move |conn, account| {
+                    Ok((pending_mcp(conn, account, &upload, now())?, true))
+                })
+                .await
+        }
+    }
+}
+
+async fn extend_headers(db: &App, headers: &HeaderMap, upload: &str, arrived: i64) -> Result<i64> {
+    let headers = headers.clone();
+    let upload = upload.to_owned();
+    db.clone()
         .transaction(Access::Write, move |conn, account| {
             let caller = credentials::authenticate(conn, account, &headers)?;
             pending(conn, account, &caller, &upload, arrived)?;
@@ -194,17 +344,22 @@ fn idle_deadline(expires: i64) -> Result<tokio::time::Instant> {
     Ok(tokio::time::Instant::now() + until(expires).ok_or(MISSING)?)
 }
 
-async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
-    let db = auth.db.clone();
+async fn stream_upload(
+    db: App,
+    upload: &str,
+    body: Body,
+    initial: Pending,
+    kind: StreamKind,
+) -> Result<(PartFile, String, u64)> {
     let mut changed = std::pin::pin!(db.changed.notified());
     changed.as_mut().enable();
     let Pending {
         hex,
         size,
         mut expires,
-    } = still_pending(&auth, &upload).await?;
+    } = initial;
     let mut deadline = idle_deadline(expires)?;
-    let path = auth.db.account.part(&upload)?;
+    let path = db.account.part(upload)?;
     let (file, part) = tokio::task::spawn_blocking(move || {
         fs::OpenOptions::new()
             .create_new(true)
@@ -223,26 +378,24 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
         tokio::select! {
             biased;
             chunk = bytes.next() => {
-                let Some(chunk) = chunk else {
-                    break;
-                };
+                let Some(chunk) = chunk else { break; };
                 let arrived = now();
                 let chunk = chunk.map_err(|_| INVALID)?;
                 remaining = remaining.checked_sub(chunk.len() as u64).ok_or(Error::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "upload_too_large",
-                ))?;
+                    StatusCode::PAYLOAD_TOO_LARGE, "upload_too_large"))?;
                 hash.update(&chunk);
-                if arrived + UPLOAD_IDLE_SECONDS > expires {
-                    expires = extend(&auth, &upload, arrived).await?;
-                    deadline = idle_deadline(expires)?;
+                if let StreamKind::Credentialed(headers) = &kind {
+                    if arrived + UPLOAD_IDLE_SECONDS > expires {
+                        expires = extend_headers(&db, headers, upload, arrived).await?;
+                        deadline = idle_deadline(expires)?;
+                    }
                 }
                 file.write_all(&chunk).await?;
             }
             () = &mut changed => {
                 changed.set(db.changed.notified());
                 changed.as_mut().enable();
-                still_pending(&auth, &upload).await?;
+                current_pending(&db, &kind, upload).await?;
             }
             () = tokio::time::sleep_until(deadline) => return Err(MISSING),
         }
@@ -255,6 +408,19 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
     }
     file.flush().await?;
     file.sync_all().await?;
+    Ok((part, hex, size))
+}
+
+async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Response> {
+    let initial = still_pending(&auth, &upload).await?;
+    let (part, hex, size) = stream_upload(
+        auth.db.clone(),
+        &upload,
+        body,
+        initial,
+        StreamKind::Credentialed(auth.headers.clone()),
+    )
+    .await?;
     auth.run(move |conn, account, caller| {
         pending(conn, account, caller, &upload, now())?;
         part.install(conn, account, &hex, size)?;
@@ -263,6 +429,52 @@ async fn upload(auth: Auth, Path(upload): Path<String>, body: Body) -> Result<Re
             [upload],
         )?;
         Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+async fn upload_mcp(
+    State(db): State<App>,
+    headers: HeaderMap,
+    Path(upload): Path<String>,
+    body: Body,
+) -> Result<Response> {
+    if headers.contains_key(header::ORIGIN) {
+        return Err(FORBIDDEN);
+    }
+    let initial = db
+        .clone()
+        .transaction(Access::Read, {
+            let upload = upload.clone();
+            move |conn, account| Ok((pending_mcp(conn, account, &upload, now())?, true))
+        })
+        .await?;
+    let (part, hex, size) =
+        stream_upload(db.clone(), &upload, body, initial, StreamKind::Mcp).await?;
+    db.transaction(Access::Write, move |conn, account| {
+        pending_mcp(conn, account, &upload, now())?;
+        part.install(conn, account, &hex, size)?;
+        if conn.execute(
+            "UPDATE staged_uploads SET status='uploaded',expires_at=?
+             WHERE account_id=? AND upload_id=? AND operation_kind=? AND status='pending'",
+            params![
+                now() + UPLOAD_IDLE_SECONDS,
+                account.account_id,
+                upload,
+                MCP_UPLOAD_OPERATION
+            ],
+        )? != 1
+        {
+            return Err(MISSING);
+        }
+        Ok((
+            Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .map_err(|_| INTERNAL)?,
+            true,
+        ))
     })
     .await
 }
@@ -295,8 +507,14 @@ async fn abort(auth: Auth, Path(upload): Path<String>) -> Result<Response> {
         if conn.execute(
             "UPDATE staged_uploads SET status='aborted',expires_at=?
             WHERE account_id=? AND credential_id=? AND upload_id=? AND
-            status!='attached'",
-            params![now(), account.account_id, caller.credential_id, upload],
+            status!='attached' AND coalesce(operation_kind,'')!=?",
+            params![
+                now(),
+                account.account_id,
+                caller.credential_id,
+                upload,
+                MCP_UPLOAD_OPERATION
+            ],
         )? == 0
         {
             return Err(MISSING);
@@ -443,7 +661,10 @@ impl Claimant<'_> {
     ) -> Result<()> {
         let hex = &digest.as_str()[7..];
         if self.attachable_size(conn, hex)? != Some(size as i64) {
-            return Err(missing_blob());
+            return Err(missing_blobs(vec![json!({
+                "digest": digest,
+                "byteSize": size
+            })]));
         }
         self.claim(conn, request, hex)
     }
@@ -477,8 +698,12 @@ impl Claimant<'_> {
     }
 }
 
-fn missing_blob() -> Error {
-    Error::new(StatusCode::UNPROCESSABLE_ENTITY, "missing_blob")
+fn missing_blobs(missing: Vec<Value>) -> Error {
+    Error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "missing_blob",
+        json!({"missingAttachments": missing}),
+    )
 }
 
 pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()> {
@@ -488,6 +713,21 @@ pub(super) fn attach(conn: &Connection, request: &DecisionRequest) -> Result<()>
         credential: request.authority.publisher_id.as_str(),
         owner_uploads: false,
     };
+    let mut missing = Vec::new();
+    for file in &request.evidence.attachments {
+        let Availability::Present(media) = &file.availability else {
+            continue;
+        };
+        if claimant.attachable_size(conn, &media.digest.as_str()[7..])?
+            != Some(media.byte_size as i64)
+        {
+            missing.push(json!({"attachmentId":file.id,"digest":media.digest,
+                "byteSize":media.byte_size}));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(missing_blobs(missing));
+    }
     for file in &request.evidence.attachments {
         let Availability::Present(media) = &file.availability else {
             continue;
@@ -512,19 +752,34 @@ pub(super) fn promote_answer_blobs(
         credential: &caller.credential_id,
         owner_uploads: caller.require_owner().is_ok(),
     };
+    let mut missing = Vec::new();
     for file in record.submission.answer.attachments() {
-        claimant.claim_file(conn, request, &file.digest, file.byte_size)?;
-    }
-    let AnswerPayload::BuildCheck(answer) = &record.submission.answer else {
-        return Ok(());
-    };
-    let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
-    for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
-        let hex = &digest.as_str()[7..];
-        if claimant.attachable_size(conn, hex)?.is_none() {
-            return Err(missing_blob());
+        if claimant.attachable_size(conn, &file.digest.as_str()[7..])?
+            != Some(file.byte_size as i64)
+        {
+            missing.push(json!({"digest":file.digest,"byteSize":file.byte_size}));
         }
-        claimant.claim(conn, request, hex)?;
+    }
+    if let AnswerPayload::BuildCheck(answer) = &record.submission.answer {
+        let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
+        for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
+            let hex = &digest.as_str()[7..];
+            if claimant.attachable_size(conn, hex)?.is_none() {
+                missing.push(json!({"digest":digest}));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(missing_blobs(missing));
+    }
+    for file in record.submission.answer.attachments() {
+        claimant.claim(conn, request, &file.digest.as_str()[7..])?;
+    }
+    if let AnswerPayload::BuildCheck(answer) = &record.submission.answer {
+        let ids = answer.checks.iter().flat_map(|check| &check.attachment_ids);
+        for digest in ids.filter_map(|id| id.as_str().parse::<ContentDigest>().ok()) {
+            claimant.claim(conn, request, &digest.as_str()[7..])?;
+        }
     }
     Ok(())
 }
@@ -760,6 +1015,7 @@ pub(super) fn verify_inline(
         credential: request.authority.publisher_id.as_str(),
         owner_uploads: false,
     };
+    let mut missing = Vec::new();
     for attachment in &request.evidence.attachments {
         if let Availability::Present(media) = &attachment.availability {
             let hex = &media.digest.as_str()[7..];
@@ -768,9 +1024,16 @@ pub(super) fn verify_inline(
                 .any(|f| f.hex == hex && f.size == media.byte_size)
                 && claimant.attachable_size(conn, hex)? != Some(media.byte_size as i64)
             {
-                return Err(missing_blob());
+                missing.push(json!({
+                    "attachmentId": attachment.id,
+                    "digest": media.digest,
+                    "byteSize": media.byte_size
+                }));
             }
         }
+    }
+    if !missing.is_empty() {
+        return Err(missing_blobs(missing));
     }
     if !check {
         for file in files {
