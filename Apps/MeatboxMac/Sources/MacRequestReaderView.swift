@@ -174,11 +174,11 @@ struct MacRequestReaderView: View {
                     }
                     clarifications
                 }
-                DecisionBackground(request: request)
                 if inFlow, bar.hasContent {
                     ReaderDivider()
                     bar
                 }
+                DecisionBackground(request: request, expanded: true)
             }
             .frame(
                 maxWidth: editor.surface.wideReader ? .infinity : 780,
