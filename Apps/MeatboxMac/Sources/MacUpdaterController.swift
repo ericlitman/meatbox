@@ -10,6 +10,8 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
     private var idleCheckTask: Task<Void, Never>?
     private var observationActive = false
     private var notificationTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var updaterObservations: [NSKeyValueObservation] = []
+    private var updaterStateRevision = 0
     private var pendingInstall: (() -> Void)?
     private var installingSilently = false
 
@@ -33,6 +35,7 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
         controller = SPUStandardUpdaterController(
             startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil
         )
+        observeUpdaterState()
     }
 
     var installedVersion: String {
@@ -45,11 +48,13 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
     }
 
     var canCheckForUpdates: Bool {
-        controller.updater.canCheckForUpdates
+        _ = updaterStateRevision
+        return controller.updater.canCheckForUpdates
     }
 
     var automaticUpdates: Bool {
-        controller.updater.automaticallyChecksForUpdates &&
+        _ = updaterStateRevision
+        return controller.updater.automaticallyChecksForUpdates &&
             controller.updater.automaticallyDownloadsUpdates
     }
 
@@ -65,6 +70,22 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
 
     func start() {
         controller.startUpdater()
+    }
+
+    private func observeUpdaterState() {
+        updaterObservations = [
+            controller.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.updaterStateRevision &+= 1 }
+            },
+            controller.updater.observe(\.automaticallyChecksForUpdates, options: [.new]) {
+                [weak self] _, _ in
+                Task { @MainActor in self?.updaterStateRevision &+= 1 }
+            },
+            controller.updater.observe(\.automaticallyDownloadsUpdates, options: [.new]) {
+                [weak self] _, _ in
+                Task { @MainActor in self?.updaterStateRevision &+= 1 }
+            },
+        ]
     }
 
     func setAutomaticUpdates(_ enabled: Bool) {

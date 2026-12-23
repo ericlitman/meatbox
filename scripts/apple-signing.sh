@@ -62,14 +62,19 @@ final class AppcastParser: NSObject, XMLParserDelegate {
         currentElement = elementName
         if elementName == "item" { items += 1 }
         guard elementName == "enclosure" else { return }
-        version = attributeDict["sparkle:version"] ?? ""
-        marketingVersion = attributeDict["sparkle:shortVersionString"] ?? ""
+        if let value = attributeDict["sparkle:version"] { version = value }
+        if let value = attributeDict["sparkle:shortVersionString"] { marketingVersion = value }
         url = attributeDict["url"] ?? ""
         length = attributeDict["length"] ?? ""
         signature = attributeDict["sparkle:edSignature"] ?? ""
     }
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if currentElement == "link" { link += string }
+        switch currentElement {
+        case "link": link += string
+        case "sparkle:version": version += string
+        case "sparkle:shortVersionString": marketingVersion += string
+        default: break
+        }
     }
     func parser(_ parser: XMLParser, didEndElement elementName: String,
                 namespaceURI: String?, qualifiedName: String?) { currentElement = "" }

@@ -318,7 +318,7 @@ jobs:
           printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" | "$sparkle_bin" --ed-key-file - \
             --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/" \
             --link "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
-            --maximum-deltas 0 -o dist/appcast.xml dist/Meatbox.dmg
+            --maximum-deltas 0 -o dist/appcast.xml dist
           scripts/apple-signing.sh verify-appcast dist/appcast.xml dist/Meatbox.dmg \
             "$SPARKLE_PUBLIC_ED_KEY" \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Meatbox.dmg" \

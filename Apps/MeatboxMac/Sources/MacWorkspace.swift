@@ -94,7 +94,7 @@ final class MacWorkspace {
                 let defaults = UserDefaults.standard
                 let stopped = defaults.bool(forKey: "localServiceStopped")
                 let managed = defaults.string(forKey: "managedAccount")
-                let firstIsManaged = accounts.first?.id.stringValue == managed
+                let firstIsManaged = managed != nil && accounts.first?.id.stringValue == managed
                 let currentBuild = MacServiceHelperController.currentBuild
                 let registeredBuild = defaults.string(forKey: "localServiceBuild")
                 if !stopped, firstIsManaged || helper.agentStatus == .enabled {

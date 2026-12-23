@@ -162,6 +162,7 @@ final class MacServiceHelperController {
 
     func start() async {
         guard available, process == nil, state != .starting else { return }
+        UserDefaults.standard.set(false, forKey: "localServiceStopped")
         generation += 1
         let current = generation
         state = .starting
