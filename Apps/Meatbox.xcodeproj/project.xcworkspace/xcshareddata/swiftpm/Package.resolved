@@ -1,15 +1,6 @@
 {
-  "originHash" : "f543e1a8ead6137a25fe8471eb8104c730d6d75f0160c8085c0512d8134d1e9e",
+  "originHash" : "c530b39e80258c0b932646300f76a4c720fe64d98b83def024148cb2e6300a0d",
   "pins" : [
-    {
-      "identity" : "tear",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/anomalyco/tear",
-      "state" : {
-        "revision" : "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a",
-        "version" : "0.3.1"
-      }
-    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
