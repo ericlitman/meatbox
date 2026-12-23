@@ -248,6 +248,10 @@ jobs:
             grep '^Timestamp=' <<< "$signature"
             grep -F "TeamIdentifier=$APPLE_TEAM_ID" <<< "$signature"
           done
+          for binary in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
+            lipo "$app/Contents/Frameworks/Sparkle.framework/Versions/B/$binary" -verify_arch arm64
+            lipo "$app/Contents/Frameworks/Sparkle.framework/Versions/B/$binary" -verify_arch x86_64
+          done
           /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :SUEnableAutomaticChecks' "$app/Contents/Info.plist"

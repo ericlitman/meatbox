@@ -33,7 +33,7 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
         UserDefaults.standard.removeObject(forKey: "silentUpdateRelaunch")
         NSApp.setActivationPolicy(.regular)
         if !silentRelaunch, !SetupFixtures.enabled {
-            NSApp.activate()
+            comeForwardAfterLaunch()
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -146,6 +146,22 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
         false
+    }
+
+    /// macOS ignores activate() from an app that launched with LSUIElement, but honours a request
+    /// to open it. The open event replaces the default reopen event, which would show the inbox.
+    private func comeForwardAfterLaunch() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.appleEvent = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil,
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        NSWorkspace.shared.openApplication(
+            at: Bundle.main.bundleURL, configuration: configuration
+        )
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {

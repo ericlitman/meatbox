@@ -1,6 +1,7 @@
 import AppKit
 import MeatboxCore
 import Observation
+import ServiceManagement
 @preconcurrency import Sparkle
 
 @MainActor @Observable
@@ -98,7 +99,9 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
         } else {
             controller.updater.automaticallyDownloadsUpdates = false
             controller.updater.automaticallyChecksForUpdates = false
-            installingSilently = false
+            if pendingInstall != nil {
+                discardStagedUpdate()
+            }
         }
     }
 
@@ -174,7 +177,10 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
         immediateInstallationBlock: @escaping @Sendable () -> Void
     ) -> Bool {
         MainActor.assumeIsolated {
-            guard automaticUpdates else { return false }
+            guard automaticUpdates else {
+                discardStagedUpdate()
+                return true
+            }
             pendingInstall = immediateInstallationBlock
             startIdleObservation()
             scheduleIdleCheck()
@@ -198,6 +204,19 @@ final class MacUpdaterController: NSObject, SPUUpdaterDelegate {
         _: SPUUpdater, didFinishUpdateCycleFor _: SPUUpdateCheck, error _: Error?
     ) {
         MainActor.assumeIsolated { finishUpdateCycle() }
+    }
+
+    /// Sparkle offers no way to drop a staged silent update. Its installer job ignores SIGTERM and
+    /// installs as soon as the app quits. Sparkle then ends the update cycle with an error.
+    private func discardStagedUpdate() {
+        pendingInstall = nil
+        installingSilently = false
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        let label = "\(identifier)-sparkle-updater" as CFString
+        let job = SMJobCopyDictionary(kSMDomainUserLaunchd, label)?
+            .takeRetainedValue() as? [String: Any]
+        guard let pid = job?["PID"] as? pid_t else { return }
+        kill(pid, SIGKILL)
     }
 
     private func finishUpdateCycle() {
