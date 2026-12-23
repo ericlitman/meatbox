@@ -16,7 +16,7 @@ public struct WebBriefPolicy: Hashable, Sendable {
 
     private static func contentSecurityPolicy(_ mode: Mode) -> String {
         let scripts = mode == .legacyStatic ? "'none'" : "'unsafe-inline' meatbox-brief:"
-        return "default-src 'none'; img-src meatbox-brief:; "
+        return "default-src 'none'; img-src meatbox-brief: https:; "
             + "style-src 'unsafe-inline' meatbox-brief:; "
             + "script-src \(scripts); connect-src 'none'; "
             + "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -25,6 +25,10 @@ public struct WebBriefPolicy: Hashable, Sendable {
     public static let rules = """
     [
       {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+      {
+        "trigger":{"url-filter":"^https://","resource-type":["image"]},
+        "action":{"type":"ignore-previous-rules"}
+      },
       {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
       {"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},
       {"trigger":{"url-filter":"^file://"},"action":{"type":"block"}}
@@ -41,6 +45,25 @@ public struct WebBriefPolicy: Hashable, Sendable {
         });
       }
     }
+    """
+
+    /// WebKit can leave a large image unpainted when it decodes it asynchronously, and it draws a
+    /// full-width image that failed to load as a tall square.
+    public static let imageRendering = """
+    new MutationObserver(() => {
+      for (const image of document.querySelectorAll('img:not([decoding="sync"])')) {
+        image.decoding = 'sync';
+      }
+    }).observe(document, { childList: true, subtree: true });
+    document.addEventListener('error', ({ target: image }) => {
+      if (!(image instanceof HTMLImageElement) || !image.hasAttribute('src')) return;
+      const { display } = image.style;
+      image.removeAttribute('srcset');
+      image.removeAttribute('src');
+      image.style.display = 'none';
+      image.offsetHeight;
+      image.style.display = display;
+    }, true);
     """
 
     public let url: URL
