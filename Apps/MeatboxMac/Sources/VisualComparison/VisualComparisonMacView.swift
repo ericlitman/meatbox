@@ -51,12 +51,26 @@ struct PlatformComparison: View {
                         CanvasTools(review: review)
                     }
                 }
+                let pairSize = ComparisonLayout.pairImageSize(
+                    containerWidth: width, aspectRatio: review.pairAspectRatio,
+                    availableHeight: availablePairHeight.map(Double.init), phone: false
+                )
                 ComparisonCanvas(review: review, frame: frame,
+                                 fixedSize: review.isBeforeAfter
+                                     ? CGSize(width: pairSize.width, height: pairSize.height) : nil,
                                  inset: review.isBeforeAfter ? 0 : 8,
                                  showFrameLabel: !review.isBeforeAfter,
                                  onFlip: review.isBeforeAfter ? { review.flipPairSide() } : nil)
-                    .frame(maxWidth: previewWidth(frame))
+                    .frame(maxWidth: review.isBeforeAfter ? pairSize.width : previewWidth(frame))
                     .frame(maxWidth: .infinity)
+                    .background {
+                        if review.isBeforeAfter {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: PairBudgetMeasurements.self,
+                                                       value: .init(imageHeight: proxy.size.height))
+                            }
+                        }
+                    }
                     .focusable()
                     .focused($focused)
                     .onKeyPress(.space, phases: [.down, .up, .repeat]) { press in

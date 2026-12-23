@@ -1,6 +1,21 @@
 import MeatboxCore
 import SwiftUI
 
+struct PairBudgetMeasurements: PreferenceKey {
+    struct Value: Equatable {
+        var firstOptionMaxY: CGFloat = 0
+        var imageHeight: CGFloat = 0
+    }
+
+    static let defaultValue = Value()
+
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.firstOptionMaxY = max(value.firstOptionMaxY, next.firstOptionMaxY)
+        value.imageHeight = max(value.imageHeight, next.imageHeight)
+    }
+}
+
 struct ComparisonReview: View {
     let request: DecisionRequest
     let attachments: AttachmentStore
@@ -52,6 +67,8 @@ private struct ReviewBody: View {
     @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
     @State private var review: VisualReview
     @State private var now = Date()
+    @State private var pairBudget = PairBudgetMeasurements.Value()
+    @Environment(\.readerHeight) private var readerHeight
 
     init(
         request: DecisionRequest, annotations: VisualAnnotationStore,
@@ -86,10 +103,11 @@ private struct ReviewBody: View {
                 if receipt {
                     receiptEvidence
                 } else {
-                    PlatformComparison(review: review)
+                    PlatformComparison(review: review,
+                                       availablePairHeight: availablePairHeight)
                     if review.isBeforeAfter {
-                        ForEach(review.choices, id: \.id) { choice in
-                            ChoiceButton(review: review, choice: choice)
+                        ForEach(review.choices.indices, id: \.self) { index in
+                            choiceOption(at: index)
                         }
                     }
                 }
@@ -129,6 +147,8 @@ private struct ReviewBody: View {
                   draft != review.annotations.draft else { return }
             review.annotations.restore(draft)
         }
+        .coordinateSpace(name: "readerContent")
+        .onPreferenceChange(PairBudgetMeasurements.self) { pairBudget = $0 }
         .task(id: request.revision.expiresAt) {
             now = Date()
             guard let deadline = request.revision.expiresAt?.date else { return }
@@ -171,6 +191,30 @@ private struct ReviewBody: View {
 
     private var editable: Bool {
         writable && (review.accepts(request, at: now) || request.revision.state == .answered)
+    }
+
+    private var availablePairHeight: CGFloat? {
+        let reserved = pairBudget.firstOptionMaxY - pairBudget.imageHeight
+        guard readerHeight > 0, reserved > 0 else { return nil }
+        return readerHeight - reserved
+    }
+
+    @ViewBuilder private func choiceOption(at index: Int) -> some View {
+        let choice = review.choices[index]
+        if index == 0 {
+            ChoiceButton(review: review, choice: choice)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: PairBudgetMeasurements.self,
+                            value: .init(firstOptionMaxY: proxy.frame(in: .named("readerContent"))
+                                .maxY)
+                        )
+                    }
+                }
+        } else {
+            ChoiceButton(review: review, choice: choice)
+        }
     }
 
     @ViewBuilder private var alignment: some View {

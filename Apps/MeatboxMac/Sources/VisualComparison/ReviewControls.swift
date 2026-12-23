@@ -62,56 +62,74 @@ struct ManifestInspector: View {
 struct PairTabs: View {
     let review: VisualReview
     @Environment(\.palette) private var palette
+    @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(review.pairOptions, id: \.id) { pair in
-                    Button {
-                        review.show(pair: pair)
-                    } label: {
-                        HStack(spacing: 6) {
-                            if let id = pair.afterAttachmentId,
-                               let attachment = review.annotations.evidence.attachments
-                               .first(where: { $0.id == id }),
-                               case let .present(media) = attachment.availability
-                            {
-                                RowThumbnail(
-                                    media: media,
-                                    files: review.attachments,
-                                    side: 36,
-                                    height: 28
-                                )
-                                .accessibilityHidden(true)
-                            } else {
-                                Image(systemName: "photo")
-                                    .frame(width: 36, height: 28)
-                                    .accessibilityHidden(true)
-                            }
-                            Text(pair.name).lineLimit(1)
-                            if review.isPairViewed(pair) {
-                                Image(systemName: "checkmark").foregroundStyle(palette.received)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: Appearance.target)
-                        .padding(.horizontal, 8)
-                        .background(review.pair == pair ? Color.meatbox.opacity(0.15) : .clear,
-                                    in: .rect(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(
-                            review.pair == pair ? Color.meatbox : palette.separator, lineWidth: 1
-                        ))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        "\(pair.name), \(position(pair)) of \(review.pairOptions.count)"
-                    )
-                    .accessibilityValue(review.isPairViewed(pair) ? "Viewed" : "")
-                    .accessibilityAddTraits(review.pair == pair ? .isSelected : [])
+        #if os(iOS)
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(review.pairOptions, id: \.id) { pair in tab(pair, compact: true) }
                 }
+            }.scrollIndicators(.hidden)
+        #else
+            if review.pairOptions.count <= 5 {
+                HStack(spacing: 6) {
+                    ForEach(review.pairOptions, id: \.id) { pair in tab(pair, compact: false) }
+                }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(review.pairOptions, id: \.id) { pair in tab(pair, compact: false) }
+                    }
+                }.scrollIndicators(.hidden)
+            }
+        #endif
+    }
+
+    private func tab(_ pair: ComparisonPair, compact: Bool) -> some View {
+        Button { review.show(pair: pair) } label: {
+            #if os(iOS)
+                VStack(spacing: 4) { thumbnail(pair, side: 104, height: 64); label(pair) }
+                    .frame(width: 116, height: 104)
+            #else
+                HStack(spacing: 6) { thumbnail(pair, side: 36, height: 28); label(pair) }
+                    .frame(maxWidth: .infinity, minHeight: Appearance.target)
+            #endif
+        }
+        .padding(.horizontal, compact ? 4 : 8)
+        .background(review.pair == pair ? Color.meatbox.opacity(0.15) : .clear,
+                    in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+            review.pair == pair ? Color.meatbox : palette.separator, lineWidth: 1
+        ))
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(pair.name), \(position(pair)) of \(review.pairOptions.count)")
+        .accessibilityValue(review.isPairViewed(pair) ? "Viewed" : "")
+        .accessibilityAddTraits(review.pair == pair ? .isSelected : [])
+    }
+
+    @ViewBuilder private func thumbnail(_ pair: ComparisonPair, side: CGFloat,
+                                        height: CGFloat) -> some View
+    {
+        if heavyAttachmentsReady, let id = pair.afterAttachmentId,
+           let attachment = review.annotations.evidence.attachments.first(where: { $0.id == id }),
+           case let .present(media) = attachment.availability
+        {
+            RowThumbnail(media: media, files: review.attachments, side: side, height: height)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "photo").frame(width: side, height: height).accessibilityHidden(true)
+        }
+    }
+
+    private func label(_ pair: ComparisonPair) -> some View {
+        HStack(spacing: 4) {
+            Text(pair.name).lineLimit(1)
+            if review.isPairViewed(pair) {
+                Image(systemName: "checkmark").foregroundStyle(palette.received)
+                    .accessibilityHidden(true)
             }
         }
-        .scrollIndicators(.hidden)
     }
 
     private func position(_ pair: ComparisonPair) -> Int {

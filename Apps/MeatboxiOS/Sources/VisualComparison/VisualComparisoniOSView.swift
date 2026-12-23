@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PlatformComparison: View {
     let review: VisualReview
+    var availablePairHeight: CGFloat?
+    @State private var width: CGFloat = 0
 
     var body: some View {
         if let frame = review.displayedFrame {
@@ -21,10 +23,19 @@ struct PlatformComparison: View {
                 Spacer(minLength: 0)
                 CanvasTools(review: review)
             }
-            ComparisonCanvas(review: review, frame: frame, inset: review.isBeforeAfter ? 0 : 8,
-                             showFrameLabel: !review.isBeforeAfter,
-                             onFlip: review.isBeforeAfter ? { review.flipPairSide() } : nil)
-                .modifier(CanvasGestures(review: review))
+            let size = ComparisonLayout.pairImageSize(
+                containerWidth: width, aspectRatio: review.pairAspectRatio,
+                availableHeight: nil, phone: true
+            )
+            if review.isBeforeAfter {
+                ComparisonCanvas(review: review, frame: frame,
+                                 fixedSize: CGSize(width: size.width, height: size.height),
+                                 inset: 0, showFrameLabel: false,
+                                 onFlip: { review.flipPairSide() })
+            } else {
+                ComparisonCanvas(review: review, frame: frame)
+                    .modifier(CanvasGestures(review: review))
+            }
             if review.isBeforeAfter {
                 BeforeAfterSwitch(review: review)
             } else if review.frames.count > 1 {
@@ -39,5 +50,6 @@ struct PlatformComparison: View {
             }
         }
         .inspection(review)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
