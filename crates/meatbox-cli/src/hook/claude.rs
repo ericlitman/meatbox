@@ -112,6 +112,7 @@ fn has_request(
 
 fn exempt(input: &Input, state: &HookState) -> bool {
     let set = |name| env::var(name).unwrap_or_default();
+    let thread_id = set("T3CODE_THREAD_ID");
     state.disabled
         || state.claude.is_none()
         || matches!(
@@ -122,7 +123,8 @@ fn exempt(input: &Input, state: &HookState) -> bool {
         || input.hook_event_name.as_deref() != Some("Stop")
         || input.agent_id.is_some()
         || set("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
-        || set("T3CODE_THREAD_ID").starts_with("thread:delegated-task:")
+        || thread_id.starts_with("thread:delegated-task:")
+        || thread_id.starts_with("workflow:")
 }
 
 pub fn check(client: &Client) -> Value {

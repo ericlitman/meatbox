@@ -188,6 +188,11 @@ swift test
 and no Meatbox request exists for it, the check holds that turn once and asks Claude to file the
 request, then send only its link. If anything fails, the turn ends as usual.
 
+The check skips Claude subagents, non-interactive `claude -p` (`sdk-cli`) runs, T3 delegated child
+threads (`thread:delegated-task:`), and T3 workflow agents (`workflow:`). A child started on another
+host receives an `mcp:launch:` thread ID, the same prefix used by a new top-level thread launched
+through MCP, and no session variable distinguishes them, so those threads remain checked.
+
 It reads the final reply, the current turn's transcript, and your Meatbox request list. The reply is
 judged on your machine and sent nowhere. `~/.local/share/meatbox/hook.log` keeps the time and a
 reason code, never the text.

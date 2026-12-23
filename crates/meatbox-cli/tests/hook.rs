@@ -372,10 +372,12 @@ fn exempt_turns_end() {
         ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli"),
         ("MEATBOX_HOOK_DISABLED", "1"),
         ("T3CODE_THREAD_ID", "thread:delegated-task:demo"),
+        ("T3CODE_THREAD_ID", "workflow:demo"),
     ] {
         let mut home = Home::with_server(Response::Requests(json!([])));
         home.env.push((name, value.into()));
         assert!(!home.holds(QUESTION), "{name}");
+        assert!(home.log().is_empty(), "{name}");
     }
     let home = Home::with_server(Response::Requests(json!([])));
     home.run(&["hook", "off"]);
