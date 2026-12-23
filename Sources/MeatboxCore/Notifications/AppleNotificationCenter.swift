@@ -124,7 +124,8 @@ public final class AppleNotificationCenter: NSObject, NotificationCenterClient {
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         content.userInfo = info
-        let key = alert.event.alertKey
+        let event = alert.event
+        let key = "\(event.accountId.stringValue)/\(event.requestId.stringValue)"
         do {
             try await center.add(UNNotificationRequest(
                 identifier: key,

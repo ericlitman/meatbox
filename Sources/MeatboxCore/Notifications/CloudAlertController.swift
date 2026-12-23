@@ -1,61 +1,38 @@
 import Foundation
+import Observation
 @preconcurrency import UserNotifications
 
-@MainActor
+@MainActor @Observable
 public final class CloudAlertController {
-    private let store: CloudKitAlertStore?
-    private let center: UNUserNotificationCenter
-    private let register: @MainActor () -> Void
+    @ObservationIgnored private let alerts = CloudKitAlerts()
+    @ObservationIgnored private let register: @MainActor () -> Void
+    @ObservationIgnored private var registered = false
     public private(set) var availability = CloudAlertAvailability.notConfigured
-    private var account: AccountId?
 
-    public init(
-        center: UNUserNotificationCenter = .current(),
-        register: @escaping @MainActor () -> Void = {}
-    ) {
-        store = CloudKitAlertStore()
-        self.center = center
+    public init(register: @escaping @MainActor () -> Void) {
         self.register = register
     }
 
-    public var configured: Bool {
-        store != nil
-    }
-
-    public func start() async {
-        guard let store else { return }
-        guard await store.accountAvailable() else {
+    public func activate() async {
+        guard let alerts else { return }
+        guard await alerts.available() else {
             availability = .unavailable
             return
         }
         availability = .available
-        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-        register()
-        await store.registerPhone(account: account)
-    }
-
-    public func setAccount(_ account: AccountId?) {
-        self.account = account
-        guard let store else { return }
-        Task { await store.registerPhone(account: account) }
-    }
-
-    public func sync(_ cache: InboxCache, account: AccountId) {
-        guard let store else { return }
-        Task { await store.sync(account: account, cache: cache) }
-    }
-
-    public func removeSettled(for account: AccountId) async {
-        guard let store else { return }
-        let settled = await store.settledRequestIDs(for: account)
-        guard !settled.isEmpty else { return }
-        let delivered = await center.deliveredNotifications()
-        let identifiers = delivered.compactMap { notification -> String? in
-            guard let event = NotificationEvent(userInfo: notification.request.content.userInfo),
-                  event.accountId == account, settled.contains(event.requestId)
-            else { return nil }
-            return notification.request.identifier
+        let center = UNUserNotificationCenter.current()
+        if !registered,
+           await (try? center.requestAuthorization(options: [.alert, .sound, .badge])) == true
+        {
+            register()
+            registered = await (try? alerts.registerPhone()) != nil
         }
-        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        guard let settled = try? await alerts.settledRecordNames(), !settled.isEmpty
+        else { return }
+        let delivered = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: delivered.filter {
+            CloudKitAlerts.recordName(from: $0.request.content.userInfo)
+                .map(settled.contains) ?? false
+        }.map(\.request.identifier))
     }
 }

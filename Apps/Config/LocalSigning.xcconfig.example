@@ -3,8 +3,7 @@ MEATBOX_BUNDLE_PREFIX = com.example.meatbox
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = Apple Development
 CODE_SIGNING_ALLOWED[sdk=iphoneos*] = YES
-MEATBOX_ICLOUD_CONTAINER = iCloud.app.meatboxspike
-MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPushCloud.entitlements
-MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPushCloud.entitlements
+MEATBOX_MAC_ENTITLEMENTS = MeatboxMac/MeatboxMacPush.entitlements
+MEATBOX_IOS_ENTITLEMENTS = MeatboxiOS/MeatboxiOSPush.entitlements
 MEATBOX_IOS_APP_GROUP = group.$(MEATBOX_BUNDLE_PREFIX).ios
-MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/MeatboxNotificationServiceSignedCloud.entitlements
+MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS = MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements

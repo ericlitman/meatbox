@@ -9,13 +9,11 @@ public struct NotificationAlert: Equatable, Sendable {
 
 public struct NotificationPolicyEngine: Sendable {
     private var latest: [AccountId: [RequestId: NotificationEvent]] = [:]
-    private var seenAlertKeys: Set<String> = []
 
     public init() {}
 
     @discardableResult
     public mutating func observe(_ event: NotificationEvent) -> Bool {
-        guard seenAlertKeys.insert(event.alertKey).inserted else { return false }
         if let previous = latest[event.accountId]?[event.requestId] {
             guard previous.revision <= event.revision, previous.eventSeq < event.eventSeq,
                   previous.revision < event.revision || previous.updatedAt < event.updatedAt
@@ -28,7 +26,6 @@ public struct NotificationPolicyEngine: Sendable {
     mutating func presentationFailed(_ event: NotificationEvent) {
         if latest[event.accountId]?[event.requestId] == event {
             latest[event.accountId]?[event.requestId] = nil
-            seenAlertKeys.remove(event.alertKey)
         }
     }
 

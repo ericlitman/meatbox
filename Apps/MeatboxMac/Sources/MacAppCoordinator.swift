@@ -33,7 +33,8 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
         UserDefaults.standard.removeObject(forKey: "silentUpdateRelaunch")
         NSApp.setActivationPolicy(.regular)
         let loginLaunch = NSAppleEventManager.shared().currentAppleEvent?
-            .paramDescriptor(forKeyword: keyAELaunchedAsLogInItem)?.booleanValue ?? false
+            .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?
+            .enumCodeValue == OSType(keyAELaunchedAsLogInItem)
         if !silentRelaunch, !loginLaunch, !SetupFixtures.enabled {
             comeForwardAfterLaunch()
         }

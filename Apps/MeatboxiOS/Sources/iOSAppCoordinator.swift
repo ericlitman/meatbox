@@ -3,6 +3,7 @@ import SwiftUI
 @preconcurrency import UserNotifications
 
 typealias InboxAccount = ServerAccount
+
 @MainActor @Observable
 final class IOSAppCoordinator {
     let credentials: KeychainCredentialStore?
@@ -17,7 +18,9 @@ final class IOSAppCoordinator {
         UNUserNotificationCenter.current(),
         register: { UIApplication.shared.registerForRemoteNotifications() }
     )
-    let cloudAlerts: CloudAlertController
+    let cloudAlerts = CloudAlertController(
+        register: { UIApplication.shared.registerForRemoteNotifications() }
+    )
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
     var demo: InboxStore?
@@ -44,6 +47,7 @@ final class IOSAppCoordinator {
     var pairingLink = ""
     var confirmation: String?
     var error: String?
+
     var inbox: InboxStore? {
         demo ?? sessions?.inbox
     }
@@ -55,9 +59,6 @@ final class IOSAppCoordinator {
 
     init() {
         let application = UIApplication.shared
-        cloudAlerts = CloudAlertController(
-            register: { application.registerForRemoteNotifications() }
-        )
         SharedFileLock.registerBackgroundGuard {
             IOSBackgroundWriteGuard.start(application)
         }
@@ -127,7 +128,7 @@ final class IOSAppCoordinator {
         let target = url.flatMap { try? InboxActionController.parseRequestLink($0) }
         if let current = accounts.first, !accounts.contains(where: { $0.id == target?.accountId }) {
             try await activate(current)
-        } else if url == nil, launchTap == nil {
+        } else if url == nil {
             try await discover([])
         }
     }
@@ -214,10 +215,6 @@ extension IOSAppCoordinator {
         guard let account = accounts.first, inbox != nil else { return }
         confirmation = "Connected to \(account.name) · \(account.endpoint.serverHost)"
         Task { await refresh() }
-        if let tap = launchTap, let notifications {
-            launchTap = nil
-            Task { await notifications.tapped(tap) }
-        }
         openQueuedLink()
     }
 
@@ -306,7 +303,7 @@ extension IOSAppCoordinator {
                 app: self, transportFor: { [weak self] in self?.pushTransport(for: $0) }
             )
         }
-        cloudAlerts.setAccount(account.id); monitorApprovals()
+        monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
     }
 

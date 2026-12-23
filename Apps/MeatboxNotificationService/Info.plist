@@ -21,7 +21,7 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>AppGroupIdentifier</key>
 	<string>$(MEATBOX_IOS_APP_GROUP)</string>
-	<key>MEATBOX_ICLOUD_CONTAINER</key>
+	<key>ICloudContainer</key>
 	<string>$(MEATBOX_ICLOUD_CONTAINER)</string>
 	<key>EnrollmentAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
