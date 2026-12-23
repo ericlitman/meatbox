@@ -1882,9 +1882,16 @@ async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
     )
     .await;
     assert_eq!(invalid_digest["pass"], false, "{invalid_digest}");
-    assert!(invalid_digest["issues"].as_array().unwrap().iter().any(|issue| {
-        issue["message"].as_str().unwrap().contains("not a valid digest")
-    }));
+    assert!(invalid_digest["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| {
+            issue["message"]
+                .as_str()
+                .unwrap()
+                .contains("not a valid digest")
+        }));
     let conflict = f
         .rpc(
             "check",
@@ -1894,9 +1901,11 @@ async fn mcp_comparisons_and_html_brief_diagnostics_are_reported() {
         )
         .await;
     assert_eq!(conflict["pass"], false, "{conflict}");
-    assert!(conflict["issues"].as_array().unwrap().iter().any(|issue| {
-        issue["message"].as_str().unwrap().contains("conflicts")
-    }));
+    assert!(conflict["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|issue| { issue["message"].as_str().unwrap().contains("conflicts") }));
     let duplicate = f
         .rpc(
             "check",
