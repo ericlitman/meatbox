@@ -30,6 +30,8 @@ final class VisualReview {
     var frameIndex = 0
     var pairKey: Data?
     var actualPixels = false
+    var viewedPairKeys: Set<Data> = []
+    var inspectFillHeight = false
     @ObservationIgnored private var savedPairId: String?
     @ObservationIgnored private var savedItemId: String?
 
@@ -55,39 +57,14 @@ final class VisualReview {
         annotations.spec.candidate(source.candidateId)
     }
 
-    var pair: ComparisonPair? {
-        annotations.manifest?.pairs.first { Data($0.id.utf8) == pairKey }
-    }
-
-    var pairOptions: [ComparisonPair] {
-        guard let manifest = annotations.manifest else { return [] }
-        let visible = Set(manifest.visiblePairs.map { Data($0.id.utf8) })
-        return manifest.pairs.filter { pair in
-            let key = Data(pair.id.utf8)
-            return key == pairKey || visible.contains(key)
-        }
-    }
-
     func show(pair: ComparisonPair?) {
         savedPairId = nil
         savedItemId = nil
         present(pair)
     }
 
-    private func present(_ pair: ComparisonPair?) {
-        annotations.endNoteEdit()
-        pairKey = pair.map { Data($0.id.utf8) }
-        frameIndex = 0
-        baseline = false
-        peeking = false
-    }
-
     var frames: [VisualFrame] {
         (pair.map { pairFrames($0) } ?? []) + candidateFrames
-    }
-
-    private func pairFrames(_ pair: ComparisonPair) -> [VisualFrame] {
-        [frame("Before", id: pair.beforeAttachmentId), frame("After", id: pair.afterAttachmentId)]
     }
 
     private var manifestFrames: [VisualFrame] {
@@ -336,7 +313,14 @@ extension VisualReview {
         value.inspecting = inspecting
         value.pairId = savedPairId ?? pair?.id
         value.showingAllPairs = annotations.manifest?.showingAllChoice
+        value.viewedPairIds = manifestViewedPairIds
         return value
+    }
+
+    private var manifestViewedPairIds: [String]? {
+        let ids = annotations.manifest?.pairs.map(\.id)
+            .filter { viewedPairKeys.contains(Data($0.utf8)) } ?? []
+        return ids.isEmpty ? nil : ids
     }
 
     private func restore(_ saved: DraftViewport) {
@@ -346,6 +330,10 @@ extension VisualReview {
         let restored = pairs.first { Data($0.id.utf8) == requested }
         pairKey = (restored ?? pairs.first).map { Data($0.id.utf8) }
         savedPairId = saved.pairId
+        viewedPairKeys = Set((saved.viewedPairIds ?? []).map { Data($0.utf8) })
+        if let active = pairKey {
+            viewedPairKeys.insert(active)
+        }
         if let item = saved.viewedItemId, let index = frames.firstIndex(where: {
             $0.attachment?.id.stringValue == item
         }) {
@@ -358,7 +346,10 @@ extension VisualReview {
         zoom = max(1, saved.zoomScale)
         focus = saved.panOffset ?? .center
         actualPixels = saved.actualPixels == true
-        flipInPlace = saved.flipInPlace == true
+        flipInPlace = saved.flipInPlace ?? isBeforeAfter
+        if saved.viewedItemId == nil, isBeforeAfter, frames.indices.contains(1) {
+            frameIndex = 1
+        }
         inspecting = saved.inspecting == true
     }
 }
@@ -372,6 +363,9 @@ extension VisualReview {
     }
 
     var displayedChoiceIds: [String] {
+        if isBeforeAfter {
+            return choices.map(\.id)
+        }
         var seen: Set<Data> = []
         return (frames.flatMap(\.sources).map(\.candidateId) + extraChoices.map(\.id))
             .filter { seen.insert(Data($0.utf8)).inserted }

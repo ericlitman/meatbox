@@ -85,13 +85,46 @@ struct AttachedCardMeasurement: View {
         return min(ReaderMeasurements.maximum, max(ReaderMeasurements.minimumText, estimate))
     }
 
+    @ViewBuilder private func visualPlaceholder(
+        _ card: DecisionCardPresentation, manifest: ComparisonManifest?
+    ) -> some View {
+        if card.composition == .beforeAfter, let manifest {
+            let evidence = card.request.evidence
+            let engine = ComparisonManifestEngine(manifest: manifest, evidence: evidence)
+            if engine.showsExceptionsFilter {
+                Color.clear.frame(height: Appearance.target)
+            }
+            if engine.visiblePairs.count > 1 {
+                Color.clear.frame(height: Appearance.target)
+            }
+            let ratio = aspectRatio(engine.visiblePairs.first, in: evidence)
+            Color.clear.frame(height: 48 + CGFloat(
+                ComparisonLayout.pairImageSize(containerWidth: 800, aspectRatio: ratio,
+                                               availableHeight: nil, phone: false).height
+            ))
+        } else {
+            Color.clear.frame(height: Appearance.comparisonHeight(
+                NotchGeometry.visualHeightRange.upperBound
+            ))
+        }
+    }
+
+    private func aspectRatio(_ pair: ComparisonPair?, in evidence: Evidence) -> Double {
+        let ids = [pair?.afterAttachmentId, pair?.beforeAttachmentId].compactMap(\.self)
+        let items = ids.compactMap { id in evidence.attachments.first { $0.id == id } }
+        return items.lazy.compactMap { item in
+            guard let width = item.widthPx, let height = item.heightPx, height > 0 else {
+                return nil
+            }
+            return Double(width) / Double(height)
+        }.first ?? 1.6
+    }
+
     @ViewBuilder private func controls(_ card: DecisionCardPresentation) -> some View {
         switch card.request.interaction {
         case let .choice(spec):
             if card.request.reviewsVisually {
-                Color.clear.frame(height: Appearance.comparisonHeight(
-                    NotchGeometry.visualHeightRange.upperBound
-                ))
+                visualPlaceholder(card, manifest: spec.comparisonManifest)
             }
             OptionsGroup(options: spec.options(selected: nil), select: { _ in })
             OptionalAddonsSection(scopes: spec.optionalScopes) { _ in .constant(false) }

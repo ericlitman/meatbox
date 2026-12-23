@@ -58,7 +58,7 @@ public enum ExifOrientation: Int, CaseIterable, Sendable {
 /// Pins and crops use the full post-EXIF image with a top-left origin.
 public struct SourceCoordinateMapper: Sendable {
     public enum FitMode: Sendable {
-        case fit, fill, actualPixels(displayScale: Double)
+        case fit, fill(minimumScale: Double), actualPixels(displayScale: Double)
     }
 
     public let imageSize: PixelSize
@@ -78,7 +78,7 @@ public struct SourceCoordinateMapper: Sendable {
         let vertical = viewportSize.height / (size.height * crop.height)
         let scale: Double = switch fitMode {
         case .fit: min(horizontal, vertical)
-        case .fill: max(horizontal, vertical)
+        case let .fill(minimumScale): max(horizontal, vertical, minimumScale)
         case let .actualPixels(displayScale): 1 / displayScale
         }
         let width = size.width * scale * zoomScale

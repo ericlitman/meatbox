@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ManifestInspector: View {
     let review: VisualReview
+    var showCaption = false
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -13,13 +14,15 @@ struct ManifestInspector: View {
                                   review.show(pair: review.annotations.manifest?.visiblePairs.first)
                               })
             let title = "All pairs (\(manifest.pairs.count))"
-            if size.isAccessibilitySize {
-                Picker("Review", selection: all) {
-                    Text("Exceptions").tag(false)
-                    Text(title).tag(true)
-                }.pickerStyle(.menu)
-            } else {
-                ReviewModes(all: all, title: title)
+            if manifest.showsExceptionsFilter {
+                if size.isAccessibilitySize {
+                    Picker("Review", selection: all) {
+                        Text("Exceptions").tag(false)
+                        Text(title).tag(true)
+                    }.pickerStyle(.menu)
+                } else {
+                    ReviewModes(all: all, title: title)
+                }
             }
             if case let .incomplete(missing) = manifest.coverageStatus {
                 let count = manifest.declaredItemCount.map { " of \($0)" } ?? ""
@@ -35,8 +38,6 @@ struct ManifestInspector: View {
             }
             if let pair = review.pair {
                 pairControls(pair, manifest)
-            } else {
-                Text("No exceptions")
             }
         }
     }
@@ -44,31 +45,10 @@ struct ManifestInspector: View {
     @ViewBuilder private func pairControls(
         _ pair: ComparisonPair, _ manifest: ComparisonManifestEngine
     ) -> some View {
-        let flagged = manifest.isFlagged(pair.id)
-        let pairs = review.pairOptions
-        HStack {
-            Picker("Pair", selection: Binding(get: { Data(pair.id.utf8) }, set: { key in
-                review.show(pair: pairs.first { Data($0.id.utf8) == key })
-            })) {
-                ForEach(pairs.indices, id: \.self) { index in
-                    let item = pairs[index]
-                    let flag = manifest.isFlagged(item.id) ? "Flagged · " : ""
-                    Text("\(flag)\(item.name)").tag(Data(item.id.utf8))
-                }
-            }
-            Spacer()
-            if review.editable {
-                Button {
-                    review.annotations.manifest?.toggleFlag(pair.id)
-                } label: {
-                    Label(
-                        flagged ? "Unflag" : "Flag frame",
-                        systemImage: flagged ? "flag.fill" : "flag"
-                    )
-                }
-            }
+        if review.pairOptions.count > 1 {
+            PairTabs(review: review)
         }
-        if let summary = pair.exceptionSummary {
+        if showCaption, let summary = pair.exceptionSummary {
             Text(summary)
         }
         if !manifest.hasBothImages(pair) {
@@ -217,17 +197,30 @@ struct ZoomControls: View {
     var canSwitchLayout = false
 
     private var scale: String {
-        let base = review.actualPixels ? "1:1" : "Fit"
-        return review.zoom == 1 ? base : "\(base) × \(review.zoom.formatted())"
+        let base = review.actualPixels ? "1:1" : review.inspectFillHeight ? "Fill" : "Fit"
+        let factor = review.zoom.formatted(.number.precision(.fractionLength(0 ... 2)))
+        return review.zoom == 1 ? base : "\(base) × \(factor)"
     }
 
     var body: some View {
         Menu {
-            Button("Fit") { review.reset() }
+            Button("Fit") {
+                review.inspectFillHeight = false
+                review.reset()
+            }
             Button("1:1") {
+                review.inspectFillHeight = false
                 review.reset()
                 review.actualPixels = true
             }
+            #if os(iOS)
+                if review.inspecting, review.isBeforeAfter {
+                    Button("Fill") {
+                        review.reset()
+                        review.inspectFillHeight = true
+                    }
+                }
+            #endif
             Divider()
             Button("Zoom in", systemImage: "plus.magnifyingglass") { review.zoom *= 2 }
             Button("Zoom out", systemImage: "minus.magnifyingglass") { review.zoomOut() }
@@ -276,10 +269,17 @@ struct CanvasTools: View {
             .help("Place a pin")
             .accessibilityAddTraits(review.annotating ? .isSelected : [])
         }
+        if review.isBeforeAfter, review.editable, let pair = review.pair {
+            let flagged = review.annotations.manifest?.isFlagged(pair.id) == true
+            Button(flagged ? "Unflag" : "Flag", systemImage: flagged ? "flag.fill" : "flag") {
+                review.annotations.manifest?.toggleFlag(pair.id)
+            }.buttonStyle(CanvasTool(active: flagged))
+        }
         if !review.inspecting {
             Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
                 review.inspecting = true
             }.labelStyle(.iconOnly).buttonStyle(CanvasTool(active: false))
+                .focusable()
                 .help("Inspect image")
         }
     }

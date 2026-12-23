@@ -136,13 +136,18 @@ public struct DecisionCardPresentation: Sendable {
             .detailWidth
         }
         let heights = wide ? NotchGeometry.visualHeightRange : NotchGeometry.ordinaryHeightRange
-        let range = prioritizesEvidence ? heights.lowerBound ... 820 : heights
+        let range = composition == .beforeAfter && request.revision.state == .open
+            ? heights.lowerBound ... .greatestFiniteMagnitude
+            : prioritizesEvidence ? heights.lowerBound ... 820 : heights
         guard wide else {
             return AttachedSize(body: .detail, width: NotchGeometry.detailWidth, heightRange: range)
         }
         let bounds = NotchGeometry.visualWidthRange
         let comparison = ComparisonLayout.requiredWidth(count: evidence.frameCount)
-        let width = max(comparison, evidence.minimumWidth) + margins
+        let evidenceWidth = composition == .beforeAfter
+            ? max(ComparisonLayout.pairImageMaxWidth, comparison)
+            : comparison
+        let width = max(evidenceWidth, evidence.minimumWidth) + margins
         return AttachedSize(
             body: .wide,
             width: min(bounds.upperBound, max(bounds.lowerBound, width)),
