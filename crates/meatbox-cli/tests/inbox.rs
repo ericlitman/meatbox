@@ -150,6 +150,31 @@ async fn cli_comparisons_expand_manifest_and_flag_forms() {
     );
     assert_eq!(checked["pass"], true, "{checked}");
 
+    let short = run(
+        env_cli(root, &url, &token).args([
+            "ask",
+            "-p",
+            "demo",
+            "--question",
+            "Which pair?",
+            "--compare",
+            "Phone|before.png|after.png",
+            "--choice",
+            "keep:Keep",
+            "--choice",
+            "build:Build",
+        ]),
+        2,
+    );
+    assert_eq!(
+        short["issues"][0]["message"],
+        "pair \"Phone\" requires a non-blank changes."
+    );
+    assert!(short["issues"][0]["fix"]
+        .as_str()
+        .unwrap()
+        .contains("--compare 'Name|BEFORE|AFTER|CHANGES'"));
+
     let mut missing = manifest.clone();
     missing["comparisons"][0]["before"] = json!("gone.png");
     fs::write(root.join("missing.json"), missing.to_string()).unwrap();
