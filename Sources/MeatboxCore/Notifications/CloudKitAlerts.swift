@@ -65,6 +65,10 @@ public actor CloudKitAlerts {
         return notification.recordID?.recordName
     }
 
+    public static func storageIsFull(_ error: any Error) -> Bool {
+        (error as? CKError)?.code == .quotaExceeded
+    }
+
     public func available() async -> Bool {
         await (try? container.accountStatus()) == .available
     }
@@ -73,7 +77,17 @@ public actor CloudKitAlerts {
         _ = try await database.save(CKRecordZone(zoneID: Self.zone))
         let phone = CKRecord(recordType: "Phone", recordID: Self.phone)
         phone["firstSavedAt"] = Date()
+        do {
+            try await subscribe()
+        } catch let error as CKError where error.code == .unknownItem {
+            // CloudKit rejects a subscription to a record type that no record has used yet.
+            try await create(phone)
+            throw error
+        }
         try await create(phone)
+    }
+
+    private func subscribe() async throws {
         let info = CKSubscription.NotificationInfo()
         info.title = "Meatbox"
         info.alertBody = "New decision waiting"

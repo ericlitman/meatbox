@@ -33,6 +33,7 @@ final class MacWorkspace {
     @ObservationIgnored var alerts: AppleNotificationCenter?
     @ObservationIgnored private let cloudAlerts = CloudKitAlerts()
     @ObservationIgnored private var cloudSync: Task<Void, Never>?
+    @ObservationIgnored private var cloudStorageIsFull = false
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
@@ -159,8 +160,10 @@ final class MacWorkspace {
                         await cloudSync?.value
                         do {
                             try await syncCloudAlerts(cache, for: current.id, over: transport)
+                            cloudStorageIsFull = false
                         } catch {
                             CloudKitAlerts.log.error("Sending alerts failed: \(error)")
+                            reportFullCloudStorage(error)
                         }
                     }
                 }
@@ -181,6 +184,12 @@ final class MacWorkspace {
         monitorApprovals()
         coordinator?.updateAttention()
         return refreshed
+    }
+
+    private func reportFullCloudStorage(_ error: any Error) {
+        guard CloudKitAlerts.storageIsFull(error), !cloudStorageIsFull else { return }
+        cloudStorageIsFull = true
+        message = "iCloud is full. Your iPhone won’t get alerts."
     }
 
     private func syncCloudAlerts(

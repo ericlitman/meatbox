@@ -155,10 +155,13 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
     }
 
     private func presentationOptions(
-        for event: NotificationEvent, title: String, body: String, source: Source
+        for event: NotificationEvent?, title: String, body: String, source: Source
     ) async -> UNNotificationPresentationOptions {
-        guard let controller else {
-            return source == .cloud ? Self.presentationOptions(soundsEnabled: true) : []
+        guard let controller, let event else {
+            guard source == .cloud else { return [] }
+            return Self.presentationOptions(
+                soundsEnabled: controller?.state.soundsEnabled ?? true
+            )
         }
         let presents = switch source {
         case .local: controller.accepts(event)
@@ -185,7 +188,6 @@ extension AppleNotificationCenter: UNUserNotificationCenterDelegate {
             if source != .local, title.isEmpty, body.isEmpty {
                 return complete([])
             }
-            guard let event else { return complete([]) }
             await complete(presentationOptions(for: event, title: title, body: body,
                                                source: source))
         }
