@@ -160,6 +160,85 @@ struct EvidencePreview<Preview: View, Inspector: View>: View {
     }
 }
 
+struct BackgroundCopy: View {
+    let source: String
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let blocks = (try? BackgroundBlock.blocks(in: source)) ?? [.paragraph([.text(source)])]
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks.indices, id: \.self) { index in
+                block(blocks[index])
+            }
+        }
+        .readingText(alignment: .leading)
+        .tint(palette.accent)
+        .openCardLinks()
+    }
+
+    @ViewBuilder private func block(_ block: BackgroundBlock) -> some View {
+        switch block {
+        case let .heading(level, runs):
+            let font = Appearance.headings[min(level, 3) - 1]
+            inline(runs, font: font, palette: palette).font(font)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHeading(.init(rawValue: UInt(level)) ?? .unspecified)
+                .linkAccessibility(runs)
+        case let .paragraph(runs):
+            inline(runs, palette: palette).linkAccessibility(runs)
+        case let .listItem(marker, depth, runs):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(marker).monospacedDigit().accessibilityHidden(marker == "•")
+                inline(runs, palette: palette).linkAccessibility(runs)
+            }.padding(.leading, CGFloat(16 * depth))
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func linkAccessibility(_ runs: [BackgroundRun]) -> some View {
+        let destinations = runs.compactMap { run -> String? in
+            guard case let .link(_, destination) = run else { return nil }
+            return destination.absoluteString
+        }
+        if !destinations.isEmpty {
+            accessibilityCustomContent(
+                "Link destinations",
+                Text(destinations.joined(separator: ", "))
+            )
+        }
+    }
+}
+
+private func inline(
+    _ runs: [BackgroundRun],
+    font: Font = Appearance.body,
+    palette: ReaderPalette
+) -> Text {
+    var result = AttributedString()
+    for run in runs {
+        switch run {
+        case let .text(text): result += AttributedString(text)
+        case let .code(text): result += styled(text, font.monospaced())
+        case let .strong(text): result += styled(text, font.bold())
+        case let .emphasis(text): result += styled(text, font.italic())
+        case let .link(label, destination):
+            var span = AttributedString(label)
+            span.link = destination
+            span.foregroundColor = palette.accent
+            result += span
+        }
+    }
+    return Text(result)
+}
+
+private func styled(_ text: String, _ font: Font) -> AttributedString {
+    var span = AttributedString(text)
+    span.font = font
+    return span
+}
+
 struct EvidenceTextView: View {
     let content: EvidenceText
     @Environment(\.palette) private var palette
@@ -175,12 +254,7 @@ struct EvidenceTextView: View {
                 }
             }
             .readingText().tint(palette.accent)
-            .environment(\.openURL, OpenURLAction { url in
-                switch url.scheme?.lowercased() {
-                case "https", "http": .systemAction
-                default: .discarded
-                }
-            })
+            .openCardLinks()
         }
     }
 

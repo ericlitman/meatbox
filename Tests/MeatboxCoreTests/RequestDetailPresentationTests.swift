@@ -52,9 +52,17 @@ private func detail(
         "*.swift and *.rs", "src/**/*.swift and **/*.md", "a/**/foo/**/b", "src/*test*/x",
         "x**y**z", "*args, **kwargs", "HEAD~1 and HEAD~2", "a_b_c.swift and __tests__/x",
         "call __init__ then __post_init__", "foo_bar_baz and _private_ name", #"C:\Users\a\_b"#,
-        "&amp; [docs](https://x.com) <b>x</b>",
+        "&amp; <b>x</b>",
     ]
-    let formatted: [(String, [BackgroundRun])] = [
+    let formatted: [(String, [BackgroundRun])] = try [
+        (
+            "&amp; [docs](https://x.com) <b>x</b>",
+            [
+                .text("&amp; "),
+                .link(label: "docs", destination: #require(URL(string: "https://x.com"))),
+                .text(" <b>x</b>"),
+            ]
+        ),
         ("**bold**", [.strong("bold")]),
         ("*it*", [.emphasis("it")]),
         ("(*note*)", [.text("("), .emphasis("note"), .text(")")]),

@@ -6,9 +6,6 @@ public enum BackgroundBlock: Equatable, Sendable {
     case listItem(marker: String, depth: Int, runs: [BackgroundRun])
 
     public static func blocks(in source: String) throws -> [BackgroundBlock] {
-        let inline = try NSRegularExpression(pattern: #"`([^`\n]+)`|"#
-            + #"(?<![\w*/])\*\*(?=[^\s*/])([^\n]+?)(?<=[^\s*/])\*\*(?![\w*/])|"#
-            + #"(?<![\w*/])\*(?=[^\s*/])([^*\n]+?)(?<=[^\s*/])\*(?![\w*/])"#)
         var blocks: [BackgroundBlock] = []
         var lines: [String] = []
         var marker: String?
@@ -17,16 +14,14 @@ public enum BackgroundBlock: Equatable, Sendable {
 
         func finish() {
             guard !lines.isEmpty else { return }
-            let runs = BackgroundRun.runs(in: lines.joined(separator: "\n"), matching: inline)
+            let runs = BackgroundRun.runs(in: lines.joined(separator: "\n"))
             if let marker {
                 blocks.append(.listItem(marker: marker, depth: depth, runs: runs))
             } else {
                 blocks.append(.paragraph(runs))
             }
-            lines.removeAll()
-            marker = nil
+            lines.removeAll(); marker = nil
         }
-
         for raw in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty {
@@ -35,15 +30,11 @@ public enum BackgroundBlock: Equatable, Sendable {
                 finish()
                 if prefix.first == "#" {
                     widths.removeAll()
-                    let runs = BackgroundRun.runs(in: text, matching: inline)
-                    blocks.append(.heading(level: prefix.count, runs: runs))
+                    blocks.append(.heading(level: prefix.count, runs: BackgroundRun.runs(in: text)))
                 } else {
                     let width = raw.prefix(while: \.isWhitespace).count
-                    widths.removeAll { $0 >= width }
-                    depth = widths.count
-                    widths.append(width)
-                    marker = prefix
-                    lines.append(text)
+                    widths.removeAll { $0 >= width }; depth = widths.count; widths.append(width)
+                    marker = prefix; lines.append(text)
                 }
             } else {
                 if marker == nil {
@@ -52,8 +43,7 @@ public enum BackgroundBlock: Equatable, Sendable {
                 lines.append(line)
             }
         }
-        finish()
-        return blocks
+        finish(); return blocks
     }
 
     private static func markedLine(_ line: String) -> (String, String)? {
@@ -76,26 +66,191 @@ public enum BackgroundRun: Equatable, Sendable {
     case code(String)
     case strong(String)
     case emphasis(String)
+    case link(label: String, destination: URL)
 
-    fileprivate static func runs(
-        in source: String, matching inline: NSRegularExpression
-    ) -> [BackgroundRun] {
-        let kinds = [code, strong, emphasis]
-        let text = source as NSString
+    public static func validAbsoluteURL(_ value: String) -> URL? {
+        guard !value.isEmpty,
+              !value.unicodeScalars
+              .contains(where: { $0.properties.isWhitespace || $0.value < 32 }),
+              let colon = value.firstIndex(of: ":") else { return nil }
+        let scheme = value[..<colon]
+        guard let first = scheme.first, first.isASCII, first.isLetter,
+              scheme.dropFirst()
+              .allSatisfy({
+                  $0
+                      .isASCII &&
+                      ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }),
+              let url = URL(string: value), url.scheme != nil else { return nil }
+        if scheme.lowercased() == "http" || scheme.lowercased() == "https" {
+            guard let host = url.host, !host.isEmpty else { return nil }
+        }
+        return url
+    }
+
+    public static func validAbsoluteURL(_ url: URL) -> Bool {
+        validAbsoluteURL(url.absoluteString) != nil
+    }
+
+    private static func namedLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
+        guard characters[index] == "[",
+              let close = (index + 1 ..< characters.count).first(where: { characters[$0] == "]" }),
+              close + 1 < characters.count, characters[close + 1] == "(" else { return nil }
+        let label = String(characters[(index + 1) ..< close])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty,
+              !label.contains(where: { $0 == "[" || $0 == "]" || $0.isNewline }) else { return nil }
+        var depth = 1
+        var end = close + 2
+        while end < characters.count {
+            if characters[end] == "(" {
+                depth += 1
+            }
+            if characters[end] == ")" {
+                depth -= 1; if depth == 0 {
+                    break
+                }
+            }
+            end += 1
+        }
+        guard end < characters.count,
+              let url = validAbsoluteURL(String(characters[(close + 2) ..< end])
+                  .trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return (.link(label: label, destination: url), end + 1)
+    }
+
+    private static func schemeCharacter(_ character: Character) -> Bool {
+        character
+            .isLetter || character.isNumber || "+-.".contains(character)
+    }
+
+    private static func bareLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
+        guard index == 0 || !characters[index - 1].isLetter && !characters[index - 1]
+            .isNumber && characters[index - 1] != "_",
+            characters[index].isLetter else { return nil }
+        var colon = index + 1
+        while colon < characters.count && schemeCharacter(characters[colon]) {
+            colon += 1
+        }
+        guard colon + 2 < characters.count, characters[colon] == ":", characters[colon + 1] == "/",
+              characters[colon + 2] == "/" else { return nil }
+        var end = colon + 3
+        var depth = 0
+        while end < characters.count {
+            let character = characters[end]
+            let control = character.unicodeScalars.contains { $0.value < 32 }
+            if character.isWhitespace || control {
+                break
+            }
+            if character == "(" {
+                depth += 1
+            }
+            if character == ")" {
+                if depth == 0 {
+                    break
+                }; depth -= 1
+            }
+            end += 1
+        }
+        var destination = String(characters[index ..< end])
+        while let last = destination.last, ".,!?;:…？！".contains(last) {
+            destination.removeLast()
+        }
+        guard let url = validAbsoluteURL(destination) else { return nil }
+        let scheme = url.scheme?.lowercased() ?? destination
+        let label = (scheme == "http" || scheme == "https") ? (url.host ?? scheme).lowercased()
+            .replacingOccurrences(
+                of: "^www\\.",
+                with: "",
+                options: .regularExpression
+            ) : scheme
+        return (.link(label: label, destination: url), index + destination.count)
+    }
+
+    private static func strongRun(at cursor: Int, characters: [Character]) -> (String, Int)? {
+        let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
+            .isNumber && !"_/*".contains(characters[cursor - 1])
+        guard characters[cursor] == "*", cursor + 2 < characters.count,
+              characters[cursor + 1] == "*",
+              boundary, !characters[cursor + 2].isWhitespace else { return nil }
+        guard let end = (cursor + 2 ..< characters.count - 1)
+            .first(where: { characters[$0] == "*" && characters[$0 + 1] == "*" }), end > cursor + 2,
+            !characters[end - 1].isWhitespace else { return nil }
+        guard !characters[(cursor + 2) ..< end].contains(where: \.isNewline),
+              end + 2 == characters.count || !"_/*"
+              .contains(characters[end + 2]) && !characters[end + 2]
+              .isLetter && !characters[end + 2]
+              .isNumber else { return nil }
+        return (String(characters[(cursor + 2) ..< end]), end + 2)
+    }
+
+    private static func emphasisRun(at cursor: Int, characters: [Character]) -> (String, Int)? {
+        let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
+            .isNumber && !"_/*".contains(characters[cursor - 1])
+        guard characters[cursor] == "*", cursor + 1 < characters.count,
+              characters[cursor + 1] != "*",
+              boundary, !characters[cursor + 1].isWhitespace else { return nil }
+        guard let end = (cursor + 1 ..< characters.count).first(where: { characters[$0] == "*" }),
+              end > cursor + 1, !characters[end - 1].isWhitespace else { return nil }
+        guard !characters[(cursor + 1) ..< end].contains(where: \.isNewline),
+              end + 1 == characters.count || !"_/*"
+              .contains(characters[end + 1]) && !characters[end + 1]
+              .isLetter && !characters[end + 1]
+              .isNumber else { return nil }
+        return (String(characters[(cursor + 1) ..< end]), end + 1)
+    }
+
+    private static func codeEnd(at cursor: Int, characters: [Character]) -> Int? {
+        guard characters[cursor] == "`",
+              let end = (cursor + 1 ..< characters.count).first(where: { characters[$0] == "`" }),
+              end > cursor + 1,
+              !characters[(cursor + 1) ..< end].contains(where: \.isNewline) else { return nil }
+        return end
+    }
+
+    private static func unfinishedLink(at cursor: Int, characters: [Character]) -> Bool {
+        guard characters[cursor] == "[",
+              let close = (cursor + 1 ..< characters.count).first(where: { characters[$0] == "]" })
+        else { return false }
+        return close + 1 < characters.count && characters[close + 1] == "("
+    }
+
+    fileprivate static func runs(in source: String) -> [BackgroundRun] {
+        let characters = Array(source)
         var runs: [BackgroundRun] = []
+        var plain = ""
+        func flush() {
+            guard !plain.isEmpty else { return }
+            if case let .text(previous)? = runs.last {
+                runs[runs.count - 1] = .text(previous + plain)
+            } else {
+                runs.append(.text(plain))
+            }
+            plain = ""
+        }
         var cursor = 0
-        for match in inline.matches(in: source, range: NSRange(0 ..< text.length)) {
-            if cursor < match.range.location {
-                runs.append(.text(text.substring(with: NSRange(cursor ..< match.range.location))))
+        while cursor < characters.count {
+            if let end = codeEnd(at: cursor, characters: characters) {
+                flush(); runs
+                    .append(.code(String(characters[(cursor + 1) ..< end]))); cursor = end +
+                    1; continue
             }
-            for (group, kind) in zip(1..., kinds) where match.range(at: group).length > 0 {
-                runs.append(kind(text.substring(with: match.range(at: group))))
+            if let (run, end) = namedLink(at: cursor, characters: characters) {
+                flush(); runs.append(run); cursor = end; continue
             }
-            cursor = NSMaxRange(match.range)
+            if unfinishedLink(at: cursor, characters: characters) {
+                plain += String(characters[cursor...]); break
+            }
+            if let (run, end) = bareLink(at: cursor, characters: characters) {
+                flush(); runs.append(run); cursor = end; continue
+            }
+            if let (value, end) = strongRun(at: cursor, characters: characters) {
+                flush(); runs.append(.strong(value)); cursor = end; continue
+            }
+            if let (value, end) = emphasisRun(at: cursor, characters: characters) {
+                flush(); runs.append(.emphasis(value)); cursor = end; continue
+            }
+            plain.append(characters[cursor]); cursor += 1
         }
-        if cursor < text.length {
-            runs.append(.text(text.substring(from: cursor)))
-        }
-        return runs
+        flush(); return runs
     }
 }

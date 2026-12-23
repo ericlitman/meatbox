@@ -95,6 +95,9 @@ public enum EvidenceText: Sendable {
         var listed = Set<Int>()
         for (intent, range) in parsed.runs[\.presentationIntent] {
             var run = AttributedString(parsed[range])
+            if let link = run.link, !BackgroundRun.validAbsoluteURL(link) {
+                run.link = nil
+            }
             while run.characters.last == "\n" {
                 run.characters.removeLast()
             }
