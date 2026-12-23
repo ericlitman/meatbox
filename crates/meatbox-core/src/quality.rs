@@ -265,10 +265,8 @@ fn raw_id_count(value: &str) -> usize {
                 offset += 1;
             }
         }
-        if valid_uuid {
-            if offset == chars.len() || !chars[offset].is_ascii_hexdigit() {
-                count += 1;
-            }
+        if valid_uuid && (offset == chars.len() || !chars[offset].is_ascii_hexdigit()) {
+            count += 1;
         }
         if chars[i].is_ascii_hexdigit() {
             let start = i;

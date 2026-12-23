@@ -12,9 +12,11 @@ struct ConversationLink: View {
     var opened: () -> Void = {}
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var size
+
     var launch: (() async throws -> URL)?
     @State private var launching = false
     @State private var launchError: String?
+
     var body: some View {
         if InboxActionController.openSource(for: request) != nil || launch != nil {
             HStack(spacing: 8) {
@@ -163,6 +165,7 @@ func copy(_ url: URL) {
 
 struct RequestLinks: View {
     let request: DecisionRequest
+
     var body: some View {
         if let url = try? InboxActionController.copyLink(for: request) {
             Button("Copy request link", systemImage: "link") { copy(url) }
@@ -336,65 +339,5 @@ struct ProjectLine: View {
         case .unsynced: Label(draft.label, systemImage: "icloud.slash")
         case .attachmentsOnly: Text(draft.label)
         }
-    }
-}
-
-private struct CardLinksModifier: ViewModifier {
-    @Environment(\.openURL) private var parentOpenURL
-    @State private var failed: URL?
-    @State private var openTask: Task<Void, Never>?
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.openURL, OpenURLAction { url in
-                guard BackgroundRun.validAbsoluteURL(url) else { return .discarded }
-                openTask?.cancel()
-                let links = ThreadLinkResolver(url)
-                openTask = Task { @MainActor in
-                    let opened = await links.open(with: { parentOpenURL($0, completion: $1) })
-                    guard !Task.isCancelled, !opened else { return }
-                    failed = links.portableCopyURL
-                }
-                return .handled
-            })
-            .onDisappear {
-                openTask?.cancel()
-                openTask = nil
-            }
-        #if os(iOS)
-            .alert("Couldn’t open the link", isPresented: Binding(
-                get: { failed != nil }, set: { _ in failed = nil }
-            ), presenting: failed) { url in
-                Button("Copy link") { copy(url) }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Copy the link to open it manually.")
-            }
-        #else
-            .onChange(of: failed) { url in
-                guard let url else { return }
-                failed = nil
-                let alert = NSAlert()
-                alert.messageText = "Couldn’t open the link"
-                alert.informativeText = "Copy the link to open it manually."
-                alert.addButton(withTitle: "Copy link")
-                alert.addButton(withTitle: "Cancel")
-                guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
-                    NSSound.beep()
-                    return
-                }
-                alert.beginSheetModal(for: window) { response in
-                    if response == .alertFirstButtonReturn {
-                        copy(url)
-                    }
-                }
-            }
-        #endif
-    }
-}
-
-extension View {
-    func openCardLinks() -> some View {
-        modifier(CardLinksModifier())
     }
 }

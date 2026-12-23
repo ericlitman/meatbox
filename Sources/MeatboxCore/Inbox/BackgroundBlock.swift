@@ -127,17 +127,8 @@ public enum BackgroundRun: Equatable, Sendable {
             .isLetter || character.isNumber || "+-.".contains(character)
     }
 
-    private static func bareLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
-        guard index == 0 || !characters[index - 1].isLetter && !characters[index - 1]
-            .isNumber && characters[index - 1] != "_",
-            characters[index].isLetter else { return nil }
-        var colon = index + 1
-        while colon < characters.count && schemeCharacter(characters[colon]) {
-            colon += 1
-        }
-        guard colon + 2 < characters.count, characters[colon] == ":", characters[colon + 1] == "/",
-              characters[colon + 2] == "/" else { return nil }
-        var end = colon + 3
+    private static func bareLinkEnd(from start: Int, characters: [Character]) -> Int {
+        var end = start
         var depth = 0
         while end < characters.count {
             let character = characters[end]
@@ -158,6 +149,20 @@ public enum BackgroundRun: Equatable, Sendable {
             }
             end += 1
         }
+        return end
+    }
+
+    private static func bareLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
+        guard index == 0 || !characters[index - 1].isLetter && !characters[index - 1]
+            .isNumber && characters[index - 1] != "_",
+            characters[index].isLetter else { return nil }
+        var colon = index + 1
+        while colon < characters.count && schemeCharacter(characters[colon]) {
+            colon += 1
+        }
+        guard colon + 2 < characters.count, characters[colon] == ":", characters[colon + 1] == "/",
+              characters[colon + 2] == "/" else { return nil }
+        let end = bareLinkEnd(from: colon + 3, characters: characters)
         var destination = String(characters[index ..< end])
         while let last = destination.last, ".,!?;:…？！".contains(last) {
             destination.removeLast()
@@ -173,9 +178,9 @@ public enum BackgroundRun: Equatable, Sendable {
         return (.link(label: label, destination: url), index + destination.count)
     }
 
-    private static func strongRun(at cursor: Int,
-                                  characters: [Character]) -> (BackgroundRun, Int)?
-    {
+    private static func strongRun(
+        at cursor: Int, characters: [Character]
+    ) -> (BackgroundRun, Int)? {
         let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
             .isNumber && !"_/*".contains(characters[cursor - 1])
         guard characters[cursor] == "*", cursor + 2 < characters.count,
@@ -196,9 +201,9 @@ public enum BackgroundRun: Equatable, Sendable {
         return (.strongRuns(inner), end + 2)
     }
 
-    private static func emphasisRun(at cursor: Int,
-                                    characters: [Character]) -> (BackgroundRun, Int)?
-    {
+    private static func emphasisRun(
+        at cursor: Int, characters: [Character]
+    ) -> (BackgroundRun, Int)? {
         let boundary = cursor == 0 || !characters[cursor - 1].isLetter && !characters[cursor - 1]
             .isNumber && !"_/*".contains(characters[cursor - 1])
         guard characters[cursor] == "*", cursor + 1 < characters.count,
@@ -226,9 +231,9 @@ public enum BackgroundRun: Equatable, Sendable {
         return end
     }
 
-    private static func invalidLinkEnd(at cursor: Int, characters: [Character],
-                                       close: Int?) -> Int?
-    {
+    private static func invalidLinkEnd(
+        at cursor: Int, characters: [Character], close: Int?
+    ) -> Int? {
         guard characters[cursor] == "[",
               let close, close > cursor, close + 1 < characters.count,
               characters[close + 1] == "(" else { return nil }
@@ -249,19 +254,22 @@ public enum BackgroundRun: Equatable, Sendable {
         return characters.count
     }
 
+    private static func nextClosingBrackets(in characters: [Character]) -> [Int?] {
+        var nextClose = [Int?](repeating: nil, count: characters.count)
+        var latestClose: Int?
+        for index in characters.indices.reversed() {
+            if characters[index] == "]" {
+                latestClose = index
+            }
+            nextClose[index] = latestClose
+        }
+        return nextClose
+    }
+
     fileprivate static func runs(in source: String) -> [BackgroundRun] {
         let characters = Array(source)
         var runs: [BackgroundRun] = []
-        var nextClose = [Int?](repeating: nil, count: characters.count)
-        if !characters.isEmpty {
-            var latestClose: Int?
-            for index in stride(from: characters.count - 1, through: 0, by: -1) {
-                if characters[index] == "]" {
-                    latestClose = index
-                }
-                nextClose[index] = latestClose
-            }
-        }
+        let nextClose = nextClosingBrackets(in: characters)
         var plain = ""
         func flush() {
             guard !plain.isEmpty else { return }

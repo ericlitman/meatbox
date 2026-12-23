@@ -75,10 +75,11 @@ private func detail(
     }
 }
 
-@Test func backgroundMarkdownLinksCoverSchemesBoundariesAndFormatting() throws {
-    func url(_ value: String) throws -> URL {
-        try #require(URL(string: value))
-    }
+private func url(_ value: String) throws -> URL {
+    try #require(URL(string: value))
+}
+
+@Test func backgroundMarkdownLinksAcceptAnyScheme() throws {
     let links = [
         ("https", "https://example.com/a(b)"), ("http", "http://example.com"),
         ("t3-thread", "t3-thread://thread/123"), ("t3code", "t3code://open/123"),
@@ -91,6 +92,9 @@ private func detail(
         #expect(try BackgroundBlock
             .blocks(in: "[label](\(destination))") == [.paragraph([expected])])
     }
+}
+
+@Test func backgroundMarkdownLinkFormattingAndBoundaries() throws {
     let cases: [(String, [BackgroundRun])] = try [
         ("**[bold](https://example.com)**", [
             .strongRuns([.link(label: "bold", destination: url("https://example.com"))]),
@@ -129,6 +133,9 @@ private func detail(
     for (source, expected) in cases {
         #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(expected)], "\(source)")
     }
+}
+
+@Test func backgroundMarkdownLinksInHeadingsAndLists() throws {
     #expect(try BackgroundBlock.blocks(in: "# [heading](t3-thread://thread/1)") == [
         .heading(
             level: 1,
