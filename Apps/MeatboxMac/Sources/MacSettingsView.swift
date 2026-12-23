@@ -7,6 +7,13 @@ final class MacSettingsWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var previous: MacSurface.Page?
     var showingCode = false
+    var isOpen: Bool {
+        window != nil
+    }
+
+    func owns(_ window: NSWindow) -> Bool {
+        self.window === window
+    }
 
     init(coordinator: MacAppCoordinator) {
         self.coordinator = coordinator
@@ -160,6 +167,9 @@ struct MacSettingsView: View {
             if workspace.transport != nil {
                 Section("T3 Code") { t3Controls }.disabled(workspace.preview)
             }
+            if let updater = workspace.updater {
+                updatesSection(updater)
+            }
             Section("Advanced") {
                 DisclosureGroup("Local Service") { helperControls }
                     .fullRowDisclosure()
@@ -196,6 +206,21 @@ struct MacSettingsView: View {
         Button("Add Account…") { owner.pair() }
         if workspace.transport != nil {
             Button("Add Device") { owner.showingCode = true }
+        }
+    }
+
+    private func updatesSection(_ updater: MacUpdaterController) -> some View {
+        Section("Updates") {
+            LabeledContent("Version", value: updater.installedVersion).monospacedDigit()
+            Toggle("Automatic updates", isOn: Binding(
+                get: { updater.automaticUpdates }, set: { updater.setAutomaticUpdates($0) }
+            )).tint(Color.meatbox)
+            HStack {
+                Spacer()
+                Button("Check for Updates…") {
+                    updater.checkForUpdates { workspace.coordinator?.panel.surface.save() ?? true }
+                }.disabled(!updater.canInvokeCheck)
+            }
         }
     }
 

@@ -3,8 +3,10 @@ import MeatboxCore
 import SwiftUI
 @preconcurrency import UserNotifications
 
+// swiftlint:disable file_length
+
 @MainActor
-final class MacAppCoordinator: NSObject, NSApplicationDelegate {
+final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let workspace = MacWorkspace()
     lazy var panel = NotchPanelController(workspace: workspace)
     lazy var settingsWindow = MacSettingsWindow(coordinator: self)
@@ -14,9 +16,25 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
     private var updates: Task<Void, Never>?
     private var links: [URL] = []
     private var routing = 0
+    private var activeRoutes = 0
+    private(set) var updater: MacUpdaterController?
+
+    override init() {
+        super.init()
+        updater = MacUpdaterController.make(preview: workspace.preview) { [weak self] in
+            self?.updateIdleState() ?? MacUpdateIdleState()
+        }
+        workspace.updater = updater
+    }
 
     func applicationDidFinishLaunching(_: Notification) {
         workspace.coordinator = self
+        let silentRelaunch = UserDefaults.standard.bool(forKey: "silentUpdateRelaunch")
+        UserDefaults.standard.removeObject(forKey: "silentUpdateRelaunch")
+        NSApp.setActivationPolicy(.regular)
+        if !silentRelaunch, !SetupFixtures.enabled {
+            comeForwardAfterLaunch()
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             return keyDown(event)
@@ -38,9 +56,12 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         observeAttention()
         observeSummaries()
         followRoutes()
+        panel.onNotchSettled = { [weak self] in self?.updater?.scheduleIdleCheck() }
+        updater?.start()
         updates = Task {
             await workspace.start()
             restored = true
+            updater?.scheduleIdleCheck()
             updateAttention()
             openQueuedLinks()
             if workspace.preview || workspace.store == nil {
@@ -127,6 +148,22 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate {
         false
     }
 
+    /// macOS ignores activate() from an app that launched with LSUIElement, but honours a request
+    /// to open it. The open event replaces the default reopen event, which would show the inbox.
+    private func comeForwardAfterLaunch() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.appleEvent = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil,
+            returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID)
+        )
+        NSWorkspace.shared.openApplication(
+            at: Bundle.main.bundleURL, configuration: configuration
+        )
+    }
+
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         panel.reopen()
         return false
@@ -200,6 +237,11 @@ extension MacAppCoordinator {
             return unavailableLink("This link is for an account that isn’t paired on this Mac.")
         }
         Task {
+            activeRoutes += 1
+            defer {
+                activeRoutes -= 1
+                updater?.scheduleIdleCheck()
+            }
             guard routing == generation else { return }
             if workspace.current?.id == account {
                 await workspace.refresh()
@@ -269,6 +311,41 @@ extension MacAppCoordinator {
     @objc func settings() {
         guard !SetupFixtures.enabled else { return }
         settingsWindow.open()
+    }
+
+    @objc func checkForUpdates() {
+        updater?.checkForUpdates { panel.surface.save() }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(checkForUpdates) else { return true }
+        return updater?.canInvokeCheck ?? false
+    }
+
+    func updateIdleState() -> MacUpdateIdleState {
+        let hasVisibleOtherWindow = NSApp.windows.contains { window in
+            window.isVisible && !NotchPanel.isDecorationWindow(window) &&
+                window !== panel.panel && !settingsWindow.owns(window)
+        }
+        return MacUpdateIdleState(
+            restored: restored,
+            notchCollapsed: panel.surface.page == .collapsed,
+            notchSettled: panel.isSettled,
+            detachedWindowOpen: panel.detachedWindowVisible,
+            settingsWindowOpen: settingsWindow.isOpen,
+            otherWindowOrSheetOpen: panel.panel.attachedSheet != nil || NSApp.modalWindow != nil ||
+                hasVisibleOtherWindow,
+            answerInProgress: workspace.reviews.values.contains {
+                $0.busy || $0.replyFiles.importing > 0
+            },
+            setupInProgress: workspace.setup.inProgress || workspace.bootstrap != nil ||
+                workspace.t3Integration.operating || workspace.switching,
+            pairingInProgress: workspace.joining || workspace.approval.request != nil ||
+                settingsWindow.showingCode || workspace.setup.showingCode ||
+                workspace.setup.approving != nil,
+            navigationInProgress: !links.isEmpty || activeRoutes > 0 ||
+                workspace.notifications?.route != nil
+        )
     }
 
     func togglePanel() {

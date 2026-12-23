@@ -2,6 +2,9 @@ import Foundation
 import MeatboxCore
 
 enum LocalInstallation {
+    static let cliDestination = URL.homeDirectory
+        .appending(path: ".local/share/meatbox/bin/meatbox")
+
     private struct Proposal: Decodable {
         let accountId: AccountId
         let accountDisplayName: String
@@ -76,6 +79,9 @@ enum LocalInstallation {
                       try await enrollment.resume(local.account)
                 else { throw PairingProblem.changed }
                 try await Task.detached { try installCLI(binary) }.value
+                UserDefaults.standard.set(
+                    MacServiceHelperController.currentBuild, forKey: "installedCLIBuild"
+                )
                 return local.account
             }
             try await Task.sleep(for: .seconds(1))
@@ -93,11 +99,21 @@ enum LocalInstallation {
         guard task.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
+    static func refreshCLIIfInstalled(from source: URL, currentBuild: String?) async {
+        guard let currentBuild, !currentBuild.isEmpty,
+              UserDefaults.standard.string(forKey: "installedCLIBuild") != currentBuild,
+              FileManager.default.fileExists(atPath: cliDestination.path) else { return }
+        do {
+            try await Task.detached { try installCLI(source) }.value
+            UserDefaults.standard.set(currentBuild, forKey: "installedCLIBuild")
+        } catch {}
+    }
+
     private static func installCLI(_ source: URL) throws {
         let manager = FileManager.default
-        let folder = URL.homeDirectory.appending(path: ".local/share/meatbox/bin")
+        let folder = cliDestination.deletingLastPathComponent()
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let destination = folder.appending(path: "meatbox")
+        let destination = cliDestination
         let staged = folder.appending(component: UUID().uuidString)
         try manager.copyItem(at: source, to: staged)
         defer { try? manager.removeItem(at: staged) }

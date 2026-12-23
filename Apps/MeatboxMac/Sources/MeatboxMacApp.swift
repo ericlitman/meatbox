@@ -8,11 +8,15 @@ enum MeatboxMacApp {
         let app = NSApplication.shared
         let delegate = MacAppCoordinator()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
         let bar = NSMenu()
         let application = menu("Meatbox", in: bar)
         application.addItem(withTitle: "Settings…", action: #selector(delegate.settings),
                             keyEquivalent: ",").target = delegate
+        if delegate.updater != nil {
+            application.addItem(withTitle: "Check for Updates…",
+                                action: #selector(delegate.checkForUpdates), keyEquivalent: "")
+                .target = delegate
+        }
         application.addItem(.separator())
         application.addItem(withTitle: "Hide Meatbox", action: #selector(app.hide(_:)),
                             keyEquivalent: "h")

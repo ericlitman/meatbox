@@ -2,6 +2,8 @@ import AppKit
 import MeatboxCore
 import Observation
 
+// swiftlint:disable file_length
+
 typealias SavedAccount = ServerAccount
 
 @MainActor @Observable
@@ -12,6 +14,7 @@ final class MacWorkspace {
                                                                           credentials: credentials)
     weak var coordinator: MacAppCoordinator?
     let helper: MacServiceHelperController
+    var updater: MacUpdaterController?
     @ObservationIgnored lazy var setup = SetupSession(workspace: self)
     @ObservationIgnored private(set) var bootstrap: Task<Void, Error>?
     let t3Integration = MacT3Integration()
@@ -68,6 +71,7 @@ final class MacWorkspace {
         reviews[id]?.studySession?.savePending() ?? true
     }
 
+    // swiftlint:disable:next function_body_length
     func start() async {
         do {
             if preview {
@@ -87,16 +91,37 @@ final class MacWorkspace {
                 if let data = UserDefaults.standard.data(forKey: "accounts") {
                     accounts = try JSONDecoder().decode([SavedAccount].self, from: data)
                 }
-                if let first = accounts.first {
-                    let defaults = UserDefaults.standard
-                    let managed = defaults.string(forKey: "managedAccount")
-                    let stopped = defaults.bool(forKey: "localServiceStopped")
-                    if managed == first.id.stringValue, !stopped {
-                        await checkLocalHealth()
-                        if health == nil {
-                            await helper.start()
-                        }
+                let defaults = UserDefaults.standard
+                let stopped = defaults.bool(forKey: "localServiceStopped")
+                let managed = defaults.string(forKey: "managedAccount")
+                let firstIsManaged = managed != nil && accounts.first?.id.stringValue == managed
+                let currentBuild = MacServiceHelperController.currentBuild
+                let registeredBuild = defaults.string(forKey: "localServiceBuild")
+                if !stopped, firstIsManaged || helper.agentStatus == .enabled {
+                    await checkLocalHealth()
+                    let agentRunning = await helper.isAgentRunning()
+                    let loopbackOccupied = await MacServiceHelperController
+                        .isLoopbackPort7420Occupied()
+                    let portOccupied = health != nil || loopbackOccupied
+                    if portOccupied && !agentRunning {
+                        helper.markExternal()
                     }
+                    let action = MacServiceHelperRegistration.launchAction(
+                        status: helper.agentStatus, agentRunning: agentRunning,
+                        stoppedByUser: stopped, portOccupied: portOccupied,
+                        managesFirstAccount: firstIsManaged, registeredBuild: registeredBuild,
+                        currentBuild: currentBuild
+                    )
+                    if action == .start || action == .reregister {
+                        await helper.start()
+                    }
+                }
+                if helper.available {
+                    await LocalInstallation.refreshCLIIfInstalled(
+                        from: MacServiceHelperController.binary, currentBuild: currentBuild
+                    )
+                }
+                if let first = accounts.first {
                     try await activate(first)
                 } else {
                     coordinator?.panel.visit(.setup)

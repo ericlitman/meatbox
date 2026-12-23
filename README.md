@@ -18,6 +18,7 @@ brew install --cask ericlitman/tap/meatbox
 ```
 
 The release build is signed, notarized, and universal for Apple Silicon and Intel Macs.
+The signed Mac app checks for and installs updates automatically.
 
 If Meatbox finds no existing server on your Mac or network, it starts a local server on first
 launch. It installs the bundled agent skill and places the `meatbox` CLI at
