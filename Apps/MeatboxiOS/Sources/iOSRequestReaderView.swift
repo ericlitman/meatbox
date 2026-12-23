@@ -107,7 +107,7 @@ struct IOSRequestReaderView: View {
                               systemImage: "arrow.up.circle")
                     }
                     if inline, showsFooter {
-                        footer
+                        footer.tracking(0).lineSpacing(0)
                     }
                     DecisionBackground(request: request, expanded: true)
                 }
