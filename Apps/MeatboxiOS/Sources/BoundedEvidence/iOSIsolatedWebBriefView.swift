@@ -101,6 +101,8 @@ private struct OverflowState: Equatable {
 }
 
 private struct BriefWebView: UIViewRepresentable {
+    private static let readyChannel = "meatboxBriefReady"
+
     let policy: WebBriefPolicy
     let interactive: Bool
     let previewSize: CGSize
@@ -119,15 +121,17 @@ private struct BriefWebView: UIViewRepresentable {
         config.ignoresViewportScaleLimits = interactive
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: WebBriefPolicy.scheme)
+        config.userContentController.add(context.coordinator, contentWorld: .defaultClient,
+                                         name: Self.readyChannel)
         config.userContentController.addUserScript(WKUserScript(
             source: """
-            if (!document.querySelector('meta[name="viewport" i]')) {
-              const meta = document.createElement('meta');
-              meta.name = 'viewport';
-              meta.content = 'width=device-width, initial-scale=1';
-              document.head.append(meta);
-            }
-            \(BriefStyle.injectionScript(for: palette.tokens))
+            try { if (!document.querySelector('meta[name="viewport" i]')) {
+                const meta = document.createElement('meta'); meta.name = 'viewport';
+                meta.content = 'width=device-width, initial-scale=1';
+                (document.head || document.documentElement)?.append(meta);
+              }
+              \(BriefStyle.injectionScript(for: palette.tokens))
+            } finally { window.webkit.messageHandlers.\(Self.readyChannel).postMessage(true) }
             """,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
         ))
@@ -189,6 +193,9 @@ private struct BriefWebView: UIViewRepresentable {
         coordinator.stop()
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: WebBriefPolicy.channel
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: readyChannel, contentWorld: .defaultClient
         )
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -270,9 +277,15 @@ private struct BriefWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
+            reveal(webView)
+        }
+
+        private func reveal(_ webView: WKWebView) {
             applyTheme(webView) { [weak self, weak webView] in
-                guard let self, let webView else { return }
-                webView.alpha = 1
+                guard let self, loading != nil, let webView else { return }
+                if webView.alpha < 1 {
+                    webView.alpha = 1
+                }
                 if !view.interactive {
                     measure(webView.scrollView)
                 }
@@ -339,8 +352,17 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
     func userContentController(
         _: WKUserContentController, didReceive message: WKScriptMessage
     ) {
-        guard loading != nil, message.name == WebBriefPolicy.channel,
-              message.frameInfo.isMainFrame, view.policy.allows(message.frameInfo.request.url),
+        guard loading != nil, message.frameInfo.isMainFrame,
+              view.policy.allows(message.frameInfo.request.url)
+        else { return }
+        if message.world === WKContentWorld.defaultClient {
+            guard message.name == BriefWebView.readyChannel, let webView = message.webView
+            else { return }
+            reveal(webView)
+            return
+        }
+        guard message.world === WKContentWorld.page,
+              message.name == WebBriefPolicy.channel,
               let proposal = view.policy.validator?.validate(message.body)
         else { return }
         view.propose(proposal)

@@ -175,7 +175,7 @@ func verifiedBriefOriginAndMetadata(desktop: Bool) throws {
         let policy = try brief(original, declared: declared,
                                mediaType: "TEXT/HTML;Charset=\"windows-1252\"")
         let csp = try #require(policy.headers["Content-Security-Policy"])
-        #expect(!csp.contains("data:") && csp.contains("img-src meatbox-brief:"))
+        #expect(!csp.contains("data:") && csp.contains("img-src meatbox-brief: https:;"))
         #expect(csp.contains("script-src 'none'") == !declared)
         #expect((policy.validator != nil) == declared)
         #expect((policy.metadata != nil) == declared)

@@ -16,7 +16,7 @@ public struct WebBriefPolicy: Hashable, Sendable {
 
     private static func contentSecurityPolicy(_ mode: Mode) -> String {
         let scripts = mode == .legacyStatic ? "'none'" : "'unsafe-inline' meatbox-brief:"
-        return "default-src 'none'; img-src meatbox-brief:; "
+        return "default-src 'none'; img-src meatbox-brief: https:; "
             + "style-src 'unsafe-inline' meatbox-brief:; "
             + "script-src \(scripts); connect-src 'none'; "
             + "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -25,6 +25,10 @@ public struct WebBriefPolicy: Hashable, Sendable {
     public static let rules = """
     [
       {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+      {
+        "trigger":{"url-filter":"^https://","resource-type":["image"]},
+        "action":{"type":"ignore-previous-rules"}
+      },
       {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
       {"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},
       {"trigger":{"url-filter":"^file://"},"action":{"type":"block"}}
