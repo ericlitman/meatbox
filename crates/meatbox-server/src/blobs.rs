@@ -1,6 +1,9 @@
 use super::*;
 use axum::{body::Body, http::header, routing::put};
 use futures_util::{stream, StreamExt};
+use meatbox_core::comparisons::{ComparisonSource, ResolveError, ResolvedImage};
+use meatbox_core::html_brief::{inspect_html_brief, is_html_media_type};
+use meatbox_core::QualityWarning;
 use meatbox_core::{AnswerPayload, Availability, ContentDigest, DecisionRequest, TerminalOutcome};
 use std::{
     collections::HashSet,
@@ -928,6 +931,7 @@ pub(super) struct Inline {
     hex: String,
     size: u64,
     part: Option<PartFile>,
+    pub(super) bytes: Option<Vec<u8>>,
 }
 
 pub(super) fn normalize(
@@ -971,6 +975,11 @@ pub(super) fn normalize(
             }
             _ => return Err(INVALID),
         };
+        let html = obj
+            .get("mediaType")
+            .and_then(Value::as_str)
+            .is_some_and(is_html_media_type);
+        let inline_bytes = html.then(|| bytes.clone());
         let hex = hex::encode(Sha256::digest(&bytes));
         let digest = format!("sha256:{hex}");
         let size = bytes.len() as u64;
@@ -997,9 +1006,122 @@ pub(super) fn normalize(
         } else {
             None
         };
-        files.push(Inline { hex, size, part });
+        files.push(Inline {
+            hex,
+            size,
+            part,
+            bytes: inline_bytes,
+        });
     }
     Ok(files)
+}
+
+pub(super) fn expand_comparisons(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    project_id: &str,
+    manifest: &mut Value,
+) -> Result<()> {
+    if manifest.get("comparisons").is_none() {
+        return Ok(());
+    }
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: project_id,
+        credential: &caller.credential_id,
+        owner_uploads: false,
+    };
+    meatbox_core::comparisons::expand_comparisons(manifest, ComparisonSource::Mcp, |token| {
+        let digest: ContentDigest = token.parse().map_err(|_| ResolveError::InvalidDigest)?;
+        let hex = &digest.as_str()[7..];
+        let size = claimant
+            .attachable_size(conn, hex)
+            .map_err(|_| ResolveError::MissingFile(token.to_owned()))?
+            .ok_or_else(|| ResolveError::MissingFile(token.to_owned()))? as u64;
+        let mut file = fs::File::open(account.blob(hex))
+            .map_err(|e| ResolveError::MissingFile(e.to_string()))?;
+        let info = meatbox_core::comparisons::inspect_image(&mut file, size)
+            .ok_or(ResolveError::NotImage)?;
+        Ok(ResolvedImage {
+            digest,
+            byte_size: size,
+            media_type: info.media_type,
+            width_px: info.width_px,
+            height_px: info.height_px,
+        })
+    })
+    .map_err(Error::validation)?;
+    let repeated = meatbox_core::comparisons::repeated_images(manifest);
+    if repeated.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::validation(repeated))
+    }
+}
+
+pub(super) fn inspect_html_briefs(
+    conn: &Connection,
+    account: &Account,
+    request: &DecisionRequest,
+    inline: &[Inline],
+) -> Result<Vec<QualityWarning>> {
+    let claimant = Claimant {
+        account: &account.account_id,
+        project: request.identity.project_id.as_str(),
+        credential: request.authority.publisher_id.as_str(),
+        owner_uploads: false,
+    };
+    let mut warnings = Vec::new();
+    let mut issues = Vec::new();
+    for (index, attachment) in request.evidence.attachments.iter().enumerate() {
+        if !is_html_media_type(&attachment.media_type) {
+            continue;
+        }
+        let Availability::Present(media) = &attachment.availability else {
+            continue;
+        };
+        let hex = &media.digest.as_str()[7..];
+        let bytes = inline
+            .iter()
+            .find(|f| f.hex == hex && f.size == media.byte_size)
+            .and_then(|f| f.bytes.clone())
+            .or_else(|| {
+                if claimant.attachable_size(conn, hex).ok().flatten()
+                    != Some(media.byte_size as i64)
+                {
+                    return None;
+                }
+                fs::read(account.blob(hex)).ok()
+            });
+        let Some(bytes) = bytes else {
+            continue;
+        };
+        let html = String::from_utf8_lossy(&bytes);
+        let report = inspect_html_brief(
+            &html,
+            index,
+            attachment
+                .label
+                .as_deref()
+                .unwrap_or(attachment.id.as_str()),
+        );
+        issues.extend(report.issues);
+        warnings.extend(report.warnings);
+    }
+    if issues.is_empty() {
+        Ok(warnings)
+    } else {
+        Err(Error::validation(issues))
+    }
+}
+
+pub(super) fn html_brief_warnings(
+    conn: &Connection,
+    account: &Account,
+    request: &DecisionRequest,
+) -> Vec<QualityWarning> {
+    inspect_html_briefs(conn, account, request, &[]).unwrap_or_default()
 }
 
 pub(super) fn verify_inline(

@@ -29,7 +29,7 @@ fn manifest_schema(revision: bool) -> Value {
         "projectDisplay":text,"provenance":text,"threadUrl":text,
         "sources":{"type":"array","items":source}}});
     let brief = json!({"type":"object",
-        "description":"Use HTML when layout or tables convey more than text or images.",
+        "description":"Use HTML when layout or tables convey more than text or images. Image addresses using http, file, or relative paths fail validation. HTTPS image links pass with an advisory warning because they can change or disappear. Attach evidence images as files and use comparisons for before/after pairs. Do not embed large images. iPhone briefs are limited to 8 MiB.",
         "properties":{
             "desktopPreferred":{"type":"boolean","description":
                 "Prefer desktop review. iOS renders HTML briefs directly."},
@@ -54,7 +54,7 @@ fn manifest_schema(revision: bool) -> Value {
     let choice = json!({"type":"object","properties":{
         "id":text,"label":text,"effect":{"type":"string","description":"What changes if selected."},
         "attachmentIds":{"type":"array","items":text,"description":
-            "For visual alternatives, list the candidate image IDs for this choice."},
+            "Optional. For visual alternatives, list the candidate image IDs for this choice. Omit it for before/after pairs."},
         "requiresFullCoverage":{"type":"boolean","description":
             "Require both images for every expected pair in comparisonManifest."},
         "nonBindingEstimate":{"type":"object","properties":{
@@ -69,8 +69,7 @@ fn manifest_schema(revision: bool) -> Value {
         "choices":{"type":"array","items":choice},"allowCustomResponse":boolean,
         "optionalScopes":strings,"recommendedChoiceId":text,"wrapUpChoiceId":text,
         "noteRequired":boolean,"comparisonManifest":{"type":"object",
-            "description":concat!("Pair before and after images for visual changes. ",
-                "Keep an unrestricted rejection choice available."),
+            "description":"Prefer concise comparisons with name, before, after, and changes. Meatbox derives attachment IDs, labels, descriptions, dimensions, counts, and layout. Use the full comparisonManifest for exceptions or missing sides. There is no layout option.",
             "properties":{"pairs":{"type":"array","items":pair}}},
         "promptHint":text,"suggestedNextSteps":strings,"allowWrapUp":boolean,
         "whatChanged":text,"sourceSummary":text,"action":text,"executorId":text,
@@ -97,12 +96,22 @@ fn manifest_schema(revision: bool) -> Value {
         .as_object_mut()
         .unwrap()
         .extend(specialized.as_object().unwrap().clone());
-    let mut properties = json!({"schemaVersion":integer,"project":text,
+    let comparisons = json!({"type":"array",
+        "description":"Before/after images, one entry per pair. Meatbox attaches both images and shows them as one pair. Do not repeat them in evidence.attachments or a choice's attachmentIds.",
+        "items":{"type":"object","required":["name","before","after","changes"],"properties":{
+            "name":{"type":"string","description":"Name what the pair shows, such as Phone."},
+            "before":{"type":"string","description":
+                "The sha256: digest from prepare_upload of the image before the change."},
+            "after":{"type":"string","description":
+                "The sha256: digest from prepare_upload of the image after the change."},
+            "changes":{"type":"string","description":
+                "Say in one sentence what differs between the two images."}}}});
+    let mut properties = json!({"schemaVersion":integer,"project":text,"comparisons":comparisons,
         "presentation":presentation,"interaction":interaction,"requiredFeatures":strings,
         "explicitProjectConfirmed":boolean,"expiresAt":text,"contentDigest":text,
         "evidence":{"type":"object","properties":{"declaredItemCount":integer,
             "attachments":{"type":"array","items":attachment}}}});
-    let mut required = vec!["presentation", "evidence", "interaction"];
+    let mut required = vec!["presentation", "interaction"];
     if revision {
         properties["changeSummary"] = text;
         properties["invalidatedIds"] = strings;
@@ -402,12 +411,7 @@ fn dispatch(db: App, headers: HeaderMap, body: Bytes) -> Result<Response> {
                 )
             });
             let (data, failed) = match outcome {
-                Ok(mut v) => {
-                    if matches!(name, "ask" | "revise") {
-                        v["warnings"] = warnings(&v);
-                    }
-                    (v, false)
-                }
+                Ok(v) => (v, false),
                 Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
                 Err(Error(_, code, mut details)) => {
                     details["code"] = json!(code);
@@ -623,9 +627,34 @@ impl Session<'_> {
                 .unwrap_or(json!("check"));
             let mut result =
                 inbox::create_request(conn, account, caller, input, Some(files), check)?;
+            if let Ok(request) =
+                serde_json::from_value::<meatbox_core::DecisionRequest>(result["request"].clone())
+            {
+                let html_warnings = result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|warning| {
+                        let code = warning["code"].as_str()?;
+                        let path = warning["path"].as_str()?.to_owned();
+                        Some(match code {
+                            "embedded_brief_images" => {
+                                meatbox_core::html_brief::embedded_brief_images(path)
+                            }
+                            "linked_brief_images" => {
+                                meatbox_core::html_brief::linked_brief_images(path)
+                            }
+                            _ => return None,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                result["warnings"] = json!(
+                    meatbox_core::AuthoringDiagnostics::collect(&request, html_warnings).warnings
+                );
+            }
             if check {
                 return Ok(json!({"pass":true,"issues":[],"resolvedProject":project,
-                "warnings":warnings(&result),
+                "warnings":result.get("warnings").cloned().unwrap_or_else(|| warnings(&result)),
                 "attachments":result["request"]["evidence"]["attachments"],
                 "routeReady":ready}));
             }
@@ -640,7 +669,20 @@ impl Session<'_> {
             if result["published"] == false && result["state"] == "staged" {
                 if ready {
                     let revision = json!({"revision":result["revision"]});
-                    return inbox::publish_request(conn, account, caller, rid, revision, None);
+                    let mut published =
+                        inbox::publish_request(conn, account, caller, rid, revision, None)?;
+                    if let Ok(request) = serde_json::from_value::<meatbox_core::DecisionRequest>(
+                        published["request"].clone(),
+                    ) {
+                        published["warnings"] = json!(
+                            meatbox_core::AuthoringDiagnostics::collect(
+                                &request,
+                                blobs::html_brief_warnings(conn, account, &request)
+                            )
+                            .warnings
+                        );
+                    }
+                    return Ok(published);
                 }
                 setup(&mut result, origin.is_some())?;
             }
@@ -671,6 +713,15 @@ impl Session<'_> {
             "revise" => {
                 let mut result =
                     inbox::revise_request(conn, account, caller, &rid, args, Some(files))?;
+                let request: meatbox_core::DecisionRequest =
+                    serde_json::from_value(result["request"].clone()).map_err(|_| INTERNAL)?;
+                result["warnings"] = json!(
+                    meatbox_core::AuthoringDiagnostics::collect(
+                        &request,
+                        blobs::html_brief_warnings(conn, account, &request)
+                    )
+                    .warnings
+                );
                 if result["state"] == "staged" {
                     let outbound = !self
                         .t3_projects(result["projectId"].as_str().ok_or(INTERNAL)?)?

@@ -10,6 +10,18 @@ pub struct QualityWarning {
     pub fix: &'static str,
 }
 
+pub struct AuthoringDiagnostics {
+    pub warnings: Vec<QualityWarning>,
+}
+
+impl AuthoringDiagnostics {
+    pub fn collect(request: &DecisionRequest, html_warnings: Vec<QualityWarning>) -> Self {
+        let mut warnings = request.quality_warnings();
+        warnings.extend(html_warnings);
+        Self { warnings }
+    }
+}
+
 fn normalized(text: &str) -> String {
     text.trim_end_matches(|c: char| c.is_whitespace() || ".?!:;,…。？！".contains(c))
         .split_whitespace()
@@ -232,6 +244,38 @@ impl DecisionRequest {
         match &self.interaction {
             InteractionSpec::Permission(_) => action = true,
             InteractionSpec::Choice(spec) => {
+                let mut grouped = HashSet::new();
+                if let Some(manifest) = &spec.comparison_manifest {
+                    for pair in &manifest.pairs {
+                        grouped.extend(pair.before_attachment_id.iter());
+                        grouped.extend(pair.after_attachment_id.iter());
+                    }
+                }
+                for choice in &spec.choices {
+                    grouped.extend(choice.attachment_ids.iter());
+                }
+                let ungrouped = self
+                    .evidence
+                    .attachments
+                    .iter()
+                    .filter(|a| matches!(a.availability, Availability::Present(_)))
+                    .filter(|a| {
+                        a.media_type
+                            .split(';')
+                            .next()
+                            .unwrap_or_default()
+                            .starts_with("image/")
+                    })
+                    .filter(|a| !grouped.contains(&a.id))
+                    .count();
+                if ungrouped >= 2 {
+                    warn(
+                        "ungrouped_images",
+                        "/evidence/attachments".into(),
+                        "Multiple present images belong to no comparison pair or choice.",
+                        "Use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]} for pairs or choices[].attachmentIds for alternatives.",
+                    );
+                }
                 let mut effects = HashSet::new();
                 for (i, choice) in spec.choices.iter().enumerate() {
                     let effect = normalized(&choice.effect);
@@ -510,6 +554,75 @@ mod tests {
         });
         r.evidence.attachments[0].accessible_description.clear();
         assert!(codes(&r).is_empty());
+    }
+
+    #[test]
+    fn warns_on_two_present_ungrouped_images() {
+        let base: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../skills/meatbox/references/examples/single_choice.json"
+        ))
+        .unwrap();
+        let present = serde_json::json!({
+            "kind":"present","digest":format!("sha256:{}", "a".repeat(64)),"byteSize":1});
+        let missing = serde_json::json!({"kind":"missing","reason":"Not captured"});
+        let pair = serde_json::json!({"comparisonManifest":{"pairs":[{"id":"p","name":"Phone",
+            "beforeAttachmentId":"image-0","afterAttachmentId":"image-1","isException":false}]}});
+        let none = serde_json::json!({});
+        let response = serde_json::json!({"kind":"response"});
+        let cases = [
+            ("no images", vec![], &none, false, false),
+            ("one image", vec![&present], &none, false, false),
+            ("two images", vec![&present, &present], &none, false, true),
+            ("one missing", vec![&present, &missing], &none, false, false),
+            ("paired", vec![&present, &present], &pair, false, false),
+            ("pair and one image", vec![&present; 3], &pair, false, false),
+            ("pair and two images", vec![&present; 4], &pair, false, true),
+            (
+                "attached to a choice",
+                vec![&present, &present],
+                &none,
+                true,
+                false,
+            ),
+            (
+                "response",
+                vec![&present, &present],
+                &response,
+                false,
+                false,
+            ),
+        ];
+        for (case, images, interaction, on_choice, warns) in cases {
+            let mut value = base.clone();
+            let ids: Vec<_> = (0..images.len()).map(|i| format!("image-{i}")).collect();
+            value["evidence"]["attachments"] = ids
+                .iter()
+                .zip(images)
+                .map(|(id, availability)| {
+                    serde_json::json!({"id":id,"mediaType":"image/png","label":id,
+                        "accessibleDescription":"Chart","blindSafe":false,
+                        "availability":availability})
+                })
+                .collect();
+            if on_choice {
+                value["interaction"]["choices"][0]["attachmentIds"] = serde_json::json!(ids);
+            }
+            if interaction.get("kind").is_some() {
+                value["interaction"] = interaction.clone();
+            } else if let Some(manifest) = interaction.get("comparisonManifest") {
+                value["interaction"]["comparisonManifest"] = manifest.clone();
+            }
+            let request: DecisionRequest = serde_json::from_value(value).unwrap();
+            let found = request
+                .quality_warnings()
+                .into_iter()
+                .find(|warning| warning.code == "ungrouped_images");
+            assert_eq!(found.is_some(), warns, "{case}");
+            assert!(
+                found.is_none_or(|warning| warning.fix.contains("comparisons")),
+                "{case}"
+            );
+        }
     }
 
     #[test]
