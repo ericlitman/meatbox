@@ -1167,11 +1167,17 @@ impl Command {
                 .as_array_mut()
                 .ok_or_else(|| invalid("comparisons must be an array"))?;
             for value in &input.compare {
-                let parts = value.splitn(4, '|').map(str::trim).collect::<Vec<_>>();
-                if parts.len() != 4 {
-                    return Err(invalid("Use --compare NAME|BEFORE|AFTER|CHANGES"));
-                }
-                entries.push(json!({"name":parts[0],"before":if parts[1].is_empty(){"".into()}else{cwd.join(parts[1]).to_string_lossy().into_owned()},"after":if parts[2].is_empty(){"".into()}else{cwd.join(parts[2]).to_string_lossy().into_owned()},"changes":parts[3]}));
+                let mut parts = value.splitn(4, '|').map(str::trim);
+                let mut next = || parts.next().unwrap_or_default();
+                let image = |part: &str| {
+                    if part.is_empty() {
+                        String::new()
+                    } else {
+                        cwd.join(part).to_string_lossy().into_owned()
+                    }
+                };
+                entries.push(json!({"name":next(),"before":image(next()),
+                    "after":image(next()),"changes":next()}));
             }
         }
         if let Some(expiry) = &input.expires_at {
