@@ -18,9 +18,8 @@ links later with authenticated `get`.
 
 ## Request creation
 
-Start with a [creation manifest](examples.md). Supply `presentation` and
-`interaction`. Omit absent optional fields. The server assigns identity, revision and authority.
-A question mark in a field list marks an optional field and stays out of JSON.
+Start with a [creation manifest](examples.md). Supply `presentation` and `interaction`.
+Omit absent optional fields. The server assigns identity, revision and authority. A question mark in a field list marks an optional field and stays out of JSON.
 
 - In `presentation.question`, name the decision. Give the most useful fact in `lead` and
   the background in `context`. Keep `context` short. Use Markdown paragraphs, `#` headings
@@ -37,7 +36,8 @@ A question mark in a field list marks an optional field and stays out of JSON.
   happens if permission is denied. A grant needs a named project, explicit confirmation and
   a future `expiresAt` matching the executor batch.
 - Omit `evidence` when there are no files or `comparisons` holds every image. Otherwise give
-  each file in `evidence.attachments` a stable `id`, a human-readable `label` and an `accessibleDescription` of what it shows.
+  each file in `evidence.attachments` a stable `id`, a human-readable `label` and an
+  `accessibleDescription` of what it shows.
 
 Successful CLI and MCP checks and authoring receipts include advisory `warnings` with
 `code`, a JSON Pointer `path`, `message` and `fix`. A clean result has `warnings: []`.
