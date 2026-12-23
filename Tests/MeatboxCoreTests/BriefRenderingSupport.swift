@@ -46,6 +46,10 @@
                 source: BriefStyle.injectionScript(for: DesignTokens(surface)),
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
             ))
+            config.userContentController.addUserScript(WKUserScript(
+                source: WebBriefPolicy.imageRendering,
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient
+            ))
             let web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: height),
                                 configuration: config)
             web.appearance = appearance
