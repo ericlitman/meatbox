@@ -154,7 +154,7 @@ struct ConversationLink: View {
     }
 }
 
-private func copy(_ url: URL) {
+func copy(_ url: URL) {
     #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
@@ -293,60 +293,6 @@ struct DecisionBackground: View {
             .tint(palette.detail)
         }
     }
-}
-
-private struct BackgroundCopy: View {
-    let source: String
-
-    var body: some View {
-        let blocks = (try? BackgroundBlock.blocks(in: source)) ?? [.paragraph([.text(source)])]
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks.indices, id: \.self) { index in
-                block(blocks[index])
-            }
-        }
-        .readingText(alignment: .leading)
-    }
-
-    @ViewBuilder private func block(_ block: BackgroundBlock) -> some View {
-        switch block {
-        case let .heading(level, runs):
-            let font = Appearance.headings[min(level, 3) - 1]
-            inline(runs, font: font).font(font)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityHeading(.init(rawValue: UInt(level)) ?? .unspecified)
-        case let .paragraph(runs):
-            inline(runs)
-        case let .listItem(marker, depth, runs):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).monospacedDigit().accessibilityHidden(marker == "•")
-                inline(runs)
-            }.padding(.leading, CGFloat(16 * depth))
-        }
-    }
-}
-
-private func inline(_ runs: [BackgroundRun], font: Font = Appearance.body) -> Text {
-    var result = AttributedString()
-    for run in runs {
-        switch run {
-        case let .text(text):
-            result += AttributedString(text)
-        case let .code(text):
-            result += styled(text, font.monospaced())
-        case let .strong(text):
-            result += styled(text, font.bold())
-        case let .emphasis(text):
-            result += styled(text, font.italic())
-        }
-    }
-    return Text(result)
-}
-
-private func styled(_ text: String, _ font: Font) -> AttributedString {
-    var span = AttributedString(text)
-    span.font = font
-    return span
 }
 
 struct ProjectLine: View {

@@ -52,24 +52,111 @@ private func detail(
         "*.swift and *.rs", "src/**/*.swift and **/*.md", "a/**/foo/**/b", "src/*test*/x",
         "x**y**z", "*args, **kwargs", "HEAD~1 and HEAD~2", "a_b_c.swift and __tests__/x",
         "call __init__ then __post_init__", "foo_bar_baz and _private_ name", #"C:\Users\a\_b"#,
-        "&amp; [docs](https://x.com) <b>x</b>",
+        "&amp; <b>x</b>",
     ]
-    let formatted: [(String, [BackgroundRun])] = [
-        ("**bold**", [.strong("bold")]),
-        ("*it*", [.emphasis("it")]),
-        ("(*note*)", [.text("("), .emphasis("note"), .text(")")]),
-        ("**a * b**", [.strong("a * b")]),
-        ("**path/to/x**", [.strong("path/to/x")]),
+    let formatted: [(String, [BackgroundRun])] = try [
+        (
+            "&amp; [docs](https://x.com) <b>x</b>",
+            [
+                .text("&amp; "),
+                .link(label: "docs", destination: #require(URL(string: "https://x.com"))),
+                .text(" <b>x</b>"),
+            ]
+        ),
+        ("**bold**", [.strong([.text("bold")])]),
+        ("*it*", [.emphasis([.text("it")])]),
+        ("(*note*)", [.text("("), .emphasis([.text("note")]), .text(")")]),
+        ("**a * b**", [.strong([.text("a * b")])]),
+        ("**path/to/x**", [.strong([.text("path/to/x")])]),
         ("`a_b*c`", [.code("a_b*c")]),
     ]
     for (source, runs) in literal.map({ ($0, [BackgroundRun.text($0)]) }) + formatted {
-        #expect(try BackgroundBlock.blocks(in: source) == [.paragraph(runs)], "\(source)")
+        #expect(BackgroundBlock.blocks(in: source) == [.paragraph(runs)], "\(source)")
     }
 }
 
-@Test func backgroundMarkdownBlocks() throws {
+private func url(_ value: String) -> URL {
+    URL(string: value)!
+}
+
+@Test func backgroundMarkdownLinksAcceptAnyScheme() {
+    let links = [
+        ("https", "https://example.com/a(b)"), ("http", "http://example.com"),
+        ("t3-thread", "t3-thread://thread/123"), ("t3code", "t3code://open/123"),
+        ("meatbox", "meatbox://request/123"), ("linear", "linear://issue/MEAT-164"),
+        ("obsidian", "obsidian://open?vault=Notes"), ("mailto", "mailto:user@example.com"),
+        ("custom", "custom://value"),
+    ]
+    for (_, destination) in links {
+        let expected = BackgroundRun.link(label: "label", destination: url(destination))
+        #expect(BackgroundBlock
+            .blocks(in: "[label](\(destination))") == [.paragraph([expected])])
+    }
+}
+
+@Test func backgroundMarkdownLinkFormattingAndBoundaries() {
+    let cases: [(String, [BackgroundRun])] = [
+        ("**[bold](https://example.com)**", [
+            .strong([.link(label: "bold", destination: url("https://example.com"))]),
+        ]),
+        ("*[italic](linear://issue/1)*", [
+            .emphasis([.link(label: "italic", destination: url("linear://issue/1"))]),
+        ]),
+        ("[label](https://example.com/a(b))", [
+            .link(label: "label", destination: url("https://example.com/a(b)")),
+        ]),
+        ("before [label](https://example.com) **bold** `code`", [
+            .text("before "), .link(label: "label", destination: url("https://example.com")),
+            .text(" "), .strong([.text("bold")]), .text(" "), .code("code"),
+        ]),
+        ("[run](/workflows?run=1) is **bold**", [
+            .text("[run](/workflows?run=1) is "), .strong([.text("bold")]),
+        ]),
+        ("[empty](foo:)", [.text("[empty](foo:)")]),
+        ("[empty](foo://)", [.text("[empty](foo://)")]),
+        ("[empty](mailto:)", [.text("[empty](mailto:)")]),
+        ("`[code](https://example.com)`", [.code("[code](https://example.com)")]),
+        ("https://www.Example.com/path, obsidian://open!", [
+            .link(label: "example.com", destination: url("https://www.Example.com/path")),
+            .text(", "), .link(label: "obsidian", destination: url("obsidian://open")),
+            .text("!"),
+        ]),
+        ("\"https://example.com/quoted\" and <https://x.com/a>", [
+            .text("\""), .link(
+                label: "example.com",
+                destination: url("https://example.com/quoted")
+            ),
+            .text("\" and <"), .link(label: "x.com", destination: url("https://x.com/a")),
+            .text(">"),
+        ]),
+        ("[label](/relative) and [unfinished](https://example.com", [
+            .text("[label](/relative) and [unfinished](https://example.com"),
+        ]),
+    ]
+    for (source, expected) in cases {
+        #expect(BackgroundBlock.blocks(in: source) == [.paragraph(expected)], "\(source)")
+    }
+}
+
+@Test func backgroundMarkdownLinksInHeadingsAndLists() {
+    #expect(BackgroundBlock.blocks(in: "# [heading](t3-thread://thread/1)") == [
+        .heading(
+            level: 1,
+            runs: [.link(label: "heading", destination: url("t3-thread://thread/1"))]
+        ),
+    ])
+    #expect(BackgroundBlock.blocks(in: "- [item](linear://issue/1)") == [
+        .listItem(
+            marker: "•",
+            depth: 0,
+            runs: [.link(label: "item", destination: url("linear://issue/1"))]
+        ),
+    ])
+}
+
+@Test func backgroundMarkdownBlocks() {
     let spans: [BackgroundRun] = [
-        .code("foo"), .text(" "), .strong("bar"), .text(" "), .emphasis("baz"),
+        .code("foo"), .text(" "), .strong([.text("bar")]), .text(" "), .emphasis([.text("baz")]),
     ]
     let formatted = "`foo` **bar** *baz*"
     let cases: [(String, [BackgroundBlock])] = [
@@ -115,15 +202,15 @@ private func detail(
         ]),
     ]
     for (source, expected) in cases {
-        #expect(try BackgroundBlock.blocks(in: source) == expected, "\(source)")
+        #expect(BackgroundBlock.blocks(in: source) == expected, "\(source)")
     }
 }
 
-@Test func backgroundHeadingLevels() throws {
+@Test func backgroundHeadingLevels() {
     for level in 1 ... 6 {
         let source = String(repeating: "#", count: level) + " Title"
         let heading = BackgroundBlock.heading(level: level, runs: [.text("Title")])
-        #expect(try BackgroundBlock.blocks(in: source) == [heading])
+        #expect(BackgroundBlock.blocks(in: source) == [heading])
     }
 }
 
