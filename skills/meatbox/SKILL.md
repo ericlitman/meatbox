@@ -12,12 +12,15 @@ description: >-
 2. Pick a [creation example](references/examples.md) that fits the decision. Use a permission
    for spending, a choice for advice and a response for wording or facts.
 3. Ask one direct question that names the action and its subject. Put the deciding observation
-   in `lead`. Give the source, date and supporting facts in `context`. Use named Markdown links such as `[the design thread](t3-thread://v2/env/thread)` when sharing destinations. Any absolute app link scheme works. Visible link labels count toward `unstructured_context`; bare URLs and raw IDs in question, lead, summary or context produce warnings with a named-link fix. Keep it short. Use
+   in `lead`. Give the source, date and supporting facts in `context`. Keep it short. Use
    Markdown paragraphs, `#` headings or lists starting with `-` or `1.`. Avoid one long block.
-   A `t3-thread://` link opens in T3 Code and falls back to the hosted card when needed.
-   Rust warns with `unstructured_context` when trimmed context exceeds 240 Unicode scalar
-   values without structure. Put multi-item breakdowns, tables and long context in an
-   [HTML brief](references/formats.md#html-briefs).
+   Name each destination with a Markdown link in `context` or attached Markdown, such as
+   `[the design thread](t3-thread://v2/env/thread)`. Any absolute app URL scheme works. A
+   `t3-thread://` link opens in T3 Code and falls back to the hosted thread page. A bare URL or
+   raw ID in `question`, `lead`, `summary` or `context` produces a warning. Rust warns with
+   `unstructured_context` when the visible text of `context`, which excludes named-link
+   destinations, exceeds 240 Unicode scalar values without structure. Put multi-item
+   breakdowns, tables and long context in an [HTML brief](references/formats.md#html-briefs).
 4. Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
    comparisons neutral. For consequential actions, write the risk and how to recover.
 5. For before/after images, add one `comparisons` entry per pair with `name`, `before`, `after`

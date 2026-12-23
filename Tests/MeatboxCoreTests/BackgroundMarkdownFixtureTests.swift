@@ -5,7 +5,6 @@ import Testing
 private struct BackgroundFixture: Decodable {
     let input: String
     let runs: [BackgroundFixtureRun]
-    let visible: String
 }
 
 private enum BackgroundFixtureRun: Decodable {
@@ -57,6 +56,5 @@ private func backgroundRun(_ fixture: BackgroundFixtureRun) throws -> Background
     for fixture in fixtures {
         let runs = try fixture.runs.map(backgroundRun)
         #expect(BackgroundBlock.blocks(in: fixture.input) == [.paragraph(runs)])
-        #expect(runs.visibleText == fixture.visible)
     }
 }

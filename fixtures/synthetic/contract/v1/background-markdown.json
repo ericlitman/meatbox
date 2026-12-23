@@ -530,5 +530,95 @@
     "visible": "123e4567-e89b-12d3-a456-426614174000-retry",
     "bareUrls": 0,
     "rawIds": 1
+  },
+  {
+    "name": "Unicode letter before bold",
+    "input": "Résumé**x** done",
+    "runs": [
+      {
+        "text": "Résumé**x** done"
+      }
+    ],
+    "visible": "Résumé**x** done",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL after non-ASCII letter",
+    "input": "詳細はhttps://example.com/run/123",
+    "runs": [
+      {
+        "text": "詳細は"
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/run/123"
+        }
+      }
+    ],
+    "visible": "詳細はexample.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "web link without two slashes",
+    "input": "[run](https:example.com) [run](http:/example.com)",
+    "runs": [
+      {
+        "text": "[run](https:example.com) [run](http:/example.com)"
+      }
+    ],
+    "visible": "[run](https:example.com) [run](http:/example.com)",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "repeated www prefix",
+    "input": "https://www.www.example.com/a",
+    "runs": [
+      {
+        "link": {
+          "label": "www.example.com",
+          "destination": "https://www.www.example.com/a"
+        }
+      }
+    ],
+    "visible": "www.example.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL as label",
+    "input": "[https://example.com](https://valid.example)",
+    "runs": [
+      {
+        "link": {
+          "label": "https://example.com",
+          "destination": "https://valid.example"
+        }
+      }
+    ],
+    "visible": "https://example.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL as label in outer bracket",
+    "input": "[see [https://example.com](https://valid.example)",
+    "runs": [
+      {
+        "text": "[see "
+      },
+      {
+        "link": {
+          "label": "https://example.com",
+          "destination": "https://valid.example"
+        }
+      }
+    ],
+    "visible": "[see https://example.com",
+    "bareUrls": 1,
+    "rawIds": 0
   }
 ]

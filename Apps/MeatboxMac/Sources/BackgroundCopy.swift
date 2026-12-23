@@ -118,7 +118,6 @@ private struct CardLinksModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
-                guard BackgroundRun.validAbsoluteURL(url) else { return .discarded }
                 openTask?.cancel()
                 let links = ThreadLinkResolver(url)
                 openTask = Task { @MainActor in

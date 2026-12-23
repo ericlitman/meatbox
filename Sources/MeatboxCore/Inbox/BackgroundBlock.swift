@@ -75,11 +75,7 @@ public enum BackgroundRun: Equatable, Sendable {
               let colon = value.firstIndex(of: ":") else { return nil }
         let scheme = value[..<colon]
         guard let first = scheme.first, first.isASCII, first.isLetter,
-              scheme.dropFirst()
-              .allSatisfy({
-                  $0
-                      .isASCII &&
-                      ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }),
+              scheme.dropFirst().allSatisfy(schemeCharacter),
               let url = URL(string: value), url.scheme != nil else { return nil }
         let target = value[value.index(after: colon)...]
         guard !target.allSatisfy({ $0 == "/" }) else { return nil }
@@ -111,13 +107,8 @@ public enum BackgroundRun: Equatable, Sendable {
     private static func namedLink(
         at index: Int, characters: [Character]
     ) -> (BackgroundRun, Int)? {
-        guard characters[index] == "[",
-              let close = bracketClose(at: index, characters: characters), close > index,
+        guard let close = bracketClose(at: index, characters: characters),
               close + 1 < characters.count, characters[close + 1] == "(" else { return nil }
-        let label = String(characters[(index + 1) ..< close])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty,
-              !label.contains(where: { $0 == "[" || $0 == "]" || $0.isNewline }) else { return nil }
         var depth = 1
         var end = close + 2
         while end < characters.count, !characters[end].isNewline {
@@ -125,21 +116,36 @@ public enum BackgroundRun: Equatable, Sendable {
                 depth += 1
             }
             if characters[end] == ")" {
-                depth -= 1; if depth == 0 {
+                depth -= 1
+                if depth == 0 {
                     break
                 }
             }
             end += 1
         }
-        guard end < characters.count, !characters[end].isNewline,
-              let url = validAbsoluteURL(String(characters[(close + 2) ..< end])
-                  .trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        guard end < characters.count, !characters[end].isNewline else {
+            end = close + 2
+            while end < characters.count, !characters[end].isWhitespace {
+                end += 1
+            }
+            return (.text(String(characters[index ..< end])), end)
+        }
+        let label = String(characters[(index + 1) ..< close])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let destination = String(characters[(close + 2) ..< end])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, let url = validAbsoluteURL(destination) else {
+            return (.text(String(characters[index ... end])), end + 1)
+        }
         return (.link(label: label, destination: url), end + 1)
     }
 
+    private static func asciiAlphanumeric(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber)
+    }
+
     private static func schemeCharacter(_ character: Character) -> Bool {
-        character
-            .isLetter || character.isNumber || "+-.".contains(character)
+        asciiAlphanumeric(character) || "+-.".contains(character)
     }
 
     private static func bareLinkEnd(from start: Int, characters: [Character]) -> Int {
@@ -177,9 +183,9 @@ public enum BackgroundRun: Equatable, Sendable {
     }
 
     private static func bareLink(at index: Int, characters: [Character]) -> (BackgroundRun, Int)? {
-        guard index == 0 || !characters[index - 1].isLetter && !characters[index - 1]
-            .isNumber && characters[index - 1] != "_",
-            characters[index].isLetter else { return nil }
+        guard index == 0 || !asciiAlphanumeric(characters[index - 1]) &&
+            characters[index - 1] != "_",
+            characters[index].isASCII, characters[index].isLetter else { return nil }
         var colon = index + 1
         while colon < characters.count && schemeCharacter(characters[colon]) {
             colon += 1
@@ -193,12 +199,13 @@ public enum BackgroundRun: Equatable, Sendable {
         }
         guard let url = validAbsoluteURL(destination) else { return nil }
         let scheme = url.scheme?.lowercased() ?? destination
-        let label = (scheme == "http" || scheme == "https") ? (url.host ?? scheme).lowercased()
-            .replacingOccurrences(
-                of: "^www\\.",
-                with: "",
-                options: .regularExpression
-            ) : scheme
+        var label = scheme
+        if scheme == "http" || scheme == "https" {
+            label = (url.host ?? scheme).lowercased()
+            if label.hasPrefix("www."), label.count > 4 {
+                label = String(label.dropFirst(4))
+            }
+        }
         return (.link(label: label, destination: url), index + destination.count)
     }
 
@@ -226,13 +233,12 @@ public enum BackgroundRun: Equatable, Sendable {
                 at: cursor,
                 characters: characters
             ) {
-                flush(); runs.append(run); cursor = end; continue
-            }
-            if let end = invalidLinkEnd(
-                at: cursor,
-                characters: characters
-            ) {
-                plain += String(characters[cursor ..< end]); cursor = end; continue
+                if case let .text(text) = run {
+                    plain += text
+                } else {
+                    flush(); runs.append(run)
+                }
+                cursor = end; continue
             }
             if let (run, end) = bareLink(at: cursor, characters: characters) {
                 flush(); runs.append(run); cursor = end; continue
@@ -295,9 +301,6 @@ private extension BackgroundRun {
                 end += 1; continue
             }
             let inner = runs(in: String(characters[(cursor + 2) ..< end]))
-            if inner.count == 1, case let .text(text) = inner[0] {
-                return (.strong([.text(text)]), end + 2)
-            }
             return (.strong(inner), end + 2)
         }
         return nil
@@ -336,9 +339,6 @@ private extension BackgroundRun {
                 return nil
             }
             let inner = runs(in: String(characters[(cursor + 1) ..< end]))
-            if inner.count == 1, case let .text(text) = inner[0] {
-                return (.emphasis([.text(text)]), end + 1)
-            }
             return (.emphasis(inner), end + 1)
         }
         return nil
@@ -350,51 +350,5 @@ private extension BackgroundRun {
               end > cursor + 1,
               !characters[(cursor + 1) ..< end].contains(where: \.isNewline) else { return nil }
         return end
-    }
-
-    private static func invalidLinkEnd(at cursor: Int, characters: [Character]) -> Int? {
-        guard characters[cursor] == "[",
-              let close = bracketClose(at: cursor, characters: characters), close > cursor,
-              close + 1 < characters.count,
-              characters[close + 1] == "(" else { return nil }
-        var depth = 1
-        var end = close + 2
-        while end < characters.count, !characters[end].isNewline {
-            if characters[end] == "(" {
-                depth += 1
-            }
-            if characters[end] == ")" {
-                depth -= 1
-                if depth == 0 {
-                    return end + 1
-                }
-            }
-            end += 1
-        }
-        end = close + 2
-        while end < characters.count, !characters[end].isWhitespace, !characters[end].isNewline {
-            end += 1
-        }
-        return end
-    }
-}
-
-public extension BackgroundRun {
-    var visibleText: String {
-        switch self {
-        case let .text(text), let .code(text): text
-        case let .strong(runs), let .emphasis(runs): runs.visibleText
-        case let .link(label, _): label
-        }
-    }
-
-    static func visibleText(_ runs: [BackgroundRun]) -> String {
-        runs.visibleText
-    }
-}
-
-public extension [BackgroundRun] {
-    var visibleText: String {
-        map(\.visibleText).joined()
     }
 }

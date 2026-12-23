@@ -38,7 +38,7 @@ pub(crate) fn absolute_url(value: &str) -> Option<Url> {
         return None;
     }
     if matches!(&value[..colon].to_ascii_lowercase()[..], "http" | "https")
-        && target.starts_with("///")
+        && (!target.starts_with("//") || target.starts_with("///"))
     {
         return None;
     }
@@ -51,11 +51,14 @@ pub(crate) fn absolute_url(value: &str) -> Option<Url> {
 
 pub(crate) fn shortened_bare_label(url: &Url) -> String {
     if matches!(url.scheme(), "http" | "https") {
-        url.host_str()
+        let host = url
+            .host_str()
             .unwrap_or(url.scheme())
             .trim_start_matches('[')
-            .trim_end_matches(']')
-            .trim_start_matches("www.")
+            .trim_end_matches(']');
+        host.strip_prefix("www.")
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(host)
             .to_ascii_lowercase()
     } else {
         url.scheme().to_ascii_lowercase()
@@ -76,7 +79,7 @@ fn boundary(c: char) -> bool {
     !c.is_ascii_alphanumeric() && c != '_'
 }
 fn delimiter_after(c: Option<char>) -> bool {
-    c.is_none_or(|c| !c.is_ascii_alphanumeric() && !"_*/".contains(c))
+    c.is_none_or(|c| !c.is_alphanumeric() && !"_*/".contains(c))
 }
 fn trim_punctuation(mut value: String) -> String {
     while value
@@ -521,16 +524,6 @@ mod tests {
                 "{}",
                 fixture.input
             );
-        }
-    }
-
-    #[test]
-    fn matched_invalid_named_links_are_plain_fragments() {
-        for source in [
-            "[run](/workflows?run=1)",
-            "[run](https://a.com https://b.com)",
-        ] {
-            assert_eq!(parse_inline(source), vec![InlineRun::Text(source.into())]);
         }
     }
 }

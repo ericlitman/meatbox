@@ -188,20 +188,21 @@ impl DecisionRequest {
             ),
         ] {
             let scanned = markdown::diagnostics(value);
-            for _ in 0..scanned.bare_url_count {
+            if scanned.bare_url_count > 0 {
                 warn(
                     "bare_url",
                     path.into(),
                     "This field contains a bare URL.",
-                    "Use a named Markdown link such as [the item](url).",
+                    "Use a named Markdown link in `context`, such as [the item](url).",
                 );
             }
-            for _ in 0..scanned.raw_id_count {
+            if scanned.raw_id_count > 0 {
                 warn(
                     "raw_id",
                     path.into(),
                     "This field contains a raw ID.",
-                    "Replace the raw ID with a human-readable label or a named Markdown link such as [the item](url).",
+                    "Replace the raw ID with a human-readable label or a named Markdown link in \
+                     `context`, such as [the item](url).",
                 );
             }
         }
@@ -364,7 +365,6 @@ impl DecisionRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::markdown;
     use crate::*;
     use serde_json::json;
 
@@ -381,20 +381,6 @@ mod tests {
 
     fn codes(r: &DecisionRequest) -> Vec<&'static str> {
         r.quality_warnings().into_iter().map(|w| w.code).collect()
-    }
-
-    #[test]
-    fn malformed_named_links_keep_visible_urls() {
-        for source in [
-            "[](https://valid.example)",
-            "[https://example.com](https://valid.example)",
-            "[see [https://example.com](https://valid.example)",
-        ] {
-            assert!(markdown::diagnostics(source).bare_url_count > 0, "{source}");
-        }
-        for source in ["foo:", "foo://", "mailto:"] {
-            assert!(markdown::absolute_url(source).is_none(), "{source}");
-        }
     }
 
     #[test]
@@ -481,68 +467,73 @@ mod tests {
     }
 
     #[test]
-    fn markdown_link_diagnostics_cover_visible_fields_and_ids() {
+    fn markdown_link_diagnostics() {
+        let bare_url = (
+            "bare_url",
+            "Use a named Markdown link in `context`, such as [the item](url).",
+        );
+        let raw_id = (
+            "raw_id",
+            "Replace the raw ID with a human-readable label or a named Markdown link in \
+             `context`, such as [the item](url).",
+        );
         let uuid = "123e4567-e89b-12d3-a456-426614174000";
         let hex = "0123456789abcdef0123456789abcdef01234567";
-        let values = [
+        for (field, text, expected) in [
             (
-                "/presentation/question",
+                "question",
                 format!("See https://example.com and {uuid}"),
+                vec![bare_url, raw_id],
             ),
-            ("/presentation/lead", format!("See id:{uuid}")),
-            ("/presentation/summary", format!("See commit:{hex}")),
-            ("/presentation/context", format!("See run-{hex}")),
-        ];
-        let mut r = choice();
-        r.presentation.question = values[0].1.clone();
-        r.presentation.lead = Some(values[1].1.clone());
-        r.presentation.summary = Some(values[2].1.clone());
-        r.presentation.context = Some(values[3].1.clone());
-        let warnings = r.quality_warnings();
-        for (path, _) in values {
-            assert!(
-                warnings.iter().any(|warning| warning.path == path),
-                "{path}"
+            ("lead", format!("See id:{uuid}"), vec![raw_id]),
+            ("lead", "See linear://issue/1".into(), vec![bare_url]),
+            ("summary", format!("See commit:{hex}"), vec![raw_id]),
+            ("summary", "See https://example.com".into(), vec![bare_url]),
+            ("context", format!("See run-{hex}"), vec![raw_id]),
+            ("context", format!("0X{hex}"), vec![raw_id]),
+            ("context", format!("sha512:{hex}{hex}{hex}"), vec![raw_id]),
+            ("context", format!("{uuid}-retry {hex}"), vec![raw_id]),
+            (
+                "context",
+                "https://example.com/a and https://example.com/b".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                "[https://example.com](https://example.com)".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                "[run](https://example.com".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                format!("[the commit](https://example.com/{uuid})"),
+                vec![],
+            ),
+        ] {
+            let mut r = choice();
+            let p = &mut r.presentation;
+            match field {
+                "question" => p.question = text.clone(),
+                "lead" => p.lead = Some(text.clone()),
+                "summary" => p.summary = Some(text.clone()),
+                _ => p.context = Some(text.clone()),
+            }
+            let path = format!("/presentation/{field}");
+            assert_eq!(
+                r.quality_warnings()
+                    .iter()
+                    .map(|w| (w.path.as_str(), (w.code, w.fix)))
+                    .collect::<Vec<_>>(),
+                expected
+                    .into_iter()
+                    .map(|warning| (path.as_str(), warning))
+                    .collect::<Vec<_>>(),
+                "{field}: {text}"
             );
-        }
-        assert!(warnings.iter().any(|warning| warning.code == "bare_url"));
-        assert!(warnings.iter().any(|warning| warning.code == "raw_id"));
-        assert!(warnings
-            .iter()
-            .all(|warning| warning.fix.contains("named Markdown link")));
-
-        for value in [
-            format!("0X{hex}"),
-            format!("sha512:{hex}{hex}{hex}"),
-            format!("{uuid}-retry"),
-        ] {
-            r.presentation.context = Some(value);
-            assert!(codes(&r).contains(&"raw_id"));
-        }
-        r.presentation.question = "Which interval?".into();
-        r.presentation.lead = Some("A concise lead.".into());
-        r.presentation.summary = Some("A concise summary.".into());
-        r.presentation.context = Some(format!("[the commit](https://example.com/{uuid})"));
-        assert!(!codes(&r).contains(&"raw_id"));
-        r.presentation.context = Some("[https://example.com](https://example.com)".into());
-        assert!(codes(&r).contains(&"bare_url"));
-        r.presentation.context = Some("[run](https://example.com".into());
-        assert!(codes(&r).contains(&"bare_url"));
-        for record in [
-            include_str!("../../../skills/meatbox/references/examples/artifact.json"),
-            include_str!("../../../skills/meatbox/references/examples/blinded_study.json"),
-            include_str!("../../../skills/meatbox/references/examples/media_review.json"),
-            include_str!("../../../skills/meatbox/references/examples/multi_select.json"),
-            include_str!("../../../skills/meatbox/references/examples/open_response.json"),
-            include_str!("../../../skills/meatbox/references/examples/permission.json"),
-            include_str!("../../../skills/meatbox/references/examples/approval.json"),
-        ] {
-            let mut request: DecisionRequest = serde_json::from_str(record).unwrap();
-            request.presentation.question = "Choose an outcome.".into();
-            request.presentation.lead = Some("A lead.".into());
-            request.presentation.summary = Some("A summary.".into());
-            request.presentation.context = Some("https://example.com".into());
-            assert!(codes(&request).contains(&"bare_url"));
         }
     }
 

@@ -127,19 +127,18 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     #expect(blocks[1].rows[0][2].link?.absoluteString == "https://example.org")
 }
 
-@Test func markdownEvidenceSanitizesMixedInvalidLinksAndKeepsAppSchemes() throws {
+@Test(arguments: ["# %@", "%@", "- %@", "| %@ |\n| --- |\n| x |", "| A |\n| --- |\n| %@ |"])
+func markdownEvidenceKeepsOnlyAbsoluteLinks(template: String) throws {
+    let apps = ["linear://issue/1", "t3-thread://thread/1", "obsidian://open?vault=Notes"]
+    let links = "[bad](/run) [host](https:example.com) " +
+        apps.map { "[app](\($0))" }.joined(separator: " ")
+    let source = template.replacingOccurrences(of: "%@", with: links)
     let item = try image("links", type: "text/markdown")
-    let source = "see [relative](/workflows?run=1), [empty](https://), [fragment](#x), " +
-        "[linear](linear://issue/1), [thread](t3-thread://thread/1), " +
-        "[notes](obsidian://open?vault=Notes)"
-    let blocks = try markdownBlocks(EvidenceText(source, item: item))
-    let links = blocks[0].text.runs.compactMap { $0.link?.absoluteString }
-    #expect(links == ["linear://issue/1", "t3-thread://thread/1", "obsidian://open?vault=Notes"])
-
-    let table = "| A | B |\n| --- | --- |\n| [relative](/run) | [linear](linear://issue/1) |"
-    let tableBlocks = try markdownBlocks(EvidenceText(table, item: item))
-    #expect(tableBlocks[0].rows[0][0].link == nil)
-    #expect(tableBlocks[0].rows[0][1].link?.absoluteString == "linear://issue/1")
+    let block = try #require(markdownBlocks(EvidenceText(source, item: item)).first)
+    let kept = ([block.text] + block.headers + block.rows.joined()).flatMap { text in
+        text.runs.compactMap { $0.link?.absoluteString }
+    }
+    #expect(kept == apps)
 }
 
 @Test(arguments: [
