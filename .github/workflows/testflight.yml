@@ -36,6 +36,7 @@ jobs:
       BUNDLE_PREFIX: ${{ vars.MEATBOX_BUNDLE_PREFIX }}
       MARKETING_VERSION: ${{ needs.prepare.outputs.marketing_version }}
       CURRENT_PROJECT_VERSION: ${{ needs.prepare.outputs.current_project_version }}
+      MEATBOX_ICLOUD_CONTAINER: ${{ vars.MEATBOX_ICLOUD_CONTAINER }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Select Xcode 26.3
@@ -87,6 +88,12 @@ jobs:
           IOS_SERVICE_PROFILE_NAME: ${{ steps.service.outputs.NAME }}
           IOS_WIDGETS_PROFILE_NAME: ${{ steps.widgets.outputs.NAME }}
         run: |
+          ios_entitlements=MeatboxiOS/MeatboxiOSPush.entitlements
+          service_entitlements=MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements
+          if [ -n "${MEATBOX_ICLOUD_CONTAINER:-}" ]; then
+            ios_entitlements=MeatboxiOS/MeatboxiOSPushCloud.entitlements
+            service_entitlements=MeatboxNotificationService/MeatboxNotificationServiceSignedCloud.entitlements
+          fi
           xcodebuild archive -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/MeatboxiOS.xcarchive" \
@@ -95,9 +102,9 @@ jobs:
             CODE_SIGN_IDENTITY="Apple Distribution" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
             MEATBOX_IOS_APP_GROUP="group.$BUNDLE_PREFIX.ios" \
-            MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS=MeatboxNotificationService/MeatboxNotificationServiceSigned.entitlements \
+            MEATBOX_IOS_NOTIFICATION_SERVICE_ENTITLEMENTS="$service_entitlements" \
             MEATBOX_IOS_NOTIFICATION_SERVICE_PROFILE="$IOS_SERVICE_PROFILE_NAME" \
-            MEATBOX_IOS_ENTITLEMENTS=MeatboxiOS/MeatboxiOSPush.entitlements \
+            MEATBOX_IOS_ENTITLEMENTS="$ios_entitlements" MEATBOX_ICLOUD_CONTAINER="${MEATBOX_ICLOUD_CONTAINER:-}" \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_IOS_APP_PROFILE="$IOS_APP_PROFILE_NAME" \
             MEATBOX_IOS_WIDGETS_PROFILE="$IOS_WIDGETS_PROFILE_NAME" \
             MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION"

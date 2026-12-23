@@ -8,6 +8,14 @@ final class MeatboxiOSApp: UIResponder, UIApplicationDelegate {
     let coordinator = IOSAppCoordinator()
 
     func application(
+        _: UIApplication,
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        Task { await coordinator.cloudAlerts.start() }
+        return true
+    }
+
+    func application(
         _: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         coordinator.alerts.registered(deviceToken)
@@ -81,6 +89,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             coordinator.startLiveSync()
         }
         coordinator.monitorApprovals()
+        if let account = coordinator.accountId {
+            Task { await coordinator.cloudAlerts.removeSettled(for: account) }
+        }
         Task { await coordinator.notifications?.reconnect() }
         Task { await DeviceCheckActivityController.sweep() }
     }

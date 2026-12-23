@@ -1,6 +1,7 @@
 import AppKit
 import MeatboxCore
 import Observation
+import ServiceManagement
 
 // swiftlint:disable file_length
 
@@ -30,6 +31,7 @@ final class MacWorkspace {
     private(set) var media: AttachmentStore?
     private(set) var notifications: MacNotificationController?
     @ObservationIgnored var alerts: AppleNotificationCenter?
+    @ObservationIgnored private lazy var cloudAlertStore = CloudKitAlertStore()
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
@@ -150,6 +152,15 @@ final class MacWorkspace {
             do {
                 try await store.refresh(for: event)
                 refreshed = true
+                if let current, let cloudAlertStore, let transport {
+                    let cache = store.cache
+                    Task {
+                        await syncCloudAlerts(
+                            account: current.id, cache: cache, transport: transport,
+                            cloudAlertStore: cloudAlertStore
+                        )
+                    }
+                }
             } catch {
                 if self.store === store, store.failure == nil {
                     report(error)
@@ -167,6 +178,19 @@ final class MacWorkspace {
         monitorApprovals()
         coordinator?.updateAttention()
         return refreshed
+    }
+
+    private func syncCloudAlerts(
+        account: AccountId, cache: InboxCache, transport: HTTPInboxTransport,
+        cloudAlertStore: CloudKitAlertStore
+    ) async {
+        guard let status = try? await transport.notificationStatus(), !status.pushAvailable else {
+            return
+        }
+        await cloudAlertStore.sync(account: account, cache: cache)
+        if await cloudAlertStore.hasPhone(for: account) {
+            try? SMAppService.mainApp.register()
+        }
     }
 
     func reloadReviews() throws {

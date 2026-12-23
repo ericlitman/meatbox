@@ -32,7 +32,9 @@ final class MacAppCoordinator: NSObject, NSApplicationDelegate, NSMenuItemValida
         let silentRelaunch = UserDefaults.standard.bool(forKey: "silentUpdateRelaunch")
         UserDefaults.standard.removeObject(forKey: "silentUpdateRelaunch")
         NSApp.setActivationPolicy(.regular)
-        if !silentRelaunch, !SetupFixtures.enabled {
+        let loginLaunch = NSAppleEventManager.shared().currentAppleEvent?
+            .paramDescriptor(forKeyword: keyAELaunchedAsLogInItem)?.booleanValue ?? false
+        if !silentRelaunch, !loginLaunch, !SetupFixtures.enabled {
             comeForwardAfterLaunch()
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in

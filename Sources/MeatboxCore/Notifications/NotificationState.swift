@@ -20,6 +20,10 @@ public enum NotificationPermission: Sendable {
     case undetermined, denied, authorized, provisional
 }
 
+public enum CloudAlertAvailability: Sendable {
+    case notConfigured, unavailable, available
+}
+
 public enum PushRegistrationState: Sendable, Equatable {
     case disabled, registering, registered, unavailable, missingEntitlement, removalPending
 }
@@ -80,6 +84,7 @@ public struct NotificationState: Sendable {
     public var quietArtifactsMuted = true
     public var soundsEnabled = true
     public var capability: PushStatus?
+    public var cloudAlerts = CloudAlertAvailability.notConfigured
     public var review: ActiveReview?
     public var clientObservedAt: Date?
     public var serverAcceptedAt: Date? {
@@ -95,6 +100,11 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
     public let revision: UInt32
     public let eventSeq: UInt64
     public let updatedAt: Timestamp
+    public let alertKey: String
+
+    private enum CodingKeys: String, CodingKey {
+        case accountId, requestId, revision, eventSeq, updatedAt, alertKey
+    }
 
     public init(request: DecisionRequest, eventSeq: UInt64) {
         accountId = request.authority.recipientId
@@ -102,6 +112,22 @@ public struct NotificationEvent: Codable, Hashable, Sendable {
         revision = request.revision.revision
         updatedAt = request.revision.updatedAt
         self.eventSeq = eventSeq
+        alertKey = CloudKitAlertDecision.key(
+            account: accountId, requestId: requestId, revision: revision, updatedAt: updatedAt
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        accountId = try values.decode(AccountId.self, forKey: .accountId)
+        requestId = try values.decode(RequestId.self, forKey: .requestId)
+        revision = try values.decode(UInt32.self, forKey: .revision)
+        eventSeq = try values.decode(UInt64.self, forKey: .eventSeq)
+        updatedAt = try values.decode(Timestamp.self, forKey: .updatedAt)
+        alertKey = try values.decodeIfPresent(String.self, forKey: .alertKey)
+            ?? CloudKitAlertDecision.key(
+                account: accountId, requestId: requestId, revision: revision, updatedAt: updatedAt
+            )
     }
 
     public init?(change: SyncChange) {
@@ -152,7 +178,13 @@ public extension NotificationState {
         case .registered: break
         }
         guard let capability else { return "Couldn’t register" }
-        guard serverSending else { return "This server isn’t sending alerts" }
+        guard serverSending else {
+            switch cloudAlerts {
+            case .available: return "Alerts on"
+            case .unavailable: return "Sign in to iCloud to get alerts"
+            case .notConfigured: return "This server isn’t sending alerts"
+            }
+        }
         if capability.providerStatus == .unregistered {
             return "Apple rejected this device token (HTTP 410)"
         }

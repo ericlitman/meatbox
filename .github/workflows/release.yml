@@ -199,7 +199,12 @@ jobs:
           APP_ID_PREFIX: ${{ steps.profile.outputs.APP_ID_PREFIX }}
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          MEATBOX_ICLOUD_CONTAINER: ${{ vars.MEATBOX_ICLOUD_CONTAINER }}
         run: |
+          mac_entitlements=MeatboxMac/MeatboxMacPush.entitlements
+          if [ -n "${MEATBOX_ICLOUD_CONTAINER:-}" ]; then
+            mac_entitlements=MeatboxMac/MeatboxMacPushCloud.entitlements
+          fi
           xcodebuild build -project Apps/Meatbox.xcodeproj -scheme MeatboxMac \
             -configuration Release -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
@@ -208,7 +213,7 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="$MAC_PROFILE_NAME" ENABLE_HARDENED_RUNTIME=YES \
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
             OTHER_CODE_SIGN_FLAGS="--timestamp" MEATBOX_BUNDLE_PREFIX="$BUNDLE_PREFIX" \
-            MEATBOX_MAC_ENTITLEMENTS=MeatboxMac/MeatboxMacPush.entitlements \
+            MEATBOX_MAC_ENTITLEMENTS="$mac_entitlements" MEATBOX_ICLOUD_CONTAINER="${MEATBOX_ICLOUD_CONTAINER:-}" \
             MEATBOX_APNS_ENVIRONMENT=production MEATBOX_MAC_PROFILE_PATH="$MAC_PROFILE_PATH" \
             MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
             MEATBOX_SPARKLE_FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" \
