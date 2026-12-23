@@ -70,7 +70,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                                 .monospacedDigit()
                         }
                         DecisionTerms(request: original)
-                        DecisionBackground(request: original)
+                        DecisionBackground(request: original, expanded: false)
                     }
                     ForEach(saved) { item in
                         DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {

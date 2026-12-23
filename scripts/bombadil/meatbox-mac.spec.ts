@@ -585,6 +585,9 @@ const goals = actions((): ActionTemplate[] => {
         return choose("background");
       }
       if (!v.background && v.offscreen.background) return [scroll(v.offscreen.background)];
+      if (!v.background && v.backgroundOpen && p.scroll && v.scrollHeight) {
+        return [scroll({ path: p.scroll, height: v.scrollHeight, up: false })];
+      }
       if (v.offscreen.expand && (!v.inline || (v.pictured && v.background))) {
         return choose("expand");
       }

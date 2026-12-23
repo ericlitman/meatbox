@@ -43,7 +43,7 @@ struct AttachedCardMeasurement: View {
                     supplementary(card)
                     controls(card)
                     ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
-                    DecisionBackground(request: card.request)
+                    DecisionBackground(request: card.request, expanded: false)
                 } else {
                     receipt
                 }
@@ -203,7 +203,7 @@ struct AttachedCardMeasurement: View {
         }.padding(16)
         if let card {
             DecisionTerms(request: card.request)
-            DecisionBackground(request: card.request)
+            DecisionBackground(request: card.request, expanded: false)
             if !detail.options.isEmpty {
                 OptionsGroup(options: detail.options)
             }

@@ -67,7 +67,7 @@ and 3:1 for essential controls and focus indicators.
 Start with the question and lead. Keep source identifiers on one row below the lead.
 Put additional sources in a +N more menu. Expose full titles through the menu and
 accessibility label. Keep revision changes, expiry, conflicts, risk, recovery and spending
-terms visible. Put Background after the decision.
+terms visible. Start Background expanded after the decision and its actions.
 
 | Composition | Primary content |
 | --- | --- |

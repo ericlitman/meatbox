@@ -819,7 +819,7 @@ for path in paths:
     baseline = []
     menu = menu_origin = ""
     stepped = None
-    background = opening_bg = inline_web = scrolled = expanded = False
+    background = inline_web = scrolled = expanded = False
     selected = sent = raised = False
     queue_known = False
     name = "banner" if is_recovery else "surface"
@@ -904,6 +904,7 @@ for path in paths:
                 coverage["settings"] |= screen == "settings"
                 coverage["attachment"] |= screen == "evidence" and after["image"]
                 inline_web |= screen == "evidence" and after["inlineWeb"]
+                background |= screen == "evidence" and after["token"]
                 if pending:
                     origin, kind, control, params = pending
                     source = origin["screen"]
@@ -965,8 +966,6 @@ for path in paths:
                                 and all(w.get("title") != "Settings"
                                         for w in state.get("windows") or [])):
                             coverage[trigger] = True
-                    if source == "evidence" and pressed == "background":
-                        opening_bg = not origin["backgroundOpen"]
                     if (kind == "Scroll" and control == "web" and source == screen == "sheet"
                             and origin["position"] and after["position"]
                             and origin["position"] != after["position"]):
@@ -1003,9 +1002,6 @@ for path in paths:
                         if setup_step == len(setup_steps):
                             coverage["setup"] = True
                             setup_step = 0
-                opening_bg &= screen == "evidence"
-                if opening_bg and after["token"]:
-                    opening_bg, background = False, True
             before, previous_time = after, timestamp
         if trace.wait() or before is None:
             sys.exit(f"Missing or unreadable Bombadil states in {path}")
