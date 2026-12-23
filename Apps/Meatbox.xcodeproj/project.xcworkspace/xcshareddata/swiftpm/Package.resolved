@@ -1,0 +1,24 @@
+{
+  "originHash" : "f543e1a8ead6137a25fe8471eb8104c730d6d75f0160c8085c0512d8134d1e9e",
+  "pins" : [
+    {
+      "identity" : "tear",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/anomalyco/tear",
+      "state" : {
+        "revision" : "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a",
+        "version" : "0.3.1"
+      }
+    },
+    {
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle",
+      "state" : {
+        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
+        "version" : "2.11.1"
+      }
+    }
+  ],
+  "version" : 3
+}

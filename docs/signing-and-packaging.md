@@ -163,6 +163,12 @@ The workflow submits a ZIP of `Meatbox.app` for notarization, staples the ticket
 and verifies the app signature. It then builds, signs, notarizes and staples `Meatbox.dmg`.
 Use a Developer ID Application certificate and a Developer ID profile for `.mac`.
 
+Sparkle appcasts use the repository variable `SPARKLE_PUBLIC_ED_KEY` and the secret
+`SPARKLE_PRIVATE_ED_KEY`. A self-distributor can generate and export a key pair with
+Sparkle's `bin/generate_keys`, storing the private key as a secret and the public key as
+the repository variable. The server must be upgraded before pushing a stable version tag,
+because installed Mac apps update themselves soon after the release publishes.
+
 TestFlight uploads run independently on stable version tags. Use an Apple Distribution
 certificate and App Store Connect profiles for `.ios`, `.ios.widgets` and
 `.ios.notification-service`. Enable production push and Associated Domains on both apps.

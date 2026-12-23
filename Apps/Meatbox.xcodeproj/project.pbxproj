@@ -9,7 +9,7 @@
 			developmentRegion = en;
 			knownRegions = (en, Base);
 			mainGroup = B00000000000000000000002;
-			packageReferences = (B00000000000000000000005);
+			packageReferences = (B00000000000000000000005, B000000000000000000001A0);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B00000000000000000000003;
 			projectDirPath = "";
@@ -84,7 +84,7 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (B00000000000000000000065);
 			name = MeatboxMac;
-			packageProductDependencies = (B00000000000000000000069, B00000000000000000000140);
+			packageProductDependencies = (B00000000000000000000069, B00000000000000000000140, B000000000000000000001A1);
 			productName = Meatbox;
 			productReference = B00000000000000000000066;
 			productType = "com.apple.product-type.application";
@@ -111,7 +111,7 @@
 		B00000000000000000000068 = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (B0000000000000000000006A, B00000000000000000000141);
+			files = (B0000000000000000000006A, B00000000000000000000141, B000000000000000000001A2);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B00000000000000000000145 = {
@@ -124,6 +124,20 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B00000000000000000000005;
 			productName = MeatboxCore;
+		};
+		B000000000000000000001A0 = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = { kind = exactVersion; version = 2.11.1; };
+		};
+		B000000000000000000001A1 = {
+			isa = XCSwiftPackageProductDependency;
+			package = B000000000000000000001A0;
+			productName = Sparkle;
+		};
+		B000000000000000000001A2 = {
+			isa = PBXBuildFile;
+			productRef = B000000000000000000001A1;
 		};
 		B0000000000000000000006A = {
 			isa = PBXBuildFile;
@@ -141,6 +155,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				PRODUCT_NAME = Meatbox;
 				SDKROOT = macosx;
 			};
@@ -152,6 +167,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(MEATBOX_MAC_ENTITLEMENTS)";
 				INFOPLIST_FILE = MeatboxMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				PRODUCT_NAME = Meatbox;
 				SDKROOT = macosx;
 			};
