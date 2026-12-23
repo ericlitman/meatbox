@@ -115,7 +115,7 @@ final class MacServiceHelperController {
     }
 
     private func launch(_ agent: SMAppService) throws {
-        if agent.status == .notRegistered {
+        if MacServiceHelperRegistration.shouldRegister(agent.status) {
             do { try agent.register() } catch {
                 guard agent.status == .requiresApproval else { throw error }
             }
@@ -125,7 +125,10 @@ final class MacServiceHelperController {
             state = .background
         case .requiresApproval:
             try foreground("Allow Meatbox in Login Items for background access.")
-        default: throw CocoaError(.executableNotLoadable)
+        case .notRegistered, .notFound:
+            throw CocoaError(.executableNotLoadable)
+        @unknown default:
+            throw CocoaError(.executableNotLoadable)
         }
     }
 
