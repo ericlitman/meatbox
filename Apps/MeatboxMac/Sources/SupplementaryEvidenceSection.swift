@@ -198,10 +198,7 @@ struct BackgroundCopy: View {
 private extension View {
     @ViewBuilder
     func linkAccessibility(_ runs: [BackgroundRun]) -> some View {
-        let destinations = runs.compactMap { run -> String? in
-            guard case let .link(_, destination) = run else { return nil }
-            return destination.absoluteString
-        }
+        let destinations = linkDestinations(in: runs)
         if !destinations.isEmpty {
             accessibilityCustomContent(
                 "Link destinations",
@@ -209,6 +206,16 @@ private extension View {
             )
         } else {
             self
+        }
+    }
+}
+
+private func linkDestinations(in runs: [BackgroundRun]) -> [String] {
+    runs.flatMap { run -> [String] in
+        switch run {
+        case let .link(_, destination): [destination.absoluteString]
+        case let .strongRuns(nested), let .emphasisRuns(nested): linkDestinations(in: nested)
+        default: []
         }
     }
 }
