@@ -18,6 +18,9 @@ final class IOSAppCoordinator {
         UNUserNotificationCenter.current(),
         register: { UIApplication.shared.registerForRemoteNotifications() }
     )
+    let cloudAlerts = CloudAlertController(
+        register: { UIApplication.shared.registerForRemoteNotifications() }
+    )
     private(set) var accounts: [InboxAccount]
     private(set) var starting = true
     var demo: InboxStore?

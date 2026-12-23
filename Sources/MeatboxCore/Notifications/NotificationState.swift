@@ -20,6 +20,10 @@ public enum NotificationPermission: Sendable {
     case undetermined, denied, authorized, provisional
 }
 
+public enum CloudAlertAvailability: Sendable {
+    case notConfigured, unavailable, failed, available
+}
+
 public enum PushRegistrationState: Sendable, Equatable {
     case disabled, registering, registered, unavailable, missingEntitlement, removalPending
 }
@@ -80,6 +84,7 @@ public struct NotificationState: Sendable {
     public var quietArtifactsMuted = true
     public var soundsEnabled = true
     public var capability: PushStatus?
+    public var cloudAlerts = CloudAlertAvailability.notConfigured
     public var review: ActiveReview?
     public var clientObservedAt: Date?
     public var serverAcceptedAt: Date? {
@@ -152,7 +157,14 @@ public extension NotificationState {
         case .registered: break
         }
         guard let capability else { return "Couldn’t register" }
-        guard serverSending else { return "This server isn’t sending alerts" }
+        guard serverSending else {
+            switch cloudAlerts {
+            case .available: return "Alerts come from your Mac"
+            case .unavailable: return "Sign in to iCloud to get alerts"
+            case .failed: return "Couldn’t save to iCloud"
+            case .notConfigured: return "This server isn’t sending alerts"
+            }
+        }
         if capability.providerStatus == .unregistered {
             return "Apple rejected this device token (HTTP 410)"
         }

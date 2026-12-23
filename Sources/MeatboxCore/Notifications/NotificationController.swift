@@ -45,12 +45,14 @@ open class NotificationController: NSObject {
         leaseRenewal: Duration = .seconds(60), store: InboxStore? = nil,
         refreshInbox: (@MainActor (NotificationEvent?) async -> Bool)? = nil,
         readiness: CardReadinessCoordinator = CardReadinessCoordinator(),
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = Date.init,
+        cloudAlertStatus: @escaping @MainActor () -> CloudAlertAvailability = { .notConfigured }
     ) {
         self.readiness = readiness
         self.store = store
         refreshStore = refreshInbox
         self.now = now
+        self.cloudAlertStatus = cloudAlertStatus
         self.transport = transport
         self.transportFor = transportFor
         self.center = center
@@ -70,6 +72,8 @@ open class NotificationController: NSObject {
             as? Bool ?? true
         center.attach(self)
     }
+
+    private let cloudAlertStatus: @MainActor () -> CloudAlertAvailability
 
     @discardableResult
     public func setSoundsEnabled(_ enabled: Bool) -> Task<Void, Never> {
@@ -323,5 +327,6 @@ public extension NotificationController {
         if let status {
             state.capability = status
         }
+        state.cloudAlerts = cloudAlertStatus()
     }
 }

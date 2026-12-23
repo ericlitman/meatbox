@@ -122,7 +122,7 @@
         <a href="/">← Meatbox</a>
       </nav>
       <h1>Privacy Policy</h1>
-      <p class="updated">Effective December 22, 2026</p>
+      <p class="updated">Effective December 23, 2026</p>
 
       <p>
         Meatbox is a self-hosted inbox for agent decisions on macOS, iOS, and iPadOS. We do not
@@ -157,8 +157,18 @@
         <li>
           <strong>Apple Push Notification service, if you allow notifications:</strong> Your device
           sends its push token to your server. Apple receives that token and request and
-          notification metadata, such as identifiers and timestamps. Apple never receives request
-          text or answers.
+          notification metadata, such as identifiers and timestamps. These notifications contain
+          no request text or answers.
+        </li>
+        <li>
+          <strong>Your iCloud account, if you allow notifications and your server does not send
+          them:</strong> The Mac app saves the project name, the question and the start of the
+          request’s summary in your private iCloud database, so that Apple can alert your iPhone.
+          They are encrypted, but Apple can decrypt them unless you turn on Advanced Data
+          Protection. The Mac app deletes them when it sees that the request is settled, or when you
+          remove the account from it. To stop this, turn off notifications for Meatbox on your
+          iPhone and iPad, and then delete Meatbox’s data in your iCloud settings.
+          We cannot read any of it. Your answers are not saved there.
         </li>
       </ul>
 
