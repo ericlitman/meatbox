@@ -37,6 +37,11 @@ pub(crate) fn absolute_url(value: &str) -> Option<Url> {
     if target.is_empty() || target.chars().all(|c| c == '/') {
         return None;
     }
+    if matches!(&value[..colon].to_ascii_lowercase()[..], "http" | "https")
+        && target.starts_with("///")
+    {
+        return None;
+    }
     let url = Url::parse(value).ok()?;
     if matches!(url.scheme(), "http" | "https") && url.host_str().is_none_or(str::is_empty) {
         return None;
@@ -156,7 +161,12 @@ fn named_link(chars: &[char], cursor: usize) -> Option<(InlineRun, usize)> {
         .collect::<String>()
         .trim()
         .to_owned();
-    let url = absolute_url(&destination)?;
+    let Some(url) = absolute_url(&destination) else {
+        return Some((
+            InlineRun::Text(chars[cursor..=end].iter().collect()),
+            end + 1,
+        ));
+    };
     if label.is_empty() {
         return Some((
             InlineRun::Text(chars[cursor..=end].iter().collect()),
@@ -271,7 +281,12 @@ pub(crate) fn parse_inline(source: &str) -> Vec<InlineRun> {
     let mut text = String::new();
     let flush = |runs: &mut Vec<InlineRun>, text: &mut String| {
         if !text.is_empty() {
-            runs.push(InlineRun::Text(std::mem::take(text)));
+            let value = std::mem::take(text);
+            if let Some(InlineRun::Text(previous)) = runs.last_mut() {
+                previous.push_str(&value);
+            } else {
+                runs.push(InlineRun::Text(value));
+            }
         }
     };
     let mut cursor = 0;
@@ -289,7 +304,15 @@ pub(crate) fn parse_inline(source: &str) -> Vec<InlineRun> {
             .or_else(|| emphasis(&chars, cursor));
         if let Some((run, end)) = found {
             flush(&mut runs, &mut text);
-            runs.push(run);
+            if let InlineRun::Text(value) = run {
+                if let Some(InlineRun::Text(previous)) = runs.last_mut() {
+                    previous.push_str(&value);
+                } else {
+                    runs.push(InlineRun::Text(value));
+                }
+            } else {
+                runs.push(run);
+            }
             cursor = end;
         } else {
             text.push(chars[cursor]);
@@ -386,4 +409,101 @@ pub(crate) fn raw_id_count(source: &str) -> usize {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        input: String,
+        runs: Vec<FixtureRun>,
+        visible: String,
+        #[serde(rename = "bareUrls")]
+        bare_urls: usize,
+        #[serde(rename = "rawIds")]
+        raw_ids: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum FixtureRun {
+        Text { text: String },
+        Code { code: String },
+        Strong { strong: Vec<FixtureRun> },
+        Emphasis { emphasis: Vec<FixtureRun> },
+        Link { link: FixtureLink },
+    }
+
+    #[derive(Deserialize)]
+    struct FixtureLink {
+        label: String,
+        destination: String,
+    }
+
+    fn expected(run: FixtureRun, input: &str) -> InlineRun {
+        match run {
+            FixtureRun::Text { text } => InlineRun::Text(text),
+            FixtureRun::Code { code } => InlineRun::Code(code),
+            FixtureRun::Strong { strong } => {
+                InlineRun::Strong(strong.into_iter().map(|run| expected(run, input)).collect())
+            }
+            FixtureRun::Emphasis { emphasis } => InlineRun::Emphasis(
+                emphasis
+                    .into_iter()
+                    .map(|run| expected(run, input))
+                    .collect(),
+            ),
+            FixtureRun::Link { link } => InlineRun::Link {
+                label: link.label,
+                destination: absolute_url(&link.destination).unwrap(),
+                bare: !input.contains(&format!("]({})", link.destination)),
+            },
+        }
+    }
+
+    #[test]
+    fn background_fixture_matches_parser_and_diagnostics() {
+        let fixtures: Vec<Fixture> = serde_json::from_str(include_str!(
+            "../../../fixtures/synthetic/contract/v1/background-markdown.json"
+        ))
+        .unwrap();
+        for fixture in fixtures {
+            let parsed = parse_inline(&fixture.input);
+            assert_eq!(
+                parsed,
+                fixture
+                    .runs
+                    .into_iter()
+                    .map(|run| expected(run, &fixture.input))
+                    .collect::<Vec<_>>(),
+                "{}",
+                fixture.input
+            );
+            assert_eq!(visible_text(&parsed), fixture.visible, "{}", fixture.input);
+            let diagnostics = diagnostics(&fixture.input);
+            assert_eq!(
+                diagnostics.bare_url_count, fixture.bare_urls,
+                "{}",
+                fixture.input
+            );
+            assert_eq!(
+                diagnostics.raw_id_count, fixture.raw_ids,
+                "{}",
+                fixture.input
+            );
+        }
+    }
+
+    #[test]
+    fn matched_invalid_named_links_are_plain_fragments() {
+        for source in [
+            "[run](/workflows?run=1)",
+            "[run](https://a.com https://b.com)",
+        ] {
+            assert_eq!(parse_inline(source), vec![InlineRun::Text(source.into())]);
+        }
+    }
 }
