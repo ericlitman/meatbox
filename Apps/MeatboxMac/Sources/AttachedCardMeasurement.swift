@@ -200,10 +200,7 @@ struct AttachedCardMeasurement: View {
             if let delivery = detail.delivery {
                 StatusPill(status: delivery)
             }
-            ForEach(detail.facts.indices.dropFirst(), id: \.self) { Text(detail.facts[$0]) }
-            ForEach(detail.record?.submission.answer.replyAttachments ?? [], id: \.digest) { file in
-                ReplyFileLabel(file: file, files: nil)
-            }
+            ReceiptFacts(detail: detail, files: nil)
         }.padding(16)
         ReceiptTerms(request: request, detail: detail)
         if card != nil, !detail.options.isEmpty {

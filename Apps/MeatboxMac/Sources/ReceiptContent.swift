@@ -265,20 +265,7 @@ extension ReceiptContent {
             } else if detail.status.needsRefresh {
                 checkAgain
             }
-            ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
-                Text(verbatim: detail.facts[index])
-            }
-            if let answer = detail.record?.submission.answer {
-                ForEach(answer.replyAttachments, id: \.digest) { file in
-                    ReplyFileLabel(file: file, files: self.files)
-                }
-            }
-            if !detail.localFacts.isEmpty {
-                Label("On this device", systemImage: "clock").font(Appearance.section)
-                ForEach(detail.localFacts.indices, id: \.self) { index in
-                    Text(verbatim: detail.localFacts[index])
-                }
-            }
+            ReceiptFacts(detail: detail, files: self.files)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,6 +310,28 @@ struct ReceiptHeadline: View {
                 .accessibilityAddTraits(.isHeader)
             if let first = detail.facts.first {
                 Text(verbatim: first).font(Appearance.question).lineSpacing(2)
+            }
+        }
+    }
+}
+
+struct ReceiptFacts: View {
+    let detail: RequestDetailPresentation
+    let files: AttachmentStore?
+
+    var body: some View {
+        ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
+            Text(verbatim: detail.facts[index])
+        }
+        if let answer = detail.record?.submission.answer {
+            ForEach(answer.replyAttachments, id: \.digest) { file in
+                ReplyFileLabel(file: file, files: files)
+            }
+        }
+        if !detail.localFacts.isEmpty {
+            Label("On this device", systemImage: "clock").font(Appearance.section)
+            ForEach(detail.localFacts.indices, id: \.self) { index in
+                Text(verbatim: detail.localFacts[index])
             }
         }
     }
