@@ -30,6 +30,11 @@ Ambiguous mappings and unavailable recorded projects fail. The server saves the 
 navigation metadata and syncs it without changing the revision, timestamp, content digest,
 answer or return route.
 
+An owner can send `GET /v1/t3/grant` to check the server's own T3 grant. The server connects to
+T3 Code with it and returns `{"status":"…"}`. The status is `connected`, `t3_not_connected`
+without a grant, `t3_reconnect` for an expired, revoked or unreadable grant, or `t3_offline` when
+T3 Code does not respond. The conversation call uses the last three as error codes.
+
 A request keeps its identity across revisions. A stale base revision requires a reload. Keep
 drafts private to the account, request and revision. Reuse notes, pins and scores only when both
 the item ID and attachment digest match. A cancellation closes the request without an answer.

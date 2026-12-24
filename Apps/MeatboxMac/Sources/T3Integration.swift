@@ -20,11 +20,18 @@ final class MacT3Integration {
         task != nil
     }
 
-    private(set) var deliveryAvailable = false
+    private(set) var server: ServerT3?
     private let store: any T3GrantStore
 
     private func share(_ grant: T3Grant, server: T3Server, account: AccountId) {
-        deliveryAvailable = (try? store.delivery(grant, server: server, account: account)) != nil
+        try? store.delivery(grant, server: server, account: account)
+    }
+
+    func checkServer(owner: HTTPInboxTransport?) async {
+        let status = try? await owner?.serverT3()
+        if !Task.isCancelled {
+            server = status
+        }
     }
 
     init(store: any T3GrantStore = T3Keychain()) {
@@ -44,10 +51,11 @@ final class MacT3Integration {
     var hostNames: [String: String] = [:]
     private(set) var discovered: [URL] = []
 
-    var health: T3Health {
+    func health(serverHost: String, serverCommand: String?) -> T3Health {
         T3Health(names: hostNames, outcomes: outcomes, publishers: publisherStatus,
                  commands: manualCommands, cleanup: state == .pending ? pending : [],
-                 rule: projectRule)
+                 rule: projectRule, serverHost: serverHost, serverStatus: server,
+                 serverCommand: serverCommand)
     }
 
     func destination(
@@ -85,6 +93,7 @@ final class MacT3Integration {
     func cancel() {
         stopPublisherObservers()
         task?.cancel()
+        server = nil
     }
 
     func perform(_ action: Action, owner: HTTPInboxTransport?, root: URL) async {
@@ -97,6 +106,9 @@ final class MacT3Integration {
         let task = Task {
             await prior?.value
             await execute(action, owner: owner, root: root)
+            if action == .refresh, !Task.isCancelled {
+                await checkServer(owner: owner)
+            }
         }
         self.task = task
         await task.value
@@ -140,7 +152,6 @@ final class MacT3Integration {
         let server = try await T3Discovery.discover()
         if action == .uninstall, let account = owner.accountId {
             try? store.delivery(nil, server: server, account: account)
-            deliveryAvailable = false
         }
         guard let grant = try store.read(server) else {
             state = pending.isEmpty ? .disconnected : .pending
@@ -282,6 +293,7 @@ extension MacT3Integration {
             } else {
                 state = .unavailable
             }
+            await checkServer(owner: owner)
             var results: [InstallationOutcome: [String]] = [:]
             for (host, outcome) in integration.outcomes {
                 let label = integration.names[host] ?? ""

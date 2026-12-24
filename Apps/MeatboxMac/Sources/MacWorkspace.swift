@@ -59,6 +59,10 @@ final class MacWorkspace {
         sessions.transport
     }
 
+    var serverName: String {
+        current?.endpoint.serverHost ?? "the server"
+    }
+
     var connection: String {
         guard let store else { return health == nil ? "Unavailable" : "Connected" }
         switch store.freshness {

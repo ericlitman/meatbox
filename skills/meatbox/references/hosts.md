@@ -23,7 +23,7 @@ one CLI publisher setup per host. The Mac grants the selected projects automatic
 a single-use grant that expires in five minutes. The installed CLI saves a private publisher
 profile and links the skill. It starts no background service. If setup fails, check the host's
 access and CLI version, then choose **Retry** in Settings → **T3 Code**. For manual setup,
-choose **Copy publisher command**, run it on the intended host, then compare the code and
+choose **Copy setup command**, run it on the intended host, then compare the code and
 approve the projects on the Mac.
 
 See [HTTPS and enrollment](formats.md#https-and-enrollment) for the setup commands.

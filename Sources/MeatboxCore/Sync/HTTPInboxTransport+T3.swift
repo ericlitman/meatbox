@@ -1,7 +1,20 @@
 #if os(macOS)
     import Foundation
 
+    public enum ServerT3: String, Decodable, Sendable, Equatable {
+        case connected
+        case notConnected = "t3_not_connected"
+        case reconnect = "t3_reconnect"
+        case offline = "t3_offline"
+    }
+
     extension HTTPInboxTransport {
+        public func serverT3() async throws -> ServerT3 {
+            struct Reply: Decodable { let status: ServerT3 }
+            let (data, _) = try await send(request("v1/t3/grant"))
+            return try JSONDecoder().decode(Reply.self, from: data).status
+        }
+
         func publisherGrant(environment: String, scope: PublisherScope) async throws -> String {
             try await t3("pair/grants", method: "POST", body: .object([
                 "environmentId": .string(environment),

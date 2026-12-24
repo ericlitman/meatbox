@@ -170,6 +170,10 @@ fn expires_at(start: i64, ttl: u64) -> Result<i64> {
 type App = Arc<Database>;
 pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 
+pub fn verify_t3_grant(grant: t3_credentials::Grant) -> std::result::Result<(), ServiceError> {
+    t3_client::verify(grant).map_err(|e| e.1.into())
+}
+
 pub fn workflow_signal(
     grant: t3_credentials::Grant,
     environment: &str,
