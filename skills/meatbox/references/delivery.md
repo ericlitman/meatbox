@@ -2,8 +2,10 @@
 
 ## Conversation link
 
-In T3, Meatbox supplies the link. Elsewhere pass `--thread-url <URL>`. `check` reports
-`missing_conversation_link` when a request needs a link and has none. Replace the synthetic
+In T3, Meatbox supplies the link. Outside T3, `--thread-url <URL>` is optional with `--poll` or
+`--wait`. Pass it for a plain `ask`, for `request-permission` without polling, and for webhook and
+workflow routes. `ask` and `check` report `missing_conversation_link` when a request needs a link
+and has none. `check` assumes standalone polling outside T3. Replace the synthetic
 thread URL in examples with the real conversation, or remove it when T3 can supply the link.
 
 In T3, Meatbox derives `t3-thread://v2/<environmentId>/<threadId>` from
@@ -23,9 +25,10 @@ Connect T3 Code in Meatbox Settings on your Mac to use this feature.
 
 ## Submit from the CLI
 
-1. Run `meatbox check --file request.json`. If it reports `missing_conversation_link`, pass the
-   same `--thread-url <URL>` to `check` and `ask` or `request-permission`. For a full record, set
-   the link in the record. Fix validation issues. If `pass` is true and `routeReady` is false,
+1. Run `meatbox check --file request.json`. If `check` or `ask` reports
+   `missing_conversation_link`, pass the same `--thread-url <URL>` to `check` and `ask` or
+   `request-permission`. Outside T3, `ask` can use `--poll` or `--wait` instead. For a full record,
+   set the link in the record. Fix validation issues. If `pass` is true and `routeReady` is false,
    the manifest is valid and the first T3 decision will stage privately.
 2. Run `meatbox ask --file request.json` for a decision. Use `ready` for a reference or
    `request-permission -p <slug> --explicit-project` for a grant. Keep the same idempotency key
@@ -33,8 +36,9 @@ Connect T3 Code in Meatbox Settings on your Mac to use this feature.
    Meatbox reuses the saved route for the same thread.
 3. In T3, omit `--poll` and `--wait`. Both select standalone polling, so the thread gets no wake.
    If the request stages, [connect its return route](t3.md#connect-a-staged-request).
-4. Outside T3, pass `--poll` or `--wait` to collect the answer yourself. A plain `ask` reuses the
-   conversation's saved route, or needs `meatbox listen` when none is saved.
+4. Outside T3, pass `--poll` or `--wait` to collect the answer yourself. Neither needs a
+   conversation link. A plain `ask` reuses the conversation's saved route. When none is saved, it
+   needs `--thread-url` and `meatbox listen`.
 5. For a decision, `state: "open"` confirms publication. A T3 wake contains only
    `account`, `requestId`, `eventId` and `threadUrl`. Transport acceptance leaves the
    event pending until acknowledgement. For standalone delivery use `wait` or `listen`.

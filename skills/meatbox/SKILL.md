@@ -75,7 +75,8 @@ meatbox ask -p demo --wait --question 'How often should we report?' \
   --choice 'd:Daily:Send a report each day' --choice 'w:Weekly:Send one every Friday'
 ```
 
-If `projectAmbiguous` is true, pass `-p <slug>` from `availableProjects` to `check` and `ask`. On
+If `projectAmbiguous` is true, pass `-p <slug>` from `availableProjects` to `check` and `ask`.
+Outside T3, `ask` with `--poll` or `--wait` needs no conversation link. On
 `missing_conversation_link`, pass [`--thread-url`](references/delivery.md#conversation-link). Use
 `ready` for a reference and `request-permission` for a grant. See
 [CLI forms](references/formats.md#cli-forms).

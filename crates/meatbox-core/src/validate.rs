@@ -178,6 +178,16 @@ impl DecisionRequest {
             })
     }
 
+    fn standalone_poll_only(&self) -> bool {
+        self.return_route.transport == Transport::PollOnly
+            && self.return_route.verified_conversation_link.is_none()
+            && !self
+                .return_route
+                .owner_consumer_id
+                .as_str()
+                .starts_with("t3-")
+    }
+
     pub fn validate_publish_requirements(&self) -> Issues {
         let mut issues = vec![];
         check(
@@ -185,11 +195,12 @@ impl DecisionRequest {
             matches!(
                 self.interaction,
                 InteractionSpec::Artifact(_) | InteractionSpec::Unknown(_)
-            ) || self.conversation_link().is_some(),
+            ) || self.standalone_poll_only()
+                || self.conversation_link().is_some(),
             "missing_conversation_link",
             "/presentation/threadUrl",
-            "Pass --thread-url, set presentation.threadUrl, or publish from a verified T3 \
-             conversation.",
+            "Pass --poll or --wait outside T3, pass --thread-url, set presentation.threadUrl, or \
+             publish from a verified T3 conversation.",
         );
         issues
     }

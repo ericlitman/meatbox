@@ -1,7 +1,7 @@
 # Recover a decision and an open draft
 
 The [manifest](manifest.json) and [chart](bars.png) contain only synthetic data. Keep the two
-files together. The required conversation link uses a synthetic address. Replace
+files together. The conversation link uses a synthetic address. Replace
 `presentation.threadUrl` with the originating conversation when adapting this example.
 The CLI resolves the PNG relative to the manifest and computes its digest.
 

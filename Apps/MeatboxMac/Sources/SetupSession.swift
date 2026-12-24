@@ -2,17 +2,6 @@ import AppKit
 import MeatboxCore
 import Observation
 
-struct LinkedHost: Identifiable {
-    enum System: String {
-        case mac = "macOS"
-        case linux = "Linux"
-    }
-
-    let id: String
-    let name: String
-    let system: System?
-}
-
 struct SetupServer: Identifiable {
     enum Identity: Hashable {
         case install
@@ -197,12 +186,16 @@ final class SetupSession {
 }
 
 extension SetupSession {
-    func connect(_ server: SetupServer) {
+    func connect(_ server: SetupServer, connectT3: Bool = true) {
         guard !busy else { return }
         intent = .connect
         selected = server.id
         if SetupFixtures.enabled {
-            step = .t3Approval
+            if connectT3 {
+                step = .t3Approval
+            } else {
+                workspace.coordinator?.openInbox()
+            }
             return
         }
         run { [self] in
@@ -220,7 +213,13 @@ extension SetupSession {
             } else {
                 try await workspace.installLocal()
             }
-            try await continueSetup(.connect)
+            if connectT3 {
+                try await continueSetup(.connect)
+            } else {
+                approving = nil
+                step = .launch
+                workspace.coordinator?.openInbox()
+            }
         }
     }
 

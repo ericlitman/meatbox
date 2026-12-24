@@ -17,8 +17,12 @@ struct ConversationLink: View {
     @State private var launching = false
     @State private var launchError: String?
 
+    private var canLaunch: Bool {
+        launch != nil && InteractionKind(request.interaction) == .artifact
+    }
+
     var body: some View {
-        if InboxActionController.openSource(for: request) != nil || launch != nil {
+        if InboxActionController.openSource(for: request) != nil || canLaunch {
             HStack(spacing: 8) {
                 if launching {
                     ProgressView().controlSize(.small)
@@ -100,7 +104,7 @@ struct ConversationLink: View {
         guard !launching, prepare() else { return }
         if let url = InboxActionController.openSource(for: request) {
             Task { await open(url) }
-        } else {
+        } else if canLaunch {
             launching = true
         }
     }

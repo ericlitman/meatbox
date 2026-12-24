@@ -2871,8 +2871,16 @@ async fn interactive_links_at_create_revise_publish_and_answer() {
         .as_object_mut()
         .unwrap()
         .remove("threadUrl");
-    let missing = owner.call("POST", "/requests", input, 422).await;
+    input["idempotencyKey"] = json!("unlinked");
+    let mut consumer = input.clone();
+    consumer["returnRoute"] = json!({"transport":"outboundConsumer"});
+    let missing = owner.call("POST", "/requests", consumer, 422).await;
     assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+    let unlinked = owner.call("POST", "/requests", input, 200).await;
+    assert_eq!(
+        unlinked["request"]["presentation"]["threadUrl"],
+        Value::Null
+    );
     let created = owner.call("POST", "/requests", command(), 200).await;
     let rid = created["requestId"].as_str().unwrap();
     let path = format!("/requests/{rid}/revisions");
@@ -2911,15 +2919,19 @@ async fn interactive_links_at_create_revise_publish_and_answer() {
         '$.presentation.threadUrl','$.returnRoute.verifiedConversationLink')",
         )
         .await;
+    let publish = format!("/requests/{held}/publish");
     let missing = owner
         .call(
             "POST",
-            &format!("/requests/{held}/publish"),
-            json!({"revision":1}),
+            &publish,
+            json!({"revision":1,"returnRoute":{"transport":"outboundConsumer"}}),
             422,
         )
         .await;
     assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+    owner
+        .call("POST", &publish, json!({"revision":1}), 200)
+        .await;
     owner
         .call(
             "POST",
