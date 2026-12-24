@@ -9,10 +9,12 @@ public struct InboxSummaryInput: Equatable, Sendable {
     static let spendingAction = "Review the spending request"
     static let genericAction = "Review the request"
     static let instructions = """
-    Rewrite the supplied request as one concise plain-English phrase stating what \
-    to decide or review. Start directly with the action, never with "You are asked \
-    to", "Summary", or "Summarize". Use only facts from the context, do not answer \
-    the question, and do not include prices. Return only the phrase.
+    Rewrite the supplied request as one plain-English sentence of at most 20 words \
+    stating what to decide or review, naming the options or subject as the request does. \
+    Add a detail only when the context states it. Start directly with the action, never \
+    with "You are asked to", "Summary", or "Summarize". Use only facts from the context, \
+    do not answer the question or pick an option, and do not include prices. Return only \
+    the sentence.
     """
 
     let account: AccountId
