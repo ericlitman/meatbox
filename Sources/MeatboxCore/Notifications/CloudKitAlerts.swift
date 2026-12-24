@@ -77,7 +77,7 @@ public actor CloudKitAlerts {
     private static let zone = CKRecordZone.ID(zoneName: "Alerts")
     private static let placeholder = CKRecord.ID(recordName: "placeholder", zoneID: zone)
     private static let subscription = "alert"
-    private static let staleZone: [CKError.Code] = [
+    static let staleZone: [CKError.Code] = [
         .zoneNotFound, .userDeletedZone, .changeTokenExpired,
     ]
 
@@ -91,9 +91,14 @@ public actor CloudKitAlerts {
     }
 
     public init?(bundle: Bundle = .main) {
+        guard let container = Self.container(bundle: bundle) else { return nil }
+        self.container = container
+    }
+
+    static func container(bundle: Bundle) -> CKContainer? {
         guard let identifier = bundle.object(forInfoDictionaryKey: "ICloudContainer") as? String,
               !identifier.isEmpty else { return nil }
-        container = CKContainer(identifier: identifier)
+        return CKContainer(identifier: identifier)
     }
 
     public static func recordName(from userInfo: [AnyHashable: Any]) -> String? {
@@ -121,12 +126,13 @@ public actor CloudKitAlerts {
             try await subscribe()
         } catch let error as CKError where error.code == .unknownItem {
             // CloudKit rejects a subscription to a record type that no record has used yet.
-            try await create(CKRecord(recordType: "Alert", recordID: Self.placeholder))
+            try await Self.create(CKRecord(recordType: "Alert", recordID: Self.placeholder),
+                                  in: database)
             try await subscribe()
         }
         let phone = CKRecord(recordType: "Phone", recordID: Self.phone(device))
         phone["firstSavedAt"] = Date()
-        try await create(phone)
+        try await Self.create(phone, in: database)
     }
 
     public func withdrawPhone(_ device: DeviceId) async throws {
@@ -195,7 +201,7 @@ public actor CloudKitAlerts {
             guard !announced.contains(name), let content = try CloudAlertPolicy.content(
                 for: request, in: cache, account: account, since: since, now: now
             ) else { continue }
-            try await create(alert(content, name: name))
+            try await Self.create(alert(content, name: name), in: database)
         }
         return !serverSendsAlerts
     }
@@ -223,7 +229,7 @@ public actor CloudKitAlerts {
         return record
     }
 
-    private func create(_ record: CKRecord) async throws {
+    static func create(_ record: CKRecord, in database: CKDatabase) async throws {
         let result = try await database.modifyRecords(
             saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged
         )

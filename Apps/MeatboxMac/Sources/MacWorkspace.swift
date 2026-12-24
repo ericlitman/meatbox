@@ -1,7 +1,6 @@
 import AppKit
 import MeatboxCore
 import Observation
-import ServiceManagement
 
 // swiftlint:disable file_length
 
@@ -31,9 +30,11 @@ final class MacWorkspace {
     private(set) var media: AttachmentStore?
     private(set) var notifications: MacNotificationController?
     @ObservationIgnored var alerts: AppleNotificationCenter?
-    @ObservationIgnored private let cloudAlerts = CloudKitAlerts()
-    @ObservationIgnored private var cloudSync: Task<Void, Never>?
-    @ObservationIgnored private var cloudStorageIsFull = false
+    @ObservationIgnored let cloudAlerts = CloudKitAlerts()
+    @ObservationIgnored let cloudInbox = CloudInbox()
+    @ObservationIgnored var cloudSync: Task<Bool, Never>?
+    @ObservationIgnored var cloudBridge: Task<Void, Never>?
+    @ObservationIgnored var cloudStorageIsFull = false
     @ObservationIgnored var liveSync: LiveSyncSession?
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     private(set) var health: MeatboxRuntime.LocalHealth?
@@ -155,10 +156,7 @@ final class MacWorkspace {
                 try await store.refresh(for: event)
                 refreshed = true
                 if let current, let transport {
-                    updateCloudAlerts { [self] in
-                        try await syncCloudAlerts(from: store, for: current.id, over: transport)
-                        cloudStorageIsFull = false
-                    }
+                    updateCloud(from: store, for: current, over: transport)
                 }
             } catch {
                 if self.store === store, store.failure == nil {
@@ -177,47 +175,6 @@ final class MacWorkspace {
         monitorApprovals()
         coordinator?.updateAttention()
         return refreshed
-    }
-
-    private func updateCloudAlerts(_ update: @escaping @MainActor () async throws -> Void) {
-        cloudSync = Task { [cloudSync] in
-            await cloudSync?.value
-            do { try await update() } catch {
-                CloudKitAlerts.log.error("Updating alerts failed: \(error)")
-                reportFullCloudStorage(error)
-            }
-        }
-    }
-
-    private func reportFullCloudStorage(_ error: any Error) {
-        guard CloudKitAlerts.storageIsFull(error), !cloudStorageIsFull else { return }
-        cloudStorageIsFull = true
-        message = "iCloud is full. Your iPhone won’t get alerts."
-    }
-
-    /// CloudKit sends the iPhone's alerts to every Mac that takes remote notifications.
-    private func takeRemoteNotifications(_ taken: Bool) {
-        let app = NSApplication.shared
-        guard notifications?.state.registration == .registered,
-              app.isRegisteredForRemoteNotifications != taken else { return }
-        if taken {
-            app.registerForRemoteNotifications()
-        } else {
-            app.unregisterForRemoteNotifications()
-        }
-    }
-
-    private func syncCloudAlerts(
-        from store: InboxStore, for account: AccountId, over transport: HTTPInboxTransport
-    ) async throws {
-        guard let cloudAlerts else { return }
-        let serverSendsAlerts = try await transport.notificationStatus().pushAvailable
-        takeRemoteNotifications(serverSendsAlerts)
-        guard try await cloudAlerts.sync(store.cache, account: account,
-                                         serverSendsAlerts: serverSendsAlerts),
-            !UserDefaults.standard.bool(forKey: "openedAtLoginForAlerts") else { return }
-        try SMAppService.mainApp.register()
-        UserDefaults.standard.set(true, forKey: "openedAtLoginForAlerts")
     }
 
     func reloadReviews() throws {
@@ -366,6 +323,7 @@ extension MacWorkspace {
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
         startLiveSync()
+        startCloudBridge()
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -409,9 +367,8 @@ extension MacWorkspace {
         try sessions.revoke(current.id)
         SyncedEnrollmentStore.dismiss(current.id)
         try save(accounts.filter { $0.id != current.id })
-        updateCloudAlerts { [cloudAlerts] in
-            try await cloudAlerts?.deleteAlerts(for: current.id)
-        }
+        updateCloud { [cloudAlerts] in try await cloudAlerts?.deleteAlerts(for: current.id) }
+        updateCloud { [cloudInbox] in try await cloudInbox?.deleteAccount(current.id) }
         if let next = accounts.first {
             try await activate(next)
         }
@@ -425,6 +382,7 @@ extension MacWorkspace {
 
     private func reset(setupOwned: Bool = false) throws {
         t3Integration.cancel()
+        cloudBridge?.cancel()
         if !setupOwned {
             setup.reset()
         }

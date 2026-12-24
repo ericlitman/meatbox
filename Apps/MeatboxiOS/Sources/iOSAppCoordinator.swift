@@ -21,7 +21,9 @@ final class IOSAppCoordinator {
     let cloudAlerts = CloudAlertController(
         register: { UIApplication.shared.registerForRemoteNotifications() }
     )
+    @ObservationIgnored let cloudInbox = CloudInbox()
     private(set) var accounts: [InboxAccount]
+    var cloudAccounts: [InboxAccount] = []
     private(set) var starting = true
     var demo: InboxStore?
     var interactiveDemo = false
@@ -39,7 +41,7 @@ final class IOSAppCoordinator {
     var enrollingAutomatically = false
     private var queuedLink: URL?
     var accountEpoch: UInt64 = 0
-    private var launchTap: NotificationEvent?
+    var launchTap: NotificationEvent?
     let readerSurface = UUID()
     var path: [RequestId] = []
     var settings = false
@@ -53,7 +55,7 @@ final class IOSAppCoordinator {
     }
 
     var accountId: AccountId? {
-        sessions?.transport?.accountId ?? demo?.cache.requests.values
+        sessions?.activeTransport?.accountId ?? demo?.cache.requests.values
             .first?.authority.recipientId
     }
 
@@ -71,6 +73,7 @@ final class IOSAppCoordinator {
                 legacyRoot: .applicationSupportDirectory, allowMigration: true
             )
             accounts = try storage.loadAccounts()
+            cloudAccounts = (try? storage.loadCloudAccounts()) ?? []
             self.storage = storage
             storageError = nil
             try? EnrollmentKeychain.migrateAll()
@@ -110,26 +113,13 @@ final class IOSAppCoordinator {
                 if let url {
                     launchTap = nil
                     try await route(url)
-                } else if let tap = launchTap, let notifications {
-                    launchTap = nil
-                    await notifications.tapped(tap)
-                } else if inbox != nil {
-                    await refresh()
+                } else {
+                    await openLaunchTap()
                 }
             } catch where !Task.isCancelled {
                 self.error = url == nil ? "Couldn’t load this inbox." :
                     "This link is unavailable. Check the account and refresh the inbox."
             } catch {}
-        }
-    }
-
-    private func restore(for url: URL?) async throws {
-        guard starting, inbox == nil, try !loadDemoFixtures() else { return }
-        let target = url.flatMap { try? InboxActionController.parseRequestLink($0) }
-        if let current = accounts.first, !accounts.contains(where: { $0.id == target?.accountId }) {
-            try await activate(current)
-        } else if url == nil {
-            try await discover([])
         }
     }
 
@@ -149,7 +139,7 @@ final class IOSAppCoordinator {
         let target = try InboxActionController.parseRequestLink(url)
         var epoch = accountEpoch
         if interactiveDemo || openingSample || accountId != target.accountId || inbox == nil {
-            guard let matching = accounts.first(where: { $0.id == target.accountId }) else {
+            guard let matching = allAccounts.first(where: { $0.id == target.accountId }) else {
                 throw InboxError.wrongAccount
             }
             leaveSampleInbox()
@@ -255,7 +245,7 @@ extension IOSAppCoordinator {
         _ = try await switchAccount(account)
     }
 
-    private func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
+    func switchAccount(_ account: InboxAccount) async throws -> UInt64 {
         accountEpoch += 1
         let epoch = accountEpoch
         try await activate(account)
@@ -267,12 +257,16 @@ extension IOSAppCoordinator {
         guard epoch == accountEpoch, accountId == account.id, inbox != nil else {
             throw CancellationError()
         }
-        accounts = [account] + accounts.filter { $0.id != account.id }
+        if accounts.contains(where: { $0.id == account.id }) {
+            accounts = [account] + accounts.filter { $0.id != account.id }
+        } else {
+            cloudAccounts = [account] + cloudAccounts.filter { $0.id != account.id }
+        }
         try persist()
         settings = false
     }
 
-    private func activate(_ account: InboxAccount) async throws {
+    func activate(_ account: InboxAccount) async throws {
         guard let sessions else { throw CancellationError() }
         activations += 1
         defer {
@@ -293,11 +287,20 @@ extension IOSAppCoordinator {
         notifications = nil
         attachments = nil
         summaries.clear()
-        try await sessions.activate(account.id, endpoint: account.endpoint, key: account.key)
+        if accounts.contains(where: { $0.id == account.id }) {
+            try await sessions.activate(
+                account.id, endpoint: account.endpoint, key: account.key,
+                forgetRelayed: { [cloudInbox] in try await cloudInbox?.forget($0) }
+            )
+        } else if let cloudInbox {
+            let transport = CloudInboxTransport(cloudInbox, account: account.id)
+            try await sessions.activate(account.id, transport: transport)
+        }
         attachments = try sessions.transport.map {
             try AttachmentStore(transport: $0, byteLimit: .max)
         }
-        notifications = try sessions.transport.flatMap { transport in
+        let push = sessions.activeTransport as? any PushInboxTransport
+        notifications = try push.flatMap { transport in
             try IOSNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
                 app: self, transportFor: { [weak self] in self?.pushTransport(for: $0) }
@@ -305,11 +308,6 @@ extension IOSAppCoordinator {
         }
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
-    }
-
-    func launched(from tap: NotificationEvent) {
-        guard notifications == nil else { return }
-        launchTap = tap
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -338,6 +336,7 @@ extension IOSAppCoordinator {
             path = []
             summaries.clear()
             stopLiveSync()
+            await withdrawRelayedAnswers()
             await notifications?.disconnect()
             notifications = nil
             attachments = nil
@@ -348,9 +347,10 @@ extension IOSAppCoordinator {
         try sessions.revoke(account.id)
         SyncedEnrollmentStore.dismiss(account.id)
         accounts.removeAll { $0.id == account.id }
+        cloudAccounts.removeAll { $0.id == account.id }
         try persist()
         if inbox == nil {
-            if let next = accounts.first {
+            if let next = allAccounts.first {
                 try await activate(next)
             }
             settings = false
@@ -367,7 +367,9 @@ extension IOSAppCoordinator {
 
     private func persist() throws {
         guard let storage else { throw CancellationError() }
+        cloudAccounts.removeAll { cloud in accounts.contains { $0.id == cloud.id } }
         try storage.saveAccounts(accounts)
+        try storage.saveCloudAccounts(cloudAccounts)
     }
 
     func requestApproval(

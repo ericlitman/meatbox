@@ -51,30 +51,36 @@ struct IOSSettingsView: View {
             if let notifications = app.notifications {
                 IOSNotificationSettingsView(controller: notifications)
             }
-            let current = app.accounts.first(where: { $0.id == app.accountId })
+            let current = app.allAccounts.first(where: { $0.id == app.accountId })
             if let account = current {
                 Section("Account") {
                     LabeledContent("Name", value: account.name)
-                    HStack {
-                        Text("Server")
-                        Spacer(minLength: 12)
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text(account.endpoint.serverHost).foregroundStyle(.secondary)
-                            if !checking, health != nil {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green).accessibilityHidden(true)
-                                    Text("Connected")
-                                }.font(.footnote)
-                            }
-                        }.multilineTextAlignment(.trailing)
+                    if app.isUsingCloudTransport {
+                        LabeledContent("Server", value: "iCloud")
+                    } else {
+                        HStack {
+                            Text("Server")
+                            Spacer(minLength: 12)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text(account.endpoint.serverHost).foregroundStyle(.secondary)
+                                if !checking, health != nil {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.green).accessibilityHidden(true)
+                                        Text("Connected")
+                                    }.font(.footnote)
+                                }
+                            }.multilineTextAlignment(.trailing)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .combine)
                     if let date = app.inbox?.lastRefresh {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
-                    Button("Add Device") { showingCode = true }
+                    if !app.isUsingCloudTransport {
+                        Button("Add Device") { showingCode = true }
+                    }
                     Button("Refresh") {
                         run {
                             await app.refresh()
@@ -82,31 +88,33 @@ struct IOSSettingsView: View {
                             await checkHealth()
                         }
                     }
-                    DisclosureGroup("Connection details") {
-                        if checking {
-                            ProgressView("Checking connection…")
-                        } else if let health {
-                            Label("Connected", systemImage: "checkmark.circle")
-                            LabeledContent("Server", value: health.app)
-                            LabeledContent("Schema", value: String(health.schemaVersion))
-                            LabeledContent("Endpoint", value: health.endpoint)
-                                .textSelection(.enabled)
-                            LabeledContent("Protocol version",
-                                           value: String(MeatboxRuntime.schemaVersion))
-                        } else {
-                            Label(
-                                "Can’t reach \(account.endpoint.serverHost)",
-                                systemImage: "server.rack"
-                            )
-                            .foregroundStyle(.red)
-                            Button("Try Again") { run { await checkHealth() } }
+                    if !app.isUsingCloudTransport {
+                        DisclosureGroup("Connection details") {
+                            if checking {
+                                ProgressView("Checking connection…")
+                            } else if let health {
+                                Label("Connected", systemImage: "checkmark.circle")
+                                LabeledContent("Server", value: health.app)
+                                LabeledContent("Schema", value: String(health.schemaVersion))
+                                LabeledContent("Endpoint", value: health.endpoint)
+                                    .textSelection(.enabled)
+                                LabeledContent("Protocol version",
+                                               value: String(MeatboxRuntime.schemaVersion))
+                            } else {
+                                Label(
+                                    "Can’t reach \(account.endpoint.serverHost)",
+                                    systemImage: "server.rack"
+                                )
+                                .foregroundStyle(.red)
+                                Button("Try Again") { run { await checkHealth() } }
+                            }
                         }
+                        .task(id: account.id) { await checkHealth() }
                     }
-                    .task(id: account.id) { await checkHealth() }
                 }.disabled(busy)
             }
             Section {
-                ForEach(app.accounts) { account in
+                ForEach(app.allAccounts) { account in
                     if account.id != app.accountId {
                         Button("Switch to \(account.name)") { run { try await app.select(account) }
                         }

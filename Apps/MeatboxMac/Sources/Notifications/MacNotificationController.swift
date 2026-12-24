@@ -78,6 +78,7 @@ extension MacWorkspace {
             Task { await refresh() }
         } else if !switching {
             startLiveSync()
+            startCloudBridge()
         }
     }
 }

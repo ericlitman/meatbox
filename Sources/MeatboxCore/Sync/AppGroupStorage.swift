@@ -154,4 +154,21 @@ public struct AppGroupStorage: Sendable {
                                                      options: .meatboxAtomic)
         }
     }
+
+    private var cloudAccounts: URL {
+        root.appending(path: "cloud-accounts.json")
+    }
+
+    public func loadCloudAccounts() throws -> [ServerAccount] {
+        do {
+            return try JSONDecoder().decode([ServerAccount].self,
+                                            from: Data(contentsOf: cloudAccounts))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    public func saveCloudAccounts(_ accounts: [ServerAccount]) throws {
+        try JSONEncoder().encode(accounts).write(to: cloudAccounts, options: .meatboxAtomic)
+    }
 }

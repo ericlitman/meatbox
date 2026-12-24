@@ -229,7 +229,7 @@ struct ReceiptContent<EvidenceView: View>: View {
         guard detail.status == .replaced else { return }
         guard let transport else {
             replacement = nil
-            lookupFailed = true
+            lookupFailed = false
             return
         }
         do {
@@ -296,7 +296,9 @@ extension ReceiptContent {
                 }
             }
             if !detail.localFacts.isEmpty {
-                Label("On this device", systemImage: "clock").font(Appearance.section)
+                let waiting = detail.status == .waitingForMac
+                Label(waiting ? detail.status.rawValue : "On this device", systemImage: "clock")
+                    .font(Appearance.section)
                 ForEach(detail.localFacts.indices, id: \.self) { index in
                     Text(verbatim: detail.localFacts[index])
                 }

@@ -330,6 +330,9 @@ extension IOSAppCoordinator {
     }
 
     func verify(_ offer: PairingOffer) async throws {
+        guard cloudAccounts.allSatisfy({
+            $0.id != offer.accountId || $0.key == offer.publicKeyEd25519
+        }) else { throw PairingProblem.changed }
         guard let sessions,
               let known = accounts.first(where: { $0.id == offer.accountId }) else { return }
         guard offer.publicKeyEd25519 == known.key,
