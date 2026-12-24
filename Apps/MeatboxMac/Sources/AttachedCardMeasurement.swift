@@ -43,7 +43,8 @@ struct AttachedCardMeasurement: View {
                     supplementary(card)
                     controls(card)
                     ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
-                    DecisionBackground(request: card.request, expanded: false)
+                    ClarificationList(request: card.request)
+                    DecisionBackground(request: card.request)
                 } else {
                     receipt
                 }
@@ -200,13 +201,13 @@ struct AttachedCardMeasurement: View {
                 StatusPill(status: delivery)
             }
             ForEach(detail.facts.indices.dropFirst(), id: \.self) { Text(detail.facts[$0]) }
-        }.padding(16)
-        if let card {
-            DecisionTerms(request: card.request)
-            DecisionBackground(request: card.request, expanded: false)
-            if !detail.options.isEmpty {
-                OptionsGroup(options: detail.options)
+            ForEach(detail.record?.submission.answer.replyAttachments ?? [], id: \.digest) { file in
+                ReplyFileLabel(file: file, files: nil)
             }
+        }.padding(16)
+        ReceiptTerms(request: request, detail: detail)
+        if card != nil, !detail.options.isEmpty {
+            OptionsGroup(options: detail.options)
         }
     }
 
