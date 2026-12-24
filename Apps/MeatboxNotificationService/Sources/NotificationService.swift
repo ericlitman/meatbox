@@ -56,7 +56,9 @@ final class NotificationService: UNNotificationServiceExtension {
                     let parsed = try? JSONSerialization.jsonObject(with: event)
                     content.userInfo.merge(parsed as? [String: Any] ?? [:]) { $1 }
                 }
-                content.sound = result.keepSound ? .default : nil
+                content.sound = result.keepSound
+                    ? UNNotificationSound(named: UNNotificationSoundName(NotificationSound.alert))
+                    : nil
             }
             contentHandler(content)
         }
