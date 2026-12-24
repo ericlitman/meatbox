@@ -110,6 +110,16 @@ private func styledFont(
     return span
 }
 
+#if os(macOS)
+    @MainActor
+    private func showInFinder(_ link: URL) -> Bool {
+        let file = URL(fileURLWithPath: link.path)
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+        return true
+    }
+#endif
+
 private struct CardLinksModifier: ViewModifier {
     @Environment(\.openURL) private var parentOpenURL
     @State private var failed: URL?
@@ -123,6 +133,9 @@ private struct CardLinksModifier: ViewModifier {
                 openTask = Task { @MainActor in
                     let opened = await links.open(with: { candidate, completion in
                         #if os(macOS)
+                            if candidate.isFileURL {
+                                return completion(showInFinder(candidate))
+                            }
                             guard NSWorkspace.shared.urlForApplication(toOpen: candidate) != nil
                             else { return completion(false) }
                         #endif
