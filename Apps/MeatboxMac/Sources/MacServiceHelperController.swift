@@ -231,19 +231,6 @@ final class MacServiceHelperController {
         }
     }
 
-    func stop() async {
-        generation += 1
-        UserDefaults.standard.set(true, forKey: "localServiceStopped")
-        do {
-            let registered = agent?.status == .enabled || agent?.status == .requiresApproval
-            if let agentPlist, registered {
-                try await Self.unregisterAgent(agentPlist)
-            }
-            await endForeground()
-            state = .stopped
-        } catch { state = .failed(error.localizedDescription) }
-    }
-
     func quit() {
         try? input?.fileHandleForWriting.close()
         input = nil
@@ -274,5 +261,41 @@ final class MacServiceHelperController {
         input = pipe
         process = child
         state = .foreground(reason: reason)
+    }
+}
+
+extension MacServiceHelperController {
+    static var hasServerData: Bool {
+        FileManager.default.fileExists(
+            atPath: URL.homeDirectory.appending(path: ".meatbox/server/meatbox.sqlite3").path
+        )
+    }
+
+    func perform(_ action: MacServiceHelperRegistration.LaunchAction) async {
+        switch action {
+        case .none:
+            break
+        case .start, .reregister:
+            await start()
+        case .unregister:
+            await shutDown()
+        }
+    }
+
+    func stop() async {
+        UserDefaults.standard.set(true, forKey: "localServiceStopped")
+        await shutDown()
+    }
+
+    private func shutDown() async {
+        generation += 1
+        do {
+            let registered = agent?.status == .enabled || agent?.status == .requiresApproval
+            if let agentPlist, registered {
+                try await Self.unregisterAgent(agentPlist)
+            }
+            await endForeground()
+            state = .stopped
+        } catch { state = .failed(error.localizedDescription) }
     }
 }
