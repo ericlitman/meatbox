@@ -47,7 +47,8 @@ let played = false;
 const hoverWaitLimit = 4;
 const hoverAttemptLimit = 2;
 const handoffWaitLimit = 4;
-let hover: "park" | "close" | "settle" | "enter" | "wait" | "done" | "missed" = "park";
+let hover: "park" | "close" | "settle" | "enter" | "wait" | "step" | "done" |
+  "missed" = "park";
 let hoverWaits = 0;
 let hoverAttempts = 0;
 let raising = false;
@@ -156,6 +157,13 @@ function observe(state: MacAppState) {
   const { paths, offscreen, add } = targets(root);
   if (pill) add("pill", pill);
   add("peek", peek);
+  const prev = peek && button("Previous request");
+  const next = peek && button("Next request");
+  add("prev", prev);
+  add("next", next);
+  const position = typeof peek?.value === "string" ? peek.value.trim() : "";
+  const prevEnabled = prev?.enabled === true;
+  const nextEnabled = next?.enabled === true;
   const area = card === "inbox"
     ? nodes.find((n) => n.role === "AXScrollArea" && available(n) && n.frame) : undefined;
   if (card === "artifact" && detached) add("window", root);
@@ -201,7 +209,10 @@ function observe(state: MacAppState) {
   selecting = !!menu && !closingMenu;
   const moving = closingMenu || (card !== "unknown" && hasMark);
   const hoverOpened = !!peek && !hasMark;
-  if (hover === "wait" && hoverOpened) hover = "done";
+  if (hover === "wait" && hoverOpened) hover = nextEnabled ? "step" : "done";
+  else if (hover === "step" && (!peek || (prevEnabled && /^2 of \d+$/.test(position)))) {
+    hover = "done";
+  }
   if (!moving && paths.pill && hover === "close") hover = "settle";
   const hoverStep = hover;
   if (hoverStep === "wait") {
@@ -219,7 +230,7 @@ function observe(state: MacAppState) {
       hoverAttempts += 1;
     }
   }
-  const hovering = ["close", "settle", "enter", "wait"].includes(hoverStep);
+  const hovering = ["close", "settle", "enter", "wait", "step"].includes(hoverStep);
   const unexpectedFocusLoss = needsActivation(state, hovering);
   const dismissed = !modal && !moving && (!!pill || !!peek || state.windows?.length === 0);
   const usable = !modal && !moving && (card === "inbox" || (!!reader && (!!paths.Inbox || raised)));
@@ -255,7 +266,7 @@ function observe(state: MacAppState) {
       /(?:evidence|sample|image|brief|full resolution|preview) unavailable/i.test(t) ||
       /missing evidence|not an image|couldn['’]t load this clip/i.test(t)),
     sample, playing, played, sampleA, reviewed, inspected, attached, detached,
-    answer, raised, peek: !!peek,
+    answer, raised, peek: !!peek, position, prevEnabled, nextEnabled,
     approved: ["Observed build 12.4", "Approved", "Open the index · Pass"]
       .every((t) => facts.includes(t)),
     rechecked: facts.includes("/srv/synthetic/cache"),
@@ -309,7 +320,10 @@ export const fixtureActions = actions((): ActionTemplate[] => {
     if (hoverStep === "park" && list) return [{ Hover: { path: list.path } }];
     if (hoverStep === "close") return [press(p.Close)];
   }
-  if (p.peek) return choose("peek");
+  if (p.peek) {
+    const stepping = hoverStep === "step" && v.position.startsWith("1 of ");
+    return choose(stepping ? "next" : "peek");
+  }
   if (p.pill) {
     if (hoverStep === "settle") return [{ Wait: { ms: 500 } }];
     if (hoverStep === "enter") return [{ Hover: { path: p.pill } }];

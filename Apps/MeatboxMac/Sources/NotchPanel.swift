@@ -44,6 +44,7 @@ final class NotchPanel: NSPanel {
         contentView?.wantsLayer = true
         contentView?.addSubview(body)
         acceptsMouseMovedEvents = true
+        allowsToolTipsWhenApplicationIsInactive = true
         decoration.ignoresMouseEvents = true
         decoration.identifier = NSUserInterfaceItemIdentifier(Self.decorationIdentifier)
         decoration.collectionBehavior = collectionBehavior

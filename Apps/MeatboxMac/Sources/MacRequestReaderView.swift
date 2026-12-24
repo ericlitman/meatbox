@@ -172,13 +172,13 @@ struct MacRequestReaderView: View {
                     ChoiceEvidenceSection(layout: layout) { item in
                         MacEvidenceView(request: request, item: item, workspace: workspace)
                     }
-                    clarifications
+                    ClarificationList(request: request)
                 }
                 if inFlow, bar.hasContent {
                     ReaderDivider()
                     bar
                 }
-                DecisionBackground(request: request, expanded: true)
+                DecisionBackground(request: request)
             }
             .frame(
                 maxWidth: editor.surface.wideReader ? .infinity : 780,
@@ -330,8 +330,12 @@ extension MacRequestReaderView {
             Label("Permission terms could not be verified", systemImage: "exclamationmark.triangle")
         }
     }
+}
 
-    private var clarifications: some View {
+struct ClarificationList: View {
+    let request: DecisionRequest
+
+    var body: some View {
         ForEach(request.clarifications.indices, id: \.self) { index in
             let exchange = request.clarifications[index]
             Divider()

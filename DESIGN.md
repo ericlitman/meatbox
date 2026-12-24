@@ -23,6 +23,15 @@ between Mac reader sections. Mac reader margins are 20 pt. Phone margins are 16 
 the width of 66 zero glyphs. iOS prose grows to 620 pt. Stack terms at compact widths and
 accessibility sizes. Use native scrolling for long decisions. Never shrink required terms.
 
+The notch peek is 130 pt high for every request and status, so its controls stay under the
+pointer. It is 396 pt wide on a flat display. Under a notch it is 48 pt wider than the notch and
+at least 416 pt, which leaves at least 356 pt for text. The title takes one line and the summary up
+to three with a tail ellipsis, both at full width with nothing beside them. The bottom row shows
+the arrival time on the left. A permission card puts its semibold cap first, and only the time
+truncates. The pager on the right has a previous arrow, a list glyph with “3 of 7” that opens the
+Inbox, and a next arrow. Its chips are 24 pt high inside 28 pt targets and fill with Raised on
+hover. Status peeks show only the list glyph there.
+
 Measure the attached Mac reader once before opening. Ordinary cards are 620 pt wide and
 320–680 pt high. Before and after reviews use one flipping image up to 800 pt wide on Mac, with
 pair tabs that show after thumbnails and viewed checks. The Exceptions filter appears only when
@@ -67,7 +76,8 @@ and 3:1 for essential controls and focus indicators.
 Start with the question and lead. Keep source identifiers on one row below the lead.
 Put additional sources in a +N more menu. Expose full titles through the menu and
 accessibility label. Keep revision changes, expiry, conflicts, risk, recovery and spending
-terms visible. Start Background expanded after the decision and its actions.
+terms visible. Start Background expanded on every card, open or closed. On open cards, put it
+after the decision and its actions. Include it in the attached Mac card’s measured height.
 
 | Composition | Primary content |
 | --- | --- |

@@ -7,7 +7,7 @@ Inbox displays pending decisions from the connected Meatbox server, supports liv
 - `inbox-open` opens the Inbox surface from collapsed or Settings states.
 - `inbox-search` filters visible rows by query text, displays `No matches` for unmatched queries, and restores rows when cleared.
 - `inbox-filters` opens the `Filters` menu and narrows or resets section and project scope.
-- `inbox-decision-card` opens a decision card, shows normalized choice labels without repeated effects, renders a concise summary lead with `Background` already open on open decision cards and an HTML brief preview (`Design preview`, `Details` info menu, `Expand`/`Done`) or literal HTML source (`--html-source`), scrolls content, and returns to Inbox with `Escape` without submitting.
+- `inbox-decision-card` opens a decision card, shows normalized choice labels without repeated effects, renders a concise summary lead with `Background` already open on every card and an HTML brief preview (`Design preview`, `Details` info menu, `Expand`/`Done`) or literal HTML source (`--html-source`), scrolls content, and returns to Inbox with `Escape` without submitting.
 - `inbox-submit` sends `Record cobalt` on the disposable card, opens the next counted open card matching the active filter first and then unfiltered `To answer` order, and closes the attached notch when none remain while connected. Offline or detached surfaces return to Inbox. Reopen its receipt from Answered (before or after acknowledgment). Correcting an answer stays on its receipt.
 - `inbox-refresh` triggers a manual sync with `Cmd+R` without producing `"Couldn’t load inbox"` or `"Server update required"`.
 - `inbox-stale-server-404` shows `"Server update required"`, `"Update your Meatbox server, then try again. If it’s already current, check the server address."`, and `Try Again` (with zero `"Couldn’t load inbox"` or raw error text) when `POST /v1/identity` returns HTTP 404 for a previously paired loopback account, and repeats `POST /v1/identity` when `Try Again` is pressed while the app stays responsive.
@@ -17,7 +17,7 @@ Inbox displays pending decisions from the connected Meatbox server, supports liv
 - Press `Cmd+N` or choose `File → Open Inbox` in the main menu.
 - Click the notch indicator (`Open Meatbox`) or press the configured global shortcut (`⌥⌘I` or `⌥⌘M`).
 - Inside Inbox, press `Cmd+F` or click `Search` to focus the search field, click `Filters` to open section/project filters, press `Cmd+R` to refresh, or click a row / press `Return` to open a decision card and `Escape` to return.
-- Inside a decision card, read the full formatted summary under `Background`, which starts open on open decision cards, open the `Details` info menu on an attachment heading to inspect its filename, or press `Expand` to open the enlarged preview sheet and `Done` to close it.
+- Inside a decision card, read the full formatted summary under `Background`, which starts open on every card, open the `Details` info menu on an attachment heading to inspect its filename, or press `Expand` to open the enlarged preview sheet and `Done` to close it.
 
 ## Driving it with bombadil-mac.sh and meatbox
 
