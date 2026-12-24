@@ -141,8 +141,8 @@ Supply a change summary on later revisions. The core computes the canonical cont
 Set the [originating conversation](delivery.md#conversation-link) with `presentation.threadUrl`
 or a verified conversation link on the return route.
 The link does not affect the schema 1 content digest. Replace example links before publishing.
-An `artifact` may omit the link. For headless `meatbox ready` reports, **Talk it through**
-can start a T3 discussion on demand and save the link.
+An `artifact` or a standalone `pollOnly` request may omit the link. For headless `meatbox ready`
+reports, **Talk it through** can start a T3 discussion on demand and save the link.
 States are `staged`, `open`, `waitingForReply`, `reference`, `answered`, `cancelled`, `expired`,
 `superseded` and `handledElsewhere`. The last five are terminal.
 Transport is `webhook`, `outboundConsumer` or `pollOnly`. Historical records can contain

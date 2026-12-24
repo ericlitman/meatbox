@@ -22,8 +22,9 @@ The signed Mac app checks for and installs updates automatically.
 
 If Meatbox finds no existing server on your Mac or network, it starts a local server on first
 launch. It installs the bundled agent skill and places the `meatbox` CLI at
-`~/.local/share/meatbox/bin/meatbox`. When `~/.local/bin` is on your `PATH`, Meatbox also links
-the binary into `~/.local/bin`. Homebrew also links `meatbox` on your `PATH`.
+`~/.local/share/meatbox/bin/meatbox`. It also links `~/.local/bin/meatbox` to the CLI when no file
+is there. Add `~/.local/bin` to your shell's `PATH` to run `meatbox` directly. Homebrew also links
+`meatbox` on your `PATH`.
 
 The signed release app can register a LaunchAgent so the server keeps running in the background.
 
@@ -72,8 +73,11 @@ your answer.
 
 ## Connect T3 Code
 
-Choose **Connect T3 Code** in Meatbox and follow the prompts to approve access. On the first
-connection, Meatbox opens T3 Code so you can confirm a short code and grant access.
+You can use Meatbox without T3 Code. In setup, choose **Continue** to open the inbox directly.
+
+To connect T3 Code, choose **Connect T3 Code** in setup, or open **Settings**, then **T3 Code**,
+and choose **Connect…**. Follow the prompts to approve access. On the first connection, Meatbox
+opens T3 Code so you can confirm a short code and grant access.
 
 Meatbox registers its HTTP MCP server for **All projects** on this Mac. Once Meatbox has a
 reachable HTTPS address, it also rolls out to full-access linked T3 hosts and enrolls eligible
