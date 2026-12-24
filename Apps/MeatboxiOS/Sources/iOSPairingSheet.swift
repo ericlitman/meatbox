@@ -14,7 +14,7 @@ struct IOSPairingSheet: View {
                     openInbox: { app.pairing = false },
                     openingSample: app.openingSample,
                     openSampleInbox: app.canOpenSampleInbox ? { app.openSampleInbox() } : nil,
-                    focusHeading: $app.returnedFromSample)
+                    inUse: $app.pairingFormInUse, focusHeading: $app.returnedFromSample)
             .toolbar {
                 if app.accountId == nil, !app.accounts.isEmpty, !app.joining {
                     Button("Settings", systemImage: "gearshape") { app.settings = true }
@@ -193,6 +193,11 @@ struct RegularPairingActions: View {
 }
 
 extension PairingForm {
+    var hasPairingInProgress: Bool {
+        !draft.input.isEmpty || !draft.address.isEmpty || scanning || attempt != nil
+            || preview != nil || problem != nil
+    }
+
     var isRegularEntry: Bool {
         preview == nil && !connected
             && horizontalSizeClass == .regular && verticalSizeClass != .compact
@@ -330,6 +335,9 @@ extension IOSAppCoordinator {
     }
 
     func verify(_ offer: PairingOffer) async throws {
+        guard cloudAccounts.allSatisfy({
+            $0.id != offer.accountId || $0.key == offer.publicKeyEd25519
+        }) else { throw PairingProblem.changed }
         guard let sessions,
               let known = accounts.first(where: { $0.id == offer.accountId }) else { return }
         guard offer.publicKeyEd25519 == known.key,

@@ -43,7 +43,8 @@ struct AttachedCardMeasurement: View {
                     supplementary(card)
                     controls(card)
                     ChoiceEvidenceSection(layout: card.evidence) { placeholder($0, card: card) }
-                    DecisionBackground(request: card.request, expanded: false)
+                    ClarificationList(request: card.request)
+                    DecisionBackground(request: card.request)
                 } else {
                     receipt
                 }
@@ -199,14 +200,11 @@ struct AttachedCardMeasurement: View {
             if let delivery = detail.delivery {
                 StatusPill(status: delivery)
             }
-            ForEach(detail.facts.indices.dropFirst(), id: \.self) { Text(detail.facts[$0]) }
+            ReceiptFacts(detail: detail, files: nil)
         }.padding(16)
-        if let card {
-            DecisionTerms(request: card.request)
-            DecisionBackground(request: card.request, expanded: false)
-            if !detail.options.isEmpty {
-                OptionsGroup(options: detail.options)
-            }
+        ReceiptTerms(request: request, detail: detail)
+        if card != nil, !detail.options.isEmpty {
+            OptionsGroup(options: detail.options)
         }
     }
 
@@ -233,7 +231,7 @@ struct AttachedCardMeasurement: View {
                 Color.clear.frame(height: Appearance.actionHeight + 20)
             default: EmptyView()
             }
-        } else if detail.canChange {
+        } else if detail.canChange || detail.status == .replaced {
             Color.clear.frame(height: 52)
         }
     }

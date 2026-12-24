@@ -271,11 +271,8 @@ extension View {
 
 struct DecisionBackground: View {
     let request: DecisionRequest
-    @State private var expanded: Bool
+    @State private var expanded = true
     @Environment(\.palette) private var palette
-    init(request: DecisionRequest, expanded: Bool) {
-        self.request = request; _expanded = State(initialValue: expanded)
-    }
 
     var body: some View {
         let copy = request.presentation

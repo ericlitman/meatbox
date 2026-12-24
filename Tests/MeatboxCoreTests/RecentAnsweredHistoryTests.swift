@@ -6,8 +6,8 @@ import Testing
     let cases: [(InboxSection, [InboxStatus])] = [
         (.toAnswer, [.open, .update, .conflict]),
         (.answered, [.reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
-                     .confirmation, .received, .retired, .cancelled, .expired, .replaced,
-                     .handled]),
+                     .confirmation, .waitingForMac, .received, .retired, .cancelled, .expired,
+                     .replaced, .handled]),
         (.reference, [.reference]),
     ]
     #expect(cases.map(\.0) == InboxSection.allCases)

@@ -137,6 +137,15 @@ public enum InboxOrdering {
         return lhs.id.stringValue.utf8.lexicographicallyPrecedes(rhs.id.stringValue.utf8)
     }
 
+    public static func position(
+        of held: PendingDecisionSummary?, in rows: [PendingDecisionSummary]
+    ) -> Int? {
+        guard let last = rows.indices.last else { return nil }
+        guard let held else { return 0 }
+        return rows.firstIndex { $0.id == held.id }
+            ?? rows.firstIndex { precedes(held, $0, by: \.updatedAt) } ?? last
+    }
+
     public static func project(
         _ cache: InboxCache,
         freshness: SyncFreshness,

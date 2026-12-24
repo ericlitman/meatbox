@@ -6,11 +6,15 @@ import SwiftUI
 struct MacIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
     let attachments: [Attachment]
+    let blind: Bool
+    let opening: Int?
     let accept: (WebBridgeProposal) -> Void
+    let expand: ((Int?) -> Void)?
     let unwind: () -> Void
 
     var body: some View {
-        BriefContent(policy: policy, attachments: attachments, accept: accept, unwind: unwind)
+        BriefContent(policy: policy, attachments: attachments, blind: blind, opening: opening,
+                     accept: accept, expand: expand, unwind: unwind)
             .id(policy)
     }
 }
@@ -18,10 +22,14 @@ struct MacIsolatedWebBriefView: View {
 private struct BriefContent: View {
     let policy: WebBriefPolicy
     let attachments: [Attachment]
+    let blind: Bool
+    let opening: Int?
     let accept: (WebBridgeProposal) -> Void
+    let expand: ((Int?) -> Void)?
     let unwind: () -> Void
     @State private var pending: WebBridgeProposal?
     @State private var failed = false
+    @State private var solo = BriefImageSolo()
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -50,18 +58,25 @@ private struct BriefContent: View {
             if failed {
                 Text("Brief unavailable")
             } else {
-                BriefWebView(policy: policy, propose: { proposal in
-                    switch proposal {
-                    case .focus: accept(proposal)
-                    case .pinLabel: pending = proposal
-                    }
-                }, failure: { failed = true }, escape: {
-                    if pending == nil {
-                        unwind()
-                    } else {
-                        pending = nil
-                    }
-                })
+                BriefWebView(policy: policy, solo: solo, opening: opening, expand: expand,
+                             propose: { proposal in
+                                 switch proposal {
+                                 case .focus: accept(proposal)
+                                 case .pinLabel: pending = proposal
+                                 }
+                             }, failure: {
+                                 solo.close()
+                                 failed = true
+                             }, escape: {
+                                 if solo.image != nil {
+                                     solo.close()
+                                 } else if pending == nil {
+                                     unwind()
+                                 } else {
+                                     pending = nil
+                                 }
+                             })
+                             .modifier(BriefImageStage(solo: solo, blind: blind))
             }
         }
     }
@@ -69,6 +84,9 @@ private struct BriefContent: View {
 
 private struct BriefWebView: NSViewRepresentable {
     let policy: WebBriefPolicy
+    let solo: BriefImageSolo
+    let opening: Int?
+    let expand: ((Int?) -> Void)?
     let propose: (WebBridgeProposal) -> Void
     let failure: () -> Void
     let escape: () -> Void
@@ -106,6 +124,9 @@ private struct BriefWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsLinkPreview = false
+        solo.expand = expand
+        solo.backdrop = palette.tokens.card
+        solo.attach(to: webView)
         context.coordinator.start(webView)
         return webView
     }
@@ -115,6 +136,7 @@ private struct BriefWebView: NSViewRepresentable {
         context.coordinator.view = self
         if changed {
             context.coordinator.tokens = palette.tokens
+            solo.backdrop = palette.tokens.card
             context.coordinator.applyTheme(webView)
         }
     }
@@ -124,6 +146,7 @@ private struct BriefWebView: NSViewRepresentable {
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: WebBriefPolicy.channel
         )
+        coordinator.view.solo.detach()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -200,6 +223,7 @@ private struct BriefWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
             applyTheme(webView)
+            view.solo.open(view.opening)
         }
 
         func applyTheme(_ webView: WKWebView) {
@@ -266,6 +290,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
               message.frameInfo.isMainFrame, view.policy.allows(message.frameInfo.request.url),
               let proposal = view.policy.validator?.validate(message.body)
         else { return }
+        view.solo.proposalArrived()
         view.propose(proposal)
     }
 }

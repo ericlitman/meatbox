@@ -124,11 +124,11 @@ private struct ReviewBody: View {
         }
         .id(ObjectIdentifier(review))
         .onChange(of: review.viewport) { _, next in
-            guard editable, !review.dragging else { return }
+            guard editable, !review.zoom.dragging else { return }
             persist(next)
         }
-        .onChange(of: review.dragging) {
-            if editable, !review.dragging {
+        .onChange(of: review.zoom.dragging) {
+            if editable, !review.zoom.dragging {
                 persist(review.viewport)
             }
         }
@@ -234,20 +234,31 @@ extension ReviewBody {
     @ViewBuilder private var receiptEvidence: some View {
         let frames = review.frames
         let selected = frames.firstIndex(where: review.chosen)
-        let index = selected ?? 0
+        let flips = review.isPairFlipMode
+        let index = flips ? review.displayedIndex : selected ?? 0
         let lead = frames[index]
+        let visible = flips ? review.flipFrames : [lead]
         VStack(alignment: .leading, spacing: 8) {
-            ComparisonCanvas(review: review, frame: lead, fixedHeight: Appearance.evidenceHeight)
+            ComparisonCanvas(review: review, frame: lead, fixedHeight: Appearance.evidenceHeight,
+                             allowDoubleTap: !flips,
+                             onFlip: flips ? { review.flipPairSide() } : nil,
+                             onOpen: flips ? nil : { review.open(index) })
                 .overlay(alignment: .bottomTrailing) {
-                    Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
-                        inspect(index)
-                    }
-                    .labelStyle(.iconOnly).buttonStyle(ReaderButton(row: true))
-                    .help("Inspect image")
-                    .background(.regularMaterial, in: Circle()).clipShape(.circle).padding(8)
+                    HStack(spacing: 8) {
+                        #if os(macOS)
+                            ZoomControls(zoom: review.zoom)
+                                .background(.regularMaterial, in: Capsule())
+                        #endif
+                        Button("Inspect", systemImage: "arrow.up.left.and.arrow.down.right") {
+                            review.open(index)
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(ReaderButton(row: true))
+                        .help("Inspect image")
+                        .background(.regularMaterial, in: Circle()).clipShape(.circle)
+                    }.padding(8)
                 }
             CandidatePicker(review: review, frame: lead)
-            if selected != nil {
+            if review.chosen(lead) {
                 Label("Your choice · \(lead.label)", systemImage: "checkmark.circle.fill")
                     .font(Appearance.metadata).foregroundStyle(Color.meatbox)
             } else {
@@ -274,25 +285,20 @@ extension ReviewBody {
             }
         }
         .frame(maxWidth: Appearance.measure)
-        .task(id: heavyAttachmentsReady && !review.inspecting ? review.rasters([lead]) : nil) {
+        .task(id: heavyAttachmentsReady && !review.inspecting ? review.rasters(visible) : nil) {
             guard heavyAttachmentsReady, !review.inspecting else { return }
-            await review.prepare([lead])
+            await review.prepare(visible)
         }
         .inspection(review, ready: heavyAttachmentsReady)
     }
 
     private func otherOption(_ frame: VisualFrame, at index: Int, answered: Bool) -> some View {
-        Button { inspect(index) } label: {
+        Button { review.open(index) } label: {
             ReceiptAlternative(label: frame.label, media: frame.media, files: review.attachments)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(review.chosen(frame) || !answered ?
             frame.label : "\(frame.label), not chosen")
-    }
-
-    private func inspect(_ index: Int) {
-        review.inspect(index)
-        review.inspecting = true
     }
 }
 

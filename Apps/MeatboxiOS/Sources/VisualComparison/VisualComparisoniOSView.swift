@@ -30,11 +30,12 @@ struct PlatformComparison: View {
             if review.isPairFlipMode {
                 ComparisonCanvas(review: review, frame: frame,
                                  fixedSize: CGSize(width: size.width, height: size.height),
-                                 inset: 0, showFrameLabel: false,
+                                 inset: 0, showFrameLabel: false, allowDoubleTap: false,
                                  onFlip: { review.flipPairSide() })
             } else {
-                ComparisonCanvas(review: review, frame: frame)
-                    .modifier(CanvasGestures(review: review))
+                ComparisonCanvas(review: review, frame: frame,
+                                 onOpen: { review.open(review.displayedIndex) })
+                    .modifier(AlternativeSwipeGesture(review: review))
             }
             if review.isPairFlipMode {
                 BeforeAfterSwitch(review: review)

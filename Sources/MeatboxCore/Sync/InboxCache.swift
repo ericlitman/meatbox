@@ -23,6 +23,7 @@ public struct InboxCache: Codable, Sendable {
     public internal(set) var snoozed: [RequestId: Date] = [:]
     public private(set) var tokenHash: String?
     private var askBackSettlements: [AskBackSettlement]?
+    private var relayedKeys: Set<IdempotencyKey>?
 
     private var clearedHistory: ClearedHistoryState?
 
@@ -70,6 +71,43 @@ public struct InboxCache: Codable, Sendable {
     var pendingAskBackSettlements: [AskBackSettlement] {
         get { askBackSettlements ?? [] }
         set { askBackSettlements = newValue.isEmpty ? nil : newValue }
+    }
+
+    public var relayed: Set<IdempotencyKey> {
+        relayedKeys ?? []
+    }
+
+    mutating func markRelayed(_ key: IdempotencyKey) {
+        relayedKeys = relayed.union([key])
+    }
+
+    mutating func forgetRelayed(_ key: IdempotencyKey) {
+        relayedKeys?.remove(key)
+    }
+
+    mutating func settle(_ pending: PendingSubmission, code: String?) {
+        journal.removeAll { $0.key == pending.key }
+        conflicts[pending.requestId] = code
+        if code == nil, case let .askBack(question, anchors, _) = pending.operation {
+            pendingAskBackSettlements.append(
+                AskBackSettlement(question: question, anchors: anchors)
+            )
+        }
+    }
+
+    mutating func refetch() {
+        cursor = nil
+    }
+
+    var snapshot: SyncSnapshot? {
+        guard let cursor, let configVersion else { return nil }
+        return SyncSnapshot(
+            cursor: cursor, configVersion: configVersion, projects: projects,
+            requests: requests.values.map { .supported($0) }
+                + unsupported.values.map { .unsupported($0) },
+            deliveryStates: deliveries.map { DeliveryUpdate(eventId: $0, delivery: $1) },
+            drafts: []
+        )
     }
 
     mutating func reset(_ snapshot: SyncSnapshot, account: AccountId) throws {

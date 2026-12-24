@@ -56,6 +56,7 @@ private struct SampleContent: View {
                         .buttonStyle(ReaderButton(tinted: true))
                 } else if let still {
                     still.resizable().scaledToFit()
+                        .opensImage(source.title, source: .media(sample.media, store))
                 } else if let content {
                     Text(verbatim: content.text).readingText()
                     if content.truncated {

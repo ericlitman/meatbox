@@ -4,6 +4,7 @@ import SwiftUI
 struct PermissionReviewiOSView: View {
     let context: PermissionContext
     let actions: InboxActionController
+    let relayed: Bool
     let refresh: () async throws -> Void
     let reload: () async throws -> Void
     let answered: () async -> Void
@@ -107,10 +108,10 @@ struct PermissionReviewiOSView: View {
     private func send(_ review: PermissionReviewSession?) async throws -> String? {
         guard let review else {
             try await actions.confirmPermission(for: context.review.request, approveOnce: false)
-            return "Declined"
+            return relayed ? InboxStatus.waitingForMac.rawValue : "Declined"
         }
         guard let token = review.activateConfirmation(in: context) else { return nil }
         try await review.submitPermissionAnswer(token, in: context, using: actions)
-        return "Authorized once"
+        return relayed ? InboxStatus.waitingForMac.rawValue : "Authorized once"
     }
 }

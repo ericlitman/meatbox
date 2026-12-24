@@ -373,11 +373,13 @@ func everyVisibleAttachmentHasAnEvidenceSlot(comparing: Bool) throws {
     }
 }
 
-@Test(arguments: [(0, 960), (1000, 1064), (1800, 1200)])
-func inspectorFitsDeclaredBriefWidth(minimum: CGFloat, width: CGFloat) {
-    let visible = CGSize(width: 1200, height: 800)
-    let size = DecisionCardPresentation.inspectorSize(minimumWidth: minimum, visible: visible)
-    #expect(size == CGSize(width: width, height: 740))
+@Test(arguments: [(0, 960), (1000, 1064), (1800, 1200)], [800, 1080])
+func inspectorFitsDeclaredBriefWidth(brief: (minimum: CGFloat, width: CGFloat), screen: CGFloat) {
+    let visible = CGSize(width: 1200, height: screen)
+    #expect(DecisionCardPresentation.inspectorSize(minimumWidth: brief.minimum, visible: visible)
+        == CGSize(width: brief.width, height: screen - 48))
+    #expect(DecisionCardPresentation.inspectorSize(minimumWidth: brief.minimum, visible: nil)
+        .height == 740)
 }
 
 @Test func blindEvidenceLabelsHidePublisherNames() throws {
