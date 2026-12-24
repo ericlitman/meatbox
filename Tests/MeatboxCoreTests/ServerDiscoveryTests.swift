@@ -60,8 +60,7 @@ private final class BrowseProbe: Sendable {
     let cases = [
         GateCase(body: .collapsed, choosing: true, preview: false, expected: false),
         GateCase(body: .collapsed, choosing: false, preview: false, expected: false),
-        GateCase(body: .peek(.status), choosing: true, preview: false, expected: false),
-        GateCase(body: .peek(.row), choosing: true, preview: false, expected: false),
+        GateCase(body: .peek, choosing: true, preview: false, expected: false),
         GateCase(body: .inbox, choosing: true, preview: false, expected: false),
         GateCase(body: .inbox, choosing: false, preview: false, expected: false),
         GateCase(body: .detail, choosing: true, preview: false, expected: false),
@@ -87,7 +86,7 @@ private final class BrowseProbe: Sendable {
     let updates = OSAllocatedUnfairLock(initialState: 0)
     let inactive = [
         GateCase(body: .collapsed, choosing: true, preview: false, expected: false),
-        GateCase(body: .peek(.status), choosing: false, preview: false, expected: false),
+        GateCase(body: .peek, choosing: false, preview: false, expected: false),
         GateCase(body: .inbox, choosing: false, preview: false, expected: false),
         GateCase(body: .detail, choosing: false, preview: false, expected: false),
         GateCase(body: .wide, choosing: false, preview: false, expected: false),

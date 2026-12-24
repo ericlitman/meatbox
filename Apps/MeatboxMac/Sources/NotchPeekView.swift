@@ -10,39 +10,36 @@ struct NotchPeekView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let row = surface.peekRow, let store = workspace.store {
-                requestButton(row, store: store)
-                inboxButton("Inbox \(workspace.count.badge)")
+        VStack(alignment: .leading, spacing: 0) {
+            if let (rows, index) = surface.peek, let store = workspace.store {
+                requestButton(rows[index], store: store)
+                HStack(spacing: 8) {
+                    received(rows[index])
+                    pager(index: index, count: rows.count)
+                }
+                .frame(height: Appearance.target)
             } else {
                 Button {
                     workspace.coordinator?.panel.resume()
                 } label: {
-                    status.contentShape(Rectangle())
+                    status
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                inboxButton("Inbox")
+                .buttonStyle(.plain)
+                HStack(spacing: 0) {
+                    Spacer()
+                    inboxButton { listGlyph.frame(width: Appearance.target) }
+                }
+                .frame(height: Appearance.target)
+                .padding(.trailing, Self.controlOverhang)
             }
         }
-        .buttonStyle(.plain)
         .lineLimit(1)
+        .padding(.top, 12)
+        .padding(.bottom, 7)
         .padding(.horizontal, Appearance.inset + surface.attachedEar)
-        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func inboxButton(_ title: String) -> some View {
-        Button {
-            workspace.coordinator?.openInbox()
-        } label: {
-            HStack(spacing: 4) {
-                Text(verbatim: title)
-                Image(systemName: "chevron.right").imageScale(.small)
-            }
-            .font(Appearance.action).foregroundStyle(Color.meatbox)
-            .frame(minHeight: 36).contentShape(Rectangle())
-        }
-        .fixedSize()
-        .accessibilityLabel("Open Inbox, \(workspace.count.description)")
     }
 
     private func requestButton(_ row: PendingDecisionSummary, store: InboxStore) -> some View {
@@ -56,29 +53,77 @@ struct NotchPeekView: View {
             }
             workspace.coordinator?.panel.visit(.review(row.id))
         } label: {
-            HStack(spacing: 12) {
-                artwork(row, request: request).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: row.title).font(Appearance.subject)
-                    if let summary = workspace.summaries.text(
-                        for: row,
-                        request: request,
-                        in: store
-                    ) {
-                        Text(verbatim: summary)
-                            .font(Appearance.effect).foregroundStyle(palette.detail)
-                            .lineLimit(2)
-                    }
-                    if case let .cap(cap) = row.cue {
-                        Text("Up to \(cap.formatted)").font(Appearance.metadata.weight(.semibold))
-                    }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: row.title).font(Appearance.subject).foregroundStyle(palette.text)
+                if let summary = workspace.summaries.text(for: row, request: request, in: store) {
+                    Text(verbatim: summary)
+                        .font(Appearance.effect).foregroundStyle(palette.detail)
+                        .lineLimit(3).multilineTextAlignment(.leading)
                 }
-                .foregroundStyle(palette.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
+
+    private func received(_ row: PendingDecisionSummary) -> some View {
+        let timestamp = row.receivedAt.date.inboxTimestamp
+        return Group {
+            if case let .cap(cap) = row.cue {
+                let limit = Text("Up to \(cap.formatted)")
+                    .fontWeight(.semibold).foregroundStyle(palette.text)
+                Text("\(limit) · \(timestamp)")
+            } else {
+                Text(verbatim: timestamp)
+            }
+        }
+        .font(Appearance.metadata).foregroundStyle(palette.metadata).monospacedDigit()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func pager(index: Int, count: Int) -> some View {
+        HStack(spacing: 2) {
+            stepButton("Previous request", symbol: "chevron.left", offset: -1)
+                .disabled(index == 0)
+            inboxButton {
+                HStack(spacing: 6) {
+                    listGlyph
+                    Text(verbatim: "\(count) of \(count)").hidden()
+                        .overlay { Text(verbatim: "\(index + 1) of \(count)") }
+                        .font(Appearance.metadata.weight(.semibold)).monospacedDigit()
+                }
+                .padding(.horizontal, 8)
+            }
+            .accessibilityValue("\(index + 1) of \(count)")
+            stepButton("Next request", symbol: "chevron.right", offset: 1)
+                .disabled(index + 1 >= count)
+        }
+        .fixedSize()
+        .padding(.trailing, Self.controlOverhang)
+    }
+
+    private func stepButton(_ title: String, symbol: String, offset: Int) -> some View {
+        Button { surface.stepPeek(offset) } label: {
+            Image(systemName: symbol).font(Self.glyph).frame(width: Appearance.target)
+        }
+        .buttonStyle(PeekControlButtonStyle())
+        .accessibilityLabel(title)
+    }
+
+    private func inboxButton(@ViewBuilder label: () -> some View) -> some View {
+        Button { workspace.coordinator?.openInbox() } label: { label() }
+            .buttonStyle(PeekControlButtonStyle())
+            .help("Open Inbox")
+            .accessibilityLabel("Open Inbox, \(workspace.count.description)")
+    }
+
+    private var listGlyph: some View {
+        Image(systemName: "list.bullet").font(Self.glyph)
+    }
+
+    private static let glyph = Font.system(size: 11, weight: .semibold)
+    private static let controlOverhang: CGFloat = -9
 
     private var status: some View {
         HStack(spacing: 12) {
@@ -98,7 +143,6 @@ struct NotchPeekView: View {
             }
         }
         .font(Appearance.subject)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func statusCopy(title: String, detail: String) -> some View {
@@ -108,16 +152,30 @@ struct NotchPeekView: View {
                 .foregroundStyle(palette.detail).lineLimit(2)
         }
     }
+}
 
-    @ViewBuilder private func artwork(
-        _ row: PendingDecisionSummary, request: DecisionRequest?
-    ) -> some View {
-        if let media = row.thumbnailMedia(in: request), let files = workspace.media {
-            RowThumbnail(media: media, files: files, side: Appearance.inboxTile,
-                         height: Appearance.inboxTile + 12, fallback: row.symbolName)
-                .id(media.digest).id(workspace.manualRefreshes)
-        } else {
-            InboxTile(symbol: row.symbolName)
-        }
+private struct PeekControlButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let raised = enabled && hovering
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let ink = hovering || configuration.isPressed ? palette.text : palette.detail
+        configuration.label
+            .foregroundStyle(enabled ? ink : palette.controlBorder.opacity(0.55))
+            .frame(height: 24)
+            .background(raised ? Color(sRGB: palette.tokens.raised) : .clear, in: shape)
+            .overlay {
+                if raised, contrast == .increased {
+                    shape.strokeBorder(palette.controlBorder, lineWidth: 1)
+                }
+            }
+            .brightness(enabled && configuration.isPressed ? -0.12 : 0)
+            .frame(minWidth: Appearance.target, minHeight: Appearance.target)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
     }
 }

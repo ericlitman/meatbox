@@ -8,7 +8,7 @@ extension View {
         #if os(iOS)
             return fullScreenCover(isPresented: presented) {
                 ComparisonInspection(review: review)
-                    .onAppear { review.inspectFillHeight = review.isBeforeAfter }
+                    .onAppear { review.zoom.fill = review.isBeforeAfter }
             }
         #else
             #if os(macOS)
@@ -49,7 +49,7 @@ private struct ComparisonInspection: View {
                                      )
                                      : nil,
                                  inset: review.isPairFlipMode ? 0 : 8,
-                                 defaultFitMode: review.inspectFillHeight
+                                 defaultFitMode: review.zoom.fill
                                      ? .fill(minimumScale: ComparisonLayout.readableInspectScale)
                                      : .fit,
                                  showFrameLabel: !review.isPairFlipMode,
@@ -62,7 +62,7 @@ private struct ComparisonInspection: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .modifier(CanvasGestures(review: review))
+                    .modifier(AlternativeSwipeGesture(review: review))
                     .simultaneousGesture(TapGesture().onEnded {
                         if !review.annotating, !review.isPairFlipMode {
                             chrome.toggle()
@@ -109,7 +109,7 @@ private struct ComparisonInspection: View {
                     Text(position
                         .total > 1 ?
                         "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
-                    ZoomControls(review: review)
+                    pairZoom
                     CanvasTools(review: review)
                     done
                 }
@@ -118,7 +118,7 @@ private struct ComparisonInspection: View {
                         .total > 1 ?
                         "\(pair.name) · \(position.index) of \(position.total)" : pair.name)
                     HStack {
-                        ZoomControls(review: review)
+                        pairZoom
                         CanvasTools(review: review)
                         done
                     }
@@ -126,10 +126,18 @@ private struct ComparisonInspection: View {
             }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
         } else {
             ViewThatFits {
-                HStack(spacing: 8) { ZoomControls(review: review); tools }
-                VStack { HStack { tools }; ZoomControls(review: review) }
+                HStack(spacing: 8) { ZoomControls(zoom: review.zoom); tools }
+                VStack { HStack { tools }; ZoomControls(zoom: review.zoom) }
             }.padding(.horizontal, Appearance.inset).padding(.vertical, 8)
         }
+    }
+
+    private var pairZoom: some View {
+        #if os(iOS)
+            ZoomControls(zoom: review.zoom, showFill: true)
+        #else
+            ZoomControls(zoom: review.zoom)
+        #endif
     }
 
     @ViewBuilder private var tools: some View {
@@ -147,8 +155,8 @@ private struct ComparisonInspection: View {
     private func finishInspection() {
         review.inspecting = false
         if review.isBeforeAfter {
-            review.reset()
-            review.inspectFillHeight = false
+            review.zoom.reset()
+            review.zoom.fill = false
         }
     }
 
@@ -183,41 +191,5 @@ private struct ComparisonInspection: View {
                 }
             #endif
         }.padding(Appearance.inset)
-    }
-}
-
-struct CanvasGestures: ViewModifier {
-    let review: VisualReview
-    @State private var start: Double?
-    @State private var claimed = false
-
-    func body(content: Content) -> some View {
-        content
-            .simultaneousGesture(MagnifyGesture().onChanged { value in
-                if start == nil {
-                    start = review.zoom
-                }
-                review.zoom = max(1, (start ?? 1) * value.magnification)
-            }.onEnded { _ in start = nil })
-            .simultaneousGesture(TapGesture(count: 2).onEnded {
-                guard !review.annotating else { return }
-                if review.zoom > 1 || review.actualPixels {
-                    review.reset()
-                } else {
-                    review.zoom = 2
-                }
-            })
-            .simultaneousGesture(DragGesture(minimumDistance: 32).onChanged { _ in
-                if review.dragging {
-                    claimed = true
-                }
-            }.onEnded { drag in
-                defer { claimed = false }
-                guard !review.isBeforeAfter,
-                      !claimed, !review.dragging, review.zoom == 1, !review.actualPixels,
-                      !review.annotating,
-                      abs(drag.translation.width) > abs(drag.translation.height) else { return }
-                review.inspect(review.displayedIndex + (drag.translation.width < 0 ? 1 : -1))
-            })
     }
 }

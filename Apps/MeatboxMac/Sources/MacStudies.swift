@@ -124,9 +124,10 @@ struct MacEvidenceView: View {
         if type.hasPrefix("image/"), let image = NSImage(contentsOf: file) {
             let label = blind ? "Sample" : item.accessibleDescription
             EvidencePreview(item: item, blind: blind, expanded: $expanded) {
-                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(label)
+                Image(nsImage: image).resizable().scaledToFit()
+                    .opensImage(label) { expanded = true }
             } inspector: {
-                InspectableImage(image: Image(nsImage: image), label: label)
+                InspectableImage(source: .file(file), label: label)
             }
         } else if let text {
             EvidencePreview(item: item, blind: blind, expanded: $expanded) {

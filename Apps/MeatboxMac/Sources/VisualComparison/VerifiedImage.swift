@@ -20,6 +20,18 @@ extension VerifiedImage {
         }
     }
 
+    static func load(_ source: InspectableImage.Source) async throws -> Self {
+        switch source {
+        case let .data(data): return try await gate.run { try decode(data) }
+        case let .file(file): return try await gate.run { try decode(file) }
+        case let .media(media, attachments):
+            let lease = try await attachments.lease(for: media)
+            return try await gate.run {
+                try withExtendedLifetime(lease) { try decode(lease.url) }
+            }
+        }
+    }
+
     static func load(
         _ media: PresentMedia, maxPixelSize: Int, from attachments: AttachmentStore
     ) async throws -> Self {

@@ -41,6 +41,7 @@ final class MacSurface {
     var submit: (() -> Void)?
     var retrySave = false
     private var tracked: RequestId?
+    private var peekHeld: PendingDecisionSummary?
 
     init(workspace: MacWorkspace) {
         self.workspace = workspace
@@ -61,7 +62,7 @@ final class MacSurface {
     var body: NotchGeometry.Body {
         switch page {
         case .collapsed: .collapsed
-        case .peek: .peek(peekRow == nil ? .status : .row)
+        case .peek: .peek
         case .pairing: .pairing(details: false)
         case .setup: .setup
         case .inbox: .inbox
@@ -94,8 +95,16 @@ final class MacSurface {
         )
     }
 
-    var peekRow: PendingDecisionSummary? {
-        workspace.store?.freshness == .live ? eligible.first : nil
+    var peek: (rows: [PendingDecisionSummary], index: Int)? {
+        guard workspace.store?.freshness == .live else { return nil }
+        let rows = eligible
+        guard let index = InboxOrdering.position(of: peekHeld, in: rows) else { return nil }
+        return (rows, index)
+    }
+
+    func stepPeek(_ offset: Int) {
+        guard let (rows, index) = peek, rows.indices.contains(index + offset) else { return }
+        peekHeld = rows[index + offset]
     }
 
     var eligible: [PendingDecisionSummary] {
@@ -156,6 +165,9 @@ final class MacSurface {
         stale = false
         if next == .inbox {
             resume = nil
+        }
+        if next == .peek {
+            peekHeld = workspace.store?.freshness == .live ? eligible.first : nil
         }
         guard previous != selection else { return }
         submit = nil

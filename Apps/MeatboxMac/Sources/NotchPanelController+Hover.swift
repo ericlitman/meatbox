@@ -57,11 +57,9 @@ extension NotchPanelController {
             outsideClick()
             return
         }
-        guard inside, hover.isOpen else { return }
+        guard inside, hover.isOpen, surface.visiting else { return }
         cancelHover()
-        if surface.visiting {
-            visit(surface.page)
-        }
+        visit(surface.page)
     }
 
     private func trackPointer(_ event: NSEvent? = nil) {

@@ -26,12 +26,8 @@ public struct NotchGeometry: Equatable, Sendable {
         }
     }
 
-    public enum PeekStyle: Equatable, Sendable {
-        case status, row
-    }
-
     public enum Body: Equatable, Sendable {
-        case collapsed, peek(PeekStyle), pairing(details: Bool), setup, inbox, detail, wide
+        case collapsed, peek, pairing(details: Bool), setup, inbox, detail, wide
 
         public var radius: CGFloat {
             switch self {
@@ -120,11 +116,8 @@ public struct NotchGeometry: Equatable, Sendable {
         let size = switch body {
         case .collapsed:
             CGSize(width: neck == nil ? 68 : width + 12, height: 28)
-        case let .peek(style):
-            CGSize(
-                width: neck == nil ? 396 : max(width + 48, 416),
-                height: style == .status ? 86 : 96
-            )
+        case .peek:
+            CGSize(width: neck == nil ? 396 : max(width + 48, 416), height: 130)
         case let .pairing(details): CGSize(width: 460, height: details ? 520 : 364)
         case .setup: CGSize(width: 536 + 2 * body.ear(flat: neck == nil), height: 280)
         case .inbox: CGSize(width: 520, height: 600)

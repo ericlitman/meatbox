@@ -109,7 +109,7 @@ struct IOSRequestReaderView: View {
                     if inline, showsFooter {
                         footer.tracking(0).lineSpacing(0)
                     }
-                    DecisionBackground(request: request, expanded: true)
+                    DecisionBackground(request: request)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Appearance.inset).padding(.vertical, 16)

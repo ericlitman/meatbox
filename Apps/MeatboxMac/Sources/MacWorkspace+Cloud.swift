@@ -9,10 +9,7 @@ extension MacWorkspace {
         cloudBridge = Task { [weak self] in
             while !Task.isCancelled {
                 let pass = self?.updateCloud { [weak self] in
-                    guard let self else { return }
-                    try await deleteOwedCloudInboxes()
-                    guard let store, let current, let transport else { return }
-                    try await serveCloudInbox(from: store, for: current, over: transport)
+                    try await self?.runCloudBridgePass()
                 }
                 await withTaskCancellationHandler {
                     await pass?.value
@@ -22,6 +19,12 @@ extension MacWorkspace {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    private func runCloudBridgePass() async throws {
+        try await deleteOwedCloudInboxes()
+        guard let store, let current, let transport else { return }
+        try await serveCloudInbox(from: store, for: current, over: transport)
     }
 
     func recordOwedCloudInboxes(removing removed: [AccountId], keeping kept: [AccountId]) {
