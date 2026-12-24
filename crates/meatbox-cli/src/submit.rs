@@ -969,10 +969,16 @@ impl Command {
                     "path":"/idempotencyKey","message":e.to_string()}]))
                 })?;
                 let (explicit, name) = target.names(&data);
-                let workflow = routes::Routing::default().workflow(&data).map_err(|_| {
-                    issues(json!([{"code":"invalid_t3_workflow","path":"/t3Workflow",
-                        "message":"Supply a valid T3 workflow route."}]))
-                })?;
+                let workflow = routes::Routing::default()
+                    .workflow(&data)
+                    .map_err(|error| {
+                        let message = error
+                            .downcast_ref::<Failure>()
+                            .and_then(|failure| failure.1["message"].as_str())
+                            .map_or_else(|| error.to_string(), String::from);
+                        issues(json!([{"code":"invalid_t3_workflow","path":"/t3Workflow",
+                            "message":message}]))
+                    })?;
                 let owner = &data["standaloneOwnerId"];
                 if !owner.is_null()
                     && owner
