@@ -2,7 +2,7 @@ use super::*;
 use meatbox_core::Transport;
 use meatbox_harness::{
     HarnessAdapter, HarnessContext, RouteRecord, StandaloneHarnessAdapter, T3HarnessAdapter,
-    T3WorkflowHarnessAdapter, T3WorkflowRoute,
+    T3WorkflowChannel, T3WorkflowHarnessAdapter, T3WorkflowRoute,
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
@@ -200,11 +200,19 @@ impl Routing {
             Value::Bool(value) => *value,
             _ => return Err(invalid("t3Workflow.acceptsQuestions must be true or false")),
         };
+        let channel = match &data["t3Workflow"]["channel"] {
+            Value::Null => None,
+            value => Some(
+                serde_json::from_value::<T3WorkflowChannel>(value.clone())
+                    .map_err(|error| invalid(format!("t3Workflow.channel: {error}")))?,
+            ),
+        };
         let route = T3WorkflowRoute {
             run_id: value(&self.run_id, "runId", "--run-id")?,
             wait_name: value(&self.wait_name, "waitName", "--wait-name")?,
             environment_id: value(&self.environment_id, "environmentId", "--environment-id")?,
             accepts_questions,
+            channel,
         };
         route.validate().map_err(invalid)?;
         Ok(Some(route))
