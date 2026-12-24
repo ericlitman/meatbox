@@ -231,7 +231,7 @@ struct AttachedCardMeasurement: View {
                 Color.clear.frame(height: Appearance.actionHeight + 20)
             default: EmptyView()
             }
-        } else if detail.canChange {
+        } else if detail.canChange || detail.status == .replaced {
             Color.clear.frame(height: 52)
         }
     }
