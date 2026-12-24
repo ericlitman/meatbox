@@ -25,18 +25,25 @@ fn signal(input: &Value, env: &str, grant: Option<&Path>) -> Result<bool> {
     if T3HarnessAdapter::home_environment().as_deref() != Some(env) {
         return Err("wrong T3 home".into());
     }
-    let output = Command::new("t3")
-        .args([
-            "workflow",
-            "signal",
-            &input["value"].to_string(),
+    let address = if input.get("channel").is_some() {
+        [
+            "--workflow",
+            field(input, "workflow")?,
+            "--channel",
+            field(input, "channel")?,
+        ]
+    } else {
+        [
             "--run",
             field(input, "runId")?,
             "--wait",
             field(input, "wait")?,
-            "--id",
-            field(input, "signalId")?,
-        ])
+        ]
+    };
+    let output = Command::new("t3")
+        .args(["workflow", "signal", &input["value"].to_string()])
+        .args(address)
+        .args(["--id", field(input, "signalId")?])
         .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
@@ -124,8 +131,15 @@ pub fn deliver(
         return Ok(None);
     };
     let route = record.t3_workflow.as_ref().ok_or("missing workflow")?;
-    let input = json!({"action":"signal","runId":route.run_id,"wait":route.wait_name,"signalId":event.event_id,
+    let mut input = json!({"action":"signal","signalId":event.event_id,
         "value":{"requestId":request,"eventId":event.event_id}});
+    if let Some(channel) = &route.channel {
+        input["workflow"] = json!(channel.workflow);
+        input["channel"] = json!(channel.name);
+    } else {
+        input["runId"] = json!(route.run_id);
+        input["wait"] = json!(route.wait_name);
+    }
     let delivered = store.workflow_signal(
         record,
         event,
