@@ -106,6 +106,17 @@ function ceiling() {
   })
 }
 
+export function exitFace() {
+  const sign = texture(256, 96, (ctx) => {
+    ctx.fillStyle = '#e5e4d5'
+    ctx.fillRect(0, 0, 256, 96)
+    ctx.font = 'bold 80px Arial'
+    ctx.fillStyle = '#ad3727'
+    ctx.fillText('EXIT', 36, 78)
+  })
+  return new T.MeshBasicMaterial({ map: sign })
+}
+
 function exitDoor(room: T.Group) {
   const door = joint(room, 'exit', [0, 0, 7.9])
   const jamb = material(0x515953)
@@ -120,14 +131,7 @@ function exitDoor(room: T.Group) {
   box(door, steel, [0.41, 0.986, -0.095], [0.08, 0.29, 0.03])
   box(door, steel, [0.35, 1, -0.14], [0.17, 0.028, 0.066], 0.009)
   box(door, steel, [-0.31, 2.071, -0.132], [0.32, 0.09, 0.092])
-  const sign = texture(256, 96, (ctx) => {
-    ctx.fillStyle = '#e5e4d5'
-    ctx.fillRect(0, 0, 256, 96)
-    ctx.font = 'bold 80px Arial'
-    ctx.fillStyle = '#ad3727'
-    ctx.fillText('EXIT', 36, 78)
-  })
-  const face = new T.MeshBasicMaterial({ map: sign })
+  const face = exitFace()
   const placard = mesh(door, new T.PlaneGeometry(0.46, 0.17), face, [0, 2.43, -0.1])
   placard.rotation.y = Math.PI
   box(door, jamb, [0, 2.43, -0.048], [0.49, 0.2, 0.1])

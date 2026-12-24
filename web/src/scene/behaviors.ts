@@ -10,7 +10,7 @@ import { compression, desktop, stampHome, type createDesk } from './desk'
 import { createInkMarks } from './ink'
 import { contact, type Point } from './model'
 import { createTrashOverflow } from './trashOverflow'
-import { overflowThreshold, type createPaperFeed } from './paper'
+import { overflowThreshold, workZ, type createPaperFeed } from './paper'
 import type { createProps } from './props'
 import { onStamp, restLeft, restRight, type createRitual, type Step } from './ritual'
 
@@ -48,6 +48,7 @@ export function createBehaviors(
   papers: ReturnType<typeof createPaperFeed>,
   ritual: ReturnType<typeof createRitual>,
   fixture: Fluorescent,
+  staring = false,
 ) {
   const { pose, move } = ritual
   const { head, neck, left, right } = worker
@@ -121,7 +122,21 @@ export function createBehaviors(
     active = null
   }
 
+  function* stareForever() {
+    active = 'cameraStare'
+    emitCue('cameraStareStart')
+    yield move('freeze', 0.24, {})
+    yield move('turnToLens', 0.72, { turn: 0.115, nod: -0.06, look: 0, lean: 0.04 }, 0, (t) => {
+      stare = t
+    })
+    while (true) yield move('eyeContact', 1, {})
+  }
+
   function takeBreak() {
+    if (staring) {
+      const stampedPage = ritual.phase() === 'springBack' && pose.stamp[2] === workZ
+      return stampedPage ? stareForever() : undefined
+    }
     if (fixture.needsCall()) return callMaintenance()
   }
 
@@ -545,11 +560,12 @@ export function createBehaviors(
     const request = requests[0]
     const reserved = request && needsRoom(request.kind)
     const blocked = needsRoom(active)
-    fixture.update(dt, !reduced && !blocked && !visitors.active())
-    visitors.update(dt, blocked, reduced || reserved)
+    fixture.update(dt, !reduced && !blocked && !visitors.active() && !staring)
+    visitors.update(dt, blocked, reduced || reserved || staring)
     const visitor = visitors.active()
     doorGlance = T.MathUtils.damp(doorGlance, active ? 0 : visitors.doorGlance(), 11, dt)
     trip.update(dt)
+    if (staring) return
     if (!active) {
       next -= dt
       nextIdle -= dt
