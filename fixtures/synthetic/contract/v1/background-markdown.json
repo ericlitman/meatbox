@@ -1,0 +1,645 @@
+[
+  {
+    "name": "bold with inline code",
+    "input": "**Run `make proof` before noon**",
+    "runs": [
+      {
+        "strong": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "make proof"
+          },
+          {
+            "text": " before noon"
+          }
+        ]
+      }
+    ],
+    "visible": "Run make proof before noon",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "named app links",
+    "input": "[thread](t3-thread://v2/env/thread) [code](t3code://open/1) [issue](linear://issue/MEAT-164) [notes](obsidian://open?vault=Notes) [mail](mailto:user@example.com) [app](meatbox://request/1)",
+    "runs": [
+      {
+        "link": {
+          "label": "thread",
+          "destination": "t3-thread://v2/env/thread"
+        }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "code",
+          "destination": "t3code://open/1"
+        }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "issue",
+          "destination": "linear://issue/MEAT-164"
+        }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "notes",
+          "destination": "obsidian://open?vault=Notes"
+        }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "mail",
+          "destination": "mailto:user@example.com"
+        }
+      },
+      {
+        "text": " "
+      },
+      {
+        "link": {
+          "label": "app",
+          "destination": "meatbox://request/1"
+        }
+      }
+    ],
+    "visible": "thread code issue notes mail app",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "bare urls",
+    "input": "https://www.Example.com/path, linear://issue/1! http://[::1]:7420/health",
+    "runs": [
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://www.Example.com/path"
+        }
+      },
+      {
+        "text": ", "
+      },
+      {
+        "link": {
+          "label": "linear",
+          "destination": "linear://issue/1"
+        }
+      },
+      {
+        "text": "! "
+      },
+      {
+        "link": {
+          "label": "::1",
+          "destination": "http://[::1]:7420/health"
+        }
+      }
+    ],
+    "visible": "example.com, linear! ::1",
+    "bareUrls": 3,
+    "rawIds": 0
+  },
+  {
+    "name": "invalid destinations",
+    "input": "[run](/workflows?run=1) [empty](foo:) [scheme](foo://) [bad](https:///path)",
+    "runs": [
+      {
+        "text": "[run](/workflows?run=1) [empty](foo:) [scheme](foo://) [bad](https:///path)"
+      }
+    ],
+    "visible": "[run](/workflows?run=1) [empty](foo:) [scheme](foo://) [bad](https:///path)",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "unfinished link",
+    "input": "[run](https://example.com later https://example.org",
+    "runs": [
+      {
+        "text": "[run](https://example.com later "
+      },
+      {
+        "link": {
+          "label": "example.org",
+          "destination": "https://example.org"
+        }
+      }
+    ],
+    "visible": "[run](https://example.com later example.org",
+    "bareUrls": 2,
+    "rawIds": 0
+  },
+  {
+    "name": "code and unpaired backticks",
+    "input": "`https://x.com` `unpaired https://x.com` `unpaired 0123456789abcdef0123456789abcdef`",
+    "runs": [
+      {
+        "code": "https://x.com"
+      },
+      {
+        "text": " "
+      },
+      {
+        "code": "unpaired https://x.com"
+      },
+      {
+        "text": " "
+      },
+      {
+        "code": "unpaired 0123456789abcdef0123456789abcdef"
+      }
+    ],
+    "visible": "https://x.com unpaired https://x.com unpaired 0123456789abcdef0123456789abcdef",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "nested formatting",
+    "input": "**See [docs](https://x.com) now** and *Run `make proof` now*",
+    "runs": [
+      {
+        "strong": [
+          {
+            "text": "See "
+          },
+          {
+            "link": {
+              "label": "docs",
+              "destination": "https://x.com"
+            }
+          },
+          {
+            "text": " now"
+          }
+        ]
+      },
+      {
+        "text": " and "
+      },
+      {
+        "emphasis": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "make proof"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      }
+    ],
+    "visible": "See docs now and Run make proof now",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "literal punctuation",
+    "input": "Accept: */* **/foo/** */foo/* **a ** b** *.swift and *.rs",
+    "runs": [
+      {
+        "text": "Accept: */* **/foo/** */foo/* "
+      },
+      {
+        "strong": [
+          {
+            "text": "a ** b"
+          }
+        ]
+      },
+      {
+        "text": " *.swift and *.rs"
+      }
+    ],
+    "visible": "Accept: */* **/foo/** */foo/* a ** b *.swift and *.rs",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "outer brackets",
+    "input": "[see [docs](https://x.com)] array[0 [docs](https://x.com)",
+    "runs": [
+      {
+        "text": "[see "
+      },
+      {
+        "link": {
+          "label": "docs",
+          "destination": "https://x.com"
+        }
+      },
+      {
+        "text": "] array[0 "
+      },
+      {
+        "link": {
+          "label": "docs",
+          "destination": "https://x.com"
+        }
+      }
+    ],
+    "visible": "[see docs] array[0 docs",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "raw id boundaries",
+    "input": "id 01234567-89ab-cdef-0123-456789abcdef and 0123456789abcdef0123456789abcdef and 0123456789abcdef0123456789abcde",
+    "runs": [
+      {
+        "text": "id 01234567-89ab-cdef-0123-456789abcdef and 0123456789abcdef0123456789abcdef and 0123456789abcdef0123456789abcde"
+      }
+    ],
+    "visible": "id 01234567-89ab-cdef-0123-456789abcdef and 0123456789abcdef0123456789abcdef and 0123456789abcdef0123456789abcde",
+    "bareUrls": 0,
+    "rawIds": 2
+  },
+  {
+    "name": "balanced URL punctuation",
+    "input": "See https://example.com/a(b(c)), [docs](https://x.com/long)",
+    "runs": [
+      {
+        "text": "See "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/a(b(c))"
+        }
+      },
+      {
+        "text": ", "
+      },
+      {
+        "link": {
+          "label": "docs",
+          "destination": "https://x.com/long"
+        }
+      }
+    ],
+    "visible": "See example.com, docs",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unfinished and malformed links",
+    "input": "[run](https://example.com [other](https://y.com)",
+    "runs": [
+      {
+        "text": "[run](https://example.com "
+      },
+      {
+        "link": {
+          "label": "other",
+          "destination": "https://y.com"
+        }
+      }
+    ],
+    "visible": "[run](https://example.com other",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "UUID URL and raw boundaries",
+    "input": "https://example.com/123e4567-e89b-12d3-a456-426614174000 123e4567-e89b-12d3-a456-426614174000 0123456789abcdef0123456789abcdef 0123456789abcdef0123456789abcde 0X0123456789abcdef0123456789abcdef sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef abc1234",
+    "runs": [
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/123e4567-e89b-12d3-a456-426614174000"
+        }
+      },
+      {
+        "text": " 123e4567-e89b-12d3-a456-426614174000 0123456789abcdef0123456789abcdef 0123456789abcdef0123456789abcde 0X0123456789abcdef0123456789abcdef sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef abc1234"
+      }
+    ],
+    "visible": "example.com 123e4567-e89b-12d3-a456-426614174000 0123456789abcdef0123456789abcdef 0123456789abcdef0123456789abcde 0X0123456789abcdef0123456789abcdef sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef abc1234",
+    "bareUrls": 1,
+    "rawIds": 4
+  },
+  {
+    "name": "empty label and invalid host",
+    "input": "[](https://x.com) [bad](https:///path) [bad](https://)",
+    "runs": [
+      {
+        "text": "[](https://x.com) [bad](https:///path) [bad](https://)"
+      }
+    ],
+    "visible": "[](https://x.com) [bad](https:///path) [bad](https://)",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unpaired backtick keeps later diagnostics",
+    "input": "`unpaired https://x.com and 0123456789abcdef0123456789abcdef",
+    "runs": [
+      {
+        "text": "`unpaired "
+      },
+      {
+        "link": {
+          "label": "x.com",
+          "destination": "https://x.com"
+        }
+      },
+      {
+        "text": " and 0123456789abcdef0123456789abcdef"
+      }
+    ],
+    "visible": "`unpaired x.com and 0123456789abcdef0123456789abcdef",
+    "bareUrls": 1,
+    "rawIds": 1
+  },
+  {
+    "name": "invalid matched link with URLs",
+    "input": "[run](https://a.com https://b.com)",
+    "runs": [
+      {
+        "text": "[run](https://a.com https://b.com)"
+      }
+    ],
+    "visible": "[run](https://a.com https://b.com)",
+    "bareUrls": 2,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL before closing bracket",
+    "input": "[source: https://example.com/a]",
+    "runs": [
+      {
+        "text": "[source: "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/a"
+        }
+      },
+      {
+        "text": "]"
+      }
+    ],
+    "visible": "[source: example.com]",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unfinished link before newline",
+    "input": "[run](https://example.com/x\nlater text",
+    "runs": [
+      {
+        "text": "[run](https://example.com/x\nlater text"
+      }
+    ],
+    "visible": "[run](https://example.com/x\nlater text",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unfinished link preserves later link after newline",
+    "input": "[run](https://example.com\n[other](https://y.com))",
+    "runs": [
+      {
+        "text": "[run](https://example.com\n"
+      },
+      {
+        "link": {
+          "label": "other",
+          "destination": "https://y.com"
+        }
+      },
+      {
+        "text": ")"
+      }
+    ],
+    "visible": "[run](https://example.com\nother)",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "unpaired backtick before named link",
+    "input": "`unpaired [docs](https://x.com/long)",
+    "runs": [
+      {
+        "text": "`unpaired "
+      },
+      {
+        "link": {
+          "label": "docs",
+          "destination": "https://x.com/long"
+        }
+      }
+    ],
+    "visible": "`unpaired docs",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "formatting skips links and code",
+    "input": "*See [docs](https://x.com/*) now* *Run `a*` now* **Run `a**` now**",
+    "runs": [
+      {
+        "emphasis": [
+          {
+            "text": "See "
+          },
+          {
+            "link": {
+              "label": "docs",
+              "destination": "https://x.com/*"
+            }
+          },
+          {
+            "text": " now"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "emphasis": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "a*"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "strong": [
+          {
+            "text": "Run "
+          },
+          {
+            "code": "a**"
+          },
+          {
+            "text": " now"
+          }
+        ]
+      }
+    ],
+    "visible": "See docs now Run a* now Run a** now",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "literal emphasis slash cases",
+    "input": "*src/* files *a*b c*",
+    "runs": [
+      {
+        "text": "*src/* files *a*b c*"
+      }
+    ],
+    "visible": "*src/* files *a*b c*",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "UUID suffix boundary",
+    "input": "123e4567-e89b-12d3-a456-426614174000-retry",
+    "runs": [
+      {
+        "text": "123e4567-e89b-12d3-a456-426614174000-retry"
+      }
+    ],
+    "visible": "123e4567-e89b-12d3-a456-426614174000-retry",
+    "bareUrls": 0,
+    "rawIds": 1
+  },
+  {
+    "name": "Unicode letter before bold",
+    "input": "Résumé**x** done",
+    "runs": [
+      {
+        "text": "Résumé**x** done"
+      }
+    ],
+    "visible": "Résumé**x** done",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL after non-ASCII letter",
+    "input": "詳細はhttps://example.com/run/123",
+    "runs": [
+      {
+        "text": "詳細は"
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/run/123"
+        }
+      }
+    ],
+    "visible": "詳細はexample.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "web link without two slashes",
+    "input": "[run](https:example.com) [run](http:/example.com)",
+    "runs": [
+      {
+        "text": "[run](https:example.com) [run](http:/example.com)"
+      }
+    ],
+    "visible": "[run](https:example.com) [run](http:/example.com)",
+    "bareUrls": 0,
+    "rawIds": 0
+  },
+  {
+    "name": "repeated www prefix",
+    "input": "https://www.www.example.com/a",
+    "runs": [
+      {
+        "link": {
+          "label": "www.example.com",
+          "destination": "https://www.www.example.com/a"
+        }
+      }
+    ],
+    "visible": "www.example.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL as label",
+    "input": "[https://example.com](https://valid.example)",
+    "runs": [
+      {
+        "link": {
+          "label": "https://example.com",
+          "destination": "https://valid.example"
+        }
+      }
+    ],
+    "visible": "https://example.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL as label in outer bracket",
+    "input": "[see [https://example.com](https://valid.example)",
+    "runs": [
+      {
+        "text": "[see "
+      },
+      {
+        "link": {
+          "label": "https://example.com",
+          "destination": "https://valid.example"
+        }
+      }
+    ],
+    "visible": "[see https://example.com",
+    "bareUrls": 1,
+    "rawIds": 0
+  },
+  {
+    "name": "bare URL ending in a slash inside bold",
+    "input": "**Docs: https://example.com/docs/**",
+    "runs": [
+      {
+        "text": "**Docs: "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/docs/"
+        }
+      },
+      {
+        "text": "**"
+      }
+    ],
+    "visible": "**Docs: example.com**",
+    "bareUrls": 1,
+    "rawIds": 0
+  }
+]
