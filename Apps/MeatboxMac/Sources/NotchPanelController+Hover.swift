@@ -72,8 +72,7 @@ extension NotchPanelController {
             return point.x >= frame.minX && point.x < frame.maxX &&
                 point.y > frame.minY && point.y <= frame.maxY
         }
-        let showingMark = panel.isVisible && !hideCollapsed &&
-            (surface.page == .collapsed || surface.detached)
+        let showingMark = panel.isVisible && !hideCollapsed && !attachedOpen
         if showingMark, screens.count > 1, let display, panel.screen != display {
             position(underPointer: display)
         }
@@ -81,12 +80,12 @@ extension NotchPanelController {
         var zone: UInt32?
         if let display, display.notch.hotZoneContains(point) {
             zone = display.displayID?.uint32Value
-        } else if surface.page == .collapsed, !hideCollapsed, overBody {
+        } else if showingMark, overBody {
             zone = panel.screen?.displayID?.uint32Value
         }
         let startable = event?.type == .mouseMoved || event == nil && hover.isDwelling(in: zone)
         let ready = startable && hoverEnabled && NSEvent.pressedMouseButtons == 0 &&
-            surface.page == .collapsed && !surface.detached &&
+            !attachedOpen && (!surface.detached || detachedWindowVisible) &&
             surface.workspace.coordinator?.locked != true
         apply(hover.pointer(zone: zone, overBody: overBody, ready: ready))
     }
@@ -107,7 +106,7 @@ extension NotchPanelController {
                 guard !Task.isCancelled else { return }
                 trackPointer()
                 guard !Task.isCancelled else { return }
-                apply(hover.elapsed())
+                apply(hover.elapsed(detached: surface.detached))
             }
         case .cancel:
             hoverTask?.cancel()
@@ -116,19 +115,26 @@ extension NotchPanelController {
         case .dismiss:
             dismiss()
         case let .expand(display):
-            guard let target = NSScreen.screens
-                .first(where: { $0.displayID?.uint32Value == display })
-            else {
-                cancelHover()
-                return
-            }
-            screen = target
-            let workspace = surface.workspace
-            let page = workspace.count.isZero || workspace.store == nil
-                ? surface.destination : .peek
-            surface.heavyAttachmentsReady = false
-            surface.navigate(page)
-            position()
+            expand(on: display)
+        case .raise:
+            cancelHover()
+            raiseDetached()
         }
+    }
+
+    private func expand(on display: UInt32) {
+        guard let target = NSScreen.screens
+            .first(where: { $0.displayID?.uint32Value == display })
+        else {
+            cancelHover()
+            return
+        }
+        screen = target
+        let workspace = surface.workspace
+        let page = workspace.count.isZero || workspace.store == nil
+            ? surface.destination : .peek
+        surface.heavyAttachmentsReady = false
+        surface.navigate(page)
+        position()
     }
 }

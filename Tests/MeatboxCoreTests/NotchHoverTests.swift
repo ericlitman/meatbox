@@ -4,7 +4,7 @@ import Testing
 struct NotchHoverTests {
     enum Input {
         case pointer(UInt32?, overBody: Bool = false, ready: Bool = true)
-        case elapsed, reset
+        case elapsed, elapsedDetached, reset
     }
 
     @Test func transitions() {
@@ -29,6 +29,8 @@ struct NotchHoverTests {
             [(enter, dwell), (other, dwell), (.elapsed, .expand(2))],
             [(enter, dwell), (.elapsed, .expand(1)), (.reset, .none), (enter, .none),
              (leave, .none), (enter, dwell)],
+            [(enter, dwell), (.elapsedDetached, .raise), (enter, .none), (leave, .none),
+             (.elapsedDetached, .none), (enter, dwell)],
         ]
         for steps in cases {
             var hover = NotchHover()
@@ -38,7 +40,9 @@ struct NotchHoverTests {
                 case let .pointer(zone, overBody, ready):
                     effect = hover.pointer(zone: zone, overBody: overBody, ready: ready)
                 case .elapsed:
-                    effect = hover.elapsed()
+                    effect = hover.elapsed(detached: false)
+                case .elapsedDetached:
+                    effect = hover.elapsed(detached: true)
                 case .reset:
                     hover.reset()
                     effect = .none

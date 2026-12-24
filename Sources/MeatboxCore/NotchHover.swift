@@ -1,6 +1,6 @@
 public struct NotchHover: Equatable, Sendable {
     public enum Effect: Equatable, Sendable {
-        case none, wait(Duration), cancel, expand(UInt32), dismiss
+        case none, wait(Duration), cancel, expand(UInt32), raise, dismiss
     }
 
     private enum Phase: Equatable, Sendable {
@@ -52,8 +52,11 @@ public struct NotchHover: Equatable, Sendable {
         }
     }
 
-    public mutating func elapsed() -> Effect {
+    public mutating func elapsed(detached: Bool) -> Effect {
         switch phase {
+        case .dwelling where detached:
+            phase = .idle
+            return .raise
         case let .dwelling(display):
             phase = .open(display)
             return .expand(display)
