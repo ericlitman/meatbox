@@ -35,7 +35,9 @@ struct IOSDecisionControlsView: View {
         Group {
             SuggestedReplies(steps: spec.suggestedNextSteps ?? [], text: draft.replyText)
             UnifiedNoteField(text: draft.replyText, hint: spec.promptHint).decisionBoundary()
-            draft.shelf(files: files)
+            if files != nil {
+                draft.shelf(files: files)
+            }
             if spec.allowWrapUp == true {
                 Toggle("Wrap up", isOn: draft.flag("wrapUp")).frame(minHeight: 44)
             }

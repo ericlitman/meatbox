@@ -58,7 +58,7 @@ public typealias PublisherId = Identifier<PublisherBrand>
 public enum AttemptBrand {}
 public typealias AttemptId = Identifier<AttemptBrand>
 
-public struct IdempotencyKey: ContractString {
+public struct IdempotencyKey: ContractString, Hashable {
     public let stringValue: String
 
     public init(_ value: String) throws {

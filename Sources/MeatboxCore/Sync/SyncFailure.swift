@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 
 public enum SyncFailure: Equatable, Sendable {
@@ -9,7 +10,7 @@ public enum SyncFailure: Equatable, Sendable {
 
     init(_ error: any Error, endpoint: URL?) {
         switch error {
-        case URLError.notConnectedToInternet:
+        case URLError.notConnectedToInternet, CKError.networkUnavailable, CKError.networkFailure:
             self = .noNetwork
         case InboxError.rejected(401, _), URLError.userAuthenticationRequired:
             self = .unauthorized

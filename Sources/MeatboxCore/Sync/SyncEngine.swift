@@ -8,9 +8,10 @@ public actor SyncEngine {
     public nonisolated let drafts: DraftFileStore
     public nonisolated let draftSync: DraftSyncCoordinator?
     private let account: AccountDirectory
-    private let transport: any InboxTransport
+    let transport: any InboxTransport
+    let forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)?
     private let file: URL
-    private var cache: InboxCache
+    private(set) var cache: InboxCache
     private(set) var freshness: SyncFreshness
     private var failure: SyncFailure?
     private var syncing = false
@@ -21,14 +22,16 @@ public actor SyncEngine {
     }
 
     public init(
-        account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true
+        account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true,
+        forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
     ) throws {
         try self.init(account: account, transport: transport, settleOutgoing: settleOutgoing,
-                      draftUploadDelay: .seconds(1))
+                      forgetRelayed: forgetRelayed, draftUploadDelay: .seconds(1))
     }
 
     init(
         account: AccountDirectory, transport: any InboxTransport, settleOutgoing: Bool = true,
+        forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil,
         draftUploadDelay: Duration,
         sleep: @escaping @Sendable (Duration) async throws
             -> Void = { try await Task.sleep(for: $0) }
@@ -36,6 +39,7 @@ public actor SyncEngine {
         guard transport.accountId == account.accountId else { throw InboxError.wrongAccount }
         self.account = account
         self.transport = transport
+        self.forgetRelayed = (transport as? any RelayTransport)?.forget ?? forgetRelayed
         let store = DraftFileStore(account: account)
         drafts = store
         draftSync = (transport as? any DraftTransport).map {
@@ -86,7 +90,7 @@ public actor SyncEngine {
         cache = saved
     }
 
-    private func commit(now: Date = Date(), _ change: (inout InboxCache) throws -> Void) throws {
+    func commit(now: Date = Date(), _ change: (inout InboxCache) throws -> Void) throws {
         try account.coordinated {
             var next = try diskCache() ?? cache
             try change(&next)
@@ -96,7 +100,7 @@ public actor SyncEngine {
         }
     }
 
-    private func settleAskBacks() throws {
+    func settleAskBacks() throws {
         let settled = drafts.settle(cache.pendingAskBackSettlements)
         guard !settled.isEmpty else { return }
         try commit { $0.pendingAskBackSettlements.removeAll(where: settled.contains) }
@@ -142,6 +146,7 @@ public actor SyncEngine {
 
     func enqueue(_ pending: PendingSubmission, request: DecisionRequest) throws {
         guard !pending.isPermission else { throw InboxError.invalidAction("live confirmation") }
+        guard relay == nil || !pending.hasFiles else { throw InboxError.invalidAction("files") }
         try commit { next in
             guard next.requests[pending.requestId] == request, pending.requestId.isPathSegment,
                   request.authority.recipientId == account.accountId,
@@ -161,12 +166,18 @@ public actor SyncEngine {
         syncing = true
         defer { release() }
         try commit { next in
-            guard next.requests[pending.requestId] == request, next.journal.isEmpty
-            else { throw InboxError.invalidAction("live confirmation") }
+            guard next.requests[pending.requestId] == request, next.journal.allSatisfy({
+                next.relayed.contains($0.key) && $0.requestId != pending.requestId
+            }) else { throw InboxError.invalidAction("live confirmation") }
             next.journal.append(pending)
+            if relay != nil {
+                next.markRelayed(pending.key)
+            }
         }
         do {
-            if let rejection = try await submit(pending) {
+            if let relay {
+                try await relay.send(pending)
+            } else if let rejection = try await submit(pending) {
                 throw rejection
             }
         } catch {
@@ -190,6 +201,10 @@ extension SyncEngine {
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
             try commit { next in
+                guard !next.relayed.contains(pending.key) else {
+                    next.settle(pending, code: nil)
+                    return next.refetch()
+                }
                 try next.accept(receipt, for: pending)
                 if case let .askBack(question, anchors, _) = pending.operation {
                     next.pendingAskBackSettlements.append(
@@ -250,16 +265,18 @@ extension SyncEngine {
             }
             repeat {
                 var replayed: Set<RequestId> = []
-                while outgoing, let pending = cache.journal.first {
+                while outgoing, let pending = cache.journal.first(where: { !awaitsMac($0) }) {
                     try Task.checkCancellation()
                     try await replay(pending)
                     replayed.insert(pending.requestId)
                 }
+                let settled = try await outgoing ? relayReplies() : []
                 try await pull()
                 if outgoing {
+                    try await settleRelayed(settled)
                     try await uploadDrafts(replayed: replayed)
                 }
-            } while outgoing && !cache.journal.isEmpty
+            } while outgoing && cache.journal.contains(where: { !awaitsMac($0) })
             try account.coordinated {
                 cache = try diskCache() ?? cache
                 let rows = InboxOrdering.project(cache, freshness: .live)[.toAnswer]
@@ -273,25 +290,6 @@ extension SyncEngine {
         }
     }
 
-    private func uploadDrafts(replayed: Set<RequestId>) async throws {
-        guard let draftSync else { return }
-        for (id, request) in cache.requests {
-            try Task.checkCancellation()
-            do {
-                let revision = request.revision.revision
-                if replayed.contains(id) || request.revision.state != .open {
-                    try await draftSync.sync(id, revision: revision)
-                } else {
-                    try await draftSync.syncIfSettled(id, revision: revision)
-                }
-            } catch let error as CancellationError {
-                throw error
-            } catch {
-                try Task.checkCancellation()
-            }
-        }
-    }
-
     private func replay(_ pending: PendingSubmission) async throws {
         if pending.isPermission {
             try commit { $0.reject(pending, code: "confirmation_required", winner: nil) }
@@ -299,7 +297,12 @@ extension SyncEngine {
             try commit { $0.reject(pending, code: "unsupported_schema", winner: nil) }
         } else {
             try await restage(pending)
-            _ = try await submit(pending)
+            if let relay {
+                try await relay.send(pending)
+                try commit { $0.markRelayed(pending.key) }
+            } else {
+                _ = try await submit(pending)
+            }
         }
     }
 
@@ -374,25 +377,5 @@ extension SyncEngine {
         let endpoint = await (transport as? HTTPInboxTransport)?.endpoint
         failure = SyncFailure(error, endpoint: endpoint)
         freshness = cache.cursor == nil ? .unavailable : .stale
-    }
-
-    private func restage(_ pending: PendingSubmission) async throws {
-        guard let uploads = transport as? any ScreenshotTransport,
-              let project = cache.requests[pending.requestId]?.identity.projectId else { return }
-        for digest in pending.screenshots where (try? drafts.screenshot(digest)) != nil {
-            do {
-                _ = try await uploads.uploadScreenshot(digest, project: project, from: drafts)
-            } catch {
-                switch error {
-                case InboxError.rejected(408, _), InboxError.rejected(429, _),
-                     InboxError.rejected(500..., _):
-                    throw error
-                case let failure as URLError where ![.badServerResponse, .badURL]
-                    .contains(failure.code):
-                    throw error
-                default: break
-                }
-            }
-        }
     }
 }

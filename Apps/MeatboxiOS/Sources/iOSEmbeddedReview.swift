@@ -73,6 +73,7 @@ extension IOSRequestReaderView {
                                            account: store.engine.drafts.account.accountId,
                                            online: store.freshness == .live, revoked: false),
                 actions: InboxActionController(engine: store.engine),
+                relayed: store.engine.relaysAnswers,
                 refresh: { try await store.refresh() },
                 reload: { try await store.reload() },
                 answered: {

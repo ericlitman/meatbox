@@ -100,6 +100,7 @@ extension IOSAppCoordinator {
 
     func activateCloudAlerts() async {
         guard !showsSample else { return }
+        await openCloudInbox()
         await cloudAlerts.activate()
         await notifications?.refreshStatus()
     }
@@ -150,6 +151,7 @@ private struct InboxRoot: View {
                 await app.browse()
             }
         }
+        .task(id: app.awaitsCloudInbox) { await app.awaitCloudInbox() }
         .sheet(isPresented: $app.settings) {
             IOSSettingsSheet(app: app)
                 .environment(\.palette, palette)

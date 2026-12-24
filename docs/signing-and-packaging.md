@@ -129,6 +129,29 @@ CloudKit Console before you distribute a build. In GitHub Actions, set the repos
 `MEATBOX_ICLOUD_CONTAINER`, and the workflows select these files and the Production environment.
 With the container empty, the apps do not use CloudKit.
 
+## Read and answer through iCloud
+
+An iPhone that is not paired with a server uses the same container to read the inbox and send
+answers, permission decisions included. No extra setting is needed. The iPhone creates the `Inbox`
+zone in the private database. While that zone exists, the running Mac app checks it every two
+seconds, copies the account that it has open into it, and submits waiting answers to the server. A
+paired iPhone uses its direct connection only.
+
+The zone holds two record types. No query index is needed.
+
+| Record | Name | Fields |
+| --- | --- | --- |
+| `Inbox` | SHA-256 of the account ID | `cursor` and `configVersion` (Int64), `copy` (Asset) |
+| `Answer` | `ans-` and the SHA-256 of the idempotency key | `account` (String), `submission` and `reply` (encrypted Bytes) |
+
+CloudKit Production does not create record types. Before you distribute a build, run a development
+build, answer one question from an unpaired iPhone and let the Mac app deliver it, so that every
+field exists. Then deploy the schema to Production in CloudKit Console, and answer one question on
+a Production build.
+
+Attached images, briefs, media and reply files need a paired iPhone. If the server has its own APNs
+key, the Mac app sends no iCloud alerts, so an iPhone that uses only iCloud gets none.
+
 ## T3 delivery on Mac
 
 Enable Keychain Sharing for the signed Mac target. Select `MeatboxMacSigned.entitlements`

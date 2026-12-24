@@ -172,7 +172,8 @@ struct StatusPill: View {
         case .received: ("checkmark.circle", palette.received)
         case .conflict, .unavailable: ("exclamationmark.triangle", palette.problem)
         case .open, .update: ("exclamationmark.triangle", palette.attention)
-        case .reply, .agent, .pending, .correction, .question, .confirmation, .expired:
+        case .reply, .agent, .pending, .correction, .question, .confirmation, .waitingForMac,
+             .expired:
             ("clock", palette.metadata)
         case .reference, .retired, .cancelled, .replaced, .handled: ("archivebox", palette.metadata)
         }

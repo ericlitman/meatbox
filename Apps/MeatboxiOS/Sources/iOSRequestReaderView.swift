@@ -254,7 +254,8 @@ extension IOSRequestReaderView {
         if sending {
             ProgressView("Sending")
         } else if pending, correcting {
-            Label(InboxStatus.correction.rawValue, systemImage: "clock")
+            let status = RequestDetailPresentation(request, cache: store.cache).status
+            Label(status.rawValue, systemImage: "clock")
         }
     }
 
@@ -274,7 +275,9 @@ extension IOSRequestReaderView {
             UnifiedNoteField(text: draft.replyText, spec: spec).disabled(!editable)
                 .decisionBoundary(spec.noteRequired == true || embeds)
             ChoiceEvidenceSection(layout: layout, evidence: attachment)
-            draft.shelf(files: files).disabled(!editable)
+            if files != nil {
+                draft.shelf(files: files).disabled(!editable)
+            }
         } else if editable, !correcting, kind != .permission, kind != .response {
             DisclosureGroup("Private note") {
                 TextField("Private note", text: draft.text(\.generalNote), axis: .vertical)

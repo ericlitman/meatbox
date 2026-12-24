@@ -310,6 +310,7 @@
     public final class AccountSessionManager {
         public private(set) var inbox: InboxStore?
         public private(set) var transport: HTTPInboxTransport?
+        public private(set) var activeTransport: (any InboxTransport)?
         private let root: URL
         private let credentials: any CredentialStore
 
@@ -318,13 +319,28 @@
             self.credentials = credentials
         }
 
-        public func activate(_ id: AccountId, endpoint: URL, key: String) async throws {
+        public func activate(
+            _ id: AccountId, endpoint: URL, key: String,
+            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
+        ) async throws {
+            try close()
+            let client = try HTTPInboxTransport(endpoint: endpoint,
+                                                account: AccountDirectory(root: root,
+                                                                          accountId: id),
+                                                publicKeyEd25519: key, credentials: credentials)
+            try await activate(id, transport: client, forgetRelayed: forgetRelayed)
+        }
+
+        public func activate(
+            _ id: AccountId, transport client: any InboxTransport,
+            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
+        ) async throws {
             try close()
             let account = AccountDirectory(root: root, accountId: id)
-            let client = try HTTPInboxTransport(endpoint: endpoint, account: account,
-                                                publicKeyEd25519: key, credentials: credentials)
-            let store = try InboxStore(engine: SyncEngine(account: account, transport: client))
-            transport = client
+            let store = try InboxStore(engine: SyncEngine(account: account, transport: client,
+                                                          forgetRelayed: forgetRelayed))
+            transport = client as? HTTPInboxTransport
+            activeTransport = client
             inbox = store
             try await store.reload()
         }
@@ -359,6 +375,7 @@
                 Task { await transport.stop() }
             }
             transport = nil
+            activeTransport = nil
         }
 
         public func revoke(_ id: AccountId) throws {
