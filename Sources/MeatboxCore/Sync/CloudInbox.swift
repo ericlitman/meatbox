@@ -311,17 +311,10 @@ public actor CloudInboxTransport: RelayTransport, PushInboxTransport, LiveSyncTr
     }
 
     public func waitForPublications(
-        connectionId _: String, cursor: UInt64, seenSeq _: UInt64, configVersion: UInt64?,
-        waitSeconds: Int
+        connectionId _: String, cursor _: UInt64, seenSeq _: UInt64, configVersion _: UInt64?,
+        waitSeconds _: Int
     ) async throws -> [LivePublication]? {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(waitSeconds))
-        repeat {
-            try await Task.sleep(for: .seconds(2))
-            let header = try await inbox.header(for: account)
-            if header.cursor > cursor || header.configVersion > configVersion ?? 0 {
-                break
-            }
-        } while ContinuousClock.now < deadline
+        try await Task.sleep(for: .seconds(2))
         return []
     }
 
