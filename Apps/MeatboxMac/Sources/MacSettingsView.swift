@@ -233,7 +233,8 @@ struct MacSettingsView: View {
         let managed = UserDefaults.standard.string(forKey: "managedAccount")
         let health = integration.health(
             serverHost: workspace.current?.endpoint.serverHost ?? "server",
-            serverCommand: managed == workspace.current?.id.stringValue ? nil : "meatbox setup t3"
+            serverCommand: managed == workspace.current?.id.stringValue
+                ? nil : "\(LinkedHostSetup.binary) setup t3"
         )
         Text(connected ? health.summary : integration.state.rawValue)
         if integration.operating {

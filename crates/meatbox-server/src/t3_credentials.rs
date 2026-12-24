@@ -75,6 +75,18 @@ pub(crate) fn system(_: &str) -> std::io::Result<Option<Grant>> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn system(account: &str) -> std::io::Result<Option<Grant>> {
+    match (protected_keychain(account), login_keychain(account)) {
+        (Ok(protected), Ok(login)) => Ok(protected
+            .into_iter()
+            .chain(login)
+            .max_by_key(|grant| grant.expires_at)),
+        (Ok(Some(grant)), Err(_)) | (Err(_), Ok(Some(grant))) => Ok(Some(grant)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn protected_keychain(account: &str) -> std::io::Result<Option<Grant>> {
     use security_framework::passwords::{generic_password, PasswordOptions};
     let mut options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, account);
     options.use_protected_keychain();
@@ -83,7 +95,7 @@ pub(crate) fn system(account: &str) -> std::io::Result<Option<Grant>> {
         Ok(bytes) => Grant::read(zeroize::Zeroizing::new(bytes).as_slice())
             .map(Some)
             .ok_or(std::io::ErrorKind::InvalidData.into()),
-        Err(e) if matches!(e.code(), -25300 | -34018) => login_keychain(account),
+        Err(e) if matches!(e.code(), -25300 | -34018) => Ok(None),
         Err(_) => Err(std::io::ErrorKind::PermissionDenied.into()),
     }
 }

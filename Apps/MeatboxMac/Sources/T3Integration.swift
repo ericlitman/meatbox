@@ -151,7 +151,7 @@ final class MacT3Integration {
     private func run(_ action: Action, owner: HTTPInboxTransport, file: URL) async throws {
         let server = try await T3Discovery.discover()
         if action == .uninstall, let account = owner.accountId {
-            try? store.delivery(nil, server: server, account: account)
+            try store.delivery(nil, server: server, account: account)
         }
         guard let grant = try store.read(server) else {
             state = pending.isEmpty ? .disconnected : .pending
