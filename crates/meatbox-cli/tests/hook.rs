@@ -763,6 +763,17 @@ fn the_rule_file_belongs_to_the_user_once_they_change_it() {
     assert_eq!(status(&home, "uninstall"), "preserved");
     assert_eq!(home.read(rule), "Edited.");
 
+    let mut home = Home::new();
+    let work = home.path(".claude-work");
+    home.env = vec![("CLAUDE_CONFIG_DIR", work.to_str().unwrap().into())];
+    home.run(&["install"]);
+    home.env.clear();
+    home.run(&["install"]);
+    assert_eq!(status(&home, "uninstall"), "removed");
+    for name in [".claude-work/rules/meatbox.md", rule] {
+        assert!(!home.path(name).exists(), "{name}");
+    }
+
     let home = Home::new();
     home.write(rule, "Foreign.");
     home.write(".local/share/meatbox/skills/meatbox/SKILL.md", "Mine.");

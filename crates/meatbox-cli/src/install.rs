@@ -81,10 +81,8 @@ fn absent(path: &Path) -> Result<bool> {
     }
 }
 
-fn install_rule(record: &Path, prior: &mut Installation) -> Result<Value> {
-    let path = settings::claude_config_dir()
-        .ok_or("Missing HOME")?
-        .join("rules/meatbox.md");
+fn install_rule(home: &Path, record: &Path, prior: &mut Installation) -> Result<Value> {
+    let path = home.join(".claude/rules/meatbox.md");
     let content = format!("{RULE_LINE}\n");
     let rule = RuleRecord {
         path: path.clone(),
@@ -142,7 +140,7 @@ pub fn apply(remove: bool) -> Result<Value> {
     let mut rule = if remove {
         remove_rule(&mut prior)
     } else if detected.contains(&Harness::Claude) {
-        install_rule(&path, &mut prior)
+        install_rule(&home, &path, &mut prior)
     } else {
         Ok(json!({"status": "skipped_not_installed"}))
     }

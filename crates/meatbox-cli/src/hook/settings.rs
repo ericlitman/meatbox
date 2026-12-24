@@ -110,7 +110,7 @@ impl Harness {
     }
 }
 
-pub(crate) fn claude_config_dir() -> Option<PathBuf> {
+fn claude_config_dir() -> Option<PathBuf> {
     env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
