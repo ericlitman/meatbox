@@ -96,8 +96,9 @@ after a stale response. A staged revision stays private. Use its new revision an
 details to connect the return route. The CLI equivalent is
 `meatbox revise <id> --expected-revision <n> --file update.json [--reply-to-event <id>]`.
 
-For `cancel`, pass the original `context`, `requestId`, the current `baseRevision` and a
-nonblank `reason`. Optionally pass `replacementRequestId` to mark the request `superseded`
+`cancel` closes a `staged`, `open`, `waitingForReply` or `reference` request and records
+`cancelled` by default. Pass the original `context`, `requestId`, the current `baseRevision` and
+a nonblank `reason`. Optionally pass `replacementRequestId` to mark the request `superseded`
 with an owned replacement in the same thread and project, or set `handledElsewhere` to true
 when the decision was made outside Meatbox. Do not combine `replacementRequestId` with
 `handledElsewhere: true`. Cancelling retires pending delivery events and leaves staged
@@ -132,8 +133,8 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
 and digests of the form `sha256:` followed by 64 lowercase hex digits. Revisions start at 1.
 Supply a change summary on later revisions. The core computes the canonical content digest.
-Interactive decisions require an [originating conversation](../SKILL.md#return-to-the-originating-thread).
-Use `presentation.threadUrl` or a verified conversation link on the return route.
+Set the [originating conversation](delivery.md#conversation-link) with `presentation.threadUrl`
+or a verified conversation link on the return route.
 The link does not affect the schema 1 content digest. Replace example links before publishing.
 An `artifact` may omit the link. For headless `meatbox ready` reports, **Talk it through**
 can start a T3 discussion on demand and save the link.
@@ -174,6 +175,7 @@ before setting `blindSafe`.
 Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 
 - **choice** requires `choices[]` (at least two), `allowCustomResponse`, `optionalScopes[]`.
+  `optionalScopes[]` holds optional additions to a choice.
   Optional fields are `recommendedChoiceId`, `wrapUpChoiceId`, `noteRequired` and
   [`comparisonManifest`](#visual-evidence). Each choice has `id`, `label`, `effect`,
   `attachmentIds?[]`, `requiresFullCoverage?` and optional `nonBindingEstimate` with `priceRange?`,
@@ -188,7 +190,7 @@ Use `advisoryDecision` authority except where specified. Arrays use `[]` below.
 - **subset** takes `measurementTime`, `baseline`, `target`, `maximumGain`, `maximumIsUpperBound`,
   `sharedBlocksNote?`, `exclusions?[]`, `permittedAction` (`recheck`) and `items[]`. Items have
   `id`, `paths[]`, `estimatedGain`, `survives`, `recovery`. Use a decimal string `value` and
-  matching `unit` for every quantity.
+  matching `unit` for every quantity. A subset permits only a recheck.
 - **rank** and **rate** share `sourceRevision`, `blind`, `completion` (`all` or `allowEarlyStop`)
   and `permittedExceptions[]`. A study item has `id`, `displayLabel`, `attachmentId` and
   `attachmentDigest`. Rank adds `allowNoPreference` and `sets[]` of `id` and `variants[]`
@@ -274,6 +276,21 @@ meatbox connect t3 [--webhook-url <url>] [--conversation <id>] [--publish <id> -
 meatbox listen [--project <project>] [--conversation <id>] [--exec <cmd...> | --jsonl] [--lease-seconds <n>] [--once]
 ```
 
+`meatbox example` prints a [complete record](#complete-record). A decision written entirely as
+flags:
+
+```sh
+meatbox ask -p demo --thread-url "$THREAD_URL" --question 'How often should we report?' \
+  --choice 'd:Daily:Send a report each day' --choice 'w:Weekly:Send one every Friday' \
+  --recommend d --scope 'Include charts' --note-required \
+  --issue 'DEMO-12|Report cadence|https://example.com/issues/12' \
+  --pr 'demo/charts#42|https://example.com/pull/42' \
+  --if-wrong 'Weekly reports could hide a one-day outage.' \
+  --to-undo 'Change the schedule in Settings.'
+```
+
+Set `THREAD_URL` to the originating conversation, or omit the flag in a verified T3 thread.
+
 For choices, repeat `--choice ID:LABEL[:EFFECT]`. If omitted, the effect defaults to the label.
 Use `--recommend ID` for one choice. Repeat `--scope LABEL` for add-ons. Labels appear verbatim.
 Each source has `kind` (`issue` or `pullRequest`), `label`, optional `title` and an HTTPS `url`.
@@ -309,7 +326,7 @@ each cap as `CURRENCY:AMOUNT`, such as `USD:6.00`. A grant requires `--expires-a
 with the exact expiry in the hashed manifest. Other requests can use `--expires-in <seconds>`.
 
 Use `--owner` to reuse a standalone consumer. Use `--poll` to return immediately or `--wait`
-to block for the first event. In T3, follow the [return setup](../SKILL.md#in-a-t3-thread)
+to block for the first event. In T3, follow the [return setup](t3.md#connect-a-staged-request)
 once per conversation. `publish --webhook-url` on a T3 conversation runs only in the owning
 thread. If submission status is unknown, the error carries `idempotencyKey`. If a step fails
 after the server created the request, the error also carries `requestId`. Retry with
