@@ -10,6 +10,7 @@ import { createCharacter } from './character'
 import { createDesk } from './desk'
 import { createProps } from './props'
 import { createPointOfView } from './pointOfView'
+import { createQuake } from './quake'
 import { createRoom } from './room'
 
 type Soundscape = ReturnType<typeof createSoundscape>
@@ -46,6 +47,7 @@ declare global {
       getPuddleOpacity(): number
       spawnPapers(count: number): void
       setClock(minute: 19 | 20, second: number): void
+      shove(ax: number, az: number): void
       advance(seconds: number): void
       resume(): void
     }
@@ -70,6 +72,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const ritual = createRitual(desk, papers)
   const director = createBehaviors(scene, camera, worker, desk, props, papers, ritual, fixture)
   onCue((cue) => audio.play(cue, director.active()))
+  const quake = createQuake(camera, worker, desk, props, papers, director, ritual.pose)
   const actor = createPerformance(worker, dim)
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const pov = createPointOfView(canvas, camera, worker, motion, render)
@@ -88,8 +91,10 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
       frames++
       clock.update(dt)
       papers.update(dt, director.active() !== 'foreheadDesk')
-      ritual.update(dt, director.schedule(dt, motion.matches), director.takeBreak)
+      const episode = director.schedule(dt, motion.matches)
+      ritual.update(quake.interrupts() ? 0 : dt, episode, director.takeBreak)
       director.updateWreckage(dt)
+      quake.update(dt)
       pov.update(dt)
       actor.update(frames * dt, ritual.phase())
     }
@@ -97,9 +102,10 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
 
   function render() {
     ritual.draw()
-    actor.draw(ritual.pose, frames * dt, ritual.phase(), motion.matches)
+    actor.draw(quake.seat(), frames * dt, ritual.phase(), motion.matches)
     worker.speak(getSpeechLevel())
     director.draw(frames * dt)
+    quake.draw()
     actor.startle(pov.startleAge())
     pov.draw()
     renderer.render(scene, pov.camera)
@@ -183,6 +189,7 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
         clock.setClock(minute, second)
         render()
       },
+      shove: quake.shove,
       advance(seconds) {
         if (!Number.isFinite(seconds) || seconds < 0) return
         manual = true
@@ -204,5 +211,5 @@ export function createScene(canvas: HTMLCanvasElement, audio: Soundscape) {
   const observer = new ResizeObserver(resize)
   observer.observe(canvas)
   canvas.addEventListener('webglcontextrestored', render)
-  return { scene, camera: pov.camera, worker, props, desk, render }
+  return { scene, camera: pov.camera, worker, props, desk, render, shove: quake.shove }
 }

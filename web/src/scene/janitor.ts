@@ -66,10 +66,12 @@ type Debris = {
   mesh: T.Mesh
   shadow: T.Mesh
   flat: boolean
+  readonly loose: boolean
   sweep?(): void
   collect(): void
 }
 
+const coolerReach = -1.95
 const frontRoute: Stop[] = [...hallway, [-1.97, -0.83], [-1.66, 1.14]]
 
 function approachRoute([x, z]: Stop) {
@@ -126,12 +128,19 @@ export function createJanitor(
         mesh: cup.ball,
         shadow: cup.shadow,
         flat: false,
+        get loose() {
+          return cup.strayed && cup.ball.position.z > coolerReach
+        },
+        sweep: () => {
+          cup.swept = true
+        },
         collect: () => water.collect(cup),
       })),
       ...airplanes.wreckage.map((craft) => ({
         mesh: craft.plane,
         shadow: craft.shadow,
         flat: true,
+        loose: true,
         sweep: craft.sweep,
         collect: () => airplanes.collect(craft),
       })),
@@ -142,20 +151,18 @@ export function createJanitor(
       const seed = pending.shift()
       const center = seed?.mesh.position ?? new T.Vector3(0.96, 0.04, -2.22)
       const cluster = [seed]
-      while (
-        !seed?.flat && pending.length && !pending[0].flat &&
-        pending[0].mesh.position.x - center.x < 0.235 &&
-        Math.abs(pending[0].mesh.position.z - center.z) < 0.35
-      ) {
-        cluster.push(pending.shift())
-      }
+      const together = ({ loose, mesh }: Debris) =>
+        !seed?.loose && !loose &&
+        Math.abs(mesh.position.x - center.x) < 0.235 &&
+        Math.abs(mesh.position.z - center.z) < 0.35
+      while (pending.length && together(pending[0])) cluster.push(pending.shift())
       cluster.sort((a, b) => (b?.mesh.position.z ?? 0) - (a?.mesh.position.z ?? 0))
-      const spots = cluster.map((item) => item?.mesh.position ?? center)
+      let spots = cluster.map((item) => item?.mesh.position ?? center)
       const offset = (x: number, z: number) => new T.Vector3(x, 0, z).applyAxisAngle(up, direction)
       function approach(): Stop {
-        direction = seed?.flat ? sweepAngle(center) : 0
+        direction = seed?.loose ? sweepAngle(center) : 0
         const at = offset(-0.412, 0.41).add(center)
-        return [at.x, seed?.flat ? at.z : Math.min(-1.61, spots[0].z + 0.41)]
+        return [at.x, seed?.loose ? at.z : Math.min(-1.61, spots[0].z + 0.41)]
       }
       const next = approach()
       const path = approachRoute(next)
@@ -169,7 +176,14 @@ export function createJanitor(
         yield* walk(rig, 'reposition', [stop, ...out, ...back, next])
       }
       stop = next
-      seed?.sweep?.()
+      for (const item of cluster.slice(1)) {
+        if (!item || together(item)) continue
+        cluster.splice(cluster.indexOf(item), 1)
+        pending.push(item)
+      }
+      pending.sort((a, b) => a.mesh.position.x - b.mesh.position.x)
+      spots = cluster.map((item) => item?.mesh.position ?? center)
+      for (const item of cluster) item?.sweep?.()
       const target = approach()
       if (Math.hypot(target[0] - stop[0], target[1] - stop[1]) > 0.14) {
         yield* walk(rig, 'followPaper', [stop, target])
