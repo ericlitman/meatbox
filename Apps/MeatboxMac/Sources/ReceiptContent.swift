@@ -49,29 +49,7 @@ struct ReceiptContent<EvidenceView: View>: View {
                         }
                     }
                     answerCard(detail, files: columns ? nil : files).decisionBoundary()
-                    if detail.status != detail.delivery, detail.status != .unavailable {
-                        StatusPill(status: detail.status)
-                        if [.cancelled, .expired, .replaced, .handled].contains(detail.status) {
-                            let time = detail.status == .expired ? request.revision.expiresAt ??
-                                request.revision.updatedAt : request.revision.updatedAt
-                            let verb = detail.status == .expired ? "Expired" : "Closed"
-                            Text("\(verb) \(time.date.inboxTimestamp)").font(Appearance.metadata)
-                                .monospacedDigit()
-                        }
-                    }
-                    if let conflict = detail.conflict {
-                        NotSentNotice(code: conflict)
-                    }
-                    if let original = detail.original {
-                        let kind = InteractionKind(original.interaction)
-                        let expiry = kind == .permission ? nil : original.revision.expiresAt
-                        if let expiry, detail.status != .expired {
-                            Label("Expires \(expiry.date.inboxTimestamp)", systemImage: "clock")
-                                .monospacedDigit()
-                        }
-                        DecisionTerms(request: original)
-                        DecisionBackground(request: original, expanded: false)
-                    }
+                    ReceiptTerms(request: request, detail: detail)
                     ForEach(saved) { item in
                         DisclosureGroup("Saved draft · Revision \(item.draft.baseRevision)") {
                             let lines = (item.request ?? request).recoveryLines(item.draft)
@@ -287,20 +265,7 @@ extension ReceiptContent {
             } else if detail.status.needsRefresh {
                 checkAgain
             }
-            ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
-                Text(verbatim: detail.facts[index])
-            }
-            if let answer = detail.record?.submission.answer {
-                ForEach(answer.replyAttachments, id: \.digest) { file in
-                    ReplyFileLabel(file: file, files: self.files)
-                }
-            }
-            if !detail.localFacts.isEmpty {
-                Label("On this device", systemImage: "clock").font(Appearance.section)
-                ForEach(detail.localFacts.indices, id: \.self) { index in
-                    Text(verbatim: detail.localFacts[index])
-                }
-            }
+            ReceiptFacts(detail: detail, files: self.files)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -346,6 +311,59 @@ struct ReceiptHeadline: View {
             if let first = detail.facts.first {
                 Text(verbatim: first).font(Appearance.question).lineSpacing(2)
             }
+        }
+    }
+}
+
+struct ReceiptFacts: View {
+    let detail: RequestDetailPresentation
+    let files: AttachmentStore?
+
+    var body: some View {
+        ForEach(detail.facts.indices.dropFirst(), id: \.self) { index in
+            Text(verbatim: detail.facts[index])
+        }
+        if let answer = detail.record?.submission.answer {
+            ForEach(answer.replyAttachments, id: \.digest) { file in
+                ReplyFileLabel(file: file, files: files)
+            }
+        }
+        if !detail.localFacts.isEmpty {
+            Label("On this device", systemImage: "clock").font(Appearance.section)
+            ForEach(detail.localFacts.indices, id: \.self) { index in
+                Text(verbatim: detail.localFacts[index])
+            }
+        }
+    }
+}
+
+struct ReceiptTerms: View {
+    let request: DecisionRequest
+    let detail: RequestDetailPresentation
+
+    var body: some View {
+        if detail.status != detail.delivery, detail.status != .unavailable {
+            StatusPill(status: detail.status)
+            if [.cancelled, .expired, .replaced, .handled].contains(detail.status) {
+                let time = detail.status == .expired ? request.revision.expiresAt ??
+                    request.revision.updatedAt : request.revision.updatedAt
+                let verb = detail.status == .expired ? "Expired" : "Closed"
+                Text("\(verb) \(time.date.inboxTimestamp)").font(Appearance.metadata)
+                    .monospacedDigit()
+            }
+        }
+        if let conflict = detail.conflict {
+            NotSentNotice(code: conflict)
+        }
+        if let original = detail.original {
+            let kind = InteractionKind(original.interaction)
+            let expiry = kind == .permission ? nil : original.revision.expiresAt
+            if let expiry, detail.status != .expired {
+                Label("Expires \(expiry.date.inboxTimestamp)", systemImage: "clock")
+                    .monospacedDigit()
+            }
+            DecisionTerms(request: original)
+            DecisionBackground(request: original)
         }
     }
 }

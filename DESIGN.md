@@ -76,7 +76,8 @@ and 3:1 for essential controls and focus indicators.
 Start with the question and lead. Keep source identifiers on one row below the lead.
 Put additional sources in a +N more menu. Expose full titles through the menu and
 accessibility label. Keep revision changes, expiry, conflicts, risk, recovery and spending
-terms visible. Start Background expanded after the decision and its actions.
+terms visible. Start Background expanded on every card, open or closed. On open cards, put it
+after the decision and its actions. Include it in the attached Mac card’s measured height.
 
 | Composition | Primary content |
 | --- | --- |
