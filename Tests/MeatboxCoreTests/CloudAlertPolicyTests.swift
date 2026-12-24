@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 @testable import MeatboxCore
 import Testing
@@ -134,5 +135,62 @@ struct CloudAlertPolicyTests {
         let event = NotificationEvent(request: request, eventSeq: 1)
         #expect(await !harness.controller.receiveCloudAlert(event, projectId: nil, title: "Atelier",
                                                             body: "text"))
+    }
+
+    @Test func subscriptionOmitsSoundNameForProductionSchemaCompatibility() {
+        let info = CloudKitAlerts.subscriptionNotificationInfo()
+        #expect(info.title == "Meatbox")
+        #expect(info.alertBody == "New decision waiting")
+        #expect(info.shouldSendMutableContent == true)
+        #expect(info.soundName == nil)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func cloudAlertExpirationKeepsFallbackSoundChoice(silent: Bool) async throws {
+        let fixture = try ServiceFixture()
+        try fixture.storage.silenceAlerts(silent)
+        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let processor = fixture.processor(probes)
+        let (started, markStarted) = AsyncStream<Void>.makeStream()
+        let result = await withCheckedContinuation { continuation in
+            let delivery = NotificationServiceDelivery { continuation.resume(returning: $0) }
+            Task.detached {
+                for await _ in started {}
+                delivery.expire()
+            }
+            delivery.start { _ in
+                await processor.processCloudAlert(
+                    fallbackTitle: "Meatbox", fallbackBody: "New decision waiting",
+                    delivery: delivery
+                ) {
+                    markStarted.finish()
+                    try await Task.sleep(for: .seconds(60))
+                    return nil
+                }
+            }
+        }
+        #expect(result == .replacement(NotificationServiceContent(
+            title: "Meatbox", body: "New decision waiting", badge: nil, keepSound: !silent
+        )))
+    }
+
+    @Test @MainActor func deletedCloudAlertSilencesAndReplacesBody() async throws {
+        let fixture = try ServiceFixture()
+        let probes = CardReadinessProbes(prepareSummary: { _, _ in }, prepareThumbnail: { _, _ in })
+        let processor = fixture.processor(probes)
+        let result = await withCheckedContinuation { continuation in
+            let delivery = NotificationServiceDelivery { continuation.resume(returning: $0) }
+            delivery.start { _ in
+                await processor.processCloudAlert(
+                    fallbackTitle: "Meatbox", fallbackBody: "New decision waiting",
+                    delivery: delivery
+                ) {
+                    throw CKError(.unknownItem)
+                }
+            }
+        }
+        #expect(result == .replacement(NotificationServiceContent(
+            title: "Meatbox", body: "No longer active", badge: nil, keepSound: false
+        )))
     }
 }

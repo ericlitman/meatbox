@@ -175,12 +175,7 @@ struct EvidenceTextView: View {
                 }
             }
             .readingText().tint(palette.accent)
-            .environment(\.openURL, OpenURLAction { url in
-                switch url.scheme?.lowercased() {
-                case "https", "http": .systemAction
-                default: .discarded
-                }
-            })
+            .openCardLinks()
         }
     }
 

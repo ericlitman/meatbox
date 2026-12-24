@@ -16,6 +16,9 @@ outcome, accept a material risk or authorize an action. Continue independent wor
 
 - Ask one direct question that names the action and its subject. Put the deciding observation in
   `lead` and its source, date and supporting facts in a short, structured `context`.
+- Name each destination with a Markdown link in `context`, such as
+  `[the design thread](t3-thread://v2/env/thread)`. Any app link works. A bare URL or raw ID in
+  the card text produces a warning.
 - Put tables, breakdowns and long context in an [HTML brief](references/formats.md#html-briefs).
 - Give each choice a distinct effect. Recommend one when the evidence supports it. Keep blind
   comparisons neutral. For consequential actions, write the risk and how to recover.

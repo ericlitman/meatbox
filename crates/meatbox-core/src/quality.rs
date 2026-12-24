@@ -1,4 +1,4 @@
-use crate::{Availability, DecisionRequest, InteractionSpec};
+use crate::{markdown, Availability, DecisionRequest, InteractionSpec};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -165,7 +165,8 @@ impl DecisionRequest {
             }
         }
         let context = p.context.as_deref().unwrap_or_default().trim();
-        if context.chars().count() > 240 && !structured(context) {
+        let visible_context = markdown::visible_text(&markdown::parse_inline(context));
+        if visible_context.chars().count() > 240 && !structured(context) {
             warn(
                 "unstructured_context",
                 "/presentation/context".into(),
@@ -173,6 +174,37 @@ impl DecisionRequest {
                 "Split the context into Markdown paragraphs, headings or lists, or attach \
                  an HTML brief.",
             );
+        }
+        for (path, value) in [
+            ("/presentation/question", p.question.as_str()),
+            ("/presentation/lead", p.lead.as_deref().unwrap_or_default()),
+            (
+                "/presentation/summary",
+                p.summary.as_deref().unwrap_or_default(),
+            ),
+            (
+                "/presentation/context",
+                p.context.as_deref().unwrap_or_default(),
+            ),
+        ] {
+            let scanned = markdown::diagnostics(value);
+            if scanned.bare_url_count > 0 {
+                warn(
+                    "bare_url",
+                    path.into(),
+                    "This field contains a bare URL.",
+                    "Use a named Markdown link in `context`, such as [the item](url).",
+                );
+            }
+            if scanned.raw_id_count > 0 {
+                warn(
+                    "raw_id",
+                    path.into(),
+                    "This field contains a raw ID.",
+                    "Replace the raw ID with a human-readable label or a named Markdown link in \
+                     `context`, such as [the item](url).",
+                );
+            }
         }
         if !matches!(self.interaction, InteractionSpec::Artifact(_))
             && matches!(
@@ -407,6 +439,21 @@ mod tests {
             (Some(format!("## Heading\n{long}")), false),
             (Some(format!("{long}\n- First")), false),
             (Some(format!("1. First\n{long}")), false),
+            (
+                Some(format!("[short](https://example.com/{})", "a".repeat(500))),
+                false,
+            ),
+            (
+                Some(format!(
+                    "`unpaired [short](https://example.com/{})",
+                    "a".repeat(500)
+                )),
+                false,
+            ),
+            (
+                Some(format!("[{}](https://example.com)", "界".repeat(241))),
+                true,
+            ),
         ] {
             r.presentation.context = context;
             let expected = if warn { vec![warning.clone()] } else { vec![] };
@@ -415,6 +462,77 @@ mod tests {
                 expected,
                 "{:?}",
                 r.presentation.context
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_link_diagnostics() {
+        let bare_url = (
+            "bare_url",
+            "Use a named Markdown link in `context`, such as [the item](url).",
+        );
+        let raw_id = (
+            "raw_id",
+            "Replace the raw ID with a human-readable label or a named Markdown link in \
+             `context`, such as [the item](url).",
+        );
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        let hex = "0123456789abcdef0123456789abcdef01234567";
+        for (field, text, expected) in [
+            (
+                "question",
+                format!("See https://example.com and {uuid}"),
+                vec![bare_url, raw_id],
+            ),
+            ("lead", format!("See id:{uuid}"), vec![raw_id]),
+            ("lead", "See linear://issue/1".into(), vec![bare_url]),
+            ("summary", format!("See commit:{hex}"), vec![raw_id]),
+            ("summary", "See https://example.com".into(), vec![bare_url]),
+            ("context", format!("See run-{hex}"), vec![raw_id]),
+            ("context", format!("0X{hex}"), vec![raw_id]),
+            ("context", format!("sha512:{hex}{hex}{hex}"), vec![raw_id]),
+            ("context", format!("{uuid}-retry {hex}"), vec![raw_id]),
+            (
+                "context",
+                "https://example.com/a and https://example.com/b".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                "[https://example.com](https://example.com)".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                "[run](https://example.com".into(),
+                vec![bare_url],
+            ),
+            (
+                "context",
+                format!("[the commit](https://example.com/{uuid})"),
+                vec![],
+            ),
+        ] {
+            let mut r = choice();
+            let p = &mut r.presentation;
+            match field {
+                "question" => p.question = text.clone(),
+                "lead" => p.lead = Some(text.clone()),
+                "summary" => p.summary = Some(text.clone()),
+                _ => p.context = Some(text.clone()),
+            }
+            let path = format!("/presentation/{field}");
+            assert_eq!(
+                r.quality_warnings()
+                    .iter()
+                    .map(|w| (w.path.as_str(), (w.code, w.fix)))
+                    .collect::<Vec<_>>(),
+                expected
+                    .into_iter()
+                    .map(|warning| (path.as_str(), warning))
+                    .collect::<Vec<_>>(),
+                "{field}: {text}"
             );
         }
     }

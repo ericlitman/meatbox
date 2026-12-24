@@ -6,6 +6,17 @@ public struct NotificationServiceContent: Equatable, Sendable {
     public let body: String
     public let badge: Int?
     public let keepSound: Bool
+    public let event: Data?
+
+    public init(
+        title: String, body: String, badge: Int?, keepSound: Bool, event: Data? = nil
+    ) {
+        self.title = title
+        self.body = body
+        self.badge = badge
+        self.keepSound = keepSound
+        self.event = event
+    }
 }
 
 public enum NotificationServiceResult: Equatable, Sendable {
@@ -28,8 +39,13 @@ public final class NotificationServiceDelivery: Sendable {
 
     private let state: OSAllocatedUnfairLock<State>
 
-    public init(handler: @escaping Handler) {
-        state = OSAllocatedUnfairLock(initialState: State(handler: handler))
+    public init(
+        bestAttempt: NotificationServiceResult? = nil,
+        handler: @escaping Handler
+    ) {
+        state = OSAllocatedUnfairLock(initialState: State(
+            handler: handler, bestAttempt: bestAttempt ?? .neutralFallback
+        ))
     }
 
     public func start(
@@ -84,19 +100,32 @@ public struct NotificationServiceProcessor {
     private let now: () -> Date
 
     public init() {
-        self.init(storage: {
-            let raw = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier")
-            guard let group = AppGroupStorage.declaredIdentifier(from: raw)
-            else { throw InboxError.wrongAccount }
-            return try AppGroupStorage.resolve(
-                declaredGroup: group, containerURL: FileManager.default
-                    .containerURL(forSecurityApplicationGroupIdentifier:),
-                legacyRoot: .applicationSupportDirectory, allowMigration: false
-            )
-        }, credentials: { KeychainCredentialStore(root: $0) }, transport: { saved, account, keys in
-            try HTTPInboxTransport(endpoint: saved.endpoint, account: account,
-                                   publicKeyEd25519: saved.key, credentials: keys)
-        })
+        self.init(storage: Self.defaultStorage,
+                  credentials: { KeychainCredentialStore(root: $0) },
+                  transport: { saved, account, keys in
+                      try HTTPInboxTransport(endpoint: saved.endpoint, account: account,
+                                             publicKeyEd25519: saved.key, credentials: keys)
+                  })
+    }
+
+    private nonisolated static func defaultStorage() throws -> AppGroupStorage {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier")
+        guard let group = AppGroupStorage.declaredIdentifier(from: raw)
+        else { throw InboxError.wrongAccount }
+        return try AppGroupStorage.resolve(
+            declaredGroup: group, containerURL: FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier:),
+            legacyRoot: .applicationSupportDirectory, allowMigration: false
+        )
+    }
+
+    public nonisolated static func cloudAlertFallback(
+        title: String, body: String
+    ) -> NotificationServiceResult {
+        let silent = (try? defaultStorage())?.alertsAreSilent ?? false
+        return .replacement(NotificationServiceContent(
+            title: title, body: body, badge: nil, keepSound: !silent
+        ))
     }
 
     init(
@@ -127,6 +156,36 @@ public struct NotificationServiceProcessor {
         let file = account.directory.appending(component: "inbox.json")
         guard let cache = try? account.loadInbox(at: file) else { return false }
         return cache.silences(alert.event.requestId, in: alert.projectId, at: now())
+    }
+
+    public func processCloudAlert(
+        fallbackTitle: String, fallbackBody: String, delivery: NotificationServiceDelivery,
+        fetch: @Sendable () async throws -> CloudAlertContent?
+    ) async -> NotificationServiceResult {
+        let fallback = NotificationServiceContent(
+            title: fallbackTitle, body: fallbackBody, badge: nil, keepSound: !silences(nil)
+        )
+        delivery.updateBestAttempt(.replacement(fallback))
+        do {
+            guard let alert = try await fetch() else {
+                return .replacement(fallback)
+            }
+            return .replacement(NotificationServiceContent(
+                title: alert.title, body: alert.body, badge: nil,
+                keepSound: !silences(alert), event: alert.event
+            ))
+        } catch {
+            if Task.isCancelled {
+                return .replacement(fallback)
+            }
+            CloudKitAlerts.log.error("Reading an alert failed: \(error)")
+            if CloudKitAlerts.isDeleted(error) {
+                return .replacement(NotificationServiceContent(
+                    title: fallbackTitle, body: "No longer active", badge: nil, keepSound: false
+                ))
+            }
+            return .replacement(fallback)
+        }
     }
 
     public func process(

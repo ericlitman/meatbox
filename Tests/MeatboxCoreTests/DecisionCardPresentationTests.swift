@@ -127,6 +127,20 @@ func markdownFormatsBlocksAndLinks(type: String) throws {
     #expect(blocks[1].rows[0][2].link?.absoluteString == "https://example.org")
 }
 
+@Test(arguments: ["# %@", "%@", "- %@", "| %@ |\n| --- |\n| x |", "| A |\n| --- |\n| %@ |"])
+func markdownEvidenceKeepsOnlyAbsoluteLinks(template: String) throws {
+    let apps = ["linear://issue/1", "t3-thread://thread/1", "obsidian://open?vault=Notes"]
+    let links = "[bad](/run) [host](https:example.com) " +
+        apps.map { "[app](\($0))" }.joined(separator: " ")
+    let source = template.replacingOccurrences(of: "%@", with: links)
+    let item = try image("links", type: "text/markdown")
+    let block = try #require(markdownBlocks(EvidenceText(source, item: item)).first)
+    let kept = ([block.text] + block.headers + block.rows.joined()).flatMap { text in
+        text.runs.compactMap { $0.link?.absoluteString }
+    }
+    #expect(kept == apps)
+}
+
 @Test(arguments: [
     (
         "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| C | D |\n| --- | --- |\n| 3 | 4 |",

@@ -24,8 +24,13 @@ Omit absent optional fields. The server assigns identity, revision and authority
 - In `presentation.question`, name the decision. Give the most useful fact in `lead` and
   the background in `context`. Keep `context` short. Use Markdown paragraphs, `#` headings
   or lists starting with `-` or `1.`. Avoid one long block. Rust warns with
-  `unstructured_context` when trimmed context exceeds 240 Unicode scalar values without
-  structure. Put multi-item breakdowns, tables and long context in an [HTML brief](#html-briefs).
+  `unstructured_context` when the visible text of `context`, which excludes named-link
+  destinations, exceeds 240 Unicode scalar values without structure. Put multi-item breakdowns,
+  tables and long context in an [HTML brief](#html-briefs).
+  Name each destination with a Markdown link in `context` or attached Markdown, such as
+  `[the design thread](t3-thread://v2/env/thread)`. Any absolute app URL scheme works. A
+  `t3-thread://` link opens in T3 Code and falls back to the hosted thread page. A bare URL or
+  raw ID in `question`, `lead`, `summary` or `context` produces a warning.
   Use `sources` for issues and pull requests. Break longer summaries into paragraphs, headings
   or lists. Rust warns when a trimmed summary exceeds 240 Unicode scalar values without
   structure or a distinct lead or context. The Swift reader counts grapheme clusters.

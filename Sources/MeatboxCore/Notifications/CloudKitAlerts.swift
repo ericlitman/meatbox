@@ -139,18 +139,23 @@ public actor CloudKitAlerts {
         CKRecord.ID(recordName: device.stringValue, zoneID: zone)
     }
 
-    private func subscribe() async throws {
+    static func subscriptionNotificationInfo() -> CKSubscription.NotificationInfo {
         let info = CKSubscription.NotificationInfo()
         info.title = "Meatbox"
         info.alertBody = "New decision waiting"
-        info.soundName = "default"
+        // CloudKit Production rejects notif_sound_name on a deployed _sub_trigger_sub schema;
+        // MeatboxNotificationService sets NotificationSound.alert when the alert is unsilenced.
         info.shouldSendMutableContent = true
+        return info
+    }
+
+    private func subscribe() async throws {
         let query = CKQuerySubscription(
             recordType: "Alert", predicate: NSPredicate(value: true),
             subscriptionID: Self.subscription, options: [.firesOnRecordCreation]
         )
         query.zoneID = Self.zone
-        query.notificationInfo = info
+        query.notificationInfo = Self.subscriptionNotificationInfo()
         _ = try await database.save(query)
     }
 
