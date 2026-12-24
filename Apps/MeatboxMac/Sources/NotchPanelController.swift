@@ -333,6 +333,11 @@ extension NotchPanelController {
         detached?.level = pinned ? .floating : .normal
     }
 
+    func raiseDetached() {
+        guard detachedWindowVisible, let detached, !detached.isMiniaturized else { return }
+        detached.orderFrontRegardless()
+    }
+
     private func returnHost() {
         guard let detached else { return }
         screen = detached.screen
