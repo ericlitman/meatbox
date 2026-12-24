@@ -61,6 +61,10 @@ Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `
 - `hover` requires an applied Hover on the collapsed Open Meatbox button followed by the
   Open Inbox peek button. The pill must be visible and Preview on hover enabled. The test leaves
   preferences alone. A peek already visible at launch cannot prove the transition.
+- `peek_step` requires an applied press on Next request that moves the open peek from `1 of N`, with
+  Previous request disabled, to `2 of N`, with Previous request enabled. The peek must stay open.
+  The run then presses Open Inbox. The driver can press through Accessibility, so check separately
+  with a real pointer that the peek closes when the pointer leaves after an arrow click.
 - `window_raise` and `window_close` require raising the detached field notes window, observing
   it as main or focused, then closing it and observing its disappearance. The borderless notch
   panel has no window close button.

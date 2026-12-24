@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -139,7 +140,7 @@ def summarize(bombadil, out):
         *writable, "artifact", "unsupported", "legacy_static", "html_source", "comparison",
         "media_playback", "blind_study", "ask_back", "correction", "detach", "reattach",
         "artifact_read_only", "unsupported_read_only", "incomplete_disabled",
-        "hover", "window_raise", "window_close", "talk_it_through", "focus_recovered",
+        "hover", "peek_step", "window_raise", "window_close", "talk_it_through", "focus_recovered",
         "chaos_press",
         *(kind + "_receipt" for kind in writable),
     ), False)
@@ -273,6 +274,12 @@ def summarize(bombadil, out):
                 origin = source["card"]
                 if key == "Hover":
                     coverage["hover"] |= after["peek"]
+                if (key == "next" and re.fullmatch(r"1 of \d+", source["position"])
+                        and source["prevEnabled"] is False and source["nextEnabled"] is True):
+                    coverage["peek_step"] |= (
+                        re.fullmatch(r"2 of \d+", after["position"]) is not None
+                        and after["peek"] is True and after["prevEnabled"] is True
+                        and card == "unknown")
                 if key == "RaiseWindow" and card == "artifact" and after["raised"]:
                     raised = True
                     coverage["window_raise"] = True
