@@ -26,12 +26,13 @@ scripts/bombadil-mac.sh --fixtures --doctor
 scripts/bombadil-mac.sh --fixtures --duration 2m --run-limit 60s --out <empty-dir>
 ```
 
-The doctor checks the unlocked Aqua session, Bombadil version, Accessibility and absence of a
-running Meatbox GUI. Fixture mode omits the main menu. It launches `--demo-fixtures` with a
-temporary account. The harness skips account defaults, `~/.meatbox`, helper startup and port 7420
-checks. Keep `fixtures/inbox.json`, `fixtures/blobs/`, `run-meta.json`, the numbered
-`meatbox-mac-fixtures-*.bin` traces and `summary.txt` together. The app needs the recorded inbox
-path for replay. Each run starts with the same 12 synthetic requests.
+The doctor checks the unlocked Aqua session, Bombadil version, Accessibility, absence of a
+running Meatbox GUI and absence of a macOS system dialog on screen (`UserNotificationCenter`,
+`CoreServicesUIAgent`, `SecurityAgent` or `universalAccessAuthWarn`). Fixture mode omits the main
+menu. It launches `--demo-fixtures` with a temporary account. The harness skips account defaults,
+`~/.meatbox`, helper startup and port 7420 checks. Keep `fixtures/inbox.json`, `fixtures/blobs/`,
+`run-meta.json`, the numbered `meatbox-mac-fixtures-*.bin` traces and `summary.txt` together. The
+app needs the recorded inbox path for replay. Each run starts with the same 12 synthetic requests.
 
 Require exit 0, nonzero states, `Violations: 0` and every coverage flag set to `yes`.
 
@@ -92,6 +93,7 @@ Doctor checks:
 - `bombadil` CLI and `bombadil-macos` driver are executable, and `bombadil --version` prints exactly `bombadil 0.9.0`.
 - `bombadil-macos --check-access` passes (Accessibility permission granted).
 - No `Meatbox` app process, `meatbox serve` process, or TCP listener on port `7420` is running. A failed `ps` or `lsof` probe fails the check.
+- No macOS system dialog owned by `UserNotificationCenter`, `CoreServicesUIAgent`, `SecurityAgent` or `universalAccessAuthWarn` is on screen. A failed window probe fails the check.
 
 Build both tools from these exact commits:
 

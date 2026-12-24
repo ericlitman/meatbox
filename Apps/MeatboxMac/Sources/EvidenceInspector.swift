@@ -134,11 +134,12 @@ struct InspectableImage: View {
     let label: String
     @State private var zoom: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
+    private static let maximumZoom: CGFloat = 16
 
     var body: some View {
         VStack(spacing: 12) {
             GeometryReader { geometry in
-                let scale = max(1, zoom * magnification)
+                let scale = bounded(zoom * magnification)
                 ScrollView([.horizontal, .vertical]) {
                     image.resizable().scaledToFit()
                         .frame(
@@ -150,15 +151,22 @@ struct InspectableImage: View {
                 .defaultScrollAnchor(.center)
                 .simultaneousGesture(MagnifyGesture()
                     .updating($magnification) { value, state, _ in state = value.magnification }
-                    .onEnded { zoom = max(1, zoom * $0.magnification) })
+                    .onEnded { zoom = bounded(zoom * $0.magnification) })
             }
             HStack {
                 Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom = max(1, zoom / 2) }
                     .disabled(zoom == 1)
                 Button("Fit") { zoom = 1 }
-                Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom *= 2 }
+                Button("Zoom in", systemImage: "plus.magnifyingglass") {
+                    zoom = bounded(zoom * 2)
+                }
+                .disabled(zoom == Self.maximumZoom)
             }
             .buttonStyle(ReaderButton())
         }
+    }
+
+    private func bounded(_ zoom: CGFloat) -> CGFloat {
+        min(max(1, zoom), Self.maximumZoom)
     }
 }

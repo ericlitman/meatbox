@@ -241,7 +241,9 @@ import sys
 
 try:
     proc = subprocess.run(
-        ["lsof", "-w", "-nP", "-iTCP:7420", "-sTCP:LISTEN"], capture_output=True, text=True
+        ["/usr/sbin/lsof", "-w", "-nP", "-iTCP:7420", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
     )
 except OSError as exc:
     print(f"lsof failed: {exc}", file=sys.stderr)
@@ -287,7 +289,7 @@ import subprocess
 import sys
 
 try:
-    raw = subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"])
+    raw = subprocess.check_output(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"])
     data = plistlib.loads(raw)
 except Exception as exc:
     print(f"failed to inspect Aqua console session: {exc}", file=sys.stderr)
@@ -312,6 +314,31 @@ print(
 )
 sys.exit(1)
 PY
+}
+
+list_system_dialogs() {
+  osascript -l JavaScript - <<'JS'
+ObjC.import("CoreGraphics");
+const owners = new Set([
+  "UserNotificationCenter",
+  "CoreServicesUIAgent",
+  "SecurityAgent",
+  "universalAccessAuthWarn",
+]);
+const info = $.CGWindowListCopyWindowInfo(
+  $.kCGWindowListOptionOnScreenOnly,
+  $.kCGNullWindowID
+);
+if (!info) throw new Error("window list unavailable");
+const windows = ObjC.deepUnwrap(ObjC.castRefToObject(info));
+if (!windows?.length) throw new Error("window list unavailable");
+windows
+  .filter((w) => owners.has(w.kCGWindowOwnerName))
+  .map((w) =>
+    `${w.kCGWindowOwnerName} pid ${w.kCGWindowOwnerPID} ${JSON.stringify(w.kCGWindowBounds)}`
+  )
+  .join("\n");
+JS
 }
 
 run_doctor() {
@@ -344,6 +371,17 @@ run_doctor() {
   else
     printf 'doctor: FAIL Aqua session is locked or unavailable\n' >&2
     ok=0
+  fi
+
+  local dialogs
+  if ! dialogs="$(list_system_dialogs)"; then
+    printf 'doctor: FAIL cannot list on-screen windows\n' >&2
+    ok=0
+  elif [ -n "$dialogs" ]; then
+    printf 'doctor: FAIL macOS dialog on screen:\n%s\n' "$dialogs" >&2
+    ok=0
+  else
+    printf 'doctor: OK no macOS dialog on screen\n'
   fi
 
   resolve_binaries
