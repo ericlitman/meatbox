@@ -164,7 +164,7 @@ public enum BriefImageScript {
       window.addEventListener('click', event => {
         changes += observer.takeRecords().length;
         observer.disconnect();
-        if (changes > 0 || event.defaultPrevented || event.button !== 0 || event.metaKey
+        if (solo || changes > 0 || event.defaultPrevented || event.button !== 0 || event.metaKey
           || event.ctrlKey || event.shiftKey || event.altKey
           || !window.getSelection().isCollapsed) return;
         const index = find(event.clientX, event.clientY, event.target);
