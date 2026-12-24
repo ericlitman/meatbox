@@ -57,8 +57,7 @@ public struct NotificationPolicyEngine: Sendable {
               request.revision.updatedAt == event.updatedAt,
               let cursor = cache.cursor, cursor >= event.eventSeq,
               eligible(request, allowArtifacts: allowArtifacts),
-              !cache.muted.contains(request.identity.projectId),
-              (cache.snoozed[event.requestId] ?? .distantPast) <= now,
+              !cache.silences(event.requestId, in: request.identity.projectId, at: now),
               (request.revision.expiresAt?.date ?? .distantFuture) > now,
               !cache.journal.contains(where: { $0.requestId == event.requestId })
         else { return nil }

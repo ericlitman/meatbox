@@ -43,7 +43,8 @@ final class IOSNotificationController: NotificationController {
                    store: store, refreshInbox: { [weak app, weak store] event in
                        guard let app, let store, app.inbox === store else { return false }
                        return await app.refresh(for: event)
-                   }, readiness: CardReadinessCoordinator(probes: probes))
+                   }, readiness: CardReadinessCoordinator(probes: probes),
+                   cloudAlertStatus: { app.cloudAlerts.availability })
         let backgroundEvents = [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.protectedDataWillBecomeUnavailableNotification,

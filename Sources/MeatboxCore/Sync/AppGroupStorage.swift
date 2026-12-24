@@ -26,6 +26,22 @@ public struct AppGroupStorage: Sendable {
         FileManager.default.fileExists(atPath: root.appending(path: "accounts.json").path)
     }
 
+    private var silentAlerts: URL {
+        root.appending(path: "silent-alerts")
+    }
+
+    public var alertsAreSilent: Bool {
+        FileManager.default.fileExists(atPath: silentAlerts.path)
+    }
+
+    public func silenceAlerts(_ silent: Bool) throws {
+        if silent {
+            try Data().write(to: silentAlerts)
+        } else if alertsAreSilent {
+            try FileManager.default.removeItem(at: silentAlerts)
+        }
+    }
+
     public static func declaredIdentifier(from raw: Any?) -> String? {
         guard let value = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               value.hasPrefix("group."), !value.contains("$") else { return nil }
