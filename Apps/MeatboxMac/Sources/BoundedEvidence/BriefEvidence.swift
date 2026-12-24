@@ -1,5 +1,6 @@
 import MeatboxCore
 import SwiftUI
+@preconcurrency import WebKit
 
 extension EnvironmentValues {
     @Entry var heavyAttachmentsReady = true
@@ -23,6 +24,7 @@ struct BriefEvidence: View {
     @State private var failed = false
     @State private var context: WebBridgeProposal?
     @State private var expanded = false
+    @State private var opening: Int?
     @State private var retries = 0
     #if os(iOS)
         @Environment(\.briefContexts) private var contexts
@@ -83,6 +85,11 @@ struct BriefEvidence: View {
                 #endif
             }
         }
+        .onChange(of: expanded) {
+            if !expanded {
+                opening = nil
+            }
+        }
         .task(id: BriefLoad(request: request, item: item, attempt: retries)) { await load() }
         .onChange(of: refreshes) {
             if failed {
@@ -125,9 +132,15 @@ struct BriefEvidence: View {
 
     private func viewer(_ policy: WebBriefPolicy, inspecting isInspector: Bool) -> some View {
         let attachments = request.blinded ? [] : request.evidence.attachments
+        let expand: ((Int?) -> Void)? = isInspector ? nil : { index in
+            opening = index
+            expanded = true
+        }
         #if os(macOS)
             return MacIsolatedWebBriefView(policy: policy, attachments: attachments,
-                                           accept: { context = $0 }, unwind: {
+                                           blind: request.blinded,
+                                           opening: isInspector ? opening : nil,
+                                           accept: { context = $0 }, expand: expand, unwind: {
                                                if inspecting {
                                                    dismiss()
                                                } else if expanded {
@@ -138,9 +151,132 @@ struct BriefEvidence: View {
                                            })
         #else
             return IOSIsolatedWebBriefView(policy: policy, attachments: attachments,
+                                           blind: request.blinded,
+                                           opening: isInspector ? opening : nil,
                                            context: accepted.wrappedValue,
                                            accept: { accepted.wrappedValue = $0 },
-                                           expand: isInspector ? nil : { expanded = true })
+                                           expand: expand)
         #endif
+    }
+}
+
+@MainActor @Observable
+final class BriefImageSolo: NSObject, WKScriptMessageHandler {
+    private(set) var image: BriefImage?
+    @ObservationIgnored var expand: ((Int?) -> Void)?
+    @ObservationIgnored var backdrop = 0
+    @ObservationIgnored private weak var webView: WKWebView?
+    @ObservationIgnored private var proposed = false
+
+    func attach(to webView: WKWebView) {
+        self.webView = webView
+        let controller = webView.configuration.userContentController
+        controller.add(self, contentWorld: .defaultClient, name: BriefImageScript.channel)
+        controller.addUserScript(WKUserScript(
+            source: BriefImageScript.source,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
+        ))
+    }
+
+    func detach() {
+        webView?.configuration.userContentController.removeScriptMessageHandler(
+            forName: BriefImageScript.channel, contentWorld: .defaultClient
+        )
+    }
+
+    func proposalArrived() {
+        proposed = true
+    }
+
+    func userContentController(
+        _: WKUserContentController, didReceive message: WKScriptMessage
+    ) {
+        switch BriefImageMessage(message.body) {
+        case .clickStart: proposed = false
+        case let .image(index) where !proposed:
+            if let expand {
+                expand(index)
+            } else {
+                open(index)
+            }
+        default: break
+        }
+    }
+
+    func hit(_ point: CGPoint) async -> Int? {
+        await run(BriefImageScript.hit, ["x": point.x, "y": point.y]) as? Int
+    }
+
+    func open(_ index: Int?) {
+        guard let index else { return }
+        Task {
+            image = await BriefImage(run(BriefImageScript.present, [
+                "index": index, "backdrop": String(format: "#%06X", backdrop),
+            ]))
+        }
+    }
+
+    func place(_ mapper: SourceCoordinateMapper) {
+        send(BriefImageScript.place, [
+            "x": mapper.imageOrigin.horizontal, "y": mapper.imageOrigin.vertical,
+            "width": mapper.imageSize.width,
+        ])
+    }
+
+    func close() {
+        image = nil
+        send(BriefImageScript.close, [:])
+    }
+
+    private func run(_ script: String, _ arguments: [String: Any]) async -> Any? {
+        try? await webView?.callAsyncJavaScript(script, arguments: arguments,
+                                                contentWorld: .defaultClient)
+    }
+
+    private func send(_ script: String, _ arguments: [String: Any]) {
+        webView?.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient)
+    }
+}
+
+struct BriefImageStage: ViewModifier {
+    let solo: BriefImageSolo
+    let blind: Bool
+    @Environment(\.inspectorChrome) private var chrome
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if let image = solo.image, let zoom = chrome?.zoom {
+                    GeometryReader { geometry in
+                        let mapper = zoom.mapper(
+                            sourceSize: image.source, viewport: geometry.size,
+                            displayScale: displayScale
+                        )
+                        if let mapper {
+                            Color.clear.contentShape(Rectangle())
+                                .accessibilityElement()
+                                .accessibilityLabel(name(image))
+                                .accessibilityAddTraits(.isImage)
+                                .modifier(ZoomPan(zoom: zoom, mapper: mapper,
+                                                  viewport: geometry.size))
+                                .modifier(ZoomGestures(zoom: zoom))
+                                .onChange(of: mapper, initial: true) { solo.place(mapper) }
+                        }
+                    }
+                    .ignoresSafeArea()
+                }
+            }
+            .onChange(of: solo.image) { _, image in
+                chrome?.reset()
+                guard let image else { return }
+                chrome?.showsZoom = true
+                chrome?.back = .init(label: image.count > 1 ? "All images" : "Back",
+                                     title: name(image), action: solo.close)
+            }
+    }
+
+    private func name(_ image: BriefImage) -> String {
+        blind ? "Image" : image.name
     }
 }

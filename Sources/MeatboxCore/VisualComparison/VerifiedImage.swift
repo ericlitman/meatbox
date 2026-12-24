@@ -10,6 +10,29 @@ public struct VerifiedImage: OrientedImage {
         orientation.orientedSize(sourceSize)
     }
 
+    public var hasSourcePixels: Bool {
+        max(pixels.width, pixels.height) >= Int(max(sourceSize.width, sourceSize.height))
+    }
+
+    public static func decode(_ data: Data) throws -> Self {
+        try decode(CGImageSourceCreateWithData(data as CFData, Header.options))
+    }
+
+    public static func decode(_ file: URL) throws -> Self {
+        try decode(CGImageSourceCreateWithURL(file as CFURL, Header.options))
+    }
+
+    private static func decode(_ source: CGImageSource?) throws -> Self {
+        let header = try Header(source)
+        let longest = max(header.size.width, header.size.height)
+        let area = header.size.width * header.size.height
+        let scale = min(1, (Double(rasterPixelBudget) / area).squareRoot())
+        guard let pixels = header.raster(maxPixelSize: Int(longest * scale)) else {
+            throw InboxError.invalidMedia
+        }
+        return Self(pixels: pixels, sourceSize: header.size, orientation: header.orientation)
+    }
+
     public static func verify(_ file: URL, media: PresentMedia) throws -> PixelSize {
         let header = try Header(file, media: media)
         guard header.raster(maxPixelSize: 64) != nil else { throw InboxError.invalidMedia }
@@ -50,10 +73,17 @@ private struct Header {
     let size: PixelSize
     let orientation: ExifOrientation
 
+    static var options: CFDictionary {
+        [kCGImageSourceShouldCache: false] as CFDictionary
+    }
+
     init(_ file: URL, media: PresentMedia) throws {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard try BlobContent(file).matches(media),
-              let source = CGImageSourceCreateWithURL(file as CFURL, options),
+        guard try BlobContent(file).matches(media) else { throw InboxError.invalidMedia }
+        try self.init(CGImageSourceCreateWithURL(file as CFURL, Self.options))
+    }
+
+    init(_ source: CGImageSource?) throws {
+        guard let source,
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int,

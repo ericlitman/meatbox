@@ -16,8 +16,9 @@ struct ComparisonCanvas: View {
     var inset: CGFloat = 8
     var defaultFitMode: SourceCoordinateMapper.FitMode = .fit
     var showFrameLabel = true
+    var allowDoubleTap = true
     var onFlip: (() -> Void)?
-    @GestureState private var dragStart: NormalizedPoint?
+    var onOpen: (() -> Void)?
     @GestureState private var movingPin = false
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
@@ -38,7 +39,7 @@ struct ComparisonCanvas: View {
         VStack(alignment: .leading) {
             GeometryReader { geometry in
                 let image = review.image(for: frame)
-                if let image, let mapper = mapper(image, size: geometry.size) {
+                if let image, let mapper = mapper(image, viewport: geometry.size) {
                     ZStack(alignment: .topLeading) {
                         imageLayer(image, mapper: mapper, viewport: geometry.size)
                         if let source = review.activeSource(frame) {
@@ -73,9 +74,11 @@ struct ComparisonCanvas: View {
                     }
                 }
             }
-            .onChange(of: dragStart != nil || movingPin) { _, active in
-                review.dragging = active
-            }
+            .onChange(of: movingPin) { _, active in review.zoom.dragging = active }
+            .modifier(ZoomGestures(
+                zoom: review.zoom,
+                allowDoubleTap: allowDoubleTap && onOpen == nil && !review.annotating
+            ))
             .padding(inset)
             .frame(width: fixedSize?.width, height: fixedSize?.height ?? fixedHeight ?? height)
             .background(palette.well)
@@ -90,12 +93,7 @@ struct ComparisonCanvas: View {
             }
             .overlay(alignment: .bottomLeading) {
                 if review.lacksSourcePixels(frame) {
-                    Label("Full resolution unavailable", systemImage: "exclamationmark.triangle")
-                        .font(Appearance.metadata)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(12)
-                        .allowsHitTesting(false)
+                    MissingPixelsLabel()
                 }
             }
             if showFrameLabel, frame.sources.isEmpty, review.editable {
@@ -108,22 +106,12 @@ struct ComparisonCanvas: View {
         frame.media != nil && !review.failed(frame)
     }
 
-    private func mapper(_ image: VerifiedImage, size: CGSize) -> SourceCoordinateMapper? {
-        let viewport = PixelSize(width: size.width, height: size.height)
-        func mapper(panOffset: ViewportPoint) -> SourceCoordinateMapper? {
-            SourceCoordinateMapper(
-                sourcePixelSize: image.sourceSize, exifOrientation: image.orientation,
-                viewportSize: viewport,
-                fitMode: review.showsSourcePixels(frame)
-                    ? .actualPixels(displayScale: displayScale) : defaultFitMode,
-                zoomScale: review.zoom, panOffset: panOffset
-            )
-        }
-        return mapper(panOffset: .zero).flatMap { centered in
-            mapper(panOffset: SourceCoordinateMapper.clampedPanOffset(
-                focus: review.focus, imageSize: centered.imageSize, viewportSize: viewport
-            ))
-        }
+    private func mapper(_ image: VerifiedImage, viewport: CGSize) -> SourceCoordinateMapper? {
+        review.zoom.mapper(
+            sourceSize: image.sourceSize, orientation: image.orientation, viewport: viewport,
+            displayScale: displayScale, hasSourcePixels: review.showsSourcePixels(frame),
+            fitMode: defaultFitMode
+        )
     }
 
     private func imageLayer(
@@ -136,29 +124,28 @@ struct ComparisonCanvas: View {
                 .frame(width: mapper.imageSize.width, height: mapper.imageSize.height)
                 .offset(x: mapper.imageOrigin.horizontal, y: mapper.imageOrigin.vertical)
                 .allowsHitTesting(false)
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { location in
-                    if review.annotating {
-                        guard review.editable, let source = review.activeSource(frame),
-                              let point = mapper.viewportToSource(.init(
-                                  x: location.x,
-                                  y: location.y
-                              ))
-                        else {
-                            return
-                        }
-                        review.annotations.placePin(on: source, at: point)
-                    } else {
-                        onFlip?()
-                    }
-                }
-                .gesture(
-                    panGesture(mapper),
-                    including: mapper.imageSize.width > viewport.width + 0.5
-                        || mapper.imageSize.height > viewport.height + 0.5 ? .all : .subviews
-                )
+            hitArea(mapper)
+                .modifier(ZoomPan(zoom: review.zoom, mapper: mapper, viewport: viewport))
                 .modifier(FlipAccessibilityAction(review: review, onFlip: onFlip))
+        }
+    }
+
+    @ViewBuilder private func hitArea(_ mapper: SourceCoordinateMapper) -> some View {
+        let area = Color.clear.contentShape(Rectangle())
+        if let onOpen, !review.annotating {
+            area.gesture(TapGesture(count: 2).onEnded { review.zoom.toggle() }
+                .exclusively(before: TapGesture().onEnded(onOpen)))
+        } else {
+            area.onTapGesture { location in
+                guard review.annotating else {
+                    onFlip?()
+                    return
+                }
+                let tap = ViewportPoint(x: location.x, y: location.y)
+                guard review.editable, let source = review.activeSource(frame),
+                      let point = mapper.viewportToSource(tap) else { return }
+                review.annotations.placePin(on: source, at: point)
+            }
         }
     }
 
@@ -187,18 +174,6 @@ struct ComparisonCanvas: View {
         return ["\(pair.name), \(frame.label), \(position.index) of \(position.total)",
                 frame.attachment?.accessibleDescription]
             .compactMap(\.self).joined(separator: ". ")
-    }
-
-    private func panGesture(_ mapper: SourceCoordinateMapper) -> some Gesture {
-        DragGesture(coordinateSpace: .named(canvas))
-            .updating($dragStart) { drag, start, _ in
-                let origin = start ?? mapper.viewportCenter
-                start = origin
-                review.focus = mapper.panning(
-                    review.focus, from: origin,
-                    by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
-                )
-            }
     }
 
     private func pinGesture(_ pin: AnchoredPin, _ mapper: SourceCoordinateMapper) -> some Gesture {

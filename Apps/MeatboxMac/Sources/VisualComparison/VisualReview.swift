@@ -18,20 +18,16 @@ final class VisualReview {
     var annotations: VisualAnnotationStore
     let attachments: AttachmentStore
     let cache: VerifiedImageCache<VerifiedImage>
-    var zoom = 1.0
-    var focus = NormalizedPoint.center
+    let zoom = ImageZoom()
     var flipInPlace = false
     var inspecting = false
-    var dragging = false
     var annotating = false
     var editable = false
     var baseline = false
     var peeking = false
     var frameIndex = 0
     var pairKey: Data?
-    var actualPixels = false
     var viewedPairKeys: Set<Data> = []
-    var inspectFillHeight = false
     @ObservationIgnored private var savedPairId: String?
     @ObservationIgnored private var savedItemId: String?
 
@@ -174,6 +170,11 @@ final class VisualReview {
         frameIndex = index
     }
 
+    func open(_ index: Int) {
+        inspect(index)
+        inspecting = true
+    }
+
     func toggleBaseline() {
         annotations.endNoteEdit()
         baseline.toggle()
@@ -187,19 +188,6 @@ final class VisualReview {
 
     func accepts(_ request: DecisionRequest, at now: Date = Date()) -> Bool {
         annotations.accepts(request, at: now)
-    }
-
-    func reset() {
-        zoom = 1
-        focus = .center
-        actualPixels = false
-    }
-
-    func zoomOut() {
-        zoom = max(1, zoom / 2)
-        if zoom == 1, !actualPixels {
-            focus = .center
-        }
     }
 
     func canSelect(_ choice: Choice) -> Bool {
@@ -244,7 +232,7 @@ final class VisualReview {
 
     func prepare(_ visible: [VisualFrame]) async {
         cache.retain(only: Set(visible.compactMap { $0.attachment?.id }),
-                     fullResolution: fullResolutionId)
+                     fullResolution: fullResolutionId(in: visible))
         for frame in visible {
             guard !Task.isCancelled else { return }
             guard let id = frame.attachment?.id, let media = frame.media else { continue }
@@ -284,20 +272,22 @@ extension VisualReview {
     }
 
     func rasters(_ frames: [VisualFrame]) -> Rasters {
-        Rasters(frames: frames, fullResolution: fullResolutionId)
+        Rasters(frames: frames, fullResolution: fullResolutionId(in: frames))
     }
 
-    private var fullResolutionId: AttachmentId? {
-        guard actualPixels, frames.indices.contains(displayedIndex) else { return nil }
-        return frames[displayedIndex].attachment?.id
+    private func fullResolutionId(in visible: [VisualFrame]) -> AttachmentId? {
+        guard zoom.actualPixels else { return nil }
+        let shown = visible.first { $0 == displayedFrame } ?? visible.first
+        return shown?.attachment?.id
     }
 
     func showsSourcePixels(_ frame: VisualFrame) -> Bool {
-        actualPixels && frame.attachment.map { cache.sourceRasters.contains($0.id) } == true
+        zoom.actualPixels &&
+            frame.attachment.map { cache.sourceRasters.contains($0.id) } == true
     }
 
     func lacksSourcePixels(_ frame: VisualFrame) -> Bool {
-        actualPixels &&
+        zoom.actualPixels &&
             frame.attachment.map { cache.fullResolutionUnavailable.contains($0.id) } == true
     }
 
@@ -306,9 +296,9 @@ extension VisualReview {
         let viewed = frames.indices.contains(viewedIndex) ? frames[viewedIndex] : nil
         value.viewedItemId = savedItemId ?? viewed?.attachment?.id.stringValue
         value.viewedCandidateId = annotations.viewedCandidateId
-        value.zoomScale = zoom
-        value.panOffset = focus
-        value.actualPixels = actualPixels
+        value.zoomScale = zoom.scale
+        value.panOffset = zoom.focus
+        value.actualPixels = zoom.actualPixels
         value.flipInPlace = flipInPlace
         value.inspecting = inspecting
         value.pairId = savedPairId ?? pair?.id
@@ -343,9 +333,9 @@ extension VisualReview {
         if let candidate = saved.viewedCandidateId {
             annotations.inspect(candidate)
         }
-        zoom = max(1, saved.zoomScale)
-        focus = saved.panOffset ?? .center
-        actualPixels = saved.actualPixels == true
+        zoom.magnify(to: saved.zoomScale)
+        zoom.focus = saved.panOffset ?? .center
+        zoom.actualPixels = saved.actualPixels == true
         flipInPlace = saved.flipInPlace ?? isBeforeAfter
         if saved.viewedItemId == nil, isBeforeAfter, frames.indices.contains(1) {
             frameIndex = 1

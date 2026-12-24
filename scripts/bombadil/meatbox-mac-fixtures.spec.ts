@@ -131,7 +131,7 @@ function observe(state: MacAppState) {
   const table = web.some((n) => tree(n).some((c) => c.role === "AXTable")) &&
     texts.includes("250 gsm") && texts.includes("110 gsm");
   const literal = texts.some((t) => t.includes("<!-- BMB-LITERAL-HTML -->"));
-  const image = nodes.some((n) => n.role === "AXImage" && nodeTexts(n).includes("Sample map"));
+  const image = buttons.some((n) => nodeTexts(n).includes("Sample map"));
   const detached = root?.title === "Meatbox" && !!button("Reattach");
   const raised = detached && (root.main === true || root.focused === true);
   const peek = buttons.find((n) => label(n).startsWith("Open Inbox, ") && available(n));

@@ -193,52 +193,61 @@ struct CompareButton: View {
 }
 
 struct ZoomControls: View {
-    let review: VisualReview
-    var canSwitchLayout = false
+    let zoom: ImageZoom
+    var showFill = false
+    var layoutToggle: (label: String, action: () -> Void)?
 
     private var scale: String {
-        let base = review.actualPixels ? "1:1" : review.inspectFillHeight ? "Fill" : "Fit"
-        let factor = review.zoom.formatted(.number.precision(.fractionLength(0 ... 2)))
-        return review.zoom == 1 ? base : "\(base) × \(factor)"
+        let base = zoom.actualPixels ? "1:1" : zoom.fill ? "Fill" : "Fit"
+        let factor = zoom.scale.formatted(.number.precision(.fractionLength(0 ... 2)))
+        return zoom.scale == 1 ? base : "\(base) × \(factor)"
     }
 
     var body: some View {
         Menu {
             Button("Fit") {
-                review.inspectFillHeight = false
-                review.reset()
+                zoom.fill = false
+                zoom.reset()
             }
             Button("1:1") {
-                review.inspectFillHeight = false
-                review.reset()
-                review.actualPixels = true
+                zoom.fill = false
+                zoom.reset()
+                zoom.actualPixels = true
             }
-            #if os(iOS)
-                if review.inspecting, review.isBeforeAfter {
-                    Button("Fill") {
-                        review.reset()
-                        review.inspectFillHeight = true
-                    }
+            if showFill {
+                Button("Fill") {
+                    zoom.reset()
+                    zoom.fill = true
                 }
-            #endif
+            }
             Divider()
-            Button("Zoom in", systemImage: "plus.magnifyingglass") { review.zoom *= 2 }
-            Button("Zoom out", systemImage: "minus.magnifyingglass") { review.zoomOut() }
-                .disabled(review.zoom == 1)
-            if canSwitchLayout {
+            Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom.zoomIn() }
+            Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom.zoomOut() }
+                .disabled(zoom.scale == 1)
+            if let layoutToggle {
                 Divider()
-                Button(review.flipInPlace ? "Side by side" : "Single image") {
-                    review.flipInPlace.toggle()
-                }
+                Button(layoutToggle.label, action: layoutToggle.action)
             }
         } label: {
             Label(scale, systemImage: "magnifyingglass")
         }
         .menuStyle(.button)
         .buttonStyle(CanvasTool(active: false))
+        .textSelection(.disabled)
         .accessibilityLabel("Zoom")
         .accessibilityValue(scale)
-        .help(canSwitchLayout ? "Zoom and layout" : "Zoom and image size")
+        .help(layoutToggle != nil ? "Zoom and layout" : "Zoom and image size")
+    }
+}
+
+struct MissingPixelsLabel: View {
+    var body: some View {
+        Label("Full resolution unavailable", systemImage: "exclamationmark.triangle")
+            .font(Appearance.metadata)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .padding(12)
+            .allowsHitTesting(false)
     }
 }
 

@@ -250,7 +250,9 @@ struct ReceiptContent<EvidenceView: View>: View {
 }
 
 extension ReceiptContent {
-    private func thumbnail(_ detail: RequestDetailPresentation) -> PresentMedia? {
+    private func answerImage(
+        _ detail: RequestDetailPresentation
+    ) -> (item: Attachment, media: PresentMedia)? {
         guard let original = detail.original, !original.blinded, original.reviewsVisually,
               let selected = detail.record?.submission.answer.choiceId,
               case let .choice(spec) = original.interaction,
@@ -259,7 +261,7 @@ extension ReceiptContent {
             let item = original.evidence.attachments.first { $0.id == id }
             guard let item, item.mediaType.hasPrefix("image/") else { continue }
             if case let .present(media) = item.availability {
-                return media
+                return (item, media)
             }
         }
         return nil
@@ -272,9 +274,11 @@ extension ReceiptContent {
             HStack(spacing: 12) {
                 ReceiptHeadline(detail: detail)
                 Spacer(minLength: 0)
-                if let thumbnail = thumbnail(detail), let files {
-                    RowThumbnail(media: thumbnail, files: files, side: Appearance.answerThumbnail)
-                        .id(thumbnail.digest)
+                if let image = answerImage(detail), let files {
+                    RowThumbnail(media: image.media, files: files, side: Appearance.answerThumbnail)
+                        .id(image.media.digest)
+                        .opensImage(image.item.accessibleDescription,
+                                    source: .media(image.media, files), item: image.item)
                 }
             }
             if let record = detail.record, let status = detail.delivery {

@@ -5,12 +5,15 @@ import SwiftUI
 struct IOSIsolatedWebBriefView: View {
     let policy: WebBriefPolicy
     let attachments: [Attachment]
+    let blind: Bool
+    let opening: Int?
     let context: WebBridgeProposal?
     let accept: (WebBridgeProposal) -> Void
-    let expand: (() -> Void)?
+    let expand: ((Int?) -> Void)?
     @Environment(\.palette) private var palette
     @State private var pending: WebBridgeProposal?
     @State private var failed = false
+    @State private var solo = BriefImageSolo()
     @State private var overflow = OverflowState()
     @State private var previewSize = CGSize.zero
 
@@ -37,7 +40,9 @@ struct IOSIsolatedWebBriefView: View {
                     }
                     .accessibilityHidden(true)
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: expand)
+                    .onTapGesture { point in
+                        Task { await expand(solo.hit(point)) }
+                    }
             } else {
                 if let context {
                     Label(context.summary, systemImage: "scope")
@@ -73,7 +78,8 @@ struct IOSIsolatedWebBriefView: View {
                     .padding(.horizontal, Appearance.inset)
                     ReaderDivider()
                 }
-                page.ignoresSafeArea(.container, edges: .bottom)
+                page.modifier(BriefImageStage(solo: solo, blind: blind))
+                    .ignoresSafeArea(.container, edges: .bottom)
             }
         }
         .background(palette.well)
@@ -83,14 +89,18 @@ struct IOSIsolatedWebBriefView: View {
         if failed {
             Text("Brief unavailable")
         } else {
-            BriefWebView(policy: policy, interactive: expand == nil, previewSize: previewSize,
+            BriefWebView(policy: policy, interactive: expand == nil, solo: solo,
+                         alone: solo.image != nil, opening: opening, previewSize: previewSize,
                          overflow: $overflow, propose: { proposal in
                              switch proposal {
                              case .focus: accept(proposal)
                              case .pinLabel: pending = proposal
                              }
-                         }, failure: { failed = true })
-                .id(policy)
+                         }, failure: {
+                             solo.close()
+                             failed = true
+                         })
+                         .id(policy)
         }
     }
 }
@@ -105,6 +115,9 @@ private struct BriefWebView: UIViewRepresentable {
 
     let policy: WebBriefPolicy
     let interactive: Bool
+    let solo: BriefImageSolo
+    let alone: Bool
+    let opening: Int?
     let previewSize: CGSize
     @Binding var overflow: OverflowState
     let propose: (WebBridgeProposal) -> Void
@@ -175,6 +188,7 @@ private struct BriefWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsLinkPreview = false
+        solo.attach(to: webView)
         context.coordinator.start(webView)
         return webView
     }
@@ -184,6 +198,7 @@ private struct BriefWebView: UIViewRepresentable {
         webView.backgroundColor = color
         webView.scrollView.backgroundColor = color
         webView.underPageBackgroundColor = color
+        solo.backdrop = palette.tokens.card
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
@@ -192,6 +207,8 @@ private struct BriefWebView: UIViewRepresentable {
             context.coordinator.measure(webView.scrollView)
         }
         context.coordinator.view = self
+        webView.scrollView.isScrollEnabled = interactive && !alone
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = interactive && !alone
         if changed {
             setBackground(webView)
             context.coordinator.tokens = palette.tokens
@@ -207,6 +224,7 @@ private struct BriefWebView: UIViewRepresentable {
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: readyChannel, contentWorld: .defaultClient
         )
+        coordinator.view.solo.detach()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -288,6 +306,7 @@ private struct BriefWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
             reveal(webView)
+            view.solo.open(view.opening)
         }
 
         private func reveal(_ webView: WKWebView) {
@@ -375,6 +394,7 @@ extension BriefWebView.Coordinator: WKURLSchemeHandler, WKScriptMessageHandler {
               message.name == WebBriefPolicy.channel,
               let proposal = view.policy.validator?.validate(message.body)
         else { return }
+        view.solo.proposalArrived()
         view.propose(proposal)
     }
 }
