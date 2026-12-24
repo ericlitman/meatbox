@@ -1,12 +1,6 @@
 import CryptoKit
 import Foundation
 
-private struct FailureBody: Decodable {
-    let code: String
-    let currentRevision: UInt32?
-    let winningOutcome: TerminalOutcome?
-}
-
 private struct Destination: Codable, Equatable {
     let url: URL
     let sequence: UInt64
@@ -242,6 +236,8 @@ public extension HTTPInboxTransport {
             if let failure, let revision = failure.currentRevision {
                 throw InboxError.conflict(failure.code, revision, failure.winningOutcome)
             }
+        case (422, "validation_failed") where failure?.issues?.first?.code == "outdated_image":
+            throw InboxError.rejected(422, "outdated_image")
         default: break
         }
         throw InboxError.rejected(http.statusCode, failure?.code ?? "http_error")

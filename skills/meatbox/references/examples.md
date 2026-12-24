@@ -6,6 +6,7 @@
 | --- | --- |
 | Choose a report interval | [Advisory choice](examples/create/advisory_choice.json) |
 | Review a phone change | [Before and after](examples/create/before_after.json) |
+| Answer marks on a pair | [Marks answer](examples/create/marks_answer.json) |
 | Review a phone exception | [Phone and desktop](examples/create/phone_desktop.json) |
 | Pick one of two chart designs | [Visual alternatives](examples/create/visual_alternatives.json) |
 | Compare data in a themed table | [HTML brief](examples/create/html_brief.json) |
@@ -20,6 +21,7 @@ examples="$HOME/.agents/skills/meatbox/references/examples/create"
 state=$(mktemp -d)
 meatbox check --state-dir "$state" --file "$examples/advisory_choice.json"
 meatbox check --state-dir "$state" --file "$examples/before_after.json"
+meatbox check --state-dir "$state" --file "$examples/marks_answer.json"
 meatbox check --state-dir "$state" --file "$examples/phone_desktop.json"
 meatbox check --state-dir "$state" --file "$examples/visual_alternatives.json"
 meatbox check --state-dir "$state" --file "$examples/html_brief.json"
@@ -71,6 +73,24 @@ meatbox reply sample-ask_back --event question-1 "Yes. Only the daily view shows
 ```
 
 Verify that the request returns to `open`. The recipient still needs to choose an interval.
+
+## Marks
+
+The recipient marks a spot and an area on a before/after pair. `meatbox get` returns this question.
+
+```json
+{"requestId":"sample-pair","baseRevision":1,"text":"","marks":[
+  {"number":1,"attachmentId":"phone-after","attachmentDigest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","point":{"x":0.38,"y":0.76},"note":"Make the outage day stand out"},
+  {"number":2,"attachmentId":"phone-after","attachmentDigest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","box":{"x":0.08,"y":0.2,"width":0.4,"height":0.08},"note":"Say which day was lowest"}
+]}
+```
+
+Answer with a new pair on the same request. Read the question event ID from the delivery.
+
+```sh
+meatbox revise sample-pair --expected-revision 1 --file "$examples/marks_answer.json" \
+  --reply-to-event question-1
+```
 
 ## Staged publication
 

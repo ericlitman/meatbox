@@ -19,6 +19,7 @@ public struct VisualAnnotationStore: Sendable {
     public enum Editor: Hashable, Sendable {
         case candidate(VisualSource)
         case pin(UInt32)
+        case mark(UInt32)
     }
 
     public let spec: ChoiceSpec
@@ -28,6 +29,7 @@ public struct VisualAnnotationStore: Sendable {
     public private(set) var selectedChoiceId: String?
     public private(set) var pins: [AnchoredPin] = []
     public private(set) var candidateNotes: [CandidateNote] = []
+    public private(set) var marks: [ImageMark] = []
     public private(set) var scopes: [String] = []
     public private(set) var editor: Editor?
     private var nextNumber: UInt32 = 1
@@ -174,6 +176,8 @@ public struct VisualAnnotationStore: Sendable {
         case let .pin(number):
             guard let pin = pins.first(where: { $0.number == number }), !isStale(pin)
             else { return }
+        case let .mark(number):
+            guard marks.contains(where: { $0.number == number }) else { return }
         }
         editor = target
     }
@@ -186,6 +190,7 @@ public struct VisualAnnotationStore: Sendable {
         switch target {
         case let .candidate(image): candidateNotes.first { image.matches($0) }?.text ?? ""
         case let .pin(number): pins.first { $0.number == number }?.note ?? ""
+        case let .mark(number): marks.first { $0.number == number }?.note ?? ""
         }
     }
 
@@ -200,6 +205,9 @@ public struct VisualAnnotationStore: Sendable {
         case let .pin(number):
             guard let pin = pins.first(where: { $0.number == number }) else { return }
             update(pin, point: pin.point, note: text.hasText ? text : nil)
+        case let .mark(number):
+            guard let index = marks.firstIndex(where: { $0.number == number }) else { return }
+            marks[index].note = text
         case nil: break
         }
     }
@@ -225,6 +233,72 @@ public struct VisualAnnotationStore: Sendable {
     }
 }
 
+public extension VisualAnnotationStore {
+    func markTarget(for id: AttachmentId) -> (id: AttachmentId, digest: ContentDigest)? {
+        let paired = spec.comparisonManifest?.pairs.contains { $0.shows(id) } == true
+        guard paired, let image = evidence.attachments.first(where: { $0.id == id }),
+              image.mediaType.hasPrefix("image/"), let digest = evidence.digest(for: id)
+        else { return nil }
+        return (id, digest)
+    }
+
+    func marks(for id: AttachmentId, digest: ContentDigest) -> [ImageMark] {
+        marks.filter { $0.attachmentId == id && $0.attachmentDigest == digest }
+    }
+
+    @discardableResult
+    mutating func placeMark(on id: AttachmentId, area: ImageMark.Area) -> UInt32? {
+        let last = marks.map(\.number).max() ?? 0
+        guard let target = markTarget(for: id), last < .max else { return nil }
+        marks.append(ImageMark(number: last + 1, attachmentId: target.id,
+                               attachmentDigest: target.digest, area: area, note: ""))
+        return last + 1
+    }
+
+    mutating func moveMark(_ number: UInt32, to area: ImageMark.Area) {
+        guard let index = marks.firstIndex(where: { $0.number == number }) else { return }
+        marks[index].area = area
+    }
+
+    mutating func removeMark(_ number: UInt32) {
+        if editor == .mark(number) {
+            endNoteEdit()
+        }
+        marks.removeAll { $0.number == number }
+    }
+}
+
+public extension ComparisonPair {
+    func shows(_ id: AttachmentId) -> Bool {
+        beforeAttachmentId == id || afterAttachmentId == id
+    }
+}
+
+public extension ImageMark.Area {
+    var anchor: NormalizedPoint {
+        switch self {
+        case let .point(point): point
+        case let .box(box): NormalizedPoint(clampingX: box.horizontal, y: box.vertical)
+        }
+    }
+
+    func moved(x deltaX: Double, y deltaY: Double) -> Self {
+        func clamped(_ start: Double, _ delta: Double, _ length: Double) -> Double {
+            min(1 - length, max(0, start + delta))
+        }
+        switch self {
+        case let .point(point):
+            return .point(NormalizedPoint(clampingX: point.horizontal + deltaX,
+                                          y: point.vertical + deltaY))
+        case let .box(box):
+            let moved = try? NormalizedBox(x: clamped(box.horizontal, deltaX, box.width),
+                                           y: clamped(box.vertical, deltaY, box.height),
+                                           width: box.width, height: box.height)
+            return .box(moved ?? box)
+        }
+    }
+}
+
 public extension DecisionRequest {
     var reviewsVisually: Bool {
         guard case let .choice(spec) = interaction else { return false }
@@ -241,13 +315,14 @@ public struct VisualDraft: Codable, Equatable, Sendable {
     let pins: [AnchoredPin]
     let candidateNotes: [CandidateNote]
     let flaggedPairIds: [String]
+    @OmitEmpty var marks: [ImageMark] = []
 }
 
 public extension VisualAnnotationStore {
     var draft: VisualDraft {
         VisualDraft(selectedChoiceId: selectedChoiceId, customResponse: "",
                     scopes: scopes, pins: pins, candidateNotes: candidateNotes,
-                    flaggedPairIds: manifest?.flaggedPairIds ?? [])
+                    flaggedPairIds: manifest?.flaggedPairIds ?? [], marks: marks)
     }
 
     mutating func restore(_ draft: VisualDraft) {
@@ -262,6 +337,7 @@ public extension VisualAnnotationStore {
         }
         pins = draft.pins
         candidateNotes = draft.candidateNotes
+        marks = draft.marks
         nextNumber = pins.map(\.number).max().map { $0 < .max ? $0 + 1 : $0 } ?? 1
         for id in manifest?.flaggedPairIds ?? [] {
             manifest?.toggleFlag(id)

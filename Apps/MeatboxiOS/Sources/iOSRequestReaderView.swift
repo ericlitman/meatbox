@@ -219,7 +219,7 @@ extension IOSRequestReaderView {
             }
             ForEach(request.clarifications.indices, id: \.self) { index in
                 let clarification = request.clarifications[index]
-                Text(clarification.question.text).font(.headline)
+                QuestionLines(question: clarification.question).font(.headline)
                 if let reply = clarification.reply {
                     Text(reply.text)
                 }
@@ -238,7 +238,7 @@ extension IOSRequestReaderView {
             SyncBanner(store: store) { Task { try? await store.refresh() } }
         }
         if let conflict = store.cache.conflicts[id] {
-            Label("Not sent · \(conflict.replacingOccurrences(of: "_", with: " ")). Draft kept.",
+            Label("Not sent · \(NotSentNotice.reason(conflict)). Draft kept.",
                   systemImage: "exclamationmark.triangle")
         }
         if let replaced {
@@ -337,7 +337,7 @@ extension IOSRequestReaderView {
         }.tint(.primary)
     }
 
-    private func perform(_ action: @escaping (InboxActionController) async throws -> Void) {
+    func perform(_ action: @escaping (InboxActionController) async throws -> Void) {
         Task {
             do {
                 try await store.perform(action)

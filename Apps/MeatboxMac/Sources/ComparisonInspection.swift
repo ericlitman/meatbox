@@ -76,19 +76,16 @@ private struct ComparisonInspection: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if chrome, review.isPairFlipMode {
-                pairNavigation
-            } else if chrome, let frame = review.displayedFrame {
-                if review.frames.count > 1 || frame.sources.count > 1 {
-                    VStack(spacing: 8) {
-                        CandidatePicker(review: review, frame: frame)
-                        if review.frames.count > 1 {
-                            ScrollView {
-                                Alternatives(review: review)
-                            }.scrollBounceBehavior(.basedOnSize)
-                                .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.padding(Appearance.inset)
+            if chrome {
+                VStack(spacing: 0) {
+                    if review.isBeforeAfter, !review.annotations.marks.isEmpty {
+                        markNotes
+                    }
+                    if review.isPairFlipMode {
+                        pairNavigation
+                    } else if let frame = review.displayedFrame {
+                        alternatives(frame)
+                    }
                 }
             }
         }
@@ -158,6 +155,32 @@ private struct ComparisonInspection: View {
             review.zoom.reset()
             review.zoom.fill = false
         }
+    }
+
+    @ViewBuilder private func alternatives(_ frame: VisualFrame) -> some View {
+        if review.frames.count > 1 || frame.sources.count > 1 {
+            VStack(spacing: 8) {
+                CandidatePicker(review: review, frame: frame)
+                if review.frames.count > 1 {
+                    ScrollView {
+                        Alternatives(review: review)
+                    }.scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+                }
+            }.padding(Appearance.inset)
+        }
+    }
+
+    private var markNotes: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                NoteEditor(review: review, displayed: review.displayedFrame.map { [$0] } ?? [])
+                MarkList(review: review)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, Appearance.inset).padding(.top, 8)
     }
 
     private var pairNavigation: some View {

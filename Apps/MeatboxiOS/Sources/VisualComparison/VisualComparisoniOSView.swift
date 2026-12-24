@@ -43,7 +43,10 @@ struct PlatformComparison: View {
                 Alternatives(review: review)
             }
             FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
-            NoteEditor(review: review, displayed: [frame])
+            if !review.inspecting {
+                NoteEditor(review: review, displayed: [frame])
+                MarkList(review: review)
+            }
         }
         .task(id: review.rasters(review.flipFrames)) {
             if !review.inspecting {

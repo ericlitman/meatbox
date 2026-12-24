@@ -103,7 +103,7 @@ struct PlatformComparison: View {
                                      showChoices: !review.isBeforeAfter)
                     }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
                 }
-                NoteEditor(review: review, displayed: [frame])
+                annotationNotes([frame])
             } else {
                 let frames = review.frames
                 if let first = frames.first {
@@ -112,7 +112,7 @@ struct PlatformComparison: View {
                             card(frames[index], index: index, first: first)
                         }
                     }
-                    NoteEditor(review: review, displayed: frames)
+                    annotationNotes(frames)
                 }
             }
         }
@@ -136,6 +136,13 @@ struct PlatformComparison: View {
         guard let image = review.image(for: frame) else { return .infinity }
         let ratio = image.sourceSize.width / image.sourceSize.height
         return (Appearance.comparisonHeight(available) - 16) * ratio + 16
+    }
+
+    @ViewBuilder private func annotationNotes(_ displayed: [VisualFrame]) -> some View {
+        if !review.inspecting {
+            NoteEditor(review: review, displayed: displayed)
+            MarkList(review: review)
+        }
     }
 
     private func card(_ frame: VisualFrame, index: Int, first: VisualFrame) -> some View {

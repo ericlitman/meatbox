@@ -87,14 +87,16 @@ public extension AnswerPayload {
 public struct AskBackComposerModel: Sendable {
     public var text: String
     public var anchors: [AttachmentId]
+    public var marks: [ImageMark]
 
-    public init(text: String, anchors: [AttachmentId] = []) {
+    public init(text: String, anchors: [AttachmentId] = [], marks: [ImageMark] = []) {
         self.text = text
         self.anchors = anchors
+        self.marks = marks
     }
 
     public func preview(for request: DecisionRequest) throws -> [Attachment] {
-        guard !request.blinded || anchors.isEmpty else {
+        guard !request.blinded || (anchors.isEmpty && marks.isEmpty) else {
             throw InboxError.invalidAction("blind evidence")
         }
         let shared = request.evidence.attachments.filter { anchors.contains($0.id) }
@@ -238,7 +240,9 @@ public struct InboxActionController: Sendable {
         _ message: AskBackComposerModel,
         for request: DecisionRequest
     ) async throws {
-        guard request.revision.state == .open, message.text.hasText,
+        guard request.revision.state == .open,
+              message.text.hasText || !message.marks.isEmpty,
+              message.marks.allSatisfy(\.note.hasText),
               request.revision.expiresAt.map({ $0.date > Date() }) != false,
               ContractCompatibility.checkWriteSupport(request).isEmpty
         else {
@@ -247,7 +251,7 @@ public struct InboxActionController: Sendable {
         _ = try message.preview(for: request)
         let question = ClarificationQuestion(requestId: request.identity.requestId,
                                              baseRevision: request.revision.revision,
-                                             text: message.text)
+                                             text: message.text, marks: message.marks)
         let pending = try PendingSubmission(operation: .askBack(question, message.anchors,
                                                                 IdempotencyKey(UUID().uuidString)))
         try await engine.enqueue(pending, request: request)

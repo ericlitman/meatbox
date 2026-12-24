@@ -28,6 +28,7 @@ struct ComparisonReview: View {
     var offer: (AnswerPayload?) -> Void = { _ in }
     var order: ([String]) -> Void = { _ in }
     var receipt = false
+    var sendMarks: (@MainActor ([ImageMark]) -> Void)?
 
     private var annotations: VisualAnnotationStore? {
         guard var annotations = VisualAnnotationStore(request: request) else { return nil }
@@ -45,7 +46,8 @@ struct ComparisonReview: View {
             ReviewBody(request: request, annotations: annotations, attachments: attachments,
                        writable: writable, draft: draft, save: save, viewport: $viewport,
                        replyText: replyText, replyAttachments: replyAttachments,
-                       offer: offer, order: order, receipt: receipt)
+                       offer: offer, order: order, receipt: receipt,
+                       sendMarks: sendMarks)
                 .id(DraftOwner(accountId: request.authority.recipientId,
                                requestId: request.identity.requestId,
                                attachments: ObjectIdentifier(attachments)))
@@ -62,6 +64,7 @@ private struct ReviewBody: View {
     let replyText: String?
     let replyAttachments: [ReplyAttachment]
     let receipt: Bool
+    let sendMarks: (@MainActor ([ImageMark]) -> Void)?
     let offer: (AnswerPayload?) -> Void
     let order: ([String]) -> Void
     @Environment(\.heavyAttachmentsReady) private var heavyAttachmentsReady
@@ -76,7 +79,8 @@ private struct ReviewBody: View {
         save: @escaping (VisualDraft) -> Void, viewport: Binding<DraftViewport>,
         replyText: String?, replyAttachments: [ReplyAttachment],
         offer: @escaping (AnswerPayload?) -> Void,
-        order: @escaping ([String]) -> Void, receipt: Bool
+        order: @escaping ([String]) -> Void, receipt: Bool,
+        sendMarks: (@MainActor ([ImageMark]) -> Void)?
     ) {
         self.request = request
         self.writable = writable
@@ -88,6 +92,7 @@ private struct ReviewBody: View {
         self.offer = offer
         self.order = order
         self.receipt = receipt
+        self.sendMarks = sendMarks
         _review = State(initialValue: VisualReview(annotations: annotations,
                                                    attachments: attachments,
                                                    viewport: viewport.wrappedValue))
@@ -133,6 +138,17 @@ private struct ReviewBody: View {
             }
         }
         .onChange(of: editable, initial: true) { review.editable = editable }
+        .onChange(of: sendMarks != nil, initial: true) { _, accepts in
+            review.acceptsMarks = accepts
+            if !accepts {
+                review.tool = nil
+            }
+        }
+        .onChange(of: review.outgoing) { _, marks in
+            guard let marks else { return }
+            review.outgoing = nil
+            sendMarks?(marks)
+        }
         .onChange(of: offered.flatMap { try? $0.canonicalBytes() }, initial: true) {
             offer(offered)
         }
@@ -164,6 +180,7 @@ private struct ReviewBody: View {
                 annotations.revise(request)
                 review = VisualReview(annotations: annotations, attachments: review.attachments)
                 review.editable = editable
+                review.acceptsMarks = sendMarks != nil
             }
             if !review.accepts(request) {
                 review.annotations.endNoteEdit()

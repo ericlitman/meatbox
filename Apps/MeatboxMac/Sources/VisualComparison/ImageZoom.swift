@@ -8,6 +8,7 @@ final class ImageZoom {
     var actualPixels = false
     var fill = false
     var dragging = false
+    @ObservationIgnored var pinched = false
 
     func magnify(to value: Double) {
         if value.isFinite {
@@ -66,6 +67,7 @@ struct ZoomPan: ViewModifier {
     let zoom: ImageZoom
     let mapper: SourceCoordinateMapper
     let viewport: CGSize
+    var enabled = true
     @GestureState private var start: NormalizedPoint?
 
     func body(content: Content) -> some View {
@@ -79,8 +81,8 @@ struct ZoomPan: ViewModifier {
                         by: ViewportPoint(x: drag.translation.width, y: drag.translation.height)
                     )
                 },
-                including: mapper.imageSize.width > viewport.width + 0.5
-                    || mapper.imageSize.height > viewport.height + 0.5 ? .all : .subviews
+                including: enabled && (mapper.imageSize.width > viewport.width + 0.5
+                    || mapper.imageSize.height > viewport.height + 0.5) ? .all : .subviews
             )
             .onChange(of: start != nil) { _, active in zoom.dragging = active }
     }
@@ -96,6 +98,7 @@ struct ZoomGestures: ViewModifier {
             .simultaneousGesture(MagnifyGesture().onChanged { value in
                 let origin = start ?? zoom.scale
                 start = origin
+                zoom.pinched = true
                 zoom.magnify(to: origin * value.magnification)
             }.onEnded { _ in start = nil })
             .simultaneousGesture(TapGesture(count: 2).onEnded { zoom.toggle() },

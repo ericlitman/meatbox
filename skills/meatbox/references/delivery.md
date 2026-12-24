@@ -63,6 +63,21 @@ conversation, owner, event and current revision from that server response before
 Answer a clarification with `meatbox reply <requestId> --event <question-event-id> <text>`.
 If options or scope changed, revise the request and explain what changed.
 
+### Answer marks
+
+A person can mark spots and areas on a before/after pair and send them with a note each. The
+question then has [`marks`](formats.md#marks) in the event and in `clarifications[].question`, and
+its `text` can be empty.
+
+1. Find each image by `attachmentId` and check that its digest matches `attachmentDigest`.
+2. Change what the marks say. Suggest anything more in words and leave it undone.
+3. Publish the result with `meatbox revise` and `--reply-to-event`, or MCP `revise` with
+   `replyToEventId`. Send a new before/after pair. In `changeSummary`, answer each mark by number
+   and name any shortcut that holds only for this picture.
+4. When a mark is a question and the image stays the same, use `meatbox reply` instead.
+
+See the [marks example](examples.md#marks).
+
 For an answered choice or response, inspect `outcome.submission.answer.attachments` in
 `meatbox get`. Use `meatbox download --account=<account> --out <directory> -- <request-id>`
 to save the current files. Pass the digest after the request ID to select one file.

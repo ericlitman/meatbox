@@ -270,13 +270,11 @@ struct CanvasTools: View {
 
     var body: some View {
         if review.editable, review.frames.contains(where: { !$0.sources.isEmpty }) {
-            Button("Pin", systemImage: review.annotating ? "mappin.circle.fill" : "mappin") {
-                review.annotations.endNoteEdit()
-                review.annotating.toggle()
-            }
-            .buttonStyle(CanvasTool(active: review.annotating))
-            .help("Place a pin")
-            .accessibilityAddTraits(review.annotating ? .isSelected : [])
+            toggle(.pin, "Pin", icon: "mappin", active: "mappin.circle.fill", help: "Place a pin")
+        }
+        if review.canMark {
+            toggle(.mark, "Mark", icon: "pencil.tip.crop.circle",
+                   active: "pencil.tip.crop.circle.fill", help: "Mark a spot or an area")
         }
         if review.isBeforeAfter, review.editable, let pair = review.pair {
             let flagged = review.annotations.manifest?.isFlagged(pair.id) == true
@@ -291,6 +289,21 @@ struct CanvasTools: View {
                 .focusable()
                 .help("Inspect image")
         }
+    }
+}
+
+extension CanvasTools {
+    private func toggle(
+        _ tool: AnnotationTool, _ title: String, icon: String, active: String, help: String
+    ) -> some View {
+        let selected = review.tool == tool
+        return Button(title, systemImage: selected ? active : icon) {
+            review.annotations.endNoteEdit()
+            review.tool = selected ? nil : tool
+        }
+        .buttonStyle(CanvasTool(active: selected))
+        .help(help)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -350,29 +363,6 @@ struct Alternatives: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(3)
         .background(Color(sRGB: dark ? 0x16161B : 0xEFEFF4), in: .rect(cornerRadius: 12))
-    }
-}
-
-struct NoteEditor: View {
-    let review: VisualReview
-    let displayed: [VisualFrame]
-    @FocusState private var editing: Bool
-
-    var body: some View {
-        if let editor = review.annotations.editor, review.edits(displayed) {
-            HStack {
-                TextField("Pin note", text: Binding(
-                    get: { review.annotations.text(for: editor) },
-                    set: { review.annotations.setNote($0) }
-                ), axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(!review.editable)
-                    .focused($editing)
-                    .onAppear { editing = true }
-                Button("Done") { review.annotations.endNoteEdit() }
-            }
-            .id(editor)
-        }
     }
 }
 

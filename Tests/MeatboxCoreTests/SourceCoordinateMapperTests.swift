@@ -211,3 +211,45 @@ private func showsImage(_ mapper: SourceCoordinateMapper) -> Bool {
         }
     }
 }
+
+private struct Drag {
+    let start: ViewportPoint
+    let end: ViewportPoint
+
+    init(_ startX: Double, _ startY: Double, _ endX: Double, _ endY: Double) {
+        start = ViewportPoint(x: startX, y: startY)
+        end = ViewportPoint(x: endX, y: endY)
+    }
+}
+
+@Test func dragsMarkTheDisplayedImage() throws {
+    let wide = PixelSize(width: 1000, height: 500)
+    let fit = try focused(wide, zoom: 1, focus: .center)
+    let zoomed = try focused(wide, zoom: 2, focus: .center)
+    let panned = try focused(wide, zoom: 2, focus: NormalizedPoint(clampingX: 0, y: 0.5))
+    func box(
+        _ left: Double, _ top: Double, _ width: Double, _ height: Double
+    ) throws -> ImageMark.Area {
+        try .box(NormalizedBox(x: left, y: top, width: width, height: height))
+    }
+    let area = try box(0.25, 0.25, 0.5, 0.5)
+    let spot = ImageMark.Area.point(NormalizedPoint(clampingX: 0.25, y: 0.25))
+    func check(
+        _ name: String, _ mapper: SourceCoordinateMapper, _ drag: Drag, _ want: ImageMark.Area?
+    ) {
+        #expect(mapper.markArea(from: drag.start, to: drag.end) == want, "\(name)")
+    }
+    check("down right", fit, Drag(80, 120, 240, 200), area)
+    check("up left", fit, Drag(240, 200, 80, 120), area)
+    check("down left", fit, Drag(240, 120, 80, 200), area)
+    check("up right", fit, Drag(80, 200, 240, 120), area)
+    try check("past the image", fit, Drag(160, 160, 900, 900), box(0.5, 0.5, 0.5, 0.5))
+    try check("before the image", fit, Drag(160, 160, -90, 0), box(0, 0, 0.5, 0.5))
+    check("starts off the image", fit, Drag(80, 40, 240, 200), nil)
+    check("no movement", fit, Drag(80, 120, 80, 120), spot)
+    check("no height", fit, Drag(80, 120, 240, 120), spot)
+    check("no width", fit, Drag(80, 120, 80, 200), spot)
+    check("zoomed", zoomed, Drag(0, 80, 320, 240), area)
+    try check("zoomed past the view", zoomed, Drag(160, 160, 900, 200), box(0.5, 0.5, 0.25, 0.125))
+    try check("panned", panned, Drag(160, 80, 480, 240), box(0.25, 0.25, 0.25, 0.5))
+}

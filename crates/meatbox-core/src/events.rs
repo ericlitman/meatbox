@@ -128,6 +128,72 @@ pub struct ClarificationQuestion {
     pub request_id: RequestId,
     pub base_revision: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Vec<ImageMark>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MarkArea {
+    Point(NormalizedPoint),
+    Box(NormalizedBox),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "MarkFields", into = "MarkFields")]
+pub struct ImageMark {
+    pub number: u32,
+    pub attachment_id: AttachmentId,
+    pub attachment_digest: ContentDigest,
+    pub area: MarkArea,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkFields {
+    number: u32,
+    attachment_id: AttachmentId,
+    attachment_digest: ContentDigest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point: Option<NormalizedPoint>,
+    #[serde(rename = "box", skip_serializing_if = "Option::is_none")]
+    bounds: Option<NormalizedBox>,
+    note: String,
+}
+
+impl TryFrom<MarkFields> for ImageMark {
+    type Error = &'static str;
+    fn try_from(fields: MarkFields) -> Result<Self, Self::Error> {
+        let area = match (fields.point, fields.bounds) {
+            (Some(point), None) => MarkArea::Point(point),
+            (None, Some(bounds)) => MarkArea::Box(bounds),
+            _ => return Err("a mark needs either a point or a box"),
+        };
+        Ok(Self {
+            number: fields.number,
+            attachment_id: fields.attachment_id,
+            attachment_digest: fields.attachment_digest,
+            area,
+            note: fields.note,
+        })
+    }
+}
+
+impl From<ImageMark> for MarkFields {
+    fn from(mark: ImageMark) -> Self {
+        let (point, bounds) = match mark.area {
+            MarkArea::Point(point) => (Some(point), None),
+            MarkArea::Box(bounds) => (None, Some(bounds)),
+        };
+        Self {
+            number: mark.number,
+            attachment_id: mark.attachment_id,
+            attachment_digest: mark.attachment_digest,
+            point,
+            bounds,
+            note: mark.note,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,4 +272,71 @@ pub struct ItemDraft {
     pub playhead_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rating_draft: Option<String>,
+}
+
+#[test]
+fn mark_wire_shapes() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let mark = |area: &str| {
+        format!(
+            r#"{{"number":1,"attachmentId":"after","attachmentDigest":"{digest}",{area}"note":"n"}}"#
+        )
+    };
+    let point = r#""point":{"x":0.5,"y":0.25},"#;
+    let bounds = r#""box":{"x":0.5,"y":0.5,"width":0.5,"height":0.25},"#;
+    let both = format!("{point}{bounds}");
+    for (area, decodes, writes) in [
+        (point, true, true),
+        (bounds, true, true),
+        (r#""point":{"x":1.5e-05,"y":1},"#, true, true),
+        (r#""point":{"x":0.5,"y":0.25},"extra":1,"#, true, false),
+        (both.as_str(), false, false),
+        ("", false, false),
+        (r#""point":{"x":1.5,"y":0.25},"#, false, false),
+        (
+            r#""box":{"x":0.75,"y":0,"width":0.5,"height":1},"#,
+            false,
+            false,
+        ),
+        (
+            r#""box":{"x":0,"y":0.75,"width":1,"height":0.5},"#,
+            false,
+            false,
+        ),
+        (
+            r#""box":{"x":0.5,"y":0.5,"width":0,"height":0.5},"#,
+            false,
+            false,
+        ),
+        (
+            r#""box":{"x":0.5,"y":0.5,"width":0.5,"height":-0.5},"#,
+            false,
+            false,
+        ),
+        (
+            r#""box":{"x":-0.5,"y":0,"width":0.5,"height":0.5},"#,
+            false,
+            false,
+        ),
+    ] {
+        let raw = mark(area);
+        let text = serde_json::from_str::<ImageMark>(&raw).ok();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        let tree = serde_json::from_value::<ImageMark>(value.clone()).ok();
+        assert_eq!(text, tree, "{raw}");
+        assert_eq!(text.is_some(), decodes, "{raw}");
+        assert_eq!(decode_write::<ImageMark>(&value).is_ok(), writes, "{raw}");
+        if let Some(decoded) = text {
+            let again = serde_json::to_string(&decoded).unwrap();
+            assert_eq!(serde_json::from_str::<ImageMark>(&again).unwrap(), decoded);
+        }
+    }
+    for marks in [String::new(), format!(r#","marks":[{}]"#, mark(bounds))] {
+        let raw = format!(r#"{{"requestId":"r","baseRevision":1,"text":"t"{marks}}}"#);
+        let question: ClarificationQuestion = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            serde_json::to_value(&question).unwrap(),
+            serde_json::from_str::<Value>(&raw).unwrap()
+        );
+    }
 }

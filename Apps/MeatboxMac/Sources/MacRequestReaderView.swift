@@ -273,7 +273,8 @@ extension MacRequestReaderView {
                                  viewport: editor.viewport,
                                  replyText: editor.review.document.replyText,
                                  replyAttachments: editor.review.document.replyAttachments,
-                                 offer: offer, order: { editor.review.choiceOrder = $0 })
+                                 offer: offer, order: { editor.review.choiceOrder = $0 },
+                                 sendMarks: !editor.writable || correcting ? nil : send)
             }
             UnifiedNoteField(text: editor.replyText, spec: spec).decisionBoundary()
                 .disabled(!editor.writable)
@@ -295,6 +296,13 @@ extension MacRequestReaderView {
             } else {
                 Label("Evidence unavailable", systemImage: "exclamationmark.triangle")
             }
+        }
+    }
+
+    private func send(_ marks: [ImageMark]) {
+        let target = request
+        editor.perform {
+            try await $0.askBack(AskBackComposerModel(text: "", marks: marks), for: target)
         }
     }
 
@@ -339,7 +347,7 @@ struct ClarificationList: View {
         ForEach(request.clarifications.indices, id: \.self) { index in
             let exchange = request.clarifications[index]
             Divider()
-            Text(exchange.question.text).fontWeight(.medium)
+            QuestionLines(question: exchange.question)
             if let reply = exchange.reply {
                 Text(reply.text)
             } else {

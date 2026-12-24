@@ -312,8 +312,24 @@ struct NotSentNotice: View {
     let code: String
 
     var body: some View {
-        Label("Not sent · \(code.replacingOccurrences(of: "_", with: " "))",
-              systemImage: "exclamationmark.triangle")
+        Label("Not sent · \(Self.reason(code))", systemImage: "exclamationmark.triangle")
+    }
+
+    static func reason(_ code: String) -> String {
+        switch code {
+        case "outdated_image": "Image changed since you marked it"
+        case "stale_revision": "The request changed before this arrived"
+        default: code.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+}
+
+struct QuestionLines: View {
+    let question: ClarificationQuestion
+
+    var body: some View {
+        let lines = question.lines
+        ForEach(lines.indices, id: \.self) { Text(lines[$0]).fontWeight(.medium) }
     }
 }
 

@@ -202,15 +202,19 @@ public final class DraftFileStore: Sendable {
     private func settleUnlocked(_ question: ClarificationQuestion, anchors: [AttachmentId]) throws {
         let url = account.draft(question.requestId, revision: question.baseRevision)
         guard var record = try account.load(LocalDraftRecord.self, at: url),
-              record.draft.askBackDraft == question.text,
-              try record.draft.askBackAnchorIds == anchors
+              try !question.marks.isEmpty || (record.draft.askBackDraft == question.text
+                  && record.draft.askBackAnchorIds == anchors)
         else { return }
         guard record.draft.accountId == account.accountId,
               record.draft.requestId == question.requestId,
               record.draft.baseRevision == question.baseRevision
         else { throw InboxError.wrongAccount }
         var next = record.draft
-        next.clearAskBack()
+        if question.marks.isEmpty {
+            next.clearAskBack()
+        } else {
+            next.removeMarks(question.marks)
+        }
         record.unsynced = record.unsynced || record.draft.synced != next.synced
         record.draft = next
         try account.write(record, to: url)

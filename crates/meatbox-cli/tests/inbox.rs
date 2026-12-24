@@ -771,7 +771,7 @@ fn creation_examples() {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        if name != "before_after" {
+        if manifest.get("comparisons").is_none() {
             assert_eq!(files.len(), items.len());
         }
         let interaction = &manifest["interaction"];
@@ -788,7 +788,7 @@ fn creation_examples() {
                 assert!(nonblank(&interaction["recommendedChoiceId"]));
                 assert!(files.is_empty());
             }
-            "before_after" => {
+            "before_after" | "marks_answer" => {
                 assert_eq!(files.len(), 2);
                 assert!(manifest["comparisons"].is_array());
             }
@@ -874,6 +874,7 @@ fn creation_examples() {
     for name in [
         "advisory_choice",
         "before_after",
+        "marks_answer",
         "phone_desktop",
         "visual_alternatives",
         "html_brief",

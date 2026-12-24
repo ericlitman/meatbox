@@ -82,7 +82,7 @@ after the decision and its actions. Include it in the attached Mac card’s meas
 | Composition | Primary content |
 | --- | --- |
 | Advisory choice | Ordered options, effects, recommendation, add-ons and note |
-| Before and after | Paired frames, missing-source state, differences and decision |
+| Before and after | Paired frames, missing-source state, differences, marks and decision |
 | Visual alternatives | Named candidates, comparison controls, selection, pins and note |
 | HTML brief | Bounded preview, Expand and native answer controls |
 | Permission and spending | Total cap, action, executor, vendor, payer, quantity, fees, retries, refusal outcome, expiry, project and confirmation |
@@ -107,8 +107,8 @@ on Mac and iPhone. A click or tap opens the image large. An inline before and af
 instead and opens with Inspect. Every opened image has the magnifier capsule with Fit, 1:1, Zoom in
 and Zoom out, plus pinch, drag, and a double-click or double-tap that switches between 2× and Fit.
 Zoom in has no upper limit. A receipt keeps the inline zoom of the open card. The viewer never reads
-the card’s state. Pins still need an editable card. Blinded cards keep their neutral names. Inbox
-rows, pair tabs and QR codes keep their own click.
+the card’s state. Pins and marks still need an editable card. Blinded cards keep their neutral names.
+Inbox rows, pair tabs and QR codes keep their own click.
 
 In an HTML brief, a click or tap on an image shows it alone with the pins and boxes drawn on it.
 The header reads All images, or Back when the brief has one image, then the figure caption or alt

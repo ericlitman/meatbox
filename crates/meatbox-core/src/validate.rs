@@ -219,6 +219,63 @@ impl DecisionRequest {
         }
     }
 
+    pub fn mark_issues(&self, marks: &[ImageMark]) -> Issues {
+        let mut issues = vec![];
+        let manifest = match &self.interaction {
+            InteractionSpec::Choice(spec) => spec.comparison_manifest.as_ref(),
+            _ => None,
+        };
+        let Some(manifest) = manifest else {
+            check(
+                &mut issues,
+                false,
+                "invalid_mark",
+                "/marks",
+                "Mark a before/after pair.",
+            );
+            return issues;
+        };
+        let mut numbers = HashSet::new();
+        for (i, mark) in marks.iter().enumerate() {
+            check(
+                &mut issues,
+                mark.number > 0 && numbers.insert(mark.number),
+                "invalid_mark",
+                format!("/marks/{i}/number"),
+                "Give each mark its own number, starting at one.",
+            );
+            check(
+                &mut issues,
+                !mark.note.trim().is_empty(),
+                "invalid_mark",
+                format!("/marks/{i}/note"),
+                "Add a note to each mark.",
+            );
+            let id = &mark.attachment_id;
+            let image = manifest
+                .image_ids()
+                .any(|paired| paired == id)
+                .then(|| self.evidence.attachments.iter().find(|a| &a.id == id))
+                .flatten()
+                .filter(|a| a.media_type.starts_with("image/"));
+            check(
+                &mut issues,
+                image.is_some(),
+                "invalid_mark",
+                format!("/marks/{i}/attachmentId"),
+                "Mark an image of a before/after pair.",
+            );
+            check(
+                &mut issues,
+                image.is_none_or(|a| a.digest() == Some(&mark.attachment_digest)),
+                "outdated_image",
+                format!("/marks/{i}/attachmentDigest"),
+                "Mark the current image.",
+            );
+        }
+        issues
+    }
+
     pub fn validate(&self, now: Timestamp) -> Issues {
         let mut issues = self.check_write_support();
         let copy = &self.presentation;
@@ -409,11 +466,8 @@ impl DecisionRequest {
                 let paired = |id: &AttachmentId| {
                     spec.comparison_manifest
                         .iter()
-                        .flat_map(|m| &m.pairs)
-                        .any(|p| {
-                            p.before_attachment_id.as_ref() == Some(id)
-                                || p.after_attachment_id.as_ref() == Some(id)
-                        })
+                        .flat_map(ComparisonManifest::image_ids)
+                        .any(|image| image == id)
                 };
                 for (i, c) in choices.iter().enumerate() {
                     for (j, id) in c.attachment_ids.iter().enumerate() {
@@ -661,6 +715,15 @@ impl DecisionRequest {
     }
 }
 
+impl ComparisonManifest {
+    fn image_ids(&self) -> impl Iterator<Item = &AttachmentId> {
+        self.pairs
+            .iter()
+            .flat_map(|p| [&p.before_attachment_id, &p.after_attachment_id])
+            .flatten()
+    }
+}
+
 impl Attachment {
     pub(crate) fn digest(&self) -> Option<&ContentDigest> {
         match &self.availability {
@@ -714,4 +777,109 @@ fn valid_address(rest: &str) -> bool {
         return ip.parse::<std::net::Ipv6Addr>().is_ok();
     }
     !host.is_empty() && !host.contains([':', '[', ']'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example(raw: &str) -> Value {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn mark_decisions() {
+        let mut raw = example(include_str!(
+            "../../../skills/meatbox/references/examples/visual_comparison.json"
+        ));
+        let images = raw["evidence"]["attachments"].as_array_mut().unwrap();
+        let after = images[1]["availability"]["digest"].clone();
+        for (id, media_type) in [("before", "image/png"), ("clip", "video/mp4")] {
+            let mut image = images[0].clone();
+            image["id"] = json!(id);
+            image["mediaType"] = json!(media_type);
+            images.push(image);
+        }
+        let mut missing = images[0].clone();
+        missing["id"] = json!("missing");
+        missing["availability"] = json!({"kind":"missing","reason":"Not captured"});
+        images.push(missing);
+        let digest = images[0]["availability"]["digest"].clone();
+        raw["interaction"]["comparisonManifest"] = json!({"pairs":[
+            {"id":"one","name":"One","beforeAttachmentId":"before","afterAttachmentId":"b",
+                "isException":false},
+            {"id":"two","name":"Two","beforeAttachmentId":"clip","afterAttachmentId":"missing",
+                "isException":false},
+            {"id":"three","name":"Three","afterAttachmentId":"gone","isException":false}
+        ]});
+        let card: DecisionRequest = serde_json::from_value(raw).unwrap();
+        let study: DecisionRequest = serde_json::from_value(example(include_str!(
+            "../../../skills/meatbox/references/examples/blinded_study.json"
+        )))
+        .unwrap();
+        assert!(study.blind());
+
+        let spot = |number: u32, id: &str, digest: &Value, note: &str| {
+            json!({"number":number,"attachmentId":id,"attachmentDigest":digest,
+                "point":{"x":0.5,"y":0.25},"note":note})
+        };
+        let mut area = spot(2, "b", &after, "Narrow this");
+        area.as_object_mut().unwrap().remove("point");
+        area["box"] = json!({"x":0.5,"y":0.5,"width":0.5,"height":0.25});
+        let first = spot(1, "before", &digest, "Keep this");
+        for (request, marks, want) in [
+            (&card, json!([first, area]), vec![]),
+            (
+                &card,
+                json!([spot(1, "a", &digest, "n")]),
+                vec![("invalid_mark", "/marks/0/attachmentId")],
+            ),
+            (
+                &card,
+                json!([first, spot(2, "unknown", &digest, "n")]),
+                vec![("invalid_mark", "/marks/1/attachmentId")],
+            ),
+            (
+                &card,
+                json!([spot(1, "gone", &digest, "n")]),
+                vec![("invalid_mark", "/marks/0/attachmentId")],
+            ),
+            (
+                &card,
+                json!([spot(1, "clip", &digest, "n")]),
+                vec![("invalid_mark", "/marks/0/attachmentId")],
+            ),
+            (
+                &card,
+                json!([spot(1, "missing", &digest, "n")]),
+                vec![("outdated_image", "/marks/0/attachmentDigest")],
+            ),
+            (
+                &card,
+                json!([spot(1, "b", &digest, "n")]),
+                vec![("outdated_image", "/marks/0/attachmentDigest")],
+            ),
+            (
+                &card,
+                json!([spot(1, "b", &after, " \n")]),
+                vec![("invalid_mark", "/marks/0/note")],
+            ),
+            (
+                &card,
+                json!([spot(0, "b", &after, "n")]),
+                vec![("invalid_mark", "/marks/0/number")],
+            ),
+            (
+                &card,
+                json!([first, first]),
+                vec![("invalid_mark", "/marks/1/number")],
+            ),
+            (&study, json!([first]), vec![("invalid_mark", "/marks")]),
+        ] {
+            let decoded: Vec<ImageMark> = decode_write(&marks).unwrap();
+            let issues = request.mark_issues(&decoded);
+            let found: Vec<_> = issues.iter().map(|i| (i.code, i.path.as_str())).collect();
+            assert_eq!(found, want, "{marks}");
+        }
+    }
 }

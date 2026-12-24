@@ -20,7 +20,8 @@ extension IOSRequestReaderView {
                                  save: { visual in draft.edit { $0.setVisualDraft(visual) } },
                                  viewport: draft.position, replyText: draft.document.replyText,
                                  replyAttachments: draft.document.replyAttachments,
-                                 offer: { draft.comparisonAnswer = $0 })
+                                 offer: { draft.comparisonAnswer = $0 },
+                                 sendMarks: !editable || correcting ? nil : send)
             }
         case .permission: permission
         case let .subset(spec):
@@ -38,6 +39,11 @@ extension IOSRequestReaderView {
     var delivery: @MainActor (AnswerPayload) async -> Void {
         let (replacing, target) = (correcting ? base : nil, request)
         return { await submit($0, for: target, correcting: replacing) }
+    }
+
+    private func send(_ marks: [ImageMark]) {
+        let target = request
+        perform { try await $0.askBack(AskBackComposerModel(text: "", marks: marks), for: target) }
     }
 
     @ViewBuilder private var study: some View {

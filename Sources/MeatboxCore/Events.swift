@@ -109,6 +109,66 @@ public struct ClarificationQuestion: Codable, Equatable, Sendable {
     public let requestId: RequestId
     public let baseRevision: UInt32
     public let text: String
+    @OmitEmpty public private(set) var marks: [ImageMark] = []
+
+    public var lines: [String] {
+        (text.isBlank ? [] : [text]) + marks.map { "\($0.number) · \($0.note)" }
+    }
+}
+
+public struct ImageMark: Codable, Equatable, Sendable {
+    public enum Area: Equatable, Sendable {
+        case point(NormalizedPoint)
+        case box(NormalizedBox)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case number, attachmentId, attachmentDigest, point, box, note
+    }
+
+    public let number: UInt32
+    public let attachmentId: AttachmentId
+    public let attachmentDigest: ContentDigest
+    public internal(set) var area: Area
+    public internal(set) var note: String
+
+    init(
+        number: UInt32, attachmentId: AttachmentId, attachmentDigest: ContentDigest, area: Area,
+        note: String
+    ) {
+        self.number = number
+        self.attachmentId = attachmentId
+        self.attachmentDigest = attachmentDigest
+        self.area = area
+        self.note = note
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        number = try container.decode(UInt32.self, forKey: .number)
+        attachmentId = try container.decode(AttachmentId.self, forKey: .attachmentId)
+        attachmentDigest = try container.decode(ContentDigest.self, forKey: .attachmentDigest)
+        note = try container.decode(String.self, forKey: .note)
+        let point = try container.decodeIfPresent(NormalizedPoint.self, forKey: .point)
+        let box = try container.decodeIfPresent(NormalizedBox.self, forKey: .box)
+        switch (point, box) {
+        case let (point?, nil): area = .point(point)
+        case let (nil, box?): area = .box(box)
+        default: throw ContractError.invalid("mark")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(number, forKey: .number)
+        try container.encode(attachmentId, forKey: .attachmentId)
+        try container.encode(attachmentDigest, forKey: .attachmentDigest)
+        switch area {
+        case let .point(point): try container.encode(point, forKey: .point)
+        case let .box(box): try container.encode(box, forKey: .box)
+        }
+        try container.encode(note, forKey: .note)
+    }
 }
 
 public struct ClarificationReply: Codable, Equatable, Sendable {
