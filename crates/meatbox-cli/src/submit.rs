@@ -990,7 +990,8 @@ impl Command {
                         "path":"/standaloneOwnerId",
                         "message":"standaloneOwnerId must be a consumer ID"}])));
                 }
-                let t3 = if workflow.is_some() {
+                let is_workflow = workflow.is_some();
+                let t3 = if is_workflow {
                     T3HarnessAdapter::default()
                 } else {
                     client.t3.clone()
@@ -1060,14 +1061,19 @@ impl Command {
                         .as_ref()
                         .and_then(|(ctx, _)| ctx.thread_link.as_deref());
                     apply_thread_url(&mut data, thread_url.as_ref(), link, &client.t3);
+                    if data.get("returnRoute").is_none() {
+                        if is_workflow {
+                            data["returnRoute"] = json!({"routeRevision":1,
+                                "ownerConsumerId":"local","transport":"outboundConsumer"});
+                        } else if use_t3 {
+                            data["returnRoute"] = json!({"routeRevision":1,
+                                "ownerConsumerId":"t3-pending","transport":"pollOnly"});
+                        }
+                    }
                     if use_t3 {
                         let verified = link.map(String::from).or_else(|| t3.verify_deep_link());
                         if let Some(url) = verified.filter(|url| core::ThreadUrl::is_t3(url)) {
-                            let route = data
-                                .as_object_mut()
-                                .unwrap()
-                                .entry("returnRoute")
-                                .or_insert_with(local_route);
+                            let route = &mut data["returnRoute"];
                             if route.is_object() {
                                 route["verifiedConversationLink"] = json!(url);
                             }

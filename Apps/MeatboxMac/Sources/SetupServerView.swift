@@ -72,7 +72,13 @@ struct SetupServerView: View {
                 }
                 Button("Connect T3 Code") {
                     if let choice = session.choice {
-                        session.connect(choice)
+                        session.connect(choice, connectT3: true)
+                    }
+                }
+                .buttonStyle(ReaderButton(height: 36)).disabled(selected == nil)
+                Button("Continue") {
+                    if let choice = session.choice {
+                        session.connect(choice, connectT3: false)
                     }
                 }
                 .buttonStyle(ReaderButton(primary: true))
@@ -236,7 +242,9 @@ struct SetupServerView: View {
             }
         }.frame(minHeight: 50)
     }
+}
 
+extension SetupServerView {
     private var installCommand: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Self.command).font(.system(.caption, design: .monospaced))

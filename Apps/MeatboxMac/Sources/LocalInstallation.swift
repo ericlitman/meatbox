@@ -133,12 +133,8 @@ enum LocalInstallation {
         }
         try? skill("install", binary: destination)
         let bin = URL.homeDirectory.appending(path: ".local/bin")
-        guard ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":")
-            .contains(Substring(bin.path)) == true else { return }
-        try manager.createDirectory(at: bin, withIntermediateDirectories: true)
-        let link = bin.appending(path: "meatbox")
-        do {
-            try manager.createSymbolicLink(at: link, withDestinationURL: destination)
-        } catch CocoaError.fileWriteFileExists {}
+        try? manager.createDirectory(at: bin, withIntermediateDirectories: true)
+        try? manager.createSymbolicLink(at: bin.appending(path: "meatbox"),
+                                        withDestinationURL: destination)
     }
 }

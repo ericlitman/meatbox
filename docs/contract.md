@@ -11,7 +11,9 @@ fields fail before the state transition. Swift's `ContractCompatibility` checks 
 The Rust validator makes the final decision.
 
 Publishing a choice, response, permission, subset, rank, rate or buildCheck requires a
-conversation link. Meatbox uses `presentation.threadUrl` first, then a valid
+conversation link, unless the return route is standalone. A standalone route has transport
+`pollOnly`, an `ownerConsumerId` that does not start with `t3-`, and no
+`verifiedConversationLink`. Meatbox uses `presentation.threadUrl` first, then a valid
 `returnRoute.verifiedConversationLink`. A canonical T3 route can exceed the presentation
 limit of 2048 bytes. Missing links produce `missing_conversation_link` at
 `/presentation/threadUrl`. An artifact can publish without a link. Older unlinked decisions

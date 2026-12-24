@@ -2735,8 +2735,7 @@ async fn long_t3_routes_stage_without_a_derived_thread_link() {
     let offline = tempfile::tempdir().unwrap();
     for dir in [root, offline.path()] {
         fs::write(dir.join("request.json"), manifest.to_string()).unwrap();
-        let missing = run(cli(dir).args(check), 2);
-        assert_eq!(missing["issues"][0]["code"], "missing_conversation_link");
+        run(cli(dir).args(check), 0);
         run(cli(dir).args(check).args(["--thread-url", LINK]), 0);
         run(t3_cli(dir, &thread).args(check), 0);
     }
@@ -3446,6 +3445,8 @@ echo 'Already delivered.'
     let file = root.join("workflow.json");
     fs::write(&file, manifest.to_string()).unwrap();
     let check = ["check", "--file", "workflow.json"];
+    let unlinked = run(cli(root).args(check), 2);
+    assert_eq!(unlinked["issues"][0]["code"], "missing_conversation_link");
     assert_eq!(
         run(t3_cli(root, "unrelated").args(check), 0)["routeReady"],
         true
