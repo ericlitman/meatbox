@@ -1,4 +1,6 @@
 use super::*;
+use meatbox_harness::T3HarnessAdapter;
+use rusqlite::{Connection, OpenFlags};
 use settings::Harness;
 
 const REASON: &str = "Ask the user through the meatbox skill or Meatbox MCP tools instead of this tool. If Meatbox is unavailable, ask in chat.";
@@ -40,6 +42,19 @@ fn main_agent_asks(harness: Harness, input: impl Read) -> serde_json::Result<boo
     })
 }
 
+fn is_workflow_step(thread_id: &str) -> Option<bool> {
+    let database = T3HarnessAdapter::home()?.join("userdata/statev2.sqlite");
+    Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .ok()?
+        .query_row(
+            "SELECT json_extract(payload_json, '$.lineage.workflowStep')
+            FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
 fn exempt(harness: Harness, state: &HookState) -> bool {
     let set = |name| env::var(name).unwrap_or_default();
     let thread_id = set("T3CODE_THREAD_ID");
@@ -52,6 +67,7 @@ fn exempt(harness: Harness, state: &HookState) -> bool {
         || set("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
         || thread_id.starts_with("thread:delegated-task:")
         || thread_id.starts_with("workflow:")
+        || (thread_id.starts_with("mcp:launch:") && is_workflow_step(&thread_id).unwrap_or(false))
 }
 
 fn redirects(harness: Harness, client: &Client) -> bool {
