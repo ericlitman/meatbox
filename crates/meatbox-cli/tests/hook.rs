@@ -1,3 +1,4 @@
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -497,6 +498,65 @@ fn every_other_call_is_allowed() {
         assert_eq!(home.check(harness, &question), harness.deny());
         home.run(&["hook", "off"]);
         assert_eq!(home.check(harness, &question), harness.allow());
+    }
+}
+
+#[test]
+fn only_a_marked_workflow_step_is_allowed_on_a_linked_host() {
+    let table = "CREATE TABLE orchestration_v2_projection_threads(
+        thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);";
+    let thread = |payload: &str| {
+        format!(
+            "{table} INSERT INTO orchestration_v2_projection_threads
+            VALUES('mcp:launch:demo', '{payload}');"
+        )
+    };
+    let person = json!({"createdBy": "agent", "creationSource": "mcp", "lineage": {
+        "parentThreadId": null, "relationshipToParent": null, "rootThreadId": "mcp:launch:demo"
+    }});
+    let records = [
+        (thread(r#"{"lineage":{"workflowStep":true}}"#), true),
+        (thread(&person.to_string()), false),
+        (thread(r#"{"lineage":{},"delegatedFrom":{}}"#), false),
+        (thread(r#"{"lineage":{"workflowStep":false}}"#), false),
+        (thread("{"), false),
+        (table.to_owned(), false),
+        (String::new(), false),
+    ];
+    for harness in HARNESSES {
+        let question = harness.question().to_string();
+        let linked_host = || {
+            let mut home = Home::with_account();
+            let t3 = home.path("t3");
+            fs::create_dir_all(t3.join("userdata")).unwrap();
+            home.env.push(("T3CODE_HOME", t3.to_str().unwrap().into()));
+            home.env
+                .push(("T3CODE_THREAD_ID", "mcp:launch:demo".into()));
+            home
+        };
+        for (record, allowed) in &records {
+            let home = linked_host();
+            let t3 = Connection::open(home.path("t3/userdata/statev2.sqlite")).unwrap();
+            t3.execute_batch(&format!(
+                "PRAGMA journal_mode = WAL; {record} BEGIN IMMEDIATE; CREATE TABLE uncommitted(id);"
+            ))
+            .unwrap();
+            let output = home.check(harness, &question);
+            if *allowed {
+                assert_eq!(output, harness.allow(), "{record}");
+                assert!(home.log().is_empty(), "{record}");
+            } else {
+                assert_eq!(output, harness.deny(), "{record}");
+            }
+        }
+
+        let home = linked_host();
+        home.write("t3/userdata/statev2.sqlite", "not a database");
+        assert_eq!(home.check(harness, &question), harness.deny());
+
+        let home = linked_host();
+        assert_eq!(home.check(harness, &question), harness.deny());
+        assert!(!home.path("t3/userdata/statev2.sqlite").exists());
     }
 }
 
