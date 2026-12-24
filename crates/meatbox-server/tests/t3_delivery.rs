@@ -531,7 +531,8 @@ async fn migration_from_six_preserves_installations() {
     drop(open(&dir).await);
     let db = Connection::open(dir.path().join("meatbox.sqlite3")).unwrap();
     db.execute_batch(
-        "ALTER TABLE push_registrations DROP COLUMN last_apns_reason;
+        "ALTER TABLE conversation_routes DROP COLUMN accepts_questions;
+        ALTER TABLE push_registrations DROP COLUMN last_apns_reason;
         DROP TABLE push_clears;
         DROP TABLE live_sync_connections;
         ALTER TABLE push_deliveries DROP COLUMN not_before_ms;
@@ -561,7 +562,7 @@ async fn migration_from_six_preserves_installations() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(state, (13, "installation".into()));
+    assert_eq!(state, (14, "installation".into()));
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
             .get::<_, i64>(

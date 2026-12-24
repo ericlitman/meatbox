@@ -195,10 +195,16 @@ impl Routing {
                 "declare --wait-schema requestId,eventId for a structured workflow wait",
             ));
         }
+        let accepts_questions = match &data["t3Workflow"]["acceptsQuestions"] {
+            Value::Null => false,
+            Value::Bool(value) => *value,
+            _ => return Err(invalid("t3Workflow.acceptsQuestions must be true or false")),
+        };
         let route = T3WorkflowRoute {
             run_id: value(&self.run_id, "runId", "--run-id")?,
             wait_name: value(&self.wait_name, "waitName", "--wait-name")?,
             environment_id: value(&self.environment_id, "environmentId", "--environment-id")?,
+            accepts_questions,
         };
         route.validate().map_err(invalid)?;
         Ok(Some(route))

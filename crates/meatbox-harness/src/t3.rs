@@ -19,6 +19,8 @@ pub struct T3WorkflowRoute {
     pub run_id: String,
     pub wait_name: String,
     pub environment_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepts_questions: bool,
 }
 
 impl T3WorkflowRoute {
