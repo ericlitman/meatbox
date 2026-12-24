@@ -8,14 +8,6 @@ extension ActionableCountDisplay {
         self == .live(0) || self == .stale(lastKnown: 0)
     }
 
-    var badge: String {
-        switch self {
-        case .unknownUnavailable: "?"
-        case let .stale(count): "\(count)·"
-        case let .live(count): "\(count)"
-        }
-    }
-
     var description: String {
         switch self {
         case .unknownUnavailable: "Inbox unavailable"

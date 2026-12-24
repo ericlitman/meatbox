@@ -17,8 +17,7 @@ struct NotchGeometryTests {
 
     @Test(arguments: [
         (NotchGeometry.Body.collapsed, true),
-        (.peek(.status), true),
-        (.peek(.row), true),
+        (.peek, true),
         (.pairing(details: false), false),
         (.pairing(details: true), false),
         (.setup, false),
@@ -65,8 +64,7 @@ struct NotchGeometryTests {
     @Test func cameraAndMenuBar() {
         let layout = geometry(screen)
         #expect(layout.frame(for: .collapsed) == CGRect(x: -906, y: 534, width: 212, height: 28))
-        #expect(layout.frame(for: .peek(.row)) == CGRect(x: -1008, y: 466, width: 416, height: 96))
-        #expect(layout.frame(for: .peek(.status)).height == 86)
+        #expect(layout.frame(for: .peek) == CGRect(x: -1008, y: 432, width: 416, height: 130))
         #expect(layout.bridge == nil)
         let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
         #expect(lower.bridge == CGRect(x: -900, y: 550, width: 200, height: 12))
@@ -133,7 +131,7 @@ struct NotchGeometryTests {
             let layout = NotchGeometry(frame: screen, visible: screen, scale: 2,
                                        inset: height, left: first, right: second)
             #expect(layout.neck == nil)
-            #expect(layout.frame(for: .peek(.row)).size == CGSize(width: 396, height: 96))
+            #expect(layout.frame(for: .peek).size == CGSize(width: 396, height: 130))
             let pill = CGRect(x: -834, y: 566, width: 68, height: 28)
             #expect(layout.frame(for: .collapsed) == pill)
             #expect(layout.frame(for: .wide).maxY == pill.maxY)
@@ -147,7 +145,7 @@ struct NotchGeometryTests {
                          CGSize(width: 1, height: 3), .zero]
             for size in sizes {
                 let rect = CGRect(origin: CGPoint(x: -53, y: 18), size: size)
-                let shape = NotchShapeState(.peek(.row), flat: flat)
+                let shape = NotchShapeState(.peek, flat: flat)
                 let path = NotchGeometry.outline(
                     in: rect, ear: shape.ear, bottomRadius: shape.bottomRadius,
                     topRadius: shape.topRadius
@@ -183,10 +181,10 @@ struct NotchGeometryTests {
     @Test func transitionEnvelopes() {
         let layout = geometry(screen)
         let lip = layout.frame(for: .collapsed)
-        let peek = layout.frame(for: .peek(.row))
+        let peek = layout.frame(for: .peek)
         let expansion = layout.envelope(from: lip, to: peek)
         #expect(expansion.panel == peek)
-        #expect(expansion.decoration == CGRect(x: -1044, y: 430, width: 488, height: 132))
+        #expect(expansion.decoration == CGRect(x: -1044, y: 396, width: 488, height: 166))
         let lower = geometry(CGRect(x: -1600, y: -400, width: 1600, height: 950))
         let wide = lower.frame(for: .wide)
         let collapse = lower.envelope(from: wide, to: lower.frame(for: .collapsed))
