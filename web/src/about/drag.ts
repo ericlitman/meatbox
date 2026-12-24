@@ -1,6 +1,6 @@
 import * as T from 'three'
 
-const metresPerPoint = 1 / 2200
+const metresPerPoint = 1 / 1500
 const pause = 150
 const smoothing = 22
 

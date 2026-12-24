@@ -644,6 +644,7 @@ export function createBehaviors(
     triggerVisitor(kind: Visit) {
       visitors.triggerVisitor(kind, needsRoom(active))
     },
+    litter: trip.water.litter,
     getVisitorState: visitors.getVisitorState,
     getTrashState: trash.state,
     getCupCount: trip.count,

@@ -42,12 +42,12 @@ const audio = createSoundscape({ speech: false, autoplay: true })
 await document.fonts.load(engraved).catch(console.error)
 
 let panel!: ReturnType<typeof createAboutPanel>
-const office: { render(): void; shove?(ax: number, az: number): void } = createScene(
+const office: ReturnType<typeof createScene> = createScene(
   find('canvas'),
   audio,
   (room) => {
     panel = createAboutPanel(room, about, { form, plate, exit }, motion, (ax, az) =>
-      office.shove?.(ax, az),
+      office.shove(ax, az),
     )
     return panel
   },
