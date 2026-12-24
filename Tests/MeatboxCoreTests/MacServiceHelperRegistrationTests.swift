@@ -29,6 +29,7 @@
             let manages: Bool
             let registered: String?
             let current: String?
+            var needsLocalSetup = false
             let expected: MacServiceHelperRegistration.LaunchAction
         }
 
@@ -59,6 +60,9 @@
                   manages: true, registered: nil, current: "1", expected: .start),
             .init(status: .notRegistered, agentRunning: false, stopped: false, occupied: false,
                   manages: false, registered: nil, current: "1", expected: .none),
+            .init(status: .enabled, agentRunning: true, stopped: false, occupied: true,
+                  manages: false, registered: nil, current: "2", needsLocalSetup: true,
+                  expected: .unregister),
         ]
 
         @Test(arguments: launchCases)
@@ -66,8 +70,8 @@
             #expect(MacServiceHelperRegistration.launchAction(
                 status: item.status, agentRunning: item.agentRunning,
                 stoppedByUser: item.stopped, portOccupied: item.occupied,
-                managesFirstAccount: item.manages, registeredBuild: item.registered,
-                currentBuild: item.current
+                managesFirstAccount: item.manages, needsLocalSetup: item.needsLocalSetup,
+                registeredBuild: item.registered, currentBuild: item.current
             ) == item.expected)
         }
     }
