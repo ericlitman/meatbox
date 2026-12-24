@@ -248,5 +248,13 @@ struct MacBanners: View {
                 Button("Retry") { _ = surface.save() }
             }.padding(12)
         }
+        if workspace.t3Integration.server == .reconnect {
+            HStack {
+                Label("Reconnect T3 Code on \(workspace.serverName)",
+                      systemImage: "exclamationmark.triangle")
+                Spacer()
+                Button("Settings") { workspace.coordinator?.settings() }
+            }.padding(12)
+        }
     }
 }

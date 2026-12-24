@@ -31,7 +31,8 @@ struct AttachedCardMeasurement: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: 44)
             ProjectLine(request: request, draft: draft,
-                        conversation: ConversationLink(request: request, window: { nil },
+                        conversation: ConversationLink(request: request, server: "server",
+                                                       window: { nil },
                                                        launch: { throw CancellationError() }))
             ReaderDivider()
             VStack(alignment: .leading, spacing: 16) {

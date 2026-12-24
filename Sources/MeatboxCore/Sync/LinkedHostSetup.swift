@@ -357,11 +357,12 @@
         sh "$file" --version v0.1.2 --install-dir "$HOME/.local/share/meatbox/bin"
         """
 
+        static let binary = #""$HOME/.local/share/meatbox/bin/meatbox""#
+
         static func publisherCommand(
             url: String, accountId: String, key: String, environment: String,
             grant: String? = nil
         ) -> String {
-            let binary = #""$HOME/.local/share/meatbox/bin/meatbox""#
             let command = """
             \(binary) setup publisher --url \(quote(url)) --account-id \(quote(accountId)) \
             --key=\(quote(key)) --environment-id \(quote(environment))

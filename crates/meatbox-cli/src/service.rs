@@ -1,5 +1,10 @@
 use super::*;
-use std::{fs, os::unix::fs::MetadataExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub struct Unit {
     path: PathBuf,
@@ -11,6 +16,24 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     let output = Command::new(program).args(args).output()?;
     if !output.status.success() {
         return Err(format!("{program} could not start the Meatbox user service").into());
+    }
+    Ok(())
+}
+
+pub fn pipe(command: &mut Command, input: &str) -> Result<()> {
+    use io::Write;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing stdin")?
+        .write_all(input.as_bytes())?;
+    if !child.wait()?.success() {
+        return Err("could not save the T3 grant in this host's secret store".into());
     }
     Ok(())
 }
@@ -102,6 +125,49 @@ WantedBy=default.target
             )?;
         }
         self.status()
+    }
+
+    pub fn store_t3_grant(&self, state: &Path, grant: &str) -> Result<()> {
+        if !self.path.exists() {
+            return Err("no Meatbox service here; pipe `meatbox setup t3 --stdout` instead".into());
+        }
+        let file = tempfile::NamedTempFile::new_in(state)?;
+        pipe(
+            Command::new("systemd-creds")
+                .args(["encrypt", "--user", "--name=meatbox-t3", "-"])
+                .arg(file.path()),
+            grant,
+        )?;
+        let load = |path: &Path| format!("LoadCredentialEncrypted=meatbox-t3:{}", path.display());
+        run(
+            "systemd-run",
+            &[
+                "--user",
+                "--wait",
+                "--collect",
+                "--quiet",
+                "--expand-environment=no",
+                "-p",
+                &load(file.path()),
+                "/bin/sh",
+                "-c",
+                r#"test -s "$CREDENTIALS_DIRECTORY/meatbox-t3""#,
+            ],
+        )
+        .map_err(|_| "a systemd 258 user service is required; use `meatbox setup t3 --stdout`")?;
+        let credential = state.join("t3-grant.cred");
+        file.persist(&credential)?;
+        let drop_in = self.path.with_extension("service.d");
+        fs::create_dir_all(&drop_in)?;
+        let content = format!("[Service]\n{}\n", load(&credential));
+        client::save_file(&drop_in, "t3-grant.conf", content.as_bytes())?;
+        run("systemctl", &["--user", "daemon-reload"])?;
+        run("systemctl", &["--user", "restart", "meatbox.service"])?;
+        while std::net::TcpStream::connect(DEFAULT_BIND_ADDR).is_err() {
+            self.status()?;
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
     }
 
     pub fn status(&self) -> Result<&'static str> {

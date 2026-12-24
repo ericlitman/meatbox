@@ -11,6 +11,7 @@ mod serve_config;
 mod service;
 mod setup;
 mod submit;
+mod t3_grant;
 mod workflow_signal;
 
 fn secret_bytes<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {

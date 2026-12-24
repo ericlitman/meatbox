@@ -28,10 +28,35 @@
                 names: ["local": "This Mac", "a": "Studio", "b": "Laptop"],
                 outcomes: ["local": .configured, "a": .configured],
                 publishers: ["local": .enrolled, "a": .running], commands: [:],
-                cleanup: [], rule: rule
+                cleanup: [], rule: rule, serverHost: "server", serverStatus: .connected,
+                serverCommand: nil
             )
             #expect(health.summary == expected)
             #expect(health.attention.isEmpty)
+        }
+
+        @Test(arguments: [
+            (.connected, nil),
+            (.notConnected, "T3 Code not connected"),
+            (.reconnect, "Reconnect T3 Code"),
+            (.offline, "T3 Code offline"),
+            (nil, nil),
+        ] as [(ServerT3?, String?)], [nil, "meatbox setup t3"])
+        func server(row: (status: ServerT3?, problem: String?), command: String?) {
+            let health = T3Health(
+                names: ["local": "This Mac"], outcomes: ["local": .failed],
+                publishers: [:], commands: [:], cleanup: [], rule: .all(excluding: []),
+                serverHost: "meatbox.example.com", serverStatus: row.status,
+                serverCommand: command
+            )
+            let connected = row.status == .connected ? "Connected · " : ""
+            #expect(health.summary == connected + "1 host · All projects")
+            let server = row.problem.map {
+                T3Health.Host(id: "meatbox.example.com", name: "meatbox.example.com",
+                              problem: $0, command: row.status == .offline ? nil : command)
+            }
+            #expect(health.attention.first == server ?? health.attention.last)
+            #expect(health.attention.last?.id == "local")
         }
 
         @Test func attentionOnly() {
@@ -42,7 +67,8 @@
                     "e": .conflict,
                 ],
                 publishers: ["local": .enrolled, "a": .incomplete, "b": .unavailable(.restricted)],
-                commands: ["a": "manual"], cleanup: ["d"], rule: .all(excluding: [])
+                commands: ["a": "manual"], cleanup: ["d"], rule: .all(excluding: []),
+                serverHost: "server", serverStatus: .connected, serverCommand: nil
             )
             #expect(health.attention == [
                 .init(id: "a", name: "Studio",
