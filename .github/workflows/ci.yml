@@ -20,7 +20,7 @@ jobs:
         run: |
           npx --yes pnpm@10.34.5 install --frozen-lockfile
           npx --yes pnpm@10.34.5 build:about
-          git diff --exit-code
+          git diff --exit-code --stat
   lint:
     runs-on: ubuntu-latest
     steps:

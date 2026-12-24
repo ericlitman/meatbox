@@ -115,6 +115,7 @@ button[hidden],
     display: none;
   }
 }
+body:not(.lit) main,
 .dark main {
   visibility: hidden;
 }

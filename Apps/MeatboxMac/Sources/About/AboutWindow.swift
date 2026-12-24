@@ -58,6 +58,7 @@ final class AboutWindow: NSObject {
     private func configuration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.preferences.tabFocusesLinks = true
         let info = Bundle.main.infoDictionary ?? [:]
         let about = [
             "name": "CFBundleDisplayName", "version": "CFBundleShortVersionString",

@@ -71,14 +71,7 @@ for (const [text, x] of [
 }
 
 const muteKey = 'meatbox-about-muted'
-function remembered() {
-  try {
-    return localStorage.getItem(muteKey) === 'true'
-  } catch {
-    return false
-  }
-}
-let muted = remembered()
+let muted = localStorage.getItem(muteKey) === 'true'
 function listen() {
   sound.hidden = motion.matches
   const audible = !muted && !motion.matches
@@ -88,9 +81,7 @@ function listen() {
 }
 sound.addEventListener('click', () => {
   muted = !muted
-  try {
-    localStorage.setItem(muteKey, String(muted))
-  } catch {}
+  localStorage.setItem(muteKey, String(muted))
   listen()
 })
 motion.addEventListener('change', listen)
@@ -113,11 +104,4 @@ window.meatboxRoom = {
     document.body.classList.add('dark')
     panel.lightsOut()
   },
-}
-if (!window.meatboxAbout) {
-  const follow = (time: number) => {
-    panel.moved(window.screenX, window.screenY, time)
-    requestAnimationFrame(follow)
-  }
-  requestAnimationFrame(follow)
 }

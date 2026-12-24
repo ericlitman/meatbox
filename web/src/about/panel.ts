@@ -47,7 +47,7 @@ export function createAboutPanel(
   let opened = false
   let clock = 0
   let visitor = rollVisitor()
-  let visitIn = T.MathUtils.randFloat(7, 16)
+  let visitIn = T.MathUtils.randFloat(2, 6)
 
   const panel: Panel = {
     frame(camera) {

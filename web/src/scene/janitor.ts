@@ -180,8 +180,8 @@ export function createJanitor(
         if (!item || together(item)) continue
         cluster.splice(cluster.indexOf(item), 1)
         pending.push(item)
+        pending.sort((a, b) => a.mesh.position.x - b.mesh.position.x)
       }
-      pending.sort((a, b) => a.mesh.position.x - b.mesh.position.x)
       spots = cluster.map((item) => item?.mesh.position ?? center)
       for (const item of cluster) item?.sweep?.()
       const target = approach()

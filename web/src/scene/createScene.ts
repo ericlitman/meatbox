@@ -190,8 +190,6 @@ export function createScene(
     renderer.setAnimationLoop(paused ? null : play)
     if (paused) render()
   }
-  document.addEventListener('visibilitychange', playback)
-  motion.addEventListener('change', playback)
   if (import.meta.env.DEV) {
     window.__meatbox = {
       getCameraMode: pov.getCameraMode,
@@ -251,6 +249,8 @@ export function createScene(
   function start() {
     resize()
     playback()
+    document.addEventListener('visibilitychange', playback)
+    motion.addEventListener('change', playback)
     new ResizeObserver(resize).observe(canvas)
     canvas.addEventListener('webglcontextrestored', render)
   }
