@@ -201,8 +201,9 @@ It also adds a `PreToolUse` hook that redirects the agent's own question tool to
 
 The question goes through as usual if anything fails or no Meatbox account is configured. The hooks
 skip subagents, non-interactive `claude -p` (`sdk-cli`) runs, T3 delegated child threads
-(`thread:delegated-task:`) and T3 workflow agents (`workflow:`). An upgrade removes the `Stop` hook
-that earlier versions added.
+(`thread:delegated-task:`) and T3 workflow agents (`workflow:`, or `mcp:launch:` on a linked host
+when T3's local thread record marks the thread as a workflow step). If that record cannot be read,
+the question is redirected. An upgrade removes the `Stop` hook that earlier versions added.
 
 ```sh
 meatbox hook off
