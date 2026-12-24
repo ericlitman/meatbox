@@ -16,6 +16,11 @@ jobs:
           echo "$SWIFTFORMAT_LINUX_SHA256  swiftformat_linux.zip" | sha256sum -c
           unzip -q swiftformat_linux.zip -d "$RUNNER_TEMP" && rm swiftformat_linux.zip
           "$RUNNER_TEMP/swiftformat_linux" --lint .
+      - working-directory: web
+        run: |
+          npx --yes pnpm@10.34.5 install --frozen-lockfile
+          npx --yes pnpm@10.34.5 build:about
+          git diff --exit-code
   lint:
     runs-on: ubuntu-latest
     steps:
