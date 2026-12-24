@@ -191,7 +191,8 @@ you trust publishers to request delivery to private and loopback addresses.
 ## T3 return delivery
 
 Install T3 and map the originating project first. Follow the
-[thread setup](../skills/meatbox/SKILL.md#in-a-t3-thread) in the originating thread.
+[thread setup](../skills/meatbox/references/t3.md#connect-a-staged-request) in the originating
+thread.
 MCP installation tokens work only at `/mcp`. A CLI publisher with route permission can
 use `POST /v1/t3/return-route/challenge` and `POST /v1/t3/return-route` with the same
 arguments as the corresponding MCP tools. An account owner can also bind a staged
