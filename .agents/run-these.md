@@ -2,10 +2,10 @@
 
 ## Setup
 
-Run commands from the repository root. Use Xcode 16 or later with the macOS 15 and iOS 18
-SDKs or later, an iPhone simulator, and rustup. The workspace pins Rust 1.90.0 with rustfmt
-and Clippy. CI and the Gate pin SwiftFormat and SwiftLint in `scripts/swift-tools.env`,
-run locally through `scripts/swift-tool.sh`.
+Run commands from the repository root. Use Xcode 16 or later for the package and Mac app,
+Xcode 26 or later for the iPhone app, an iPhone simulator, and rustup. The workspace pins
+Rust 1.90.0 with rustfmt and Clippy. CI and the Gate pin SwiftFormat and SwiftLint in
+`scripts/swift-tools.env`, run locally through `scripts/swift-tool.sh`.
 Leave local signing overrides out of verification builds.
 
 ## Gate

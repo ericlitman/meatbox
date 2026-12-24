@@ -1,8 +1,8 @@
 # Signing and packaging
 
-Use Xcode 16 or later with the macOS 15 and iOS 18 SDKs or later. Run builds from the
-repository root. Each distributor supplies their own Apple team, app identifiers,
-certificates and provisioning profiles.
+Use Xcode 16 or later for the Mac app and Xcode 26 or later for the iPhone app. The apps run on
+macOS 15 and iOS 18 or later. Run builds from the repository root. Each distributor supplies their
+own Apple team, app identifiers, certificates and provisioning profiles.
 
 ## Builds without a team
 
