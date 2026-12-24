@@ -21,6 +21,16 @@ pub struct T3WorkflowRoute {
     pub environment_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accepts_questions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<T3WorkflowChannel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+pub struct T3WorkflowChannel {
+    pub workflow: String,
+    pub name: String,
 }
 
 impl T3WorkflowRoute {
@@ -40,6 +50,23 @@ impl T3WorkflowRoute {
         self.wait_name
             .parse::<IdempotencyKey>()
             .map_err(|_| invalid("invalid T3 workflow waitName"))?;
+        if let Some(channel) = &self.channel {
+            if channel.workflow.starts_with('-') || channel.name.starts_with('-') {
+                return Err(invalid("invalid workflow argument"));
+            }
+            channel
+                .workflow
+                .parse::<IdempotencyKey>()
+                .map_err(|_| invalid("invalid T3 workflow channel workflow"))?;
+            channel
+                .name
+                .parse::<IdempotencyKey>()
+                .map_err(|_| invalid("invalid T3 workflow channel name"))?;
+        } else if self.accepts_questions {
+            return Err(invalid(
+                "t3Workflow.acceptsQuestions requires t3Workflow.channel with workflow and name",
+            ));
+        }
         Ok(())
     }
 
@@ -50,7 +77,16 @@ impl T3WorkflowRoute {
     }
 
     pub fn conversation(&self) -> ConversationId {
-        let tuple = json!([self.environment_id, self.run_id, self.wait_name]);
+        let tuple = match &self.channel {
+            None => json!([self.environment_id, self.run_id, self.wait_name]),
+            Some(channel) => json!([
+                self.environment_id,
+                self.run_id,
+                self.wait_name,
+                channel.workflow,
+                channel.name
+            ]),
+        };
         format!("t3-workflow-{}", digest(&tuple.to_string()))
             .parse()
             .unwrap()

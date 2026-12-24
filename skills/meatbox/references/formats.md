@@ -368,9 +368,24 @@ uses a local authenticated T3 delivery grant instead of the CLI. The MCP operati
 `t3_workflow` with `action` set to `signal`, `runId`, `wait`, `signalId` equal to the
 event ID, and `value` containing `requestId` and `eventId`. Never include the grant in a prompt.
 
-Set `"acceptsQuestions": true` in `t3Workflow` to signal unanswered clarification questions to
-the same wait. The default is `false`, and then questions send no signal. The value is fixed for
-each run and wait. Set it only when the receiver handles a signal that is not an answer.
+To signal a channel instead of a single wait, add `channel` to `t3Workflow`:
+
+```json
+{"t3Workflow":{"runId":"run-demo","waitName":"decision/release",
+ "environmentId":"env-demo","waitSchema":["requestId","eventId"],"acceptsQuestions":true,
+ "channel":{"workflow":"release-review","name":"release/run-demo"}}}
+```
+
+`workflow` is the T3 workflow's name and `name` is the channel its waits open with. `runId` and
+`waitName` stay required and, with the channel, identify the card's route in Meatbox. T3 receives
+`--workflow` and `--channel` instead of `--run` and `--wait`. The delivery grant call sends
+`workflow` and `channel` instead of `runId` and `wait`. T3 also keeps a signal for a mistyped
+channel or an ended run, so `transportAccepted` does not prove that a run will receive it.
+
+Set `"acceptsQuestions": true` in `t3Workflow` to signal unanswered clarification questions too.
+It requires `channel`, because each question and the answer need a separate wait. The default is
+`false`, and then questions send no signal. The value is fixed for each route. Set it only when
+the receiver handles a signal that is not an answer.
 
 Each entry of the top-level `clarifications` array from `meatbox get` has a `questionEventId`.
 Entries in `request.clarifications` do not.

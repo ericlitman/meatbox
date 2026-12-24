@@ -25,7 +25,18 @@ question. Run `meatbox get <requestId>` and compare the signal's `eventId` with
 
 1. Run `meatbox ack <eventId>`.
 2. Run `meatbox reply <requestId> --event <eventId> <text>`.
-3. Wait again on the same wait name.
+3. Open the next wait under a new step name, such as `decision/2`, on the route's channel.
+
+Stop waiting after the answer. T3 refuses a step name that the run already used, so every wait
+for the card, including the first, opens with the same channel and its own name:
+
+```ts
+yield* T3.wait(`decision/${round}`, { returns: Signal, channel });
+```
+
+Give each run or card its own channel, for example one that contains the run ID. T3 keeps a
+signal sent between waits for the next wait on the channel. That signal stays
+`transportAccepted` until `meatbox ack`.
 
 A question that already has a reply needs no `ack`. After `reply`, a repeated `ack` is refused
 as superseded.

@@ -272,6 +272,7 @@ fn t3_workflow_routes_bind_the_wait_to_its_environment() {
         wait_name: "decision/release".into(),
         environment_id: "env-demo".into(),
         accepts_questions: false,
+        channel: None,
     };
     for value in ["", " leading", "trailing ", "bad\nvalue"] {
         for field in ["runId", "waitName", "environmentId"] {
@@ -314,6 +315,7 @@ fn t3_workflow_routes_bind_the_wait_to_its_environment() {
         ),
         ("route/transport", "pollOnly".into()),
         ("t3Workflow/runId", "".into()),
+        ("t3Workflow/acceptsQuestions", true.into()),
     ] {
         let mut altered = raw.clone();
         if let Some((object, key)) = field.split_once('/') {
