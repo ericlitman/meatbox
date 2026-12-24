@@ -159,7 +159,7 @@ public struct DecisionCardPresentation: Sendable {
         let ideal = CGSize(width: max(960, minimumWidth + 64), height: 740)
         guard let visible else { return ideal }
         return CGSize(width: min(visible.width, ideal.width),
-                      height: min(visible.height, ideal.height))
+                      height: visible.height > 48 ? visible.height - 48 : visible.height)
     }
 
     public static func evidencePreviewHeight(

@@ -181,7 +181,8 @@ private struct CheckImage: View {
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel("Screenshot")
+                Image(nsImage: image).resizable().scaledToFit()
+                    .opensImage("Screenshot", source: .media(media, store))
             } else {
                 Text("Screenshot unavailable")
             }

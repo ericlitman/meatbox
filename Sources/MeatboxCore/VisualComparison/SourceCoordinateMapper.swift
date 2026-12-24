@@ -56,7 +56,7 @@ public enum ExifOrientation: Int, CaseIterable, Sendable {
 }
 
 /// Pins and crops use the full post-EXIF image with a top-left origin.
-public struct SourceCoordinateMapper: Sendable {
+public struct SourceCoordinateMapper: Equatable, Sendable {
     public enum FitMode: Sendable {
         case fit, fill(minimumScale: Double), actualPixels(displayScale: Double)
     }
