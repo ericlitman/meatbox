@@ -5,6 +5,8 @@
 <dict>
 	<key>T3DeliveryAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.meatbox.t3-delivery</string>
+	<key>ICloudContainer</key>
+	<string>$(MEATBOX_ICLOUD_CONTAINER)</string>
 	<key>EnrollmentAccessGroup</key>
 	<string>$(AppIdentifierPrefix)com.meatbox.enrollment</string>
 	<key>NSLocalNetworkUsageDescription</key>

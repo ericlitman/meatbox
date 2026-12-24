@@ -235,6 +235,9 @@ private struct NotificationModel {
         #expect(state.statusText == message)
         #expect(state.canRetry == retry)
     }
+    state.capability = capability(.disabled, available: false)
+    state.cloudAlerts = .failed
+    #expect(state.statusText == "Couldn’t save to iCloud")
 }
 
 @Test @MainActor func staleStatusCannotOverwriteNewerState() async throws {
