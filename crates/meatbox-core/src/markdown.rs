@@ -85,7 +85,7 @@ fn trim_punctuation(mut value: String) -> String {
     while value
         .chars()
         .last()
-        .is_some_and(|c| ".,!?;:…？！".contains(c))
+        .is_some_and(|c| ".,!?;:…？！*".contains(c))
     {
         value.pop();
     }

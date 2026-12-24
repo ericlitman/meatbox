@@ -620,5 +620,26 @@
     "visible": "[see https://example.com",
     "bareUrls": 1,
     "rawIds": 0
+  },
+  {
+    "name": "bare URL ending in a slash inside bold",
+    "input": "**Docs: https://example.com/docs/**",
+    "runs": [
+      {
+        "text": "**Docs: "
+      },
+      {
+        "link": {
+          "label": "example.com",
+          "destination": "https://example.com/docs/"
+        }
+      },
+      {
+        "text": "**"
+      }
+    ],
+    "visible": "**Docs: example.com**",
+    "bareUrls": 1,
+    "rawIds": 0
   }
 ]

@@ -194,7 +194,7 @@ public enum BackgroundRun: Equatable, Sendable {
               characters[colon + 2] == "/" else { return nil }
         let end = bareLinkEnd(from: colon + 3, characters: characters)
         var destination = String(characters[index ..< end])
-        while let last = destination.last, ".,!?;:…？！".contains(last) {
+        while let last = destination.last, ".,!?;:…？！*".contains(last) {
             destination.removeLast()
         }
         guard let url = validAbsoluteURL(destination) else { return nil }
