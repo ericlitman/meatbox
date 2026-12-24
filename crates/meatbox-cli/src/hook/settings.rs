@@ -2,26 +2,115 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Harness {
+    Claude,
+    Antigravity,
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    group: &'static str,
+    event: &'static str,
+}
+
+const CLAUDE_SLOT: Slot = Slot {
+    group: "hooks",
+    event: "PreToolUse",
+};
+const ANTIGRAVITY_SLOT: Slot = Slot {
+    group: "meatbox",
+    event: "PreToolUse",
+};
+const LEGACY_STOP_SLOT: Slot = Slot {
+    group: "hooks",
+    event: "Stop",
+};
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeState {
+pub struct Edit {
     pub settings_path: PathBuf,
     pub created_file: bool,
-    #[serde(default)]
-    pub created_hooks_object: bool,
-    #[serde(default)]
-    pub created_stop_array: bool,
+    #[serde(default, alias = "createdHooksObject")]
+    pub created_group: bool,
+    #[serde(default, alias = "createdStopArray")]
+    pub created_event: bool,
     #[serde(default)]
     pub entry: Value,
 }
 
-fn config_dir() -> Option<PathBuf> {
+impl Harness {
+    const ALL: [Self; 2] = [Self::Claude, Self::Antigravity];
+
+    pub fn installed() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|harness| match harness {
+                Self::Claude => claude_installed(),
+                Self::Antigravity => antigravity_installed(),
+            })
+            .collect()
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    fn slot(self) -> Slot {
+        match self {
+            Self::Claude => CLAUDE_SLOT,
+            Self::Antigravity => ANTIGRAVITY_SLOT,
+        }
+    }
+
+    fn settings_path(self) -> Option<PathBuf> {
+        match self {
+            Self::Claude => Some(claude_config_dir()?.join("settings.json")),
+            Self::Antigravity => {
+                Some(PathBuf::from(env::var_os("HOME")?).join(".gemini/config/hooks.json"))
+            }
+        }
+    }
+
+    fn entry(self) -> Value {
+        let binary = shell_quote(&binary_path());
+        let (matcher, command) = match self {
+            Self::Claude => (
+                "AskUserQuestion",
+                format!("{binary} hook check --claude || true"),
+            ),
+            Self::Antigravity => (
+                "ask_question",
+                format!("{binary} hook check --antigravity || echo '{{\"decision\":\"allow\"}}'"),
+            ),
+        };
+        json!({
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": command, "timeout": 10}]
+        })
+    }
+}
+
+pub(crate) fn claude_config_dir() -> Option<PathBuf> {
     env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -34,11 +123,11 @@ fn executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn claude_installed() -> bool {
+fn claude_installed() -> bool {
     let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
         return false;
     };
-    let Some(config) = config_dir() else {
+    let Some(config) = claude_config_dir() else {
         return false;
     };
     if config.join("settings.json").is_file()
@@ -66,6 +155,17 @@ pub fn claude_installed() -> bool {
     executable(&home.join(".local/bin/claude")) || executable(&home.join(".claude/local/claude"))
 }
 
+fn antigravity_installed() -> bool {
+    let Some(gemini) = env::var_os("HOME").map(|home| PathBuf::from(home).join(".gemini")) else {
+        return false;
+    };
+    ["antigravity", "antigravity-cli", "antigravity-ide"]
+        .iter()
+        .any(|name| gemini.join(name).exists())
+        || fs::read_dir(gemini.join("config"))
+            .is_ok_and(|entries| entries.flatten().any(|e| e.file_name() != "skills"))
+}
+
 fn binary_path() -> PathBuf {
     let bundled = env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".local/share/meatbox/bin/meatbox"))
@@ -90,17 +190,7 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
-fn entry() -> Value {
-    json!({
-        "hooks": [{
-            "type": "command",
-            "command": format!("{} hook check --claude || true", shell_quote(&binary_path())),
-            "timeout": 10
-        }]
-    })
-}
-
-fn atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8], new_file_mode: u32) -> io::Result<()> {
     let resolved = fs::canonicalize(path);
     let path = resolved.as_deref().unwrap_or(path);
     let parent = path
@@ -108,12 +198,9 @@ fn atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing parent"))?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    if let Some(mode) = mode {
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-    } else if let Ok(meta) = fs::metadata(path) {
-        temp.as_file().set_permissions(meta.permissions())?;
-    }
+    let mode = fs::metadata(path).map_or(new_file_mode, |meta| meta.permissions().mode());
+    temp.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
@@ -254,21 +341,29 @@ fn object_member_span(
         .map(|(_, span)| (span.value_start, span.value_end))
 }
 
-fn root_hooks_stop_span(bytes: &[u8]) -> Option<(Option<(usize, usize)>, bool)> {
-    let root_start = skip_ws(bytes, 0);
-    let root_end = value_end(bytes, root_start)?;
+fn root_span(bytes: &[u8]) -> Option<(usize, usize)> {
+    let start = skip_ws(bytes, 0);
+    Some((start, value_end(bytes, start)?))
+}
+
+fn group_span(bytes: &[u8], slot: Slot) -> Option<(usize, usize)> {
+    let (start, end) = root_span(bytes)?;
+    object_member_span(bytes, start, end, slot.group)
+}
+
+fn root_slot_span(bytes: &[u8], slot: Slot) -> Option<(Option<(usize, usize)>, bool)> {
+    let (root_start, root_end) = root_span(bytes)?;
     if bytes.get(root_start) != Some(&b'{') || bytes.get(root_end - 1) != Some(&b'}') {
         return None;
     }
-    let hooks = object_member_span(bytes, root_start, root_end, "hooks");
-    let Some((hooks_start, hooks_end)) = hooks else {
+    let Some((group_start, group_end)) = group_span(bytes, slot) else {
         return Some((None, true));
     };
-    if bytes.get(hooks_start) != Some(&b'{') || bytes.get(hooks_end - 1) != Some(&b'}') {
+    if bytes.get(group_start) != Some(&b'{') || bytes.get(group_end - 1) != Some(&b'}') {
         return Some((None, false));
     }
     Some((
-        object_member_span(bytes, hooks_start, hooks_end, "Stop"),
+        object_member_span(bytes, group_start, group_end, slot.event),
         true,
     ))
 }
@@ -325,37 +420,121 @@ fn append_element(bytes: &[u8], span: (usize, usize), value: &Value) -> Option<V
     Some(out)
 }
 
-fn patch_entry(
-    bytes: &[u8],
-    stop_span: (usize, usize),
-    old: Option<&Value>,
-    new: &Value,
-) -> Option<Vec<u8>> {
-    let elements = array_elements(bytes, stop_span)?;
-    if let Some(old) = old {
-        if let Some(index) = elements.iter().position(|(start, end)| {
-            serde_json::from_slice::<Value>(&bytes[*start..*end])
-                .ok()
-                .as_ref()
-                == Some(old)
-        }) {
-            return replace_element(bytes, stop_span, index, new);
-        }
-    }
-    append_element(bytes, stop_span, new)
+fn slot_entries(bytes: &[u8], slot: Slot) -> Option<Vec<Value>> {
+    let (Some(span), true) = root_slot_span(bytes, slot)? else {
+        return None;
+    };
+    array_elements(bytes, span)?
+        .into_iter()
+        .map(|(start, end)| serde_json::from_slice(&bytes[start..end]).ok())
+        .collect()
 }
 
-fn command_entry(v: &Value) -> Option<&Value> {
-    v.get("hooks")?.as_array()?.iter().find(|item| {
-        item["type"] == "command"
-            && item["command"]
-                .as_str()
-                .is_some_and(|s| s.contains("meatbox") && s.contains("hook check"))
+fn append_member(
+    bytes: &[u8],
+    object: (usize, usize),
+    key: &str,
+    value: &Value,
+) -> Option<Vec<u8>> {
+    let mut add = Vec::new();
+    if !object_members(bytes, object.0, object.1)?.is_empty() {
+        add.push(b',');
+    }
+    add.extend(serde_json::to_vec(key).ok()?);
+    add.push(b':');
+    add.extend(serde_json::to_vec(value).ok()?);
+    let mut out = bytes.to_vec();
+    out.splice(object.1 - 1..object.1 - 1, add);
+    Some(out)
+}
+
+fn insert(
+    bytes: &[u8],
+    slot: Slot,
+    prior: Option<&Value>,
+    new: &Value,
+) -> Result<(Vec<u8>, bool, bool)> {
+    let (patched, created_group, created_event) =
+        if let Some((Some(span), true)) = root_slot_span(bytes, slot) {
+            let entries = slot_entries(bytes, slot).ok_or("invalid hooks")?;
+            let index = entries.iter().position(|entry| Some(entry) == prior);
+            let patched = match index {
+                Some(index) => replace_element(bytes, span, index, new),
+                None => append_element(bytes, span, new),
+            };
+            (patched, false, false)
+        } else if let Some(group) = group_span(bytes, slot) {
+            let patched = append_member(bytes, group, slot.event, &json!([new]));
+            (patched, false, true)
+        } else {
+            let root = root_span(bytes).ok_or("invalid settings")?;
+            let patched = append_member(bytes, root, slot.group, &json!({slot.event: [new]}));
+            (patched, true, true)
+        };
+    Ok((
+        patched.ok_or("invalid hooks")?,
+        created_group,
+        created_event,
+    ))
+}
+
+fn extract(
+    bytes: &[u8],
+    slot: Slot,
+    predicate: impl Fn(&Value) -> bool,
+    created_group: bool,
+    created_event: bool,
+) -> Option<Vec<u8>> {
+    let mut out = bytes.to_vec();
+    while let Some(index) = slot_entries(&out, slot)?.iter().position(&predicate) {
+        let (span, _) = root_slot_span(&out, slot)?;
+        out = remove_element(&out, span?, index)?;
+    }
+    if out == bytes {
+        return None;
+    }
+    if created_event && slot_entries(&out, slot)?.is_empty() {
+        out = remove_object_member(&out, group_span(&out, slot)?, slot.event)?;
+    }
+    if created_group {
+        let group = group_span(&out, slot)?;
+        if object_members(&out, group.0, group.1)?.is_empty() {
+            out = remove_object_member(&out, root_span(&out)?, slot.group)?;
+        }
+    }
+    Some(out)
+}
+
+fn runs_check(group: &Value) -> bool {
+    group["hooks"].as_array().is_some_and(|hooks| {
+        hooks.iter().any(|item| {
+            item["type"] == "command"
+                && item["command"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("meatbox") && s.contains("hook check"))
+        })
     })
 }
 
-fn is_ours(v: &Value) -> bool {
-    command_entry(v).is_some()
+fn only_hook(group: &Value) -> Option<&Value> {
+    match group["hooks"].as_array()?.as_slice() {
+        [hook] => Some(hook),
+        _ => None,
+    }
+}
+
+fn is_entry(group: &Value, entry: &Value) -> bool {
+    only_hook(group).is_some_and(|hook| hook["command"] == entry["hooks"][0]["command"])
+}
+
+fn is_legacy_stop_entry(group: &Value) -> bool {
+    group.get("matcher").is_none()
+        && only_hook(group).is_some_and(|hook| {
+            hook["type"] == "command"
+                && hook["command"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with("' hook check --claude || true"))
+        })
 }
 
 fn remove_object_member(bytes: &[u8], object_span: (usize, usize), key: &str) -> Option<Vec<u8>> {
@@ -379,17 +558,8 @@ fn remove_object_member(bytes: &[u8], object_span: (usize, usize), key: &str) ->
     Some(out)
 }
 
-fn is_entry(value: &Value, entry: &Value) -> bool {
-    value["hooks"].as_array().is_some_and(|hooks| {
-        hooks.len() == 1 && hooks[0]["command"] == entry["hooks"][0]["command"]
-    })
-}
-
-fn remove_element(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Option<Vec<u8>> {
-    let elements = array_elements(bytes, stop_span)?;
-    let index = elements.iter().position(|(start, end)| {
-        serde_json::from_slice(&bytes[*start..*end]).is_ok_and(|value| is_entry(&value, entry))
-    })?;
+fn remove_element(bytes: &[u8], span: (usize, usize), index: usize) -> Option<Vec<u8>> {
+    let elements = array_elements(bytes, span)?;
     let (from, to) = if elements.len() == 1 {
         elements[index]
     } else if index + 1 < elements.len() {
@@ -402,288 +572,315 @@ fn remove_element(bytes: &[u8], stop_span: (usize, usize), entry: &Value) -> Opt
     Some(out)
 }
 
-fn entry_remains(path: &Path) -> bool {
+fn entry_remains(path: &Path, harness: Harness) -> bool {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(settings) => settings["hooks"]["Stop"]
-                .as_array()
-                .is_some_and(|groups| groups.iter().any(is_ours)),
-            Err(_) => String::from_utf8_lossy(&bytes).contains("hook check --claude"),
+            Ok(settings) => settings[harness.slot().group]
+                .as_object()
+                .is_some_and(|events| {
+                    events
+                        .values()
+                        .filter_map(Value::as_array)
+                        .flatten()
+                        .any(runs_check)
+                }),
+            Err(_) => {
+                let text = String::from_utf8_lossy(&bytes);
+                text.contains("meatbox") && text.contains("hook check")
+            }
         },
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
 }
 
-fn settings_path() -> Result<PathBuf> {
-    config_dir()
-        .map(|dir| dir.join("settings.json"))
-        .ok_or_else(|| "missing HOME".into())
-}
-
-pub fn ensure_installed(requested: bool) -> Result<Value> {
-    let mut state = load_state();
+fn ensure(state: &mut HookState, harness: Harness, requested: bool) -> Result<Value> {
     if state.disabled {
-        return Ok(
-            json!({"status":"disabled","disableCommand":"meatbox hook off","enableCommand":"meatbox hook on"}),
-        );
+        let mut output = remove_from(state, harness)?;
+        output["status"] = json!("disabled");
+        output["enableCommand"] = json!("meatbox hook on");
+        return Ok(output);
     }
-    if !claude_installed() {
-        return Ok(
-            json!({"status":"skipped_not_installed","message":"Claude Code was not detected; the Meatbox check will enable on a later install."}),
-        );
-    }
-    let path = settings_path()?;
-    let new_entry = entry();
+    let slot = harness.slot();
+    let path = harness.settings_path().ok_or("missing HOME")?;
+    let skipped = |status: &str| json!({"status": status, "settingsPath": path});
     let (raw, created_file) = match fs::read(&path) {
         Ok(bytes) => (bytes, false),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (
-            b"{\n  \"hooks\": {\n    \"Stop\": []\n  }\n}\n".to_vec(),
-            true,
-        ),
-        Err(_) => return Ok(json!({"status":"skipped_unreadable","settingsPath":path})),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (b"{}\n".to_vec(), true),
+        Err(_) => return Ok(skipped("skipped_unreadable")),
     };
-    let parsed: Value = match serde_json::from_slice::<Value>(&raw) {
-        Ok(value) if value.is_object() => value,
-        _ => return Ok(json!({"status":"skipped_malformed","settingsPath":path})),
-    };
-    let prior = state.claude.as_ref().and_then(|claude| {
-        (!claude.entry.is_null() && claude.settings_path == path).then_some(claude.entry.clone())
-    });
-    let Some((stop_span, structurally_valid)) = root_hooks_stop_span(&raw) else {
-        return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
-    };
-    if !structurally_valid {
-        return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
-    }
-    let existing = stop_span.and_then(|span| {
-        array_elements(&raw, span).and_then(|elements| {
-            elements
-                .into_iter()
-                .map(|(start, end)| serde_json::from_slice(&raw[start..end]).ok())
-                .collect::<Option<Vec<Value>>>()
-        })
-    });
-    if stop_span.is_some() && existing.is_none() {
-        return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
-    }
-    let has_ours = existing
-        .as_ref()
-        .is_some_and(|items| items.iter().any(is_ours));
-    if has_ours && prior.is_none() {
-        return Ok(json!({"status":"skipped_modified","settingsPath":path}));
-    }
-    let already = existing.as_ref().and_then(|items| {
-        prior
-            .as_ref()
-            .and_then(|old| items.iter().position(|item| item == old))
-    });
-    if has_ours && prior.is_some() && already.is_none() {
-        return Ok(json!({"status":"skipped_modified","settingsPath":path}));
-    }
-    if prior.is_some() && already.is_none() && !created_file && !requested {
-        return Ok(
-            json!({"status":"skipped_removed","settingsPath":path,"enableCommand":"meatbox hook on"}),
-        );
-    }
-    let (patched, created_hooks_object, created_stop_array) = if let Some(span) = stop_span {
-        let patched = if let Some(index) = already {
-            let items = existing.as_ref().expect("Stop array was parsed");
-            if items[index] == new_entry {
-                raw.clone()
-            } else {
-                replace_element(&raw, span, index, &new_entry).ok_or("invalid Stop hooks")?
-            }
-        } else {
-            patch_entry(&raw, span, prior.as_ref(), &new_entry).ok_or("invalid Stop hooks")?
+    let well_formed = serde_json::from_slice::<Value>(&raw).is_ok_and(|value| value.is_object())
+        && match root_slot_span(&raw, slot) {
+            Some((Some(_), true)) => slot_entries(&raw, slot).is_some(),
+            Some((None, valid)) => valid,
+            _ => false,
         };
-        (patched, false, false)
-    } else if parsed.get("hooks").is_none() {
-        let root_start = skip_ws(&raw, 0);
-        let root_end = value_end(&raw, root_start).ok_or("invalid settings")?;
-        let close = root_end - 1;
-        let mut add = Vec::new();
-        let members = object_members(&raw, root_start, root_end).ok_or("invalid settings")?;
-        if !members.is_empty() {
-            add.push(b',');
-        }
-        add.extend_from_slice(b"\"hooks\":{\"Stop\":[");
-        add.extend(serde_json::to_vec(&new_entry)?);
-        add.extend_from_slice(b"]}");
-        let mut out = raw.clone();
-        out.splice(close..close, add);
-        (out, true, true)
-    } else if parsed["hooks"].is_object() {
-        let root_start = skip_ws(&raw, 0);
-        let root_end = value_end(&raw, root_start).ok_or("invalid settings")?;
-        let (hooks_start, hooks_end) =
-            object_member_span(&raw, root_start, root_end, "hooks").ok_or("invalid hooks")?;
-        let members = object_members(&raw, hooks_start, hooks_end).ok_or("invalid hooks")?;
-        let close = hooks_end - 1;
-        let mut add = Vec::new();
-        if !members.is_empty() {
-            add.push(b',');
-        }
-        add.extend_from_slice(b"\"Stop\":[");
-        add.extend(serde_json::to_vec(&new_entry)?);
-        add.extend_from_slice(b"]");
-        let mut out = raw.clone();
-        out.splice(close..close, add);
-        (out, false, true)
-    } else {
-        return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
+    if !well_formed {
+        return Ok(skipped("skipped_malformed"));
+    }
+    let mut edit = Edit {
+        settings_path: path.clone(),
+        created_file,
+        entry: harness.entry(),
+        ..Edit::default()
     };
-    if serde_json::from_slice::<Value>(&patched).is_err() {
-        return Ok(json!({"status":"skipped_malformed","settingsPath":path}));
+    let mut buffer = raw.clone();
+    let mut clears_legacy = false;
+    if harness == Harness::Claude {
+        let legacy = state
+            .legacy_stop
+            .clone()
+            .filter(|legacy| legacy.settings_path == path);
+        let stops = slot_entries(&raw, LEGACY_STOP_SLOT).unwrap_or_default();
+        if legacy.is_some() && !requested {
+            if stops
+                .iter()
+                .any(|s| runs_check(s) && !is_legacy_stop_entry(s))
+            {
+                let mut output = skipped("skipped_modified");
+                output["entryRemains"] = json!(true);
+                return Ok(output);
+            }
+            if !created_file && !stops.iter().any(is_legacy_stop_entry) {
+                let mut output = skipped("skipped_removed");
+                output["enableCommand"] = json!("meatbox hook on");
+                return Ok(output);
+            }
+        }
+        clears_legacy = legacy.is_some();
+        let legacy = legacy.unwrap_or_default();
+        if let Some(patched) = extract(
+            &raw,
+            LEGACY_STOP_SLOT,
+            is_legacy_stop_entry,
+            legacy.created_group,
+            legacy.created_event,
+        ) {
+            buffer = patched;
+            edit.created_file |= legacy.created_file;
+            edit.created_group |= legacy.created_group;
+        }
     }
-    let changed = patched != raw;
-    if changed {
-        atomic(
-            &path,
-            &patched,
-            Some(
-                fs::metadata(&path)
-                    .map(|m| m.permissions().mode())
-                    .unwrap_or(0o600),
-            ),
+    let prior = state
+        .hooks
+        .get(&harness)
+        .filter(|prior| prior.settings_path == path);
+    let entries = slot_entries(&buffer, slot).unwrap_or_default();
+    let present = prior.filter(|prior| entries.contains(&prior.entry));
+    let status = if present.is_none() && entries.iter().any(runs_check) {
+        "skipped_modified"
+    } else if present.is_none() && prior.is_some() && !created_file && !requested {
+        "skipped_removed"
+    } else if present.is_some_and(|prior| prior.entry == edit.entry) {
+        "already_enabled"
+    } else {
+        "enabled"
+    };
+    if let Some(prior) = present {
+        edit.created_file |= prior.created_file;
+        edit.created_group |= prior.created_group;
+        edit.created_event |= prior.created_event;
+    }
+    if status == "enabled" {
+        let (patched, created_group, created_event) = insert(
+            &buffer,
+            slot,
+            present.map(|prior| &prior.entry),
+            &edit.entry,
         )?;
+        buffer = patched;
+        edit.created_group |= created_group;
+        edit.created_event |= created_event;
     }
-    let mut claude = state.claude.unwrap_or_default();
-    claude.settings_path = path.clone();
-    claude.created_file |= created_file;
-    claude.created_hooks_object |= created_hooks_object || created_file;
-    claude.created_stop_array |= created_stop_array || created_file;
-    claude.entry = new_entry;
-    state.claude = Some(claude);
+    if serde_json::from_slice::<Value>(&buffer).is_err() {
+        return Ok(skipped("skipped_malformed"));
+    }
+    if buffer != raw {
+        atomic(&path, &buffer, 0o600)?;
+    }
+    if clears_legacy {
+        state.legacy_stop = None;
+    }
+    if matches!(status, "enabled" | "already_enabled") {
+        state.hooks.insert(harness, edit);
+    }
+    let mut output = skipped(status);
+    output["disableCommand"] = json!("meatbox hook off");
+    output["enableCommand"] = json!("meatbox hook on");
+    Ok(output)
+}
+
+fn strip(
+    path: &Path,
+    harness: Harness,
+    managed: Option<&Edit>,
+    legacy: Option<&Edit>,
+) -> io::Result<()> {
+    let Ok(raw) = fs::read(path) else {
+        return Ok(());
+    };
+    let mut buffer = raw.clone();
+    if harness == Harness::Claude {
+        let (created_group, created_event) = legacy.map_or((false, false), |edit| {
+            (edit.created_group, edit.created_event)
+        });
+        buffer = extract(
+            &buffer,
+            LEGACY_STOP_SLOT,
+            is_legacy_stop_entry,
+            created_group,
+            created_event,
+        )
+        .unwrap_or(buffer);
+    }
+    if let Some(edit) = managed {
+        buffer = extract(
+            &buffer,
+            harness.slot(),
+            |group| is_entry(group, &edit.entry),
+            edit.created_group,
+            edit.created_event,
+        )
+        .unwrap_or(buffer);
+    }
+    let Ok(left) = serde_json::from_slice::<Value>(&buffer) else {
+        return Ok(());
+    };
+    if buffer == raw {
+        return Ok(());
+    }
+    if left == json!({})
+        && managed
+            .into_iter()
+            .chain(legacy)
+            .any(|edit| edit.created_file)
+    {
+        return fs::remove_file(path);
+    }
+    atomic(path, &buffer, 0o600)
+}
+
+fn remove_from(state: &mut HookState, harness: Harness) -> Result<Value> {
+    let managed = state.hooks.get(&harness);
+    let legacy = state
+        .legacy_stop
+        .as_ref()
+        .filter(|_| harness == Harness::Claude);
+    let mut paths: BTreeSet<PathBuf> = managed
+        .into_iter()
+        .chain(legacy)
+        .map(|edit| edit.settings_path.clone())
+        .collect();
+    if paths.is_empty() {
+        paths.extend(harness.settings_path());
+    }
+    for path in &paths {
+        let here = |edit: &&Edit| edit.settings_path == *path;
+        strip(path, harness, managed.filter(here), legacy.filter(here))?;
+    }
+    state.hooks.remove(&harness);
+    if harness == Harness::Claude {
+        state.legacy_stop = None;
+    }
+    let remains = paths.iter().find(|path| entry_remains(path, harness));
+    let mut output = json!({"settingsPath": remains.or(paths.first())});
+    if remains.is_some() {
+        output["entryRemains"] = json!(true);
+        output["message"] = json!("The check is off, but its entry is still in this settings file because the file was changed or could not be read. Delete the hook that runs meatbox hook check.");
+    }
+    Ok(output)
+}
+
+pub(crate) fn failed(error: ServiceError) -> Value {
+    json!({"status": "skipped_error", "message": error.to_string()})
+}
+
+pub fn install(detected: &[Harness], requested: bool) -> Result<Value> {
+    let mut state = load_state();
+    if requested {
+        state.disabled = false;
+    }
+    let mut output = json!({});
+    for harness in Harness::ALL {
+        output[harness.key()] = if detected.contains(&harness) {
+            ensure(&mut state, harness, requested).unwrap_or_else(failed)
+        } else {
+            let message = format!(
+                "{} was not detected; the Meatbox check will enable on a later install.",
+                harness.name()
+            );
+            json!({"status": "skipped_not_installed", "message": message})
+        };
+    }
     save_state(&state)?;
-    Ok(json!({
-        "status": if changed { "enabled" } else { "already_enabled" },
-        "settingsPath": path,
-        "disableCommand":"meatbox hook off",
-        "enableCommand":"meatbox hook on",
-        "message":"Meatbox holds a Claude Code turn when the reply asks the owner without a request. It is on by default and fails open."
-    }))
+    Ok(output)
+}
+
+pub fn enable() -> Result<Value> {
+    install(&Harness::installed(), true)
 }
 
 pub fn remove(disable: bool) -> Result<Value> {
     let mut state = load_state();
-    let Some(claude) = state.claude.clone() else {
-        if disable {
-            state.disabled = true;
-            save_state(&state)?;
-        }
-        return Ok(json!({"status":if disable {"disabled"} else {"removed"}}));
-    };
-    let path = &claude.settings_path;
-    if let Ok(bytes) = fs::read(path) {
-        if let Some((Some(stop_span), true)) = root_hooks_stop_span(&bytes) {
-            let was_only_stop =
-                array_elements(&bytes, stop_span).is_some_and(|items| items.len() == 1);
-            if let Some(mut patched) = remove_element(&bytes, stop_span, &claude.entry) {
-                if was_only_stop && claude.created_stop_array {
-                    let root_start = skip_ws(&patched, 0);
-                    let root_end = value_end(&patched, root_start).unwrap_or(patched.len());
-                    if let Some((hooks_start, hooks_end)) =
-                        object_member_span(&patched, root_start, root_end, "hooks")
-                    {
-                        patched = remove_object_member(&patched, (hooks_start, hooks_end), "Stop")
-                            .unwrap_or(patched);
-                    }
-                }
-                if claude.created_hooks_object {
-                    let root_start = skip_ws(&patched, 0);
-                    let root_end = value_end(&patched, root_start).unwrap_or(patched.len());
-                    if let Some((hooks_start, hooks_end)) =
-                        object_member_span(&patched, root_start, root_end, "hooks")
-                    {
-                        if object_members(&patched, hooks_start, hooks_end)
-                            .is_some_and(|members| members.is_empty())
-                        {
-                            patched =
-                                remove_object_member(&patched, (root_start, root_end), "hooks")
-                                    .unwrap_or(patched);
-                        }
-                    }
-                }
-                if serde_json::from_slice::<Value>(&patched).is_ok() && patched != bytes {
-                    atomic(
-                        path,
-                        &patched,
-                        Some(
-                            fs::metadata(path)
-                                .map(|m| m.permissions().mode())
-                                .unwrap_or(0o600),
-                        ),
-                    )?;
-                }
-                if claude.created_file {
-                    if let Ok(value) = serde_json::from_slice::<Value>(&patched) {
-                        if value.as_object().is_some_and(|object| object.is_empty()) {
-                            let _ = fs::remove_file(path);
-                        }
-                    }
-                }
+    state.disabled |= disable;
+    let mut output = json!({});
+    for harness in Harness::ALL {
+        output[harness.key()] = match remove_from(&mut state, harness) {
+            Ok(mut report) => {
+                report["status"] = json!(if disable { "disabled" } else { "removed" });
+                report
             }
-        }
-    } else if claude.created_file {
-        let _ = fs::remove_file(path);
+            Err(error) => failed(error),
+        };
     }
-    let settings_path = path.clone();
-    let remains = entry_remains(&settings_path);
-    state.claude = None;
-    if disable {
-        state.disabled = true;
-        save_state(&state)?;
-    } else if state.disabled {
+    if state.disabled || !state.hooks.is_empty() || state.legacy_stop.is_some() {
         save_state(&state)?;
     } else if let Some(path) = state_path() {
         let _ = fs::remove_file(path);
-    }
-    let mut output = json!({
-        "status": if disable { "disabled" } else { "removed" },
-        "settingsPath": settings_path
-    });
-    if remains {
-        output["entryRemains"] = json!(true);
-        output["message"] = json!("The check is off, but its entry is still in this settings file because the file was changed or could not be read. Delete the Stop hook that runs meatbox hook check.");
     }
     Ok(output)
 }
 
 pub fn status() -> Value {
     let state = load_state();
-    let path = state
-        .claude
-        .as_ref()
-        .map(|claude| claude.settings_path.clone());
-    let enabled = !state.disabled && path.as_deref().is_some_and(entry_remains);
-    json!({
-        "enabled": enabled,
+    let mut output = json!({
+        "enabled": false,
         "disabled": state.disabled,
-        "settingsPath": path,
         "disableCommand": "meatbox hook off",
         "enableCommand": "meatbox hook on"
-    })
+    });
+    for harness in Harness::ALL {
+        let path = state.hooks.get(&harness).map(|edit| &edit.settings_path);
+        let enabled = !state.disabled
+            && path
+                .and_then(|path| slot_entries(&fs::read(path).ok()?, harness.slot()))
+                .is_some_and(|entries| entries.iter().any(runs_check));
+        output[harness.key()] = json!({"enabled": enabled, "settingsPath": path});
+        if enabled {
+            output["enabled"] = json!(true);
+        }
+    }
+    output
 }
 
 #[cfg(test)]
 mod tests {
-    use super::root_hooks_stop_span;
+    use super::{root_slot_span, CLAUDE_SLOT};
 
     #[test]
-    fn nested_stop_keys_do_not_replace_root_hooks() {
+    fn nested_event_keys_do_not_replace_root_hooks() {
         let raw =
-            br#"{"nested":{"Stop":[{"type":"other"}]},"hooks":{"Stop":[{"type":"command"}]}}"#;
-        let (Some((start, end)), true) = root_hooks_stop_span(raw).unwrap() else {
-            panic!("root hooks.Stop missing");
+            br#"{"nested":{"PreToolUse":[{"type":"other"}]},"hooks":{"PreToolUse":[{"type":"command"}]}}"#;
+        let (Some((start, end)), true) = root_slot_span(raw, CLAUDE_SLOT).unwrap() else {
+            panic!("root hooks.PreToolUse missing");
         };
         assert_eq!(&raw[start..end], br#"[{"type":"command"}]"#);
     }
 
     #[test]
-    fn non_array_root_stop_is_rejected_by_shape_check() {
-        let raw = br#"{"hooks":{"Stop":{"type":"command"}}}"#;
-        let (Some(span), true) = root_hooks_stop_span(raw).unwrap() else {
-            panic!("root hooks.Stop missing");
+    fn non_array_root_event_is_rejected_by_shape_check() {
+        let raw = br#"{"hooks":{"PreToolUse":{"type":"command"}}}"#;
+        let (Some(span), true) = root_slot_span(raw, CLAUDE_SLOT).unwrap() else {
+            panic!("root hooks.PreToolUse missing");
         };
         assert!(serde_json::from_slice::<Vec<serde_json::Value>>(&raw[span.0..span.1]).is_err());
     }

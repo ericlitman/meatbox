@@ -1,24 +1,25 @@
-mod claude;
-mod judge;
+mod check;
 pub mod settings;
 
 use super::*;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
+use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
 
 #[derive(Subcommand)]
 pub enum Hook {
-    #[command(about = "Turn the Claude Code question check off")]
+    #[command(about = "Turn the agent question hooks off")]
     Off,
-    #[command(about = "Turn the Claude Code question check on")]
+    #[command(about = "Turn the agent question hooks on")]
     On,
-    #[command(about = "Show the Claude Code question check status")]
+    #[command(about = "Show the agent question hook status")]
     Status,
     #[command(hide = true)]
     Check {
-        #[arg(long, hide = true)]
+        #[arg(long, hide = true, conflicts_with = "antigravity")]
         claude: bool,
+        #[arg(long, hide = true, conflicts_with = "claude")]
+        antigravity: bool,
     },
 }
 
@@ -26,9 +27,10 @@ pub enum Hook {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HookState {
     pub disabled: bool,
-    pub first_notice_shown: bool,
+    #[serde(default, rename = "claude", skip_serializing_if = "Option::is_none")]
+    pub legacy_stop: Option<settings::Edit>,
     #[serde(default)]
-    pub claude: Option<settings::ClaudeState>,
+    pub hooks: BTreeMap<settings::Harness, settings::Edit>,
 }
 
 pub(crate) fn state_path() -> Option<PathBuf> {
@@ -63,13 +65,13 @@ pub(crate) fn save_state(state: &HookState) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn log_event(outcome: &str, reason: &str) {
+pub(crate) fn log_event(agent: &str, outcome: &str, reason: &str) {
     let Some(path) = log_path() else { return };
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let row = json!({"ts": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).ok(), "agent":"claude", "outcome":outcome, "reason":reason});
+    let row = json!({"ts": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).ok(), "agent":agent, "outcome":outcome, "reason":reason});
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         let _ = writeln!(file, "{row}");
@@ -79,28 +81,19 @@ pub(crate) fn log_event(outcome: &str, reason: &str) {
 impl Hook {
     pub fn execute(self, client: &Client) -> Result<Value> {
         match self {
-            Self::Off => {
-                let mut state = load_state();
-                state.disabled = true;
-                let result = settings::remove(true);
-                save_state(&state)?;
-                result.map(|mut value| {
-                    value["disabled"] = json!(true);
-                    value
-                })
-            }
-            Self::On => {
-                let mut state = load_state();
-                state.disabled = false;
-                save_state(&state)?;
-                settings::ensure_installed(true)
-            }
+            Self::Off => settings::remove(true),
+            Self::On => settings::enable(),
             Self::Status => Ok(settings::status()),
-            Self::Check { claude } => {
-                if !claude {
-                    return Err(invalid("hook check requires --claude"));
-                }
-                Ok(claude::check(client))
+            Self::Check {
+                claude,
+                antigravity,
+            } => {
+                let harness = match (claude, antigravity) {
+                    (true, _) => settings::Harness::Claude,
+                    (_, true) => settings::Harness::Antigravity,
+                    _ => return Err(invalid("hook check requires --claude or --antigravity")),
+                };
+                Ok(check::run(harness, client))
             }
         }
     }

@@ -1,19 +1,100 @@
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{Read, Write},
-    net::TcpListener,
+    io::Write,
     os::unix::fs::{symlink, PermissionsExt},
-    path::PathBuf,
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
 };
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-const QUESTION: &str = "Both layouts work.\n\nShould I ship the second one?";
-const THREAD: &str = "t3-thread://v2/env-demo/thread-demo";
+const BINARY: &str = env!("CARGO_BIN_EXE_meatbox");
+const RULE: &str = "When you need a decision, approval, or choice from the user, use the meatbox skill instead of asking in chat.";
+const REASON: &str = "Ask the user through the meatbox skill or Meatbox MCP tools instead of this tool. If Meatbox is unavailable, ask in chat.";
 const OTHER_HOOK: &str = r#"{"hooks":[{"type":"command","command":"say done"}]}"#;
+const LEGACY_STOP: &str = r#"{"hooks":[{"command":"'/usr/local/bin/meatbox' hook check --claude || true","timeout":10,"type":"command"}]}"#;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Harness {
+    Claude,
+    Antigravity,
+}
+use Harness::{Antigravity, Claude};
+
+const HARNESSES: [Harness; 2] = [Claude, Antigravity];
+
+impl Harness {
+    fn key(self) -> &'static str {
+        match self {
+            Claude => "claude",
+            Antigravity => "antigravity",
+        }
+    }
+
+    fn group(self) -> &'static str {
+        match self {
+            Claude => "hooks",
+            Antigravity => "meatbox",
+        }
+    }
+
+    fn entry_for(self, binary: &str) -> Value {
+        let (matcher, command) = match self {
+            Claude => (
+                "AskUserQuestion",
+                format!("'{binary}' hook check --claude || true"),
+            ),
+            Antigravity => (
+                "ask_question",
+                format!("'{binary}' hook check --antigravity || echo '{{\"decision\":\"allow\"}}'"),
+            ),
+        };
+        json!({"matcher":matcher,"hooks":[{"type":"command","command":command,"timeout":10}]})
+    }
+
+    fn entry(self) -> Value {
+        self.entry_for(BINARY)
+    }
+
+    fn question(self) -> Value {
+        match self {
+            Claude => json!({
+                "session_id": "session-demo",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "AskUserQuestion",
+                "tool_input": {"questions": [{"question": "Which layout?"}]}
+            }),
+            Antigravity => json!({
+                "conversationId": "conversation-demo",
+                "rootConversationId": "conversation-demo",
+                "hookEventName": "PreToolUse",
+                "toolCall": {"id": "call-demo", "name": "ask_question",
+                    "args": {"question": "Which layout?"}}
+            }),
+        }
+    }
+
+    fn allow(self) -> Value {
+        match self {
+            Claude => Value::Null,
+            Antigravity => json!({"decision": "allow"}),
+        }
+    }
+
+    fn deny(self) -> Value {
+        match self {
+            Claude => json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": REASON
+            }}),
+            Antigravity => json!({"decision": "deny", "reason": REASON}),
+        }
+    }
+
+    fn template(self, text: &str) -> String {
+        text.replace("GROUP", self.group())
+    }
+}
 
 struct Home {
     dir: tempfile::TempDir,
@@ -21,177 +102,422 @@ struct Home {
 }
 
 impl Home {
+    fn bare() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            env: vec![],
+        }
+    }
+
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join(".claude")).unwrap();
-        fs::write(dir.path().join(".claude.json"), "{}").unwrap();
-        let home = Self { dir, env: vec![] };
-        home.transcript(&[human("2026-01-01T10:00:00Z")]);
+        let home = Self::bare();
+        home.write(".claude.json", "{}");
+        fs::create_dir_all(home.path(".gemini/antigravity-cli")).unwrap();
         home
     }
 
-    fn with_settings(text: &str) -> Self {
+    fn with_settings(harness: Harness, text: &str) -> Self {
         let home = Self::new();
-        fs::write(home.settings(), text).unwrap();
+        home.put(harness, text);
         home
     }
 
-    fn with_server(response: Response) -> Self {
+    fn with_account() -> Self {
         let mut home = Self::new();
-        home.env.push(("MEATBOX_URL", serve(response)));
+        home.env.push(("MEATBOX_URL", "http://127.0.0.1:9".into()));
         home.env.push(("MEATBOX_TOKEN", "synthetic".into()));
-        home.install();
+        home.run(&["install"]);
         home
     }
 
-    fn settings(&self) -> PathBuf {
-        self.dir.path().join(".claude/settings.json")
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
     }
 
-    fn text(&self) -> String {
-        fs::read_to_string(self.settings()).unwrap()
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn settings(&self, harness: Harness) -> PathBuf {
+        self.path(match harness {
+            Claude => ".claude/settings.json",
+            Antigravity => ".gemini/config/hooks.json",
+        })
+    }
+
+    fn text(&self, harness: Harness) -> String {
+        fs::read_to_string(self.settings(harness)).unwrap()
+    }
+
+    fn json(&self, harness: Harness) -> Value {
+        serde_json::from_str(&self.text(harness)).unwrap()
+    }
+
+    fn put(&self, harness: Harness, text: &str) {
+        let path = self.settings(harness);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     fn log(&self) -> String {
-        fs::read_to_string(self.dir.path().join(".local/share/meatbox/hook.log"))
-            .unwrap_or_default()
+        fs::read_to_string(self.path(".local/share/meatbox/hook.log")).unwrap_or_default()
     }
 
-    fn run_as(&self, binary: &str, args: &[&str], stdin: &str) -> Value {
-        let mut child = Command::new(binary)
-            .args(args)
+    fn spawn(&self, mut command: Command, stdin: &str) -> Output {
+        let mut child = command
             .env_clear()
             .env("HOME", self.dir.path())
             .env("PATH", "/usr/bin:/bin")
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stdin.as_bytes())
-            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{args:?}");
-        serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+        assert!(output.status.success(), "{command:?} {output:?}");
+        output
+    }
+
+    fn run_as(&self, binary: &Path, args: &[&str], stdin: &str) -> Value {
+        let mut command = Command::new(binary);
+        command.args(args);
+        serde_json::from_slice(&self.spawn(command, stdin).stdout).unwrap()
     }
 
     fn run(&self, args: &[&str]) -> Value {
-        self.run_as(env!("CARGO_BIN_EXE_meatbox"), args, "")
+        self.run_as(Path::new(BINARY), args, "")
     }
 
-    fn install(&self) -> String {
-        self.run(&["install"])["claudeHook"]["status"]
+    fn install(&self, harness: Harness) -> String {
+        self.run(&["install"])[format!("{}Hook", harness.key())]["status"]
             .as_str()
             .unwrap()
             .to_owned()
     }
 
-    fn stop(&self, reply: &str, extra: Value) -> Value {
-        let mut input = json!({
-            "session_id": "session-demo",
-            "transcript_path": self.dir.path().join("transcript.jsonl"),
-            "cwd": self.dir.path(),
-            "permission_mode": "default",
-            "hook_event_name": "Stop",
-            "stop_hook_active": false,
-            "last_assistant_message": reply,
-            "background_tasks": [],
-            "session_crons": []
-        });
-        input
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        self.run_as(
-            env!("CARGO_BIN_EXE_meatbox"),
-            &["hook", "check", "--claude"],
-            &input.to_string(),
-        )
+    fn check(&self, harness: Harness, stdin: &str) -> Value {
+        let flag = format!("--{}", harness.key());
+        self.run_as(Path::new(BINARY), &["hook", "check", &flag], stdin)
     }
 
-    fn holds(&self, reply: &str) -> bool {
-        self.stop(reply, json!({}))["decision"] == "block"
-    }
-
-    fn transcript(&self, lines: &[Value]) {
-        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
-        fs::write(self.dir.path().join("transcript.jsonl"), text.join("\n")).unwrap();
+    fn enabled(&self) -> [bool; 2] {
+        let status = self.run(&["hook", "status"]);
+        let enabled = HARNESSES.map(|harness| status[harness.key()]["enabled"] == true);
+        assert_eq!(status["enabled"], enabled.contains(&true));
+        enabled
     }
 }
 
-enum Response {
-    Requests(Value),
-    Failure,
-    Slow,
-}
-
-fn serve(response: Response) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let _ = stream.read(&mut [0; 4096]);
-            let (status, body) = match &response {
-                Response::Requests(rows) => ("200 OK", json!({"requests": rows})),
-                Response::Failure => ("500 Internal Server Error", json!({"error": "synthetic"})),
-                Response::Slow => {
-                    thread::sleep(Duration::from_secs(4));
-                    ("200 OK", json!({"requests": []}))
-                }
-            };
-            let body = body.to_string();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-meatbox-account-id: acct_synthetic\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    url
-}
-
-fn request(id: &str, kind: &str, received_at: &str) -> Value {
-    json!({
-        "requestId": id, "interactionKind": kind, "state": "open",
-        "threadUrl": THREAD, "receivedAt": received_at
-    })
-}
-
-fn human(at: &str) -> Value {
-    json!({"type":"user","timestamp":at,"message":{"role":"user","content":"Please look."}})
-}
-
-fn tool(id: &str, name: &str, input: Value) -> Value {
-    json!({"type":"assistant","message":{"role":"assistant","content":[
-        {"type":"tool_use","id":id,"name":name,"input":input}]}})
-}
-
-fn result(id: &str, content: &str, is_error: bool) -> Value {
-    json!({"type":"user","message":{"role":"user","content":[
-        {"type":"tool_result","tool_use_id":id,"content":content,"is_error":is_error}]}})
-}
-
-fn ask(kind: &str) -> Value {
-    json!({"manifest":{"interaction":{"kind":kind}}})
+fn report(output: &Value, harness: Harness) -> &Value {
+    output
+        .get(format!("{}Hook", harness.key()))
+        .unwrap_or(&output[harness.key()])
 }
 
 #[test]
-fn install_writes_the_entry_claude_code_reads() {
+fn a_fresh_install_adds_the_hooks_and_the_rule_and_nothing_else() {
     let home = Home::new();
-    assert_eq!(home.install(), "enabled");
-    let settings: Value = serde_json::from_str(&home.text()).unwrap();
-    let group = &settings["hooks"]["Stop"][0];
-    assert_eq!(group["hooks"][0]["type"], "command");
-    assert!(group["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .ends_with("' hook check --claude || true"));
-    assert!(home.run(&["install"])["claudeHook"]["disableCommand"] == "meatbox hook off");
+    let instructions = [
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".gemini/GEMINI.md",
+        ".gemini/config/GEMINI.md",
+    ];
+    for name in instructions {
+        home.write(name, "Mine.\r\n");
+    }
+    let output = home.run(&["install"]);
+    for harness in HARNESSES {
+        assert_eq!(report(&output, harness)["status"], "enabled");
+        assert_eq!(
+            report(&output, harness)["disableCommand"],
+            "meatbox hook off"
+        );
+        assert_eq!(
+            home.json(harness),
+            json!({harness.group(): {"PreToolUse": [harness.entry()]}})
+        );
+        assert!(!home.text(harness).contains("Stop"));
+    }
+    assert_eq!(home.read(".claude/rules/meatbox.md"), format!("{RULE}\n"));
+    assert_eq!(output["rule"]["status"], "installed");
+    assert_eq!(output["rule"]["line"], RULE);
+    let message = output["rule"]["message"].as_str().unwrap();
+    assert!(message.contains("AGENTS.md") && message.contains("GEMINI.md"));
+    for name in instructions {
+        assert_eq!(home.read(name), "Mine.\r\n", "{name}");
+    }
+    let again = home.run(&["install"]);
+    assert_eq!(again["rule"]["status"], "already_installed");
+    for harness in HARNESSES {
+        assert_eq!(report(&again, harness)["status"], "already_enabled");
+    }
+}
+
+#[test]
+fn a_harness_can_be_installed_later() {
+    let home = Home::bare();
+    for _ in 0..3 {
+        let output = home.run(&["install"]);
+        assert_eq!(output["rule"]["status"], "skipped_not_installed");
+        for harness in HARNESSES {
+            assert_eq!(report(&output, harness)["status"], "skipped_not_installed");
+            assert!(!home.settings(harness).exists());
+        }
+        assert!(!home.path(".claude/rules").exists());
+    }
+    home.write(".claude.json", "{}");
+    assert_eq!(home.install(Claude), "enabled");
+    assert_eq!(home.install(Antigravity), "skipped_not_installed");
+    assert_eq!(home.read(".claude/rules/meatbox.md"), format!("{RULE}\n"));
+    home.write(".gemini/config/mcp_config.json", "{}");
+    assert_eq!(home.install(Antigravity), "enabled");
+}
+
+fn legacy_state(disabled: bool, file: bool, hooks: bool, stop: bool) -> String {
+    format!(
+        "{{\"disabled\":{disabled},\"firstNoticeShown\":false,\"claude\":{{\"settingsPath\":\"$HOME/.claude/settings.json\",\"createdFile\":{file},\"createdHooksObject\":{hooks},\"createdStopArray\":{stop},\"entry\":{LEGACY_STOP}}}}}"
+    )
+}
+
+fn legacy_home(settings: Option<&str>, state: Option<String>) -> Home {
+    let home = Home::new();
+    if let Some(settings) = settings {
+        home.put(Claude, &settings.replace("LEGACY", LEGACY_STOP));
+    }
+    if let Some(state) = state {
+        let state = state.replace("$HOME", home.dir.path().to_str().unwrap());
+        home.write(".local/share/meatbox/hook.json", &state);
+    }
+    home
+}
+
+#[test]
+fn an_upgrade_replaces_only_the_legacy_stop_entry() {
+    let recorded = |file, hooks, stop| Some(legacy_state(false, file, hooks, stop));
+    let rows = [
+        (
+            "{\n  \"hooks\": {\n    \"Stop\": [LEGACY]\n  }\n}\n",
+            recorded(true, true, true),
+            "{\n  \n\"hooks\":{\"PreToolUse\":[ENTRY]}}\n",
+            None,
+        ),
+        (
+            "{\n  \"model\": \"opus\"\n,\"hooks\":{\"Stop\":[LEGACY]}}\n",
+            recorded(false, true, true),
+            "{\n  \"model\": \"opus\"\n,\"hooks\":{\"PreToolUse\":[ENTRY]}}\n",
+            Some("{\n  \"model\": \"opus\"\n}\n"),
+        ),
+        (
+            "{\"hooks\":{\"Stop\":[LEGACY]}}",
+            recorded(false, false, true),
+            "{\"hooks\":{\"PreToolUse\":[ENTRY]}}",
+            Some("{\"hooks\":{}}"),
+        ),
+        (
+            "{\"hooks\":{\"Stop\":[LEGACY]}}",
+            recorded(false, false, false),
+            "{\"hooks\":{\"Stop\":[],\"PreToolUse\":[ENTRY]}}",
+            Some("{\"hooks\":{\"Stop\":[]}}"),
+        ),
+        (
+            "{\n  \"hooks\": {\n    \"Stop\": [\n      OTHER,LEGACY\n    ]\n  }\n}\n",
+            recorded(false, false, false),
+            "{\n  \"hooks\": {\n    \"Stop\": [\n      OTHER\n    ]\n  ,\"PreToolUse\":[ENTRY]}\n}\n",
+            Some("{\n  \"hooks\": {\n    \"Stop\": [\n      OTHER\n    ]\n  }\n}\n"),
+        ),
+        (
+            "{\"hooks\":{\"Stop\":[OTHER,LEGACY, OTHER]}}",
+            recorded(false, false, false),
+            "{\"hooks\":{\"Stop\":[OTHER,OTHER],\"PreToolUse\":[ENTRY]}}",
+            Some("{\"hooks\":{\"Stop\":[OTHER,OTHER]}}"),
+        ),
+        (
+            "{\"hooks\":{\"PreToolUse\":[OTHER],\"Stop\":[LEGACY]}}",
+            recorded(false, false, true),
+            "{\"hooks\":{\"PreToolUse\":[OTHER,ENTRY]}}",
+            Some("{\"hooks\":{\"PreToolUse\":[OTHER]}}"),
+        ),
+        (
+            "{\n  \"model\": \"opus\"\n,\"hooks\":{\"Stop\":[LEGACY]}}\n",
+            None,
+            "{\n  \"model\": \"opus\"\n,\"hooks\":{\"Stop\":[],\"PreToolUse\":[ENTRY]}}\n",
+            Some("{\n  \"model\": \"opus\"\n,\"hooks\":{\"Stop\":[]}}\n"),
+        ),
+    ];
+    let entry = Claude.entry().to_string();
+    for (legacy, state, upgraded, restored) in rows {
+        let home = legacy_home(Some(&legacy.replace("OTHER", OTHER_HOOK)), state);
+        assert_eq!(home.install(Claude), "enabled", "{legacy}");
+        let upgraded = upgraded
+            .replace("OTHER", OTHER_HOOK)
+            .replace("ENTRY", &entry);
+        assert_eq!(home.text(Claude), upgraded);
+        assert_eq!(home.install(Claude), "already_enabled", "{legacy}");
+        assert_eq!(home.text(Claude), upgraded);
+        home.run(&["uninstall"]);
+        let restored = restored.map(|text| text.replace("OTHER", OTHER_HOOK));
+        assert_eq!(
+            fs::read_to_string(home.settings(Claude)).ok(),
+            restored,
+            "{legacy}"
+        );
+    }
+}
+
+#[test]
+fn a_legacy_entry_removed_by_hand_stays_removed_for_claude_only() {
+    let home = legacy_home(Some("{}"), Some(legacy_state(false, false, true, true)));
+    for _ in 0..2 {
+        assert_eq!(home.install(Claude), "skipped_removed");
+        assert_eq!(home.text(Claude), "{}");
+        assert_eq!(home.enabled(), [false, true]);
+    }
+    assert_eq!(home.run(&["hook", "on"])["claude"]["status"], "enabled");
+    assert_eq!(home.enabled(), [true, true]);
+    home.run(&["uninstall"]);
+    assert_eq!(home.text(Claude), "{}");
+}
+
+#[test]
+fn a_legacy_entry_in_a_shared_group_is_reported_and_inert() {
+    let shared = format!(
+        "{{\"hooks\":{{\"Stop\":[{}]}}}}",
+        LEGACY_STOP.replace("}]}", "},{\"type\":\"command\",\"command\":\"say done\"}]}")
+    );
+    let home = legacy_home(Some(&shared), Some(legacy_state(false, false, true, true)));
+    let output = home.run(&["install"]);
+    assert_eq!(output["claudeHook"]["status"], "skipped_modified");
+    assert_eq!(output["claudeHook"]["entryRemains"], true);
+    assert_eq!(home.text(Claude), shared);
+    let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "Which layout?"});
+    assert!(home.check(Claude, &stop.to_string()).is_null());
+    let output = home.run(&["uninstall"]);
+    assert_eq!(output["claudeHook"]["entryRemains"], true);
+    assert_eq!(home.text(Claude), shared);
+}
+
+#[test]
+fn a_legacy_off_lasts_until_it_is_turned_on() {
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    for (settings, state) in [
+        (Some(original), legacy_state(true, false, true, true)),
+        (None, legacy_state(true, true, true, true)),
+    ] {
+        let home = legacy_home(settings, Some(state));
+        assert_eq!(home.install(Claude), "disabled");
+        assert_eq!(home.install(Antigravity), "disabled");
+        assert_eq!(
+            fs::read_to_string(home.settings(Claude)).ok().as_deref(),
+            settings
+        );
+        home.run(&["hook", "on"]);
+        assert_eq!(home.enabled(), [true, true]);
+        assert_eq!(
+            home.json(Claude)["hooks"],
+            json!({"PreToolUse": [Claude.entry()]})
+        );
+        home.run(&["uninstall"]);
+        assert_eq!(
+            fs::read_to_string(home.settings(Claude)).ok().as_deref(),
+            settings
+        );
+    }
+    let home = legacy_home(
+        Some("{\"hooks\":{\"Stop\":[LEGACY]}}"),
+        Some(legacy_state(true, false, false, true)),
+    );
+    assert_eq!(home.install(Claude), "disabled");
+    assert_eq!(home.text(Claude), "{\"hooks\":{}}");
+}
+
+#[test]
+fn a_native_question_is_redirected_when_an_account_is_configured() {
+    for harness in HARNESSES {
+        let home = Home::with_account();
+        let question = harness.question().to_string();
+        assert_eq!(home.check(harness, &question), harness.deny());
+        let row: Value = serde_json::from_str(home.log().trim()).unwrap();
+        assert_eq!(row["agent"], harness.key());
+        assert_eq!(row["outcome"], "redirect");
+        assert_eq!(row["reason"], "native_question_tool");
+        assert_eq!(row.as_object().unwrap().len(), 4);
+        assert!(!home.log().contains("layout"));
+    }
+}
+
+#[test]
+fn every_other_call_is_allowed() {
+    for harness in HARNESSES {
+        let question = harness.question().to_string();
+        let home = Home::new();
+        home.run(&["install"]);
+        assert_eq!(home.check(harness, &question), harness.allow());
+        assert!(home.log().contains("no_account"));
+
+        let home = Home::with_account();
+        let subagent = match harness {
+            Claude => json!({"agent_id": "agent-demo"}),
+            Antigravity => json!({"rootConversationId": "conversation-root"}),
+        };
+        let other_tool = match harness {
+            Claude => json!({"tool_name": "Bash"}),
+            Antigravity => json!({"toolCall": {"name": "run_command"}}),
+        };
+        for change in [subagent, other_tool] {
+            let mut input = harness.question();
+            let fields = change.as_object().unwrap().clone();
+            input.as_object_mut().unwrap().extend(fields);
+            let output = home.check(harness, &input.to_string());
+            assert_eq!(output, harness.allow(), "{change}");
+        }
+        let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "Which layout?"});
+        for input in [&stop.to_string(), "{", ""] {
+            assert_eq!(home.check(harness, input), harness.allow(), "{input}");
+        }
+        for (name, value) in [
+            ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli"),
+            ("MEATBOX_HOOK_DISABLED", "1"),
+            ("T3CODE_THREAD_ID", "thread:delegated-task:demo"),
+            ("T3CODE_THREAD_ID", "workflow:demo"),
+        ] {
+            let mut home = Home::with_account();
+            home.env.push((name, value.into()));
+            assert_eq!(home.check(harness, &question), harness.allow(), "{name}");
+            assert!(home.log().is_empty(), "{name}");
+        }
+        assert_eq!(home.check(harness, &question), harness.deny());
+        home.run(&["hook", "off"]);
+        assert_eq!(home.check(harness, &question), harness.allow());
+    }
+}
+
+#[test]
+fn a_binary_that_is_older_or_gone_never_blocks_a_call() {
+    for harness in HARNESSES {
+        let home = Home::with_account();
+        let entry = home.json(harness)[harness.group()]["PreToolUse"][0].clone();
+        let command = entry["hooks"][0]["command"].as_str().unwrap();
+        let output = |command: &str| {
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", command]);
+            let output = home.spawn(shell, &harness.question().to_string());
+            serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+        };
+        assert_eq!(output(command), harness.deny());
+        for replacement in ["/usr/bin/false", "/nonexistent/meatbox"] {
+            let command = command.replace(BINARY, replacement);
+            assert_eq!(output(&command), harness.allow(), "{replacement}");
+        }
+    }
 }
 
 #[test]
@@ -199,21 +525,30 @@ fn off_and_uninstall_restore_the_settings_exactly() {
     let settings = [
         "{}".to_owned(),
         "{\n  \"model\": \"opus\"\n}\n".into(),
-        "{\r\n\t\"hooks\": {}\r\n}\r\n".into(),
-        "{\"hooks\":{\"Stop\":[]}}".into(),
-        "{\"hooks\":{\"PreToolUse\":[]},\"env\":{\"A\":\"}\"}}".into(),
-        format!("{{\n  \"hooks\": {{\n    \"Stop\": [\n      {OTHER_HOOK}\n    ]\n  }}\n}}\n"),
+        "{\r\n\t\"GROUP\": {}\r\n}\r\n".into(),
+        "{\"GROUP\":{\"PreToolUse\":[]}}".into(),
+        "{\"GROUP\":{\"Stop\":[]},\"env\":{\"A\":\"}\"}}".into(),
+        format!(
+            "{{\n  \"GROUP\": {{\n    \"PreToolUse\": [\n      {OTHER_HOOK}\n    ]\n  }}\n}}\n"
+        ),
+        "{\"GROUP\":{\"PreToolUse\":[]},\"GROUP\":{\"PreToolUse\":[]}}".into(),
     ];
-    for text in &settings {
-        for command in [&["hook", "off"][..], &["uninstall"]] {
-            let home = Home::with_settings(text);
-            fs::set_permissions(home.settings(), fs::Permissions::from_mode(0o640)).unwrap();
-            assert_eq!(home.install(), "enabled");
-            assert_eq!(home.install(), "already_enabled");
-            home.run(command);
-            assert_eq!(&home.text(), text);
-            let mode = fs::metadata(home.settings()).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o640);
+    for harness in HARNESSES {
+        for text in &settings {
+            let text = harness.template(text);
+            for command in [&["hook", "off"][..], &["uninstall"]] {
+                let home = Home::with_settings(harness, &text);
+                let path = home.settings(harness);
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+                assert_eq!(home.install(harness), "enabled");
+                assert_eq!(home.install(harness), "already_enabled");
+                let entries = home.json(harness)[harness.group()]["PreToolUse"].clone();
+                assert_eq!(entries.as_array().unwrap().last(), Some(&harness.entry()));
+                home.run(command);
+                assert_eq!(home.text(harness), text);
+                let mode = fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o640);
+            }
         }
     }
 }
@@ -221,379 +556,229 @@ fn off_and_uninstall_restore_the_settings_exactly() {
 #[test]
 fn a_settings_file_that_meatbox_created_is_removed() {
     let home = Home::new();
-    home.install();
-    home.install();
-    home.run(&["hook", "off"]);
-    assert!(!home.settings().exists());
+    for command in [&["hook", "off"][..], &["uninstall"]] {
+        home.run(&["hook", "on"]);
+        assert_eq!(home.enabled(), [true, true]);
+        home.run(command);
+        for harness in HARNESSES {
+            assert!(!home.settings(harness).exists());
+        }
+    }
+    assert!(!home.path(".local/share/meatbox/hook.json").exists());
 }
 
 #[test]
 fn off_keeps_later_edits_and_leaves_no_empty_containers() {
-    let home = Home::with_settings("{\"model\":\"opus\"}");
-    home.install();
-    let mut settings: Value = serde_json::from_str(&home.text()).unwrap();
-    settings["env"] = json!({"A": "1"});
-    fs::write(home.settings(), settings.to_string()).unwrap();
-    home.run(&["hook", "off"]);
-    let left: Value = serde_json::from_str(&home.text()).unwrap();
-    assert_eq!(left, json!({"model": "opus", "env": {"A": "1"}}));
-}
-
-#[test]
-fn other_stop_hooks_survive_before_and_after_ours() {
-    let home = Home::with_settings(&format!("{{\"hooks\":{{\"Stop\":[{OTHER_HOOK}]}}}}"));
-    home.install();
-    let mut settings: Value = serde_json::from_str(&home.text()).unwrap();
-    let other: Value = serde_json::from_str(OTHER_HOOK).unwrap();
-    let stop = settings["hooks"]["Stop"].as_array_mut().unwrap();
-    stop.push(other.clone());
-    fs::write(home.settings(), settings.to_string()).unwrap();
-    assert_eq!(home.install(), "already_enabled");
-    home.run(&["hook", "off"]);
-    let left: Value = serde_json::from_str(&home.text()).unwrap();
-    assert_eq!(left["hooks"]["Stop"], json!([other, other]));
-}
-
-#[test]
-fn an_upgrade_replaces_only_our_entry_and_keeps_the_link_it_was_run_through() {
-    let home = Home::with_settings(&format!("{{\"hooks\":{{\"Stop\":[{OTHER_HOOK}]}}}}"));
-    home.install();
-    let link = home.dir.path().join("meatbox");
-    symlink(env!("CARGO_BIN_EXE_meatbox"), &link).unwrap();
-    home.run_as(link.to_str().unwrap(), &["install"], "");
-    let settings: Value = serde_json::from_str(&home.text()).unwrap();
-    let stop = settings["hooks"]["Stop"].as_array().unwrap();
-    assert_eq!(stop.len(), 2);
-    assert_eq!(
-        stop[1]["hooks"][0]["command"],
-        format!("'{}' hook check --claude || true", link.display())
-    );
-}
-
-#[test]
-fn turning_it_off_lasts_until_it_is_turned_on() {
-    let home = Home::with_settings("{}");
-    home.install();
-    home.run(&["hook", "off"]);
-    assert_eq!(home.install(), "disabled");
-    home.run(&["uninstall"]);
-    assert_eq!(home.install(), "disabled");
-    assert_eq!(home.text(), "{}");
-    assert_eq!(home.run(&["hook", "on"])["status"], "enabled");
-}
-
-#[test]
-fn removing_the_entry_by_hand_also_lasts() {
-    let home = Home::with_settings("{}");
-    home.install();
-    fs::write(home.settings(), "{}").unwrap();
-    assert_eq!(home.install(), "skipped_removed");
-    assert_eq!(home.text(), "{}");
-    assert_eq!(home.run(&["hook", "on"])["status"], "enabled");
-}
-
-#[test]
-fn settings_meatbox_cannot_own_are_left_alone() {
-    for (text, status) in [
-        ("{\"hooks\":", "skipped_malformed"),
-        ("[]", "skipped_malformed"),
-        ("{\"hooks\":[]}", "skipped_malformed"),
-        ("{\"hooks\":{\"Stop\":{}}}", "skipped_malformed"),
-    ] {
-        let home = Home::with_settings(text);
-        assert_eq!(home.install(), status, "{text}");
-        assert_eq!(home.text(), text);
-    }
-    let home = Home::new();
-    fs::create_dir(home.settings()).unwrap();
-    assert_eq!(home.install(), "skipped_unreadable");
-    let home = Home::with_settings("{}");
-    home.install();
-    let edited = home.text().replace("\"timeout\":10", "\"timeout\":20");
-    fs::write(home.settings(), &edited).unwrap();
-    assert_eq!(home.install(), "skipped_modified");
-    assert_eq!(home.text(), edited);
-}
-
-#[test]
-fn claude_code_can_be_installed_later() {
-    let home = Home::new();
-    fs::remove_file(home.dir.path().join(".claude.json")).unwrap();
-    assert_eq!(home.install(), "skipped_not_installed");
-    assert_eq!(home.install(), "skipped_not_installed");
-    assert!(!home.settings().exists());
-    fs::write(home.dir.path().join(".claude.json"), "{}").unwrap();
-    assert_eq!(home.install(), "enabled");
-}
-
-#[test]
-fn state_holds_no_copy_of_the_settings() {
-    let home = Home::with_settings("{\"env\":{\"TOKEN\":\"synthetic-secret\"}}");
-    home.install();
-    let path = home.dir.path().join(".local/share/meatbox/hook.json");
-    assert!(!fs::read_to_string(&path)
-        .unwrap()
-        .contains("synthetic-secret"));
-    assert_eq!(
-        fs::metadata(path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-}
-
-#[test]
-fn an_unfiled_question_is_held_once_and_logged_without_its_text() {
-    let home = Home::with_server(Response::Requests(json!([])));
-    let first = home.stop(QUESTION, json!({}));
-    assert_eq!(first["decision"], "block");
-    assert!(first["systemMessage"]
-        .as_str()
-        .unwrap()
-        .contains("meatbox hook off"));
-    let second = home.stop(QUESTION, json!({}));
-    assert_eq!(second["decision"], "block");
-    assert!(second["systemMessage"].is_null());
-    assert!(!home.holds("The second layout is in place and all tests pass."));
-    assert_eq!(home.log().matches("\"hold\"").count(), 2);
-    assert!(!home.log().contains("layout"));
-}
-
-#[test]
-fn exempt_turns_end() {
-    for extra in [
-        json!({"stop_hook_active": true}),
-        json!({"agent_id": "agent-demo"}),
-        json!({"hook_event_name": "SubagentStop"}),
-        json!({"last_assistant_message": null}),
-    ] {
-        let home = Home::with_server(Response::Requests(json!([])));
-        assert!(home.stop(QUESTION, extra.clone()).is_null(), "{extra}");
-    }
-    for (name, value) in [
-        ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli"),
-        ("MEATBOX_HOOK_DISABLED", "1"),
-        ("T3CODE_THREAD_ID", "thread:delegated-task:demo"),
-        ("T3CODE_THREAD_ID", "workflow:demo"),
-    ] {
-        let mut home = Home::with_server(Response::Requests(json!([])));
-        home.env.push((name, value.into()));
-        assert!(!home.holds(QUESTION), "{name}");
-        assert!(home.log().is_empty(), "{name}");
-    }
-    let home = Home::with_server(Response::Requests(json!([])));
-    home.run(&["hook", "off"]);
-    assert!(!home.holds(QUESTION));
-}
-
-#[test]
-fn every_failure_lets_the_turn_end() {
-    let home = Home::new();
-    home.install();
-    assert!(!home.holds(QUESTION));
-    assert!(home.log().contains("no_account"));
-    for (response, reason) in [
-        (Response::Failure, "server_unavailable"),
-        (Response::Slow, "timeout"),
-    ] {
-        let home = Home::with_server(response);
-        assert!(!home.holds(QUESTION), "{reason}");
-        assert!(home.log().contains(reason), "{reason}: {}", home.log());
-    }
-    let home = Home::with_server(Response::Requests(json!([])));
-    fs::remove_file(home.dir.path().join("transcript.jsonl")).unwrap();
-    assert!(!home.holds(QUESTION));
-    assert!(home.log().contains("prompt_not_found"));
-    let mut home = Home::new();
-    home.env.push(("MEATBOX_URL", "http://127.0.0.1:9".into()));
-    home.env.push(("MEATBOX_TOKEN", "synthetic".into()));
-    home.install();
-    assert!(!home.holds(QUESTION));
-    assert!(home.log().contains("server_unavailable"));
-    let garbled = home.run_as(
-        env!("CARGO_BIN_EXE_meatbox"),
-        &["hook", "check", "--claude"],
-        "{",
-    );
-    assert!(garbled.is_null());
-}
-
-#[test]
-fn a_reference_counts_unless_it_is_an_artifact() {
-    let rows = json!([
-        request("req_AAAABBBBCCCCDDDD", "choice", "2026-01-01T00:00:00Z"),
-        request("req_EEEEFFFFGGGGHHHH", "artifact", "2026-01-01T00:00:00Z"),
-    ]);
-    let home = Home::with_server(Response::Requests(rows));
-    assert!(!home.holds(&format!("{QUESTION} (`req_AAAABBBBCCCCDDDD`)")));
-    assert!(!home.holds(&format!("{QUESTION} (`req_UNLISTEDUNLISTED`)")));
-    assert!(home.holds(&format!("{QUESTION} (`req_EEEEFFFFGGGGHHHH`)")));
-    assert!(home.holds(QUESTION));
-}
-
-#[test]
-fn only_a_request_from_this_thread_and_turn_counts() {
-    let prompted = OffsetDateTime::now_utc() - Duration::from_secs(100);
-    let at = |seconds| {
-        (prompted + time::Duration::seconds(seconds))
-            .format(&Rfc3339)
-            .unwrap()
-    };
-    let prompt = human(&at(0));
-    let blob = json!({"type":"api-request-blob","message":prompt["message"]});
-    for (thread, received, kind, lines, held) in [
-        ("thread-demo", 5, "choice", vec![&prompt], false),
-        ("thread-demo", 5, "artifact", vec![&prompt], true),
-        ("thread-demo", -100, "choice", vec![&prompt], true),
-        ("thread-demo", -100, "choice", vec![&prompt, &blob], true),
-        ("thread-other", 5, "choice", vec![&prompt], true),
-    ] {
-        let rows = json!([request("req_AAAABBBBCCCCDDDD", kind, &at(received))]);
-        let mut home = Home::with_server(Response::Requests(rows));
-        home.env.push(("T3CODE_ENVIRONMENT_ID", "env-demo".into()));
-        home.env.push(("T3CODE_THREAD_ID", thread.into()));
-        home.transcript(&lines.iter().copied().cloned().collect::<Vec<_>>());
+    for harness in HARNESSES {
+        let home = Home::with_settings(harness, "{\"model\":\"opus\"}");
+        home.run(&["install"]);
+        let mut settings = home.json(harness);
+        settings["env"] = json!({"A": "1"});
+        home.put(harness, &settings.to_string());
+        home.run(&["hook", "off"]);
         assert_eq!(
-            home.holds(QUESTION),
-            held,
-            "{thread} {received} {kind} {lines:?}"
+            home.json(harness),
+            json!({"model": "opus", "env": {"A": "1"}})
         );
     }
 }
 
 #[test]
-fn a_request_filed_in_this_turn_counts_outside_t3() {
-    let now = "2026-01-01T10:00:00Z";
-    let mcp = "mcp__meatbox__ask";
-    let filed = "{\"requestId\":\"req_AAAABBBBCCCCDDDD\"}";
-    let command = json!({"command": "\"$HOME/bin/meatbox\" --account a \\\n  ask --question Demo | jq -r .openUrl"});
-    let link = "https://meatbox.app/request#account=acct_1&id=req_AAAABBBBCCCCDDDD";
-    for (lines, held) in [
-        (
-            vec![
-                human(now),
-                tool("a", mcp, ask("choice")),
-                result("a", filed, false),
-            ],
-            false,
-        ),
-        (
-            vec![
-                human(now),
-                tool("a", "Bash", command),
-                result("a", link, false),
-            ],
-            false,
-        ),
-        (
-            vec![
-                human(now),
-                tool("a", mcp, ask("artifact")),
-                result("a", filed, false),
-            ],
-            true,
-        ),
-        (
-            vec![
-                human(now),
-                tool("a", mcp, ask("choice")),
-                result("a", filed, true),
-            ],
-            true,
-        ),
-        (
-            vec![
-                human(now),
-                tool("a", mcp, ask("choice")),
-                result("a", filed, false),
-                human(now),
-            ],
-            true,
-        ),
-        (vec![human(now)], true),
-    ] {
-        let home = Home::with_server(Response::Requests(json!([])));
-        home.transcript(&lines);
-        assert_eq!(home.holds(QUESTION), held, "{lines:?}");
+fn an_upgrade_replaces_only_our_entry_and_keeps_the_link_it_was_run_through() {
+    let other: Value = serde_json::from_str(OTHER_HOOK).unwrap();
+    for harness in HARNESSES {
+        let text = format!("{{\"GROUP\":{{\"PreToolUse\":[{OTHER_HOOK}]}}}}");
+        let home = Home::with_settings(harness, &harness.template(&text));
+        home.run(&["install"]);
+        let mut settings = home.json(harness);
+        let entries = settings[harness.group()]["PreToolUse"].as_array_mut();
+        entries.unwrap().push(other.clone());
+        home.put(harness, &settings.to_string());
+        let link = home.path("meatbox");
+        symlink(BINARY, &link).unwrap();
+        home.run_as(&link, &["install"], "");
+        let linked = harness.entry_for(link.to_str().unwrap());
+        assert_eq!(
+            home.json(harness)[harness.group()]["PreToolUse"],
+            json!([other, linked, other])
+        );
+        home.run(&["hook", "off"]);
+        assert_eq!(
+            home.json(harness)[harness.group()]["PreToolUse"],
+            json!([other, other])
+        );
     }
 }
 
 #[test]
-fn a_binary_that_is_older_or_gone_never_blocks_a_turn() {
+fn turning_it_off_lasts_until_it_is_turned_on() {
     let home = Home::new();
-    home.install();
-    let settings: Value = serde_json::from_str(&home.text()).unwrap();
-    let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let binary = env!("CARGO_BIN_EXE_meatbox");
-    for replacement in ["/usr/bin/false", "/nonexistent/meatbox"] {
-        let status = Command::new("/bin/sh")
-            .args(["-c", &command.replace(binary, replacement)])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "{replacement}");
+    home.run(&["install"]);
+    let off = home.run(&["hook", "off"]);
+    assert_eq!(home.run(&["hook", "off"])["claude"]["status"], "disabled");
+    for harness in HARNESSES {
+        assert_eq!(off[harness.key()]["status"], "disabled");
+        assert_eq!(home.install(harness), "disabled");
+    }
+    home.run(&["uninstall"]);
+    let output = home.run(&["install"]);
+    for harness in HARNESSES {
+        assert_eq!(report(&output, harness)["status"], "disabled");
+        assert!(!home.settings(harness).exists());
+    }
+    assert_eq!(home.run(&["hook", "status"])["disabled"], true);
+    assert_eq!(home.enabled(), [false, false]);
+    let on = home.run(&["hook", "on"]);
+    for harness in HARNESSES {
+        assert_eq!(on[harness.key()]["status"], "enabled");
+    }
+    assert_eq!(home.enabled(), [true, true]);
+}
+
+#[test]
+fn removing_the_entry_by_hand_also_lasts() {
+    for harness in HARNESSES {
+        let home = Home::with_settings(harness, "{}");
+        home.run(&["install"]);
+        home.put(harness, "{}");
+        assert_eq!(home.enabled(), HARNESSES.map(|other| other != harness));
+        assert_eq!(home.install(harness), "skipped_removed");
+        assert_eq!(home.text(harness), "{}");
+        let on = home.run(&["hook", "on"]);
+        assert_eq!(on[harness.key()]["status"], "enabled");
+    }
+}
+
+#[test]
+fn settings_meatbox_cannot_own_are_left_alone() {
+    for harness in HARNESSES {
+        for text in [
+            "{\"GROUP\":",
+            "[]",
+            "{\"GROUP\":[]}",
+            "{\"GROUP\":{\"PreToolUse\":{}}}",
+        ] {
+            let text = harness.template(text);
+            let home = Home::with_settings(harness, &text);
+            assert_eq!(home.install(harness), "skipped_malformed", "{text}");
+            home.run(&["uninstall"]);
+            assert_eq!(home.text(harness), text);
+        }
+        let home = Home::new();
+        fs::create_dir_all(home.settings(harness)).unwrap();
+        assert_eq!(home.install(harness), "skipped_unreadable");
+        let home = Home::with_settings(harness, "{}");
+        home.run(&["install"]);
+        let edited = home
+            .text(harness)
+            .replace("\"timeout\":10", "\"timeout\":20");
+        home.put(harness, &edited);
+        assert_eq!(home.install(harness), "skipped_modified");
+        assert_eq!(home.text(harness), edited);
+        let output = home.run(&["uninstall"]);
+        assert!(report(&output, harness)["entryRemains"].is_null());
+        assert_eq!(home.text(harness), "{}");
+    }
+}
+
+#[test]
+fn an_entry_that_cannot_be_removed_is_reported_and_stops_checking() {
+    for harness in HARNESSES {
+        let question = harness.question().to_string();
+        for command in [&["hook", "off"][..], &["uninstall"]] {
+            let home = Home::with_account();
+            assert_eq!(home.check(harness, &question), harness.deny());
+            let mut settings = home.json(harness);
+            settings[harness.group()]["PreToolUse"][0]["hooks"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type": "command", "command": "say done"}));
+            let shared = settings.to_string();
+            home.put(harness, &shared);
+            let output = home.run(command);
+            assert_eq!(
+                report(&output, harness)["entryRemains"],
+                true,
+                "{command:?}"
+            );
+            assert_eq!(home.text(harness), shared);
+            assert_eq!(home.check(harness, &question), harness.allow());
+        }
     }
 }
 
 #[test]
 fn a_linked_settings_file_stays_linked() {
-    let home = Home::new();
-    let real = home.dir.path().join("dotfiles.json");
-    fs::write(&real, "{}").unwrap();
-    symlink(&real, home.settings()).unwrap();
-    home.install();
-    assert!(fs::read_to_string(&real).unwrap().contains("hook check"));
-    home.run(&["uninstall"]);
-    assert!(home.settings().is_symlink());
-    assert_eq!(fs::read_to_string(&real).unwrap(), "{}");
-}
-
-#[test]
-fn an_entry_that_cannot_be_removed_is_reported_and_stops_checking() {
-    for command in [&["hook", "off"][..], &["uninstall"]] {
-        let home = Home::with_server(Response::Requests(json!([])));
-        assert!(home.holds(QUESTION));
-        let mut settings: Value = serde_json::from_str(&home.text()).unwrap();
-        settings["hooks"]["Stop"][0]["hooks"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"type": "command", "command": "say done"}));
-        let shared = settings.to_string();
-        fs::write(home.settings(), &shared).unwrap();
-        let output = home.run(command);
-        let report = output.get("claudeHook").unwrap_or(&output);
-        assert_eq!(report["entryRemains"], true, "{command:?}");
-        assert_eq!(home.text(), shared);
-        assert!(!home.holds(QUESTION));
+    for harness in HARNESSES {
+        let home = Home::new();
+        home.write("dotfiles.json", "{}");
+        fs::create_dir_all(home.settings(harness).parent().unwrap()).unwrap();
+        symlink(home.path("dotfiles.json"), home.settings(harness)).unwrap();
+        home.run(&["install"]);
+        assert!(home.read("dotfiles.json").contains("hook check"));
+        home.run(&["uninstall"]);
+        assert!(home.settings(harness).is_symlink());
+        assert_eq!(home.read("dotfiles.json"), "{}");
     }
-    let home = Home::with_settings("{}");
-    home.install();
-    let edited = home.text().replace("\"timeout\":10", "\"timeout\":5");
-    fs::write(home.settings(), edited).unwrap();
-    let output = home.run(&["uninstall"]);
-    assert!(output["claudeHook"]["entryRemains"].is_null());
-    assert_eq!(home.text(), "{}");
 }
 
 #[test]
-fn status_reports_what_is_in_the_settings() {
-    let home = Home::with_settings("{}");
-    assert_eq!(home.run(&["hook", "status"])["enabled"], false);
-    home.install();
-    assert_eq!(home.run(&["hook", "status"])["enabled"], true);
-    fs::write(home.settings(), "{}").unwrap();
-    assert_eq!(home.run(&["hook", "status"])["enabled"], false);
+fn state_holds_no_copy_of_the_settings() {
+    let secret = "{\"env\":{\"TOKEN\":\"synthetic-secret\"}}";
+    let home = Home::with_settings(Claude, secret);
+    home.put(Antigravity, secret);
+    home.run(&["install"]);
+    let state = ".local/share/meatbox/hook.json";
+    assert!(!home.read(state).contains("synthetic-secret"));
+    let mode = fs::metadata(home.path(state)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
-fn a_repeated_key_is_edited_where_claude_code_reads_it() {
-    let text = "{\"hooks\":{\"Stop\":[]},\"hooks\":{\"Stop\":[]}}";
-    let home = Home::with_settings(text);
-    home.install();
-    let settings: Value = serde_json::from_str(&home.text()).unwrap();
-    assert_eq!(settings["hooks"]["Stop"].as_array().unwrap().len(), 1);
-    home.run(&["hook", "off"]);
-    assert_eq!(home.text(), text);
+fn the_rule_file_belongs_to_the_user_once_they_change_it() {
+    let rule = ".claude/rules/meatbox.md";
+    let status = |home: &Home, command: &str| {
+        let output = home.run(&[command]);
+        output["rule"]["status"].as_str().unwrap().to_owned()
+    };
+
+    let home = Home::new();
+    assert_eq!(status(&home, "install"), "installed");
+    home.write(".claude/rules/mine.md", "Mine.");
+    assert_eq!(status(&home, "uninstall"), "removed");
+    assert!(!home.path(rule).exists());
+    assert_eq!(home.read(".claude/rules/mine.md"), "Mine.");
+    assert_eq!(status(&home, "install"), "installed");
+
+    fs::remove_file(home.path(rule)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(status(&home, "install"), "skipped_removed");
+        assert!(!home.path(rule).exists());
+    }
+    assert_eq!(status(&home, "uninstall"), "removed");
+    assert_eq!(status(&home, "install"), "installed");
+
+    home.write(rule, "Edited.");
+    assert_eq!(status(&home, "install"), "preserved");
+    assert_eq!(status(&home, "uninstall"), "preserved");
+    assert_eq!(home.read(rule), "Edited.");
+
+    let home = Home::new();
+    home.write(rule, "Foreign.");
+    home.write(".local/share/meatbox/skills/meatbox/SKILL.md", "Mine.");
+    assert_eq!(status(&home, "install"), "preserved");
+    assert_eq!(status(&home, "uninstall"), "not_installed");
+    assert_eq!(home.read(rule), "Foreign.");
+
+    fs::remove_file(home.path(rule)).unwrap();
+    let output = home.run(&["install"]);
+    assert!(output["preserved"].is_string());
+    assert_eq!(output["rule"]["status"], "installed");
+    assert_eq!(status(&home, "install"), "already_installed");
+    assert_eq!(status(&home, "uninstall"), "removed");
+    assert!(!home.path(".local/share/meatbox/installation.json").exists());
+    assert_eq!(
+        home.read(".local/share/meatbox/skills/meatbox/SKILL.md"),
+        "Mine."
+    );
 }

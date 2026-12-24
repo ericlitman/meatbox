@@ -77,11 +77,11 @@ struct Cli {
 enum Command {
     #[command(subcommand)]
     Setup(setup::Setup),
-    #[command(about = "Install the bundled Meatbox skill for local agents")]
+    #[command(about = "Install the Meatbox skill, rule and question hooks for local agents")]
     Install,
-    #[command(subcommand)]
+    #[command(subcommand, about = "Manage the agent question hooks")]
     Hook(hook::Hook),
-    #[command(about = "Remove unmodified local Meatbox skills and links")]
+    #[command(about = "Remove the unmodified Meatbox skill, rule, hooks and links")]
     Uninstall,
     #[command(flatten)]
     Requests(Box<requests::Command>),
