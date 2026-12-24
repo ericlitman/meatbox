@@ -170,6 +170,11 @@ impl Serve {
             },
             None => parse_bind_addr(DEFAULT_BIND_ADDR).map_err(invalid)?,
         };
+        let dir = self.data_dir.unwrap_or_else(|| state.join("server"));
+        if self.managed && !self.check && !dir.join("meatbox.sqlite3").exists() {
+            eprintln!("Open Meatbox to set up this service.");
+            return Ok(());
+        }
         let listener = if self.check {
             None
         } else {
@@ -195,7 +200,6 @@ impl Serve {
             }
             return Ok(());
         };
-        let dir = self.data_dir.unwrap_or_else(|| state.join("server"));
         let webhooks = if self.allow_private_webhooks {
             Webhooks::AllowPrivate
         } else {
