@@ -190,6 +190,7 @@ fn check_request(rid: &str, body: &core::RequestId) -> Result<()> {
 pub(super) struct Replay<'a> {
     account: &'a str,
     caller: &'a Credential,
+    scope: &'a str,
     operation: &'a str,
     key: &'a str,
     digest: Vec<u8>,
@@ -206,9 +207,22 @@ impl<'a> Replay<'a> {
         Ok(Self {
             account: &account.account_id,
             caller,
+            scope: &caller.credential_id,
             operation,
             key,
             digest: Sha256::digest(core::canonical_json(input)).to_vec(),
+        })
+    }
+    fn owner(
+        account: &'a Account,
+        caller: &'a Credential,
+        operation: &'a str,
+        key: &'a str,
+        input: &Value,
+    ) -> Result<Self> {
+        Ok(Self {
+            scope: "owner",
+            ..Self::new(account, caller, operation, key, input)?
         })
     }
     pub(super) fn read(&self, conn: &Connection, flag: &str) -> Result<Option<Value>> {
@@ -216,12 +230,7 @@ impl<'a> Replay<'a> {
             .query_row(
                 "SELECT project_id,digest,result_json FROM idempotency_keys WHERE
             account_id=? AND caller_scope=? AND operation_kind=? AND idempotency_key=?",
-                params![
-                    self.account,
-                    self.caller.credential_id,
-                    self.operation,
-                    self.key
-                ],
+                params![self.account, self.scope, self.operation, self.key],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -248,7 +257,7 @@ impl<'a> Replay<'a> {
             params![
                 self.account,
                 project,
-                self.caller.credential_id,
+                self.scope,
                 self.operation,
                 self.key,
                 self.digest,
@@ -1138,14 +1147,15 @@ async fn commit_answer(
         }
         let submission: AnswerSubmission = core::decode_write(raw).map_err(Error::validation)?;
         let key = submission.idempotency_key.clone();
-        let replay = Replay::new(
+        let replay = Replay::owner(
             account,
             caller,
             if correction { "correct" } else { "answer" },
             key.as_str(),
             &input,
         )?;
-        if let Some(response) = replay.read(conn, "replay")? {
+        let replayed = replay.read(conn, "replay");
+        if let Ok(Some(response)) = replayed {
             return Ok(Json(response).into_response());
         }
         let rev = r.revision.revision;
@@ -1156,6 +1166,7 @@ async fn commit_answer(
                 json!({"winningOutcome":r.outcome,"currentRevision":rev}),
             ));
         }
+        replayed?;
         if submission.base_revision != rev {
             return Err(conflict("stale_revision", &r));
         }
@@ -1248,7 +1259,7 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         caller.require_owner()?;
         let mut r = load(conn, account, caller, &rid)?;
         let scoped = json!({"requestId":rid,"body":input});
-        let replay = Replay::new(account, caller, "clarify", &key, &scoped)?;
+        let replay = Replay::owner(account, caller, "clarify", &key, &scoped)?;
         if let Some(response) = replay.read(conn, "replay")? {
             return Ok(Json(response).into_response());
         }

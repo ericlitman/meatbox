@@ -68,7 +68,7 @@ extension IOSAppCoordinator {
         }
         guard !starting, activations == 0, foreground,
               demo == nil, !openingSample, liveSync == nil, let inbox,
-              let transport = sessions?.transport else { return }
+              let transport = sessions?.activeTransport as? any LiveSyncTransport else { return }
         liveSync = LiveSyncSession(
             store: inbox, transport: transport,
             notifications: notifications,

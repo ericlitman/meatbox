@@ -18,9 +18,10 @@ struct IOSReaderDestination: View {
         }, set: { editing = $0 ? detail.record?.eventId : nil })
         let draft = request.revision.state == .open ? store.draftNotice(for: id) : nil
         let account = app.accounts.first { $0.id == app.accountId }
+        let launches = !app.interactiveDemo && !app.isUsingCloudTransport
         let conversation = ConversationLink(
             request: request, server: account?.endpoint.serverHost ?? "the server",
-            launch: app.interactiveDemo ? nil : {
+            launch: !launches ? nil : {
                 let url = try await store.ensureConversation(for: id)
                 guard app.inbox === store, app.path.last == id else { throw CancellationError() }
                 return url

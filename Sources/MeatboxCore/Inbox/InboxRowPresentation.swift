@@ -30,6 +30,7 @@ public enum InboxStatus: String, Codable, Sendable {
     case correction = "Correction waiting to sync"
     case question = "Question waiting to sync"
     case confirmation = "Checking confirmation"
+    case waitingForMac = "Waiting for your Mac"
     case reference = "Reference"
     case received = "Agent received"
     case retired = "Delivery stopped"
@@ -47,7 +48,8 @@ public enum InboxStatus: String, Codable, Sendable {
         case .open, .update, .conflict: .toAnswer
         case .reference: .reference
         case .reply, .agent, .unknown, .unavailable, .pending, .correction, .question,
-             .confirmation, .received, .retired, .cancelled, .expired, .replaced, .handled:
+             .confirmation, .waitingForMac, .received, .retired, .cancelled, .expired, .replaced,
+             .handled:
             .answered
         }
     }
@@ -65,8 +67,10 @@ public enum InboxStatus: String, Codable, Sendable {
         pending: PendingSubmission.Operation?
     ) -> Self {
         let revision = request.revision
-        if let final = terminal(revision, now: now) {
-            return final
+        let key = pending.map { PendingSubmission(operation: $0).key }
+        let relayed = key.map(cache.relayed.contains) == true
+        if let outcome = outcome(revision, relayed: relayed, now: now) {
+            return outcome
         }
         if revision.state == .open, !ContractCompatibility.checkWriteSupport(request).isEmpty {
             return .update
@@ -91,12 +95,13 @@ public enum InboxStatus: String, Codable, Sendable {
         return cache.conflicts[request.identity.requestId] == nil ? .open : .conflict
     }
 
-    private static func terminal(_ revision: Revision, now: Date) -> Self? {
+    private static func outcome(_ revision: Revision, relayed: Bool, now: Date) -> Self? {
         switch revision.state {
         case .cancelled: return .cancelled
         case .expired: return .expired
         case .superseded: return .replaced
         case .handledElsewhere: return .handled
+        case _ where relayed: return .waitingForMac
         case .open, .waitingForReply:
             if let expiry = revision.expiresAt, expiry.date <= now {
                 return .expired
@@ -238,7 +243,8 @@ public struct PendingDecisionSummary: Identifiable, Equatable, Sendable {
         updated = revision.revision > 1 || request.clarifications.contains { $0.reply != nil }
         status = .resolve(request, cache: cache, now: now, pending: pending)
         settledAt = status == .expired ? expiresAt ?? updatedAt : updatedAt
-        let syncing: [InboxStatus] = [.pending, .question, .correction, .confirmation]
+        let syncing: [InboxStatus] = [.pending, .question, .correction, .confirmation,
+                                      .waitingForMac]
         if status.section != .answered || syncing.contains(status) {
             settledIdentity = nil
         } else if let answer = request.recordedAnswer {

@@ -157,7 +157,9 @@ you do not recognize.
 
 Without [APNs](signing-and-packaging.md#configure-apns), the server sends no push alert or
 background wake. A Mac app built with [iCloud alerts](signing-and-packaging.md#iphone-alerts-through-icloud)
-sends iPhone alerts instead. The running Mac app and foreground iPhone app use
+sends iPhone alerts instead, and an iPhone that is not paired can
+[read and answer through iCloud](signing-and-packaging.md#read-and-answer-through-icloud).
+The running Mac app and foreground iPhone app use
 [live sync](contract.md#live-inbox-alerts) and can show local alerts with notification
 permission. With an older server that lacks live sync, they poll every 15 seconds and
 leave alerts to APNs.
