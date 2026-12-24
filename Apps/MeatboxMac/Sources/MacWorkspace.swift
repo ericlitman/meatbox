@@ -129,6 +129,7 @@ final class MacWorkspace {
                 if let first = accounts.first {
                     try await activate(first)
                 } else {
+                    startCloudBridge()
                     coordinator?.panel.visit(.setup)
                     let discovery = Task { try await discover() }
                     bootstrap = discovery
@@ -323,7 +324,6 @@ extension MacWorkspace {
         monitorApprovals()
         Task { [notifications] in await notifications?.reconnect() }
         startLiveSync()
-        startCloudBridge()
     }
 
     private func pushTransport(for id: AccountId) -> HTTPInboxTransport? {
@@ -368,7 +368,6 @@ extension MacWorkspace {
         SyncedEnrollmentStore.dismiss(current.id)
         try save(accounts.filter { $0.id != current.id })
         updateCloud { [cloudAlerts] in try await cloudAlerts?.deleteAlerts(for: current.id) }
-        updateCloud { [cloudInbox] in try await cloudInbox?.deleteAccount(current.id) }
         if let next = accounts.first {
             try await activate(next)
         }
@@ -376,13 +375,15 @@ extension MacWorkspace {
     }
 
     func save(_ list: [SavedAccount]) throws {
-        try UserDefaults.standard.set(JSONEncoder().encode(list), forKey: "accounts")
+        let data = try JSONEncoder().encode(list)
+        recordOwedCloudInboxes(removing: accounts.map(\.id), keeping: list.map(\.id))
+        UserDefaults.standard.set(data, forKey: "accounts")
         accounts = list
     }
 
     private func reset(setupOwned: Bool = false) throws {
         t3Integration.cancel()
-        cloudBridge?.cancel()
+        startCloudBridge()
         if !setupOwned {
             setup.reset()
         }

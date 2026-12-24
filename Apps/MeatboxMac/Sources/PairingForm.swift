@@ -7,7 +7,7 @@ struct PairingForm: View {
     #if os(macOS)
         @Binding var draft: PairingDraft
     #else
-        @State private var draft = PairingDraft()
+        @State var draft = PairingDraft()
     #endif
     let server: URL?
     let localAvailable: Bool
@@ -23,6 +23,7 @@ struct PairingForm: View {
     var openingSample = false
     #if os(iOS)
         var openSampleInbox: (() -> Void)?
+        @Binding var inUse: Bool
         var focusHeading: Binding<Bool>?
         @Environment(\.horizontalSizeClass) var horizontalSizeClass
         @Environment(\.verticalSizeClass) var verticalSizeClass
@@ -35,7 +36,7 @@ struct PairingForm: View {
     #endif
     @State private var help = false
     @State var attempt: Task<Void, Never>?
-    @State private var problem: PairingProblem?
+    @State var problem: PairingProblem?
     @State private var inspected: PairingInvitation?
     @State var preview: PairingOffer?
     @State var connected = false
@@ -100,18 +101,23 @@ struct PairingForm: View {
             replace(link)
             link = ""
         }
-        .onDisappear { stopInspecting() }
+        .onDisappear {
+            if preview == nil {
+                stop()
+            }
+        }
         #if os(iOS)
-            .sheet(isPresented: $scanning) {
-                PairingScanner { result in
-                    scanning = false
-                    switch result {
-                    case let .found(value): replace(value, inspect: true)
-                    case .unavailable: noCamera = true
-                    case .cancelled: break
-                    }
+        .onChange(of: hasPairingInProgress, initial: true) { inUse = hasPairingInProgress }
+        .sheet(isPresented: $scanning) {
+            PairingScanner { result in
+                scanning = false
+                switch result {
+                case let .found(value): replace(value, inspect: true)
+                case .unavailable: noCamera = true
+                case .cancelled: break
                 }
             }
+        }
         #endif
     }
 }
@@ -337,12 +343,6 @@ extension PairingForm {
         attempt = nil
         inspected = nil
         problem = nil
-    }
-
-    private func stopInspecting() {
-        if preview == nil {
-            stop()
-        }
     }
 
     func replace(_ text: String, inspect: Bool = false) {

@@ -52,7 +52,7 @@ extension IOSAppCoordinator {
 
     private var acceptsCloudInbox: Bool {
         cloudInbox != nil && storageError == nil && accounts.isEmpty && inbox == nil && !pairing
-            && !joining && !openingSample
+            && !pairingFormInUse && !joining && !openingSample
     }
 
     func openCloudInbox() async {

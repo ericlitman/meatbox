@@ -5,11 +5,14 @@ import ServiceManagement
 extension MacWorkspace {
     func startCloudBridge() {
         cloudBridge?.cancel()
-        guard cloudInbox != nil, let store, let current, let transport else { return }
+        guard cloudInbox != nil else { return }
         cloudBridge = Task { [weak self] in
             while !Task.isCancelled {
                 let pass = self?.updateCloud { [weak self] in
-                    try await self?.serveCloudInbox(from: store, for: current, over: transport)
+                    guard let self else { return }
+                    try await deleteOwedCloudInboxes()
+                    guard let store, let current, let transport else { return }
+                    try await serveCloudInbox(from: store, for: current, over: transport)
                 }
                 await withTaskCancellationHandler {
                     await pass?.value
@@ -18,6 +21,24 @@ extension MacWorkspace {
                 }
                 try? await Task.sleep(for: .seconds(2))
             }
+        }
+    }
+
+    func recordOwedCloudInboxes(removing removed: [AccountId], keeping kept: [AccountId]) {
+        owedCloudInboxes = (owedCloudInboxes + removed.map(\.stringValue)).filter { id in
+            !kept.contains { $0.stringValue == id }
+        }
+    }
+
+    private var owedCloudInboxes: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "owedCloudInboxDeletions") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "owedCloudInboxDeletions") }
+    }
+
+    private func deleteOwedCloudInboxes() async throws {
+        while let id = owedCloudInboxes.first {
+            try await cloudInbox?.deleteAccount(AccountId(id))
+            owedCloudInboxes.removeAll { $0 == id }
         }
     }
 

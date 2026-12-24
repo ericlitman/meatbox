@@ -46,6 +46,7 @@ final class IOSAppCoordinator {
     var path: [RequestId] = []
     var settings = false
     var pairing = false
+    var pairingFormInUse = false
     var pairingLink = ""
     var confirmation: String?
     var error: String?
