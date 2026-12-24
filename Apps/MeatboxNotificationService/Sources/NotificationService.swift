@@ -50,9 +50,11 @@ final class NotificationService: UNNotificationServiceExtension {
             let content = original.mutableCopy() as? UNMutableNotificationContent
                 ?? UNMutableNotificationContent()
             var alert: CloudAlertContent?
+            var deleted = false
             do { alert = try await CloudKitAlerts()?.content(for: name) } catch {
                 CloudKitAlerts.log.error("Reading an alert failed: \(error)")
                 if CloudKitAlerts.isDeleted(error) {
+                    deleted = true
                     content.body = "No longer active"
                     content.sound = nil
                 }
@@ -63,8 +65,11 @@ final class NotificationService: UNNotificationServiceExtension {
                 let event = try? JSONSerialization.jsonObject(with: alert.event)
                 content.userInfo.merge(event as? [String: Any] ?? [:]) { $1 }
             }
-            if await NotificationServiceProcessor().silences(alert) {
+            if deleted {
                 content.sound = nil
+            } else {
+                let silenced = await NotificationServiceProcessor().silences(alert)
+                content.sound = silenced ? nil : .default
             }
             contentHandler(content)
         }

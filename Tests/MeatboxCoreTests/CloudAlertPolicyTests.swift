@@ -135,4 +135,12 @@ struct CloudAlertPolicyTests {
         #expect(await !harness.controller.receiveCloudAlert(event, projectId: nil, title: "Atelier",
                                                             body: "text"))
     }
+
+    @Test func subscriptionOmitsSoundNameForProductionSchemaCompatibility() {
+        let info = CloudKitAlerts.subscriptionNotificationInfo()
+        #expect(info.title == "Meatbox")
+        #expect(info.alertBody == "New decision waiting")
+        #expect(info.shouldSendMutableContent == true)
+        #expect(info.soundName == nil)
+    }
 }
