@@ -60,10 +60,7 @@ pub fn validate(
         .as_ref()
         .ok_or("workflow route required")?;
     let session = client.get("/v1/session")?;
-    let EventPayload::Answer(answer) = &event.payload else {
-        return Err("answer required".into());
-    };
-    let id = &answer.submission.request_id;
+    let id = events::request_of(event)?;
     let detail = requests::get(client, id)?;
     let request = &detail["request"];
     let identity = &request["identity"];
@@ -81,17 +78,34 @@ pub fn validate(
         || event.conversation_id != record.conversation_id
         || event.owner_consumer_id != record.route.owner_consumer_id
         || request["returnRoute"] != json!(record.route)
-        || answer.event_id != event.event_id
     {
         return Err("stale or unauthorized workflow signal".into());
     }
-    if detail["outcome"]["eventId"] != json!(event.event_id) {
-        return Ok(None);
-    }
-    if request["revision"]["state"] != "answered"
-        || detail["outcome"]["kind"] != "answered"
-        || detail["outcome"]["submission"] != json!(answer.submission)
-    {
+    let current = match &event.payload {
+        EventPayload::Answer(answer) if answer.event_id == event.event_id => {
+            if detail["outcome"]["eventId"] != json!(event.event_id) {
+                return Ok(None);
+            }
+            request["revision"]["state"] == "answered"
+                && detail["outcome"]["kind"] == "answered"
+                && detail["outcome"]["submission"] == json!(answer.submission)
+        }
+        EventPayload::ClarificationQuestion(question) if route.accepts_questions => {
+            let entry = detail["clarifications"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["questionEventId"] == json!(event.event_id))
+                .ok_or("stale or unauthorized workflow signal")?;
+            if !entry["reply"].is_null() || request["revision"]["state"] != "waitingForReply" {
+                return Ok(None);
+            }
+            entry["question"] == json!(question)
+                && request["revision"]["revision"] == json!(question.base_revision)
+        }
+        _ => false,
+    };
+    if !current {
         return Err("stale or unauthorized workflow signal".into());
     }
     Ok(Some(id.clone()))
@@ -146,7 +160,7 @@ pub fn finish(
 }
 
 pub fn confirm(client: &Client, record: &RouteRecord, event: &EventEnvelope) -> Result<Value> {
-    let request = validate(client, record, event)?.ok_or("superseded workflow answer")?;
+    let request = validate(client, record, event)?.ok_or("superseded workflow event")?;
     let path = format!("/v1/events/{}", segment(event.event_id.as_str()));
     let acknowledged = || -> Result<Option<Value>> {
         let current = client.get(&path)?;

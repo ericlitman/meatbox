@@ -6,6 +6,7 @@
             case none
             case start
             case reregister
+            case unregister
         }
 
         public static func shouldRegister(_ status: SMAppService.Status) -> Bool {
@@ -26,6 +27,7 @@
             stoppedByUser: Bool,
             portOccupied: Bool,
             managesFirstAccount: Bool,
+            needsLocalSetup: Bool,
             registeredBuild: String?,
             currentBuild: String?
         ) -> LaunchAction {
@@ -33,6 +35,9 @@
             let externalServer = portOccupied && !agentRunning
             guard !externalServer else { return .none }
             if status == .enabled {
+                if needsLocalSetup {
+                    return .unregister
+                }
                 if let currentBuild, !currentBuild.isEmpty, registeredBuild != currentBuild {
                     return .reregister
                 }

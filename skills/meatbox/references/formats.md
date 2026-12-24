@@ -367,3 +367,10 @@ publisher and current answer. `meatbox listen --t3-workflow --t3-mcp-grant <priv
 uses a local authenticated T3 delivery grant instead of the CLI. The MCP operation is
 `t3_workflow` with `action` set to `signal`, `runId`, `wait`, `signalId` equal to the
 event ID, and `value` containing `requestId` and `eventId`. Never include the grant in a prompt.
+
+Set `"acceptsQuestions": true` in `t3Workflow` to signal unanswered clarification questions to
+the same wait. The default is `false`, and then questions send no signal. The value is fixed for
+each run and wait. Set it only when the receiver handles a signal that is not an answer.
+
+Each entry of the top-level `clarifications` array from `meatbox get` has a `questionEventId`.
+Entries in `request.clarifications` do not.

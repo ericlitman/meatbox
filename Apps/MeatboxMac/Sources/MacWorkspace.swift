@@ -107,18 +107,18 @@ final class MacWorkspace {
                     let loopbackOccupied = await MacServiceHelperController
                         .isLoopbackPort7420Occupied()
                     let portOccupied = health != nil || loopbackOccupied
-                    if portOccupied && !agentRunning {
+                    if portOccupied, !agentRunning {
                         helper.markExternal()
                     }
                     let action = MacServiceHelperRegistration.launchAction(
                         status: helper.agentStatus, agentRunning: agentRunning,
                         stoppedByUser: stopped, portOccupied: portOccupied,
-                        managesFirstAccount: firstIsManaged, registeredBuild: registeredBuild,
-                        currentBuild: currentBuild
+                        managesFirstAccount: firstIsManaged,
+                        needsLocalSetup: accounts.isEmpty
+                            && !MacServiceHelperController.hasServerData,
+                        registeredBuild: registeredBuild, currentBuild: currentBuild
                     )
-                    if action == .start || action == .reregister {
-                        await helper.start()
-                    }
+                    await helper.perform(action)
                 }
                 if helper.available {
                     await LocalInstallation.refreshCLIIfInstalled(
