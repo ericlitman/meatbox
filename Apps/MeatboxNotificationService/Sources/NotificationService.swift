@@ -29,12 +29,7 @@ final class NotificationService: UNNotificationServiceExtension {
             }
             contentHandler(content)
         }
-        let previous = active.withLock {
-            let previous = $0
-            $0 = delivery
-            return previous
-        }
-        previous?.expire()
+        activate(delivery)
         let event = NotificationEvent(userInfo: request.content.userInfo)
         delivery.start { limit in
             await NotificationServiceProcessor().process(event, delivery: delivery, until: limit)
@@ -45,29 +40,43 @@ final class NotificationService: UNNotificationServiceExtension {
         _ name: String, _ request: UNNotificationRequest,
         contentHandler: @escaping @Sendable (UNNotificationContent) -> Void
     ) {
-        nonisolated(unsafe) let original = request.content
-        Task {
-            let content = original.mutableCopy() as? UNMutableNotificationContent
+        let title = request.content.title
+        let body = request.content.body
+        let bestAttempt = NotificationServiceProcessor.cloudAlertFallback(
+            title: title, body: body
+        )
+        let delivery = NotificationServiceDelivery(bestAttempt: bestAttempt) { delivered in
+            let content = request.content.mutableCopy() as? UNMutableNotificationContent
                 ?? UNMutableNotificationContent()
-            var alert: CloudAlertContent?
-            do { alert = try await CloudKitAlerts()?.content(for: name) } catch {
-                CloudKitAlerts.log.error("Reading an alert failed: \(error)")
-                if CloudKitAlerts.isDeleted(error) {
-                    content.body = "No longer active"
-                    content.sound = nil
+            content.userInfo = request.content.userInfo
+            if case let .replacement(result) = delivered {
+                content.title = result.title
+                content.body = result.body
+                if let event = result.event {
+                    let parsed = try? JSONSerialization.jsonObject(with: event)
+                    content.userInfo.merge(parsed as? [String: Any] ?? [:]) { $1 }
                 }
-            }
-            if let alert {
-                content.title = alert.title
-                content.body = alert.body
-                let event = try? JSONSerialization.jsonObject(with: alert.event)
-                content.userInfo.merge(event as? [String: Any] ?? [:]) { $1 }
-            }
-            if await NotificationServiceProcessor().silences(alert) {
-                content.sound = nil
+                content.sound = result.keepSound ? .default : nil
             }
             contentHandler(content)
         }
+        activate(delivery)
+        delivery.start { _ in
+            await NotificationServiceProcessor().processCloudAlert(
+                fallbackTitle: title, fallbackBody: body, delivery: delivery
+            ) {
+                try await CloudKitAlerts()?.content(for: name)
+            }
+        }
+    }
+
+    private func activate(_ delivery: NotificationServiceDelivery) {
+        let previous = active.withLock {
+            let previous = $0
+            $0 = delivery
+            return previous
+        }
+        previous?.expire()
     }
 
     override func serviceExtensionTimeWillExpire() {
