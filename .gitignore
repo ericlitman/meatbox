@@ -9,6 +9,8 @@ DerivedData/
 /target
 Apps/Config/LocalSigning.xcconfig
 .tear-failures/
+.swapify/
+swapify.json
 
 /web/node_modules/
 /web/dist/
