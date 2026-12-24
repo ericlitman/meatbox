@@ -121,7 +121,13 @@ private struct CardLinksModifier: ViewModifier {
                 openTask?.cancel()
                 let links = ThreadLinkResolver(url)
                 openTask = Task { @MainActor in
-                    let opened = await links.open(with: { parentOpenURL($0, completion: $1) })
+                    let opened = await links.open(with: { candidate, completion in
+                        #if os(macOS)
+                            guard NSWorkspace.shared.urlForApplication(toOpen: candidate) != nil
+                            else { return completion(false) }
+                        #endif
+                        parentOpenURL(candidate, completion: completion)
+                    })
                     guard !Task.isCancelled, !opened else { return }
                     failed = links.portableCopyURL
                 }
