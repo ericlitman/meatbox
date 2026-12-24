@@ -264,7 +264,6 @@ struct BriefImageStage: ViewModifier {
                                 .onChange(of: mapper, initial: true) { solo.place(mapper) }
                         }
                     }
-                    .ignoresSafeArea()
                 }
             }
             .onChange(of: solo.image) { _, image in
