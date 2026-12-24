@@ -97,9 +97,9 @@ On your Mac, open **Settings**, then **Account**, then **Add Device**. On your i
 <details>
 <summary>Run on an iPhone Simulator instead</summary>
 
-Install an iOS 18 or later simulator runtime in Xcode. Choose an available iPhone from the
-device list and set `UDID` to its identifier. If that simulator is already running, skip the
-`xcrun simctl boot` command. If you changed `MEATBOX_BUNDLE_PREFIX`, substitute your bundle ID
+You need Xcode 26 or later with an iOS 18 or later simulator runtime. Choose an available iPhone
+from the device list and set `UDID` to its identifier. If that simulator is already running, skip
+the `xcrun simctl boot` command. If you changed `MEATBOX_BUNDLE_PREFIX`, substitute your bundle ID
 for `com.meatbox.ios` in the launch command.
 
 ```sh

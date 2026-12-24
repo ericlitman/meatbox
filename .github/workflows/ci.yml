@@ -45,5 +45,13 @@ jobs:
           test -x
           DerivedData/Build/Products/Debug/Meatbox.app/Contents/Helpers/MeatboxHelper.app/Contents/MacOS/meatbox
       - run: >-
+          xcodebuild -version &&
           xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS
-          -destination 'generic/platform=iOS Simulator' build
+          -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData/iOS build
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      - run: |
+          test -s DerivedData/iOS/Build/Products/Debug-iphonesimulator/MeatboxiOS.app/Assets.car
+          test -s DerivedData/iOS/Build/Products/Debug-iphonesimulator/MeatboxiOS.app/AppIcon60x60@2x.png
+          test -s DerivedData/iOS/Build/Products/Debug-iphonesimulator/MeatboxiOS.app/AppIcon76x76@2x~ipad.png
+          test ! -e DerivedData/iOS/Build/Products/Debug-iphonesimulator/MeatboxiOS.app/AppIcon.icon

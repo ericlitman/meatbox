@@ -153,6 +153,9 @@ jobs:
               if path != app:
                   assert "aps-environment" not in signed
                   assert "com.apple.developer.associated-domains" not in signed
+          for name in ("Assets.car", "AppIcon60x60@2x.png", "AppIcon76x76@2x~ipad.png"):
+              assert (app / name).stat().st_size > 0
+          assert not (app / "AppIcon.icon").exists()
           info = plistlib.loads((app / "Info.plist").read_bytes())
           assert info["ITSAppUsesNonExemptEncryption"] is False
           assert set(info["UISupportedInterfaceOrientations~ipad"]) == {
