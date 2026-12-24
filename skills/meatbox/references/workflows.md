@@ -14,10 +14,22 @@ meatbox listen --t3-workflow
 
 Declare a structured wait for `requestId` and `eventId`. A `T3.ask` choice wait is incompatible.
 See [workflow waits](formats.md#workflow-waits) for the manifest field and the delivery grant.
-Meatbox signals only the current answer and records the attempt before dispatch. A delivered
+Meatbox signals the current answer and records the attempt before dispatch. A delivered
 signal is acknowledged after the receipt is durable. A buffered signal remains open as
 `transportAccepted`. The resumed workflow must run `meatbox get`, verify the current answer
 and event ID, deduplicate effects, and run `meatbox ack <eventId>` to confirm buffered delivery.
+
+If the route sets [`acceptsQuestions`](formats.md#workflow-waits), a signal can also carry a
+question. Run `meatbox get <requestId>` and compare the signal's `eventId` with
+`outcome.eventId` and `clarifications[].questionEventId`. For a question without a `reply`:
+
+1. Run `meatbox ack <eventId>`.
+2. Run `meatbox reply <requestId> --event <eventId> <text>`.
+3. Wait again on the same wait name.
+
+A question that already has a reply needs no `ack`. After `reply`, a repeated `ack` is refused
+as superseded.
+
 Reconcile uncertain attempts after seven days before sending any new signal.
 
 If T3 already has the decision, run

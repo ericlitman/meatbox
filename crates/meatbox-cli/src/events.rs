@@ -124,7 +124,7 @@ fn retired(client: &Client, event: &EventEnvelope) -> Result<bool> {
     Ok(current["delivery"] == "retired")
 }
 
-fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
+pub fn request_of(event: &EventEnvelope) -> Result<&RequestId> {
     Ok(match &event.payload {
         EventPayload::Answer(v) => &v.submission.request_id,
         EventPayload::ClarificationQuestion(v) => &v.request_id,

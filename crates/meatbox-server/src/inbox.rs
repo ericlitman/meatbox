@@ -793,15 +793,36 @@ pub(super) fn request_detail(
     let r = load(conn, account, caller, &rid)?;
     let (delivery, replacement): (Option<String>, Option<String>) = conn.query_row(
         "SELECT delivery_state,replacement_request_id FROM active_requests WHERE request_id=?",
-        [rid],
+        [&rid],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let unanswered: Option<String> = conn
+        .query_row(
+            "SELECT question_event_id FROM clarifications
+            WHERE request_id=? AND reply_json IS NULL",
+            [&rid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let clarifications = r.clarifications.as_ref().map(|items| {
+        items
+            .iter()
+            .map(|item| {
+                let mut entry = json!(item);
+                entry["questionEventId"] = item
+                    .reply
+                    .as_ref()
+                    .map_or_else(|| json!(unanswered), |reply| json!(reply.question_event_id));
+                entry
+            })
+            .collect::<Vec<_>>()
+    });
     let replacement = replacement.filter(|next| load(conn, account, caller, next).is_ok());
     let (card, open) = core::request_links(&r.authority.recipient_id, &r.identity.request_id);
     Ok(
         json!({"request":r,"outcome":r.outcome,"deliveryState":delivery,
             "cardUrl":card,"openUrl":open,
-            "clarifications":r.clarifications,"replacementRequestId":replacement}),
+            "clarifications":clarifications,"replacementRequestId":replacement}),
     )
 }
 
