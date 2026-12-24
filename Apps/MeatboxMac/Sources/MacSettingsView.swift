@@ -138,6 +138,11 @@ struct MacSettingsView: View {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
                 }
+                if let transport = workspace.transport {
+                    AfterPreviewsToggle(transport: transport,
+                                        lastRefresh: workspace.store?.lastRefresh)
+                        .id(ObjectIdentifier(transport))
+                }
                 ForEach(workspace.accounts) { account in
                     if workspace.current?.id != account.id {
                         Button("Switch to \(account.name)") {

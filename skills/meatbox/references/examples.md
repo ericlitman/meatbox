@@ -6,6 +6,7 @@
 | --- | --- |
 | Choose a report interval | [Advisory choice](examples/create/advisory_choice.json) |
 | Review a phone change | [Before and after](examples/create/before_after.json) |
+| Review a phone change without an After | [Pinned before](examples/create/pinned_before.json) |
 | Review a phone exception | [Phone and desktop](examples/create/phone_desktop.json) |
 | Pick one of two chart designs | [Visual alternatives](examples/create/visual_alternatives.json) |
 | Compare data in a themed table | [HTML brief](examples/create/html_brief.json) |
@@ -20,6 +21,7 @@ examples="$HOME/.agents/skills/meatbox/references/examples/create"
 state=$(mktemp -d)
 meatbox check --state-dir "$state" --file "$examples/advisory_choice.json"
 meatbox check --state-dir "$state" --file "$examples/before_after.json"
+meatbox check --state-dir "$state" --file "$examples/pinned_before.json"
 meatbox check --state-dir "$state" --file "$examples/phone_desktop.json"
 meatbox check --state-dir "$state" --file "$examples/visual_alternatives.json"
 meatbox check --state-dir "$state" --file "$examples/html_brief.json"

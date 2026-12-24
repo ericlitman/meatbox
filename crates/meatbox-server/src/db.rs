@@ -81,6 +81,14 @@ impl Account {
         )?)
     }
 
+    pub fn show_real_after_previews(&self, conn: &Connection) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT show_real_after_previews FROM accounts WHERE account_id=?",
+            [&self.account_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn add_headers(
         &self,
         conn: &Connection,
@@ -251,6 +259,13 @@ impl Database {
             |r| r.get::<_, bool>(0),
         )? {
             tx.execute_batch(include_str!("../migrations/0014_workflow_questions.sql"))?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=15)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!("../migrations/0015_after_previews.sql"))?;
         }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;

@@ -394,28 +394,14 @@ impl Command {
             } => {
                 let workflow = routing.workflow(&Value::Null)?;
                 let ctx = routing.discover(client, workflow)?;
-                let mut config = client.snapshot()?;
-                let mut output = serde_json::to_value(&ctx)?;
-                let select = |config: &Value| -> Result<_> {
-                    let directory = serde_json::from_value(config.clone())?;
-                    Ok(project::select(
-                        &directory,
-                        &ctx,
-                        explicit.as_deref(),
-                        None,
-                        false,
-                    ))
+                let config = match client.config() {
+                    Ok(config) => config,
+                    Err(error) if error.is::<ureq::Error>() => client.snapshot()?,
+                    Err(error) => return Err(error),
                 };
-                let mut selected = select(&config)?;
-                let missed = matches!(&selected, Err(Failure(_, body))
-                    if body["code"] == "project_unknown");
-                if explicit.is_some() && missed {
-                    if let Ok(fresh) = client.config() {
-                        config = fresh;
-                        selected = select(&config)?;
-                    }
-                }
-                match selected {
+                let mut output = serde_json::to_value(&ctx)?;
+                let directory = serde_json::from_value(config.clone())?;
+                match project::select(&directory, &ctx, explicit.as_deref(), None, false) {
                     Ok(project) => {
                         output["projectId"] = json!(project.project_id);
                         output["project"] = json!(project);
@@ -433,6 +419,7 @@ impl Command {
                 }
                 output["accountId"] = config["accountId"].clone();
                 output["accountDisplayName"] = config["accountDisplayName"].clone();
+                output["showRealAfterPreviews"] = config["showRealAfterPreviews"].clone();
                 output["repo"] = json!(project::repo(&ctx.workspace_path));
                 Ok(output)
             }

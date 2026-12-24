@@ -263,7 +263,7 @@ impl Service {
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))
-            .route("/v1/config", get(projects::config))
+            .route("/v1/config", get(projects::config).patch(projects::update))
             .route("/v1/pair/offers", post(pairing::offer))
             .route(
                 "/v1/credentials",

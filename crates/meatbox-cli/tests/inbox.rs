@@ -874,6 +874,7 @@ fn creation_examples() {
     for name in [
         "advisory_choice",
         "before_after",
+        "pinned_before",
         "phone_desktop",
         "visual_alternatives",
         "html_brief",
