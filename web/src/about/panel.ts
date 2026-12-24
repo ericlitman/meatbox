@@ -25,6 +25,7 @@ export function createAboutPanel(
   layers: Layers,
   motion: MediaQueryList,
   shoveRoom: (ax: number, az: number) => void,
+  onLit: () => void,
 ) {
   const { scene, desk, worker } = office
   const plate = createPlate(desk, about.copyright)
@@ -43,6 +44,7 @@ export function createAboutPanel(
     pin(layers.exit, sign.placard, face),
   ]
   let view: T.PerspectiveCamera
+  let opened = false
   let clock = 0
   let visitor = rollVisitor()
   let visitIn = T.MathUtils.randFloat(7, 16)
@@ -69,14 +71,23 @@ export function createAboutPanel(
         visitor = undefined
       }
     },
+    lightsOn() {
+      opened = true
+      onLit()
+    },
     draw(time) {
-      clock = time
       const reduced = motion.matches
+      if (opened) {
+        opened = false
+        lights.strike(time)
+        if (!reduced) emitCue('bulbRestore')
+      }
+      clock = time
       sign.draw(reduced)
       paperwork.draw()
       plate.draw(reduced)
       if (office.staring() && !reduced) gaze.draw(time, plate.glance())
-      lights.draw(time)
+      lights.draw(time, reduced)
       view.updateMatrixWorld()
       for (const place of pins) place(view)
     },

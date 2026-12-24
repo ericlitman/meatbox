@@ -46,8 +46,13 @@ const office: ReturnType<typeof createScene> = createScene(
   find('canvas'),
   audio,
   (room) => {
-    panel = createAboutPanel(room, about, { form, plate, exit }, motion, (ax, az) =>
-      office.shove(ax, az),
+    panel = createAboutPanel(
+      room,
+      about,
+      { form, plate, exit },
+      motion,
+      (ax, az) => office.shove(ax, az),
+      () => document.body.classList.add('lit'),
     )
     return panel
   },

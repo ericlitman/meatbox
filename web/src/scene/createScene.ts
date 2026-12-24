@@ -28,6 +28,7 @@ export type Panel = {
   frame(camera: T.PerspectiveCamera): void
   update(dt: number): void
   draw(time: number): void
+  lightsOn(): void
 }
 
 declare global {
@@ -247,10 +248,17 @@ export function createScene(
     simulate(1.78)
     clock.setClock(20, 48)
   }
-  resize()
-  playback()
-  const observer = new ResizeObserver(resize)
-  observer.observe(canvas)
-  canvas.addEventListener('webglcontextrestored', render)
+  function start() {
+    resize()
+    playback()
+    new ResizeObserver(resize).observe(canvas)
+    canvas.addEventListener('webglcontextrestored', render)
+  }
+  if (panel) {
+    void renderer.compileAsync(scene, camera).then(() => {
+      panel.lightsOn()
+      start()
+    })
+  } else start()
   return { scene, camera: pov.camera, worker, props, desk, render, shove: quake.shove }
 }

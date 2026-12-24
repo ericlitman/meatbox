@@ -315,6 +315,9 @@ extension MacAppCoordinator {
     }
 
     @objc func about() {
+        if panel.surface.visiting, !panel.surface.detached {
+            panel.dismiss()
+        }
         aboutWindow.open()
     }
 
