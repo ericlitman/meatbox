@@ -183,20 +183,26 @@ cargo test --workspace
 swift test
 ```
 
-### Claude Code question check
+### Agent question hooks and rule
 
-`meatbox install` also adds a check to Claude Code, on by default. When a reply asks you something
-and no Meatbox request exists for it, the check holds that turn once and asks Claude to file the
-request, then send only its link. If anything fails, the turn ends as usual.
+`meatbox install` adds one line to Claude Code in its own file, `~/.claude/rules/meatbox.md`:
 
-The check skips Claude subagents, non-interactive `claude -p` (`sdk-cli`) runs, T3 delegated child
-threads (`thread:delegated-task:`), and T3 workflow agents (`workflow:`). A child started on another
-host receives an `mcp:launch:` thread ID, the same prefix used by a new top-level thread launched
-through MCP, and no session variable distinguishes them, so those threads remain checked.
+```text
+When you need a decision, approval, or choice from the user, use the meatbox skill instead of asking in chat.
+```
 
-It reads the final reply, the current turn's transcript, and your Meatbox request list. The reply is
-judged on your machine and sent nowhere. `~/.local/share/meatbox/hook.log` keeps the time and a
-reason code, never the text.
+It never edits `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`. For Codex and Antigravity, add that line
+yourself to `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`.
+
+It also adds a `PreToolUse` hook that redirects the agent's own question tool to Meatbox:
+
+- Claude Code: `AskUserQuestion`, in `~/.claude/settings.json`
+- Antigravity CLI 1.5.27 or later: `ask_question`, in `~/.gemini/config/hooks.json`
+
+The question goes through as usual if anything fails or no Meatbox account is configured. The hooks
+skip subagents, non-interactive `claude -p` (`sdk-cli`) runs, T3 delegated child threads
+(`thread:delegated-task:`) and T3 workflow agents (`workflow:`). An upgrade removes the `Stop` hook
+that earlier versions added.
 
 ```sh
 meatbox hook off
@@ -204,5 +210,8 @@ meatbox hook on
 meatbox hook status
 ```
 
-`meatbox hook off` lasts through later installs and upgrades. Set `MEATBOX_HOOK_DISABLED=1` to skip
-the check for one project or process.
+`meatbox hook off` lasts through later installs and upgrades. It turns off only the hooks and leaves
+the rule in place. `meatbox uninstall` also removes the rule file if you have not changed it. Set
+`MEATBOX_HOOK_DISABLED=1` to skip the hooks for one project or process.
+
+`~/.local/share/meatbox/hook.log` keeps only the time, agent, outcome and a reason code.

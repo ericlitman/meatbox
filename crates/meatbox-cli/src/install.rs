@@ -1,10 +1,20 @@
 use super::*;
+use crate::hook::settings::{self, Harness};
 use meatbox_harness::T3HarnessAdapter;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, os::unix::fs::symlink, path::Path};
 
 const SKILL: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/skill.rs"));
+
+const RULE_LINE: &str = "When you need a decision, approval, or choice from the user, use the meatbox skill instead of asking in chat.";
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+struct RuleRecord {
+    path: PathBuf,
+    digest: String,
+}
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +24,8 @@ struct Installation {
     target: PathBuf,
     links: Vec<PathBuf>,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude_rule: Option<RuleRecord>,
 }
 
 fn files(root: &Path, dir: &Path, items: &mut Vec<PathBuf>) -> Result<()> {
@@ -56,16 +68,101 @@ fn save(path: &Path, record: &Installation) -> Result<()> {
     Ok(())
 }
 
+fn rule_is_unmodified(rule: &RuleRecord) -> Result<bool> {
+    Ok(rule.path.symlink_metadata()?.is_file()
+        && hex::encode(Sha256::digest(fs::read(&rule.path)?)) == rule.digest)
+}
+
+fn absent(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn install_rule(home: &Path, record: &Path, prior: &mut Installation) -> Result<Value> {
+    let path = home.join(".claude/rules/meatbox.md");
+    let content = format!("{RULE_LINE}\n");
+    let rule = RuleRecord {
+        path: path.clone(),
+        digest: hex::encode(Sha256::digest(&content)),
+    };
+    let known = prior.claude_rule.as_ref().filter(|r| r.path == path);
+    let status = match (absent(&path)?, known) {
+        (true, Some(_)) => "skipped_removed",
+        (true, None) => "installed",
+        (false, Some(known)) if rule_is_unmodified(known)? => {
+            if known.digest == rule.digest {
+                "already_installed"
+            } else {
+                "updated"
+            }
+        }
+        (false, _) => "preserved",
+    };
+    if matches!(status, "installed" | "updated") {
+        settings::atomic(&path, content.as_bytes(), 0o644)?;
+        prior.claude_rule = Some(rule);
+        fs::create_dir_all(record.parent().ok_or("Missing directory")?)?;
+        save(record, prior)?;
+    }
+    Ok(json!({"status": status, "path": path}))
+}
+
+fn remove_rule(prior: &mut Installation) -> Result<Value> {
+    let Some(rule) = prior.claude_rule.take() else {
+        return Ok(json!({"status": "not_installed"}));
+    };
+    let status = if absent(&rule.path)? {
+        "removed"
+    } else if rule_is_unmodified(&rule)? {
+        fs::remove_file(&rule.path)?;
+        "removed"
+    } else {
+        "preserved"
+    };
+    Ok(json!({"status": status, "path": rule.path}))
+}
+
 pub fn apply(remove: bool) -> Result<Value> {
     let home = PathBuf::from(env::var_os("HOME").ok_or("Missing HOME")?);
     let path = T3HarnessAdapter::installation().ok_or("Missing HOME")?;
     let root = path.parent().ok_or("Missing installation directory")?;
     let target = root.join("skills/meatbox");
-    let claude_present = crate::hook::settings::claude_installed();
-    let prior: Installation = match fs::read(&path) {
+    let detected = Harness::installed();
+    let mut prior: Installation = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Installation::default(),
         Err(e) => return Err(e.into()),
+    };
+    let had_rule = prior.claude_rule.is_some();
+    let mut rule = if remove {
+        remove_rule(&mut prior)
+    } else if detected.contains(&Harness::Claude) {
+        install_rule(&home, &path, &mut prior)
+    } else {
+        Ok(json!({"status": "skipped_not_installed"}))
+    }
+    .unwrap_or_else(settings::failed);
+    if !remove {
+        rule["line"] = json!(RULE_LINE);
+        rule["message"] = json!("Add this line to your own instructions for Codex (~/.codex/AGENTS.md) and Antigravity (~/.gemini/GEMINI.md).");
+    }
+    let hooks = if remove {
+        settings::remove(false)
+    } else {
+        settings::install(&detected, false)
+    }
+    .unwrap_or_else(|error| {
+        let failed = settings::failed(error);
+        json!({"claude": failed, "antigravity": failed})
+    });
+    let report = |mut output: Value| {
+        output["claudeHook"] = hooks["claude"].clone();
+        output["antigravityHook"] = hooks["antigravity"].clone();
+        output["rule"] = rule.clone();
+        output
     };
     let owned = prior.target == target && digest(&target).is_ok_and(|d| d == prior.digest);
     let mut record = Installation {
@@ -78,20 +175,11 @@ pub fn apply(remove: bool) -> Result<Value> {
             vec![]
         },
         digest: String::new(),
-    };
-    let claude_hook = if remove {
-        crate::hook::settings::remove(false).unwrap_or_else(|_| json!({"status":"skipped"}))
-    } else if claude_present {
-        crate::hook::settings::ensure_installed(false)
-            .unwrap_or_else(|_| json!({"status":"skipped_error"}))
-    } else {
-        json!({"status":"skipped_not_installed","message":"Claude Code was not detected; the Meatbox check will enable on a later install."})
+        claude_rule: prior.claude_rule.clone(),
     };
     if !remove {
         if target.symlink_metadata().is_ok() && !owned {
-            let mut output = json!({"preserved":target});
-            output["claudeHook"] = claude_hook;
-            return Ok(output);
+            return Ok(report(json!({"preserved":target})));
         }
         fs::create_dir_all(root.join("skills"))?;
         let temp = tempfile::tempdir_in(root)?;
@@ -138,15 +226,15 @@ pub fn apply(remove: bool) -> Result<Value> {
         if owned {
             fs::remove_dir_all(&target)?;
         }
-        if prior.target == target {
+        if prior.target == target || (prior.target.as_os_str().is_empty() && had_rule) {
             fs::remove_file(path)?;
+        } else if had_rule {
+            save(&path, &prior)?;
         }
-        let mut output = json!({"installed":false,"preserved":target.symlink_metadata().is_ok()});
-        output["claudeHook"] = claude_hook;
-        Ok(output)
+        Ok(report(
+            json!({"installed":false,"preserved":target.symlink_metadata().is_ok()}),
+        ))
     } else {
-        let mut output = json!({"installed":true,"links":record.links});
-        output["claudeHook"] = claude_hook;
-        Ok(output)
+        Ok(report(json!({"installed":true,"links":record.links})))
     }
 }
