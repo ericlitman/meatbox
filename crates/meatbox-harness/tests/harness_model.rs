@@ -271,6 +271,7 @@ fn t3_workflow_routes_bind_the_wait_to_its_environment() {
         run_id: "run-demo".into(),
         wait_name: "decision/release".into(),
         environment_id: "env-demo".into(),
+        accepts_questions: false,
     };
     for value in ["", " leading", "trailing ", "bad\nvalue"] {
         for field in ["runId", "waitName", "environmentId"] {

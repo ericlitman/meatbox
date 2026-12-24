@@ -166,7 +166,13 @@ const MATCHING: &str = "FROM envelopes WHERE account_id=?1
     AND (?2 OR credential_id=?3) AND (?4 OR project_id IN (SELECT value FROM json_each(?5)))
     AND (?6 IS NULL OR conversation_id=?6) AND (?7 IS NULL OR request_id=?7)
     AND (?8 IS NULL OR owner_consumer_id=?8) AND (?9 IS NULL OR project_id=?9)
-    AND (NOT ?14 OR (json_extract(payload_json,\'$.kind\')=\'answer\' AND event_id IN (SELECT outcome_event_id FROM requests)))
+    AND (NOT ?14
+        OR (json_extract(payload_json,'$.kind')='answer'
+            AND event_id IN (SELECT outcome_event_id FROM requests))
+        OR event_id IN (SELECT question_event_id FROM clarifications
+            JOIN requests USING(request_id)
+            JOIN conversation_routes USING(account_id,conversation_id)
+            WHERE reply_json IS NULL AND accepts_questions))
     AND (delivery=?10 OR (?10='pending' AND delivery IN ('saved','transportAccepted')))";
 
 #[derive(Clone)]
@@ -261,7 +267,9 @@ async fn poll(auth: Auth, filter: Filter, lease: bool) -> Result<Response> {
                     conn,
                     &format!(
                         "SELECT event_json {MATCHING} AND (NOT ?11 OR lease_until IS NULL
-                        OR lease_until<=?12) ORDER BY seq LIMIT ?13"
+                        OR lease_until<=?12) ORDER BY
+                        ?14 AND json_extract(payload_json,'$.kind')='clarificationQuestion',
+                        seq LIMIT ?13"
                     ),
                     args,
                 )?;
@@ -340,7 +348,11 @@ pub(super) fn acknowledge(
             AND c.route_version=? AND c.credential_id=? AND c.owner_consumer_id=?
             AND e.credential_id=c.credential_id AND e.owner_consumer_id=c.owner_consumer_id
             AND c.transport='outboundConsumer' AND r.publisher_id=c.credential_id
-            AND r.outcome_event_id=e.event_id AND e.delivery IN ('saved','transportAccepted'))",
+            AND (r.outcome_event_id=e.event_id
+                OR (c.accepts_questions AND EXISTS(
+                    SELECT 1 FROM clarifications cl
+                    WHERE cl.question_event_id=e.event_id AND cl.request_id=r.request_id)))
+            AND e.delivery IN ('saved','transportAccepted'))",
             params![
                 eid,
                 account.account_id,
@@ -487,7 +499,7 @@ pub(super) fn workflow_route(
     caller: &Credential,
     cid: &str,
     input: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     let owner = input["ownerConsumerId"].as_str().unwrap_or("");
     let Some(env) = caller.workflow(conn)? else {
         if cid.starts_with("t3-workflow-")
@@ -498,7 +510,7 @@ pub(super) fn workflow_route(
         {
             return Err(FORBIDDEN);
         }
-        return Ok(());
+        return Ok(false);
     };
     let route: meatbox_harness::T3WorkflowRoute =
         serde_json::from_value(input["t3Workflow"].clone()).map_err(|_| FORBIDDEN)?;
@@ -514,7 +526,7 @@ pub(super) fn workflow_route(
     {
         return Err(FORBIDDEN);
     }
-    Ok(())
+    Ok(route.accepts_questions)
 }
 
 pub(super) fn route(
@@ -526,14 +538,14 @@ pub(super) fn route(
     register: bool,
     new_project: Option<&str>,
 ) -> Result<ReturnRoute> {
-    workflow_route(conn, caller, cid, input)?;
+    let accepts_questions = workflow_route(conn, caller, cid, input)?;
     cid.parse::<meatbox_core::ConversationId>()
         .map_err(|_| INVALID)?;
     let old = conn
         .query_row(
             "SELECT route_version,owner_consumer_id,credential_id,transport,
-            verified_conversation_link,webhook_url FROM conversation_routes WHERE
-            account_id=? AND conversation_id=?",
+            verified_conversation_link,webhook_url,accepts_questions
+            FROM conversation_routes WHERE account_id=? AND conversation_id=?",
             params![account.account_id, cid],
             |r| {
                 Ok((
@@ -543,6 +555,7 @@ pub(super) fn route(
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, Option<String>>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             },
         )
@@ -565,7 +578,9 @@ pub(super) fn route(
         return Err(INVALID);
     }
     let handoff = input["handoff"] == true;
-    if let Some((prior, consumer, principal, kind, verified, webhook)) = old {
+    if let Some((prior, consumer, principal, kind, verified, webhook, prior_accepts_questions)) =
+        old
+    {
         if principal != caller.credential_id && caller.require_owner().is_err() {
             return Err(FORBIDDEN);
         }
@@ -585,7 +600,12 @@ pub(super) fn route(
         if owner != consumer && !(register && handoff) {
             return Err(FORBIDDEN);
         }
-        if !handoff && owner == consumer && kind == transport && verified == link && webhook == url
+        if !handoff
+            && owner == consumer
+            && kind == transport
+            && verified == link
+            && webhook == url
+            && prior_accepts_questions == accepts_questions
         {
             covers(conn, account, &credential, cid, new_project)?;
             return Ok(ReturnRoute {
@@ -654,13 +674,14 @@ pub(super) fn route(
     }
     covers(conn, account, &credential, cid, new_project)?;
     conn.execute(
-        "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?)
+        "INSERT INTO conversation_routes VALUES (?,?,?,?,?,?,?,?,?)
             ON CONFLICT(account_id,conversation_id) DO UPDATE SET
             route_version=excluded.route_version,
             owner_consumer_id=excluded.owner_consumer_id,credential_id=excluded.credential_id,
             transport=excluded.transport,
             verified_conversation_link=excluded.verified_conversation_link,
-            webhook_url=excluded.webhook_url",
+            webhook_url=excluded.webhook_url,
+            accepts_questions=excluded.accepts_questions",
         params![
             account.account_id,
             cid,
@@ -669,7 +690,8 @@ pub(super) fn route(
             credential,
             transport,
             route.verified_conversation_link,
-            url
+            url,
+            accepts_questions
         ],
     )?;
     if version > 1 {
