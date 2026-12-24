@@ -252,8 +252,7 @@ function observe(state: MacAppState) {
       view.loading = visible.includes("Loading evidence");
       view.token = visible.some((t) => t.includes("BMB-BG-42"));
       view.backgroundOpen = texts.some((t) => t.includes("BMB-BG-42"));
-      view.image = nodes.some((n) => n.role === "AXImage" && n.onScreen === true &&
-        nodeTexts(n).includes(image));
+      view.image = buttons.some((n) => n.onScreen === true && nodeTexts(n).includes(image));
       target("background", nodes.find((n) =>
         (n.role === "AXDisclosureTriangle" || n.role === "AXButton") && label(n) === "Background"));
       const preview = nodes.findIndex((n) => nodeTexts(n).includes("Design preview"));

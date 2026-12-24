@@ -16,15 +16,27 @@ struct ReplyFileLabel: View {
     @State private var verified: URL?
     @State private var thumbnail: CGImage?
     @State private var preview: URL?
+    @State private var opensAsImage = false
+    @State private var expanded = false
     @State private var failed = false
     @State private var retry = 0
 
     var body: some View {
         HStack(spacing: 8) {
             if let verified {
-                Button { preview = verified } label: { summary }
+                Button {
+                    if opensAsImage {
+                        expanded = true
+                    } else {
+                        preview = verified
+                    }
+                } label: { summary }
                     .buttonStyle(.plain)
+                    .transformEnvironment(\.isEnabled) { $0 = $0 || opensAsImage }
                     .quickLookPreview($preview)
+                    .evidenceInspector(isPresented: $expanded, title: file.filename) {
+                        InspectableImage(source: .file(verified), label: file.filename)
+                    }
                 if drafts == nil {
                     ShareLink(item: verified) {
                         Image(systemName: "square.and.arrow.up")
@@ -112,6 +124,7 @@ struct ReplyFileLabel: View {
                 throw InboxError.invalidMedia
             }
             try Task.checkCancellation()
+            opensAsImage = Self.decodes(url, type: file.mediaType)
             verified = url
             state?.available.insert(file.digest)
             let side = Int(Appearance.mark * scale)
@@ -121,6 +134,19 @@ struct ReplyFileLabel: View {
             failed = true
             state?.available.remove(file.digest)
         }
+    }
+
+    private static func decodes(_ url: URL, type: String) -> Bool {
+        guard BlindMetadataSanitizer.mimeType(type).hasPrefix("image/") else { return false }
+        let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        if let source, CGImageSourceGetCount(source) > 0 {
+            return true
+        }
+        #if os(macOS)
+            return NSImage(contentsOf: url) != nil
+        #else
+            return false
+        #endif
     }
 
     private nonisolated static func image(_ url: URL, type: String, side: Int) async -> CGImage? {

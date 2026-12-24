@@ -37,7 +37,7 @@ struct PlatformComparison: View {
                     if flipping {
                         BeforeAfterSwitch(review: review)
                     }
-                    ZoomControls(review: review, canSwitchLayout: !automatic)
+                    ZoomControls(zoom: review.zoom, layoutToggle: layoutToggle)
                     CanvasTools(review: review)
                 }
             } else {
@@ -63,7 +63,10 @@ struct PlatformComparison: View {
                                      ? CGSize(width: pairSize.width, height: pairSize.height) : nil,
                                  inset: review.isPairFlipMode ? 0 : 8,
                                  showFrameLabel: !review.isPairFlipMode,
-                                 onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil)
+                                 allowDoubleTap: !review.isPairFlipMode,
+                                 onFlip: review.isPairFlipMode ? { review.flipPairSide() } : nil,
+                                 onOpen: review.isPairFlipMode
+                                     ? nil : { review.open(review.displayedIndex) })
                     .frame(maxWidth: review.isPairFlipMode ? pairSize.width : previewWidth(frame))
                     .frame(maxWidth: .infinity)
                     .background {
@@ -141,7 +144,7 @@ struct PlatformComparison: View {
         let comparing = review.peeking || review.baseline
         return VStack(alignment: .leading, spacing: 0) {
             ComparisonCanvas(review: review, frame: comparing ? first : frame,
-                             framed: false)
+                             framed: false, onOpen: { review.open(index) })
                 .allowsHitTesting(!comparing)
             FrameChoices(review: review, frame: frame, showChoices: !review.isBeforeAfter)
                 .padding(.horizontal, 8).disabled(comparing)
@@ -168,9 +171,16 @@ struct PlatformComparison: View {
         }
     }
 
+    private var layoutToggle: (label: String, action: () -> Void)? {
+        guard !automatic, review.frames.count > 1 else { return nil }
+        return (review.flipInPlace ? "Side by side" : "Single image", {
+            review.flipInPlace.toggle()
+        })
+    }
+
     private var tools: some View {
         HStack(spacing: 16) {
-            ZoomControls(review: review, canSwitchLayout: !automatic && review.frames.count > 1)
+            ZoomControls(zoom: review.zoom, layoutToggle: layoutToggle)
             HStack(spacing: 8) { CanvasTools(review: review) }
         }
     }

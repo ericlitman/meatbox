@@ -102,6 +102,20 @@ their content with a 64 pt minimum. Pin permission and build actions below the s
 Fit images without cropping. Show a loading state, the missing reason or Retry in the
 same region. Preserve sample transcripts and blind labels.
 
+Every image on every card opens and zooms the same way, whatever the kind of card and its state,
+on Mac and iPhone. A click or tap opens the image large. An inline before and after image flips
+instead and opens with Inspect. Every opened image has the magnifier capsule with Fit, 1:1, Zoom in
+and Zoom out, plus pinch, drag, and a double-click or double-tap that switches between 2× and Fit.
+Zoom in has no upper limit. A receipt keeps the inline zoom of the open card. The viewer never reads
+the card’s state. Pins still need an editable card. Blinded cards keep their neutral names. Inbox
+rows, pair tabs and QR codes keep their own click.
+
+In an HTML brief, a click or tap on an image shows it alone with the pins and boxes drawn on it.
+The header reads All images, or Back when the brief has one image, then the figure caption or alt
+text, the capsule and Done. All images and Escape return to the same scroll position. A second
+Escape or Done closes the sheet. Links, buttons, form controls and images that the brief’s own
+script handles keep their click.
+
 Render briefs on WebKit’s opaque canvas. Give unstyled semantic briefs every host variable,
 `color-scheme`, and `:where(:root)` canvas and ink defaults (`background-color: var(--card)` and
 `color: var(--ink)`) in `@layer meatbox-tokens`, plus the semantic defaults in `@layer meatbox-base`
@@ -118,13 +132,14 @@ light surfaces—for example, `html { background: #181a1f; color: #f5f7fa; }`.
 
 On iOS, render HTML briefs directly, even when the publisher prefers desktop review. Keep the
 200–240 pt inline preview still while the card scrolls. Fade the bottom or trailing edge only
-when content extends past that edge. A tap or Expand opens a full-screen inspector with
-two-way scrolling and pinch zoom. Keep the same inspector when switching files in a set
-that includes HTML. Other sets open in a padded large sheet. For briefs over 8 MiB, show
+when content extends past that edge. A tap on an image opens it alone. A tap elsewhere or Expand
+opens the whole brief in a full-screen inspector with two-way scrolling and pinch zoom. Images open
+full screen too. Keep the same inspector when switching files in a set that includes HTML or an
+image. Other sets open in a padded large sheet. For briefs over 8 MiB, show
 “Brief exceeds the 8 MiB limit.” without a retry action.
 
-Only Mac uses `minimumWidthPt` to size the attached card and inspector sheet. Fit the sheet
-to the visible screen. Done and Escape return to the same draft.
+Only Mac uses `minimumWidthPt` to size the attached card and inspector sheet. The sheet is as tall
+as the visible screen less 48 pt. Done and Escape return to the same draft.
 The expanded web document has its own interaction state. Visual comparisons retain their
 comparison session.
 

@@ -12,7 +12,7 @@ private struct AttachmentLoad: Equatable {
 }
 
 private enum AttachmentContent {
-    case loading, failed, image(UIImage), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
+    case loading, failed, image(UIImage, URL), text(EvidenceText, Bool, URL), media(AVPlayer, URL),
          file(URL)
 
     var resolved: Bool {
@@ -79,12 +79,13 @@ struct IOSAttachmentView: View {
                     Label("Couldn’t load this file.", systemImage: "exclamationmark.triangle")
                     Button("Retry", systemImage: "arrow.clockwise") { retries += 1 }
                         .frame(minHeight: 44)
-                case let .image(image):
+                case let .image(image, file):
                     let title = request.blinded ? "Sample" : attachment.accessibleDescription
                     EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
-                        Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(title)
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .opensImage(title) { expanded = true }
                     } inspector: {
-                        InspectableImage(image: Image(uiImage: image), label: title)
+                        InspectableImage(source: .file(file), label: title)
                     }
                 case let .text(preview, truncated, file):
                     EvidencePreview(item: attachment, blind: request.blinded, expanded: $expanded) {
@@ -181,7 +182,7 @@ struct IOSAttachmentView: View {
                 .compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }
                 .map { max($0.width, $0.height) }.max() ?? 1024
             let image = await Self.thumbnail(typed, edge: edge * scale)
-            return image.map { .image(UIImage(cgImage: $0)) } ?? .file(typed)
+            return image.map { .image(UIImage(cgImage: $0), typed) } ?? .file(typed)
         }
         if type.hasPrefix("text/") {
             return try await Self.preview(typed).map {

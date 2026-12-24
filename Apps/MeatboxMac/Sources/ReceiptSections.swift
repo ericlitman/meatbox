@@ -165,6 +165,7 @@ struct ReceiptScreenshot: View {
     let digest: ContentDigest
     let drafts: DraftFileStore
     let transport: HTTPInboxTransport?
+    @State private var data: Data?
     @State private var image: Image?
     @State private var attempt = 0
     @State private var failed = false
@@ -172,7 +173,7 @@ struct ReceiptScreenshot: View {
 
     var body: some View {
         Group {
-            if let image {
+            if let image, let data {
                 VStack(alignment: .leading, spacing: 8) {
                     Button("Expand screenshot", systemImage: "arrow.up.left.and.arrow.down.right") {
                         expanded = true
@@ -180,10 +181,10 @@ struct ReceiptScreenshot: View {
                     .buttonStyle(ReaderButton(link: true))
                     image.resizable().scaledToFit()
                         .frame(maxHeight: ReaderMeasurements.maximum)
-                        .accessibilityLabel("Screenshot")
+                        .opensImage("Screenshot") { expanded = true }
                 }
-                .evidenceInspector(isPresented: $expanded) {
-                    InspectableImage(image: image, label: "Screenshot")
+                .evidenceInspector(isPresented: $expanded, title: "Screenshot") {
+                    InspectableImage(source: .data(data), label: "Screenshot")
                 }
             } else if failed {
                 Button("Retry screenshot") { attempt += 1 }
@@ -194,7 +195,7 @@ struct ReceiptScreenshot: View {
         .task(id: attempt) {
             failed = false
             let local = try? drafts.screenshot(digest)
-            let data: Data? = if let local {
+            data = if let local {
                 local
             } else if let transport, transport.accountId == drafts.account.accountId {
                 try? await transport.submittedScreenshot(digest)

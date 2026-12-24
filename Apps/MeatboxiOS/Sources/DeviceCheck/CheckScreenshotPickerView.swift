@@ -25,7 +25,7 @@ struct CheckScreenshotPickerView: View {
                 if let data = try? store.screenshot(shot.digest), let image = UIImage(data: data) {
                     Image(uiImage: image)
                         .resizable().scaledToFit()
-                        .accessibilityLabel("Screenshot")
+                        .opensImage("Screenshot", source: .data(data))
                     if result.attachmentId == nil, transport != nil {
                         Button("Upload screenshot") { upload(shot.digest) }
                             .disabled(uploading || !writable)
