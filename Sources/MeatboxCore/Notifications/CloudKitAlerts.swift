@@ -144,7 +144,7 @@ public actor CloudKitAlerts {
         info.title = "Meatbox"
         info.alertBody = "New decision waiting"
         // CloudKit Production rejects notif_sound_name on a deployed _sub_trigger_sub schema;
-        // MeatboxNotificationService sets .default sound when the alert is unsilenced.
+        // MeatboxNotificationService sets NotificationSound.alert when the alert is unsilenced.
         info.shouldSendMutableContent = true
         return info
     }
