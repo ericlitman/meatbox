@@ -199,10 +199,6 @@ export function createQuake(
   }
 
   return {
-    /**
-     * Sets the room's acceleration in m/s², x right and z toward the viewer.
-     * It lasts until the next call, or for 0.1 s.
-     */
     shove(ax: number, az: number) {
       if (!Number.isFinite(ax + az)) return
       const strength = Math.hypot(ax, az)
