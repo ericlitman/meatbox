@@ -330,7 +330,7 @@ export function discoverChaosControls(
     if (labels.map(normalize).some((text) =>
       deny.some((key) => text === key || text.startsWith(key + " ") ||
         text.startsWith(key + ",")) ||
-      /^open (?!inbox\b|meatbox\b)/.test(text) ||
+      /^open (?!inbox\b|meatbox\b)/.test(text) || /^approve \d/.test(text) ||
       (menu && /:\/\/|\b[\w-]+\.[a-z]{2,}\b|^[\w-]+-\d+\b|#\d+\b/.test(text)))) continue;
     seen.add(path);
     controls.push({ path, role, label: labels.find(Boolean) ?? "" });

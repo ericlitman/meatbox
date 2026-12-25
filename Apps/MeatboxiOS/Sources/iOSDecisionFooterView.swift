@@ -14,7 +14,7 @@ struct IOSDecisionFooterView: View {
         let answer = visual ? draft.comparisonAnswer : draft.document.reply(
             for: request, wrapUp: draft.flag("wrapUp").wrappedValue
         )
-        let controls = Group {
+        Group {
             if !embeds || visual {
                 let ready = draft.replyFiles.ready(draft.document, for: request)
                 let enabled = answer != nil && ready
@@ -40,9 +40,15 @@ struct IOSDecisionFooterView: View {
             }
         }
         .disabled(sending)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, inline ? 0 : nil)
-        .padding(.vertical, 8)
+        .readerFooter(inline: inline)
+    }
+}
+
+extension View {
+    @ViewBuilder func readerFooter(inline: Bool) -> some View {
+        let controls = frame(maxWidth: .infinity)
+            .padding(.horizontal, inline ? 0 : nil)
+            .padding(.vertical, 8)
         if inline {
             controls
         } else {

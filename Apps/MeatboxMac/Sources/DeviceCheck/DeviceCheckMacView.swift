@@ -16,11 +16,9 @@ struct DeviceCheckMacView: View {
 
     private func checks(_ engine: DeviceCheckEngine) -> some View {
         let spec = engine.spec
-        let observed = Binding(get: { engine.observedBuild }, set: { build in
-            record(spec) { $0.observe(build) }
-        })
         return VStack(alignment: .leading, spacing: 16) {
-            BuildEntry(engine: engine, observed: observed, writable: writable)
+            BuildEntry(engine: engine, writable: writable) { record(spec, $0) }
+                .insetOptionSurface().decisionBoundary()
             ForEach(spec.checks, id: \.id) { item in
                 section(item, engine).insetOptionSurface()
             }
@@ -45,7 +43,7 @@ struct DeviceCheckMacView: View {
                 heading: spec.heading(for: item, in: request),
                 status: status,
                 note: note,
-                enabled: writable && !build.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                enabled: writable
             )
             if let screenshot = result.screenshot {
                 if result.attachmentId == nil {
@@ -75,15 +73,6 @@ struct DeviceCheckMacView: View {
     }
 }
 
-extension BuildCheckSpec {
-    func heading(for item: BuildCheck, in request: DecisionRequest) -> String? {
-        let question = request.presentation.question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
-        return checks.count == 1 && label.caseInsensitiveCompare(question) == .orderedSame ?
-            nil : item.label
-    }
-}
-
 struct BuildActions: View {
     let request: DecisionRequest
     let spec: BuildCheckSpec
@@ -103,73 +92,44 @@ struct BuildActions: View {
     }
 
     @ViewBuilder private func dispositionControls(_ engine: DeviceCheckEngine) -> some View {
+        let hint = engine.hint(for: request, correcting: correcting, disposition: disposition)
+        if writable, let hint {
+            Text(verbatim: hint).font(Appearance.metadata).foregroundStyle(palette.detail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if correcting {
-            Picker("Disposition", selection: $disposition) {
-                Text("Approve build").tag(Disposition.approved as Disposition?)
-                Text("Request changes").tag(Disposition.needsChanges as Disposition?)
-                Text("Reject build").tag(Disposition.rejected as Disposition?)
-                Text("Later").tag(Disposition.later as Disposition?)
-            }
-            send("Update answer", disposition.flatMap { engine.answer($0) })
+            DispositionPicker(disposition: $disposition)
+            send("Update answer", disposition, engine)
                 .buttonStyle(ReaderButton(primary: true))
         } else {
-            let approved = engine.answer(.approved)
-            if let hint = hint(engine, approved: approved) {
-                Text(hint).font(Appearance.metadata).foregroundStyle(palette.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Spacer(minLength: 0)
             Menu("More") {
-                send("Reject build", engine.answer(.rejected), role: .destructive)
-                send("Submit as later", engine.answer(.later))
+                send("Reject build", .rejected, engine, role: .destructive)
+                send("Submit as later", .later, engine)
             }
             .menuStyle(.button).buttonStyle(ReaderButton(link: true))
-            send("Request changes", engine.answer(.needsChanges))
+            send("Request changes", .needsChanges, engine)
                 .buttonStyle(ReaderButton(height: Appearance.actionHeight))
-            send("Approve build", approved)
+            send("Approve \(spec.requiredBuild)", .approved, engine)
                 .buttonStyle(ReaderButton(primary: true))
         }
-    }
-
-    private func hint(_ engine: DeviceCheckEngine, approved: BuildAnswer?) -> String? {
-        guard writable else { return nil }
-        if let approved {
-            return InboxActionController.issues(for: .buildCheck(approved), request: request,
-                                                correcting: false).first?.message
-        }
-        if engine.observedBuild.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Enter observed build"
-        }
-        if !engine.observedBuild.utf8.elementsEqual(spec.requiredBuild.utf8) {
-            return "Check the required build"
-        }
-        if spec.checks.contains(where: { engine.result(for: $0.id).status != .pass }) {
-            return "Mark all checks Pass to approve"
-        }
-        for check in spec.checks {
-            let result = engine.result(for: check.id)
-            if result.screenshot != nil, result.attachmentId == nil {
-                return "Finish screenshot uploads"
-            }
-        }
-        return "Build approval unavailable"
     }
 
     private func send(
-        _ label: String, _ answer: BuildAnswer?, role: ButtonRole? = nil
+        _ label: String, _ disposition: Disposition?, _ engine: DeviceCheckEngine,
+        role: ButtonRole? = nil
     ) -> some View {
-        let payload = answer.map(AnswerPayload.buildCheck)
-        let accepted = payload.map {
-            InboxActionController.issues(for: $0, request: request,
-                                         correcting: correcting).isEmpty
-        } ?? false
-        return Button(label, role: role) {
-            guard writable, let payload, accepted else { return }
+        let payload = disposition.flatMap {
+            try? engine.submission($0, for: request, correcting: correcting).get()
+        }
+        return Button(role: role) {
+            guard writable, let payload else { return }
             Task {
                 await session.flush()
                 submit(payload)
             }
-        }.disabled(!accepted)
+        } label: { Text(verbatim: label) }
+            .disabled(payload == nil)
     }
 }
 
@@ -190,77 +150,5 @@ private struct CheckImage: View {
             guard let bytes = try? await store.data(for: media) else { return }
             image = NSImage(data: bytes)
         }
-    }
-}
-
-struct BuildEntry: View {
-    let engine: DeviceCheckEngine
-    let observed: Binding<String>
-    let writable: Bool
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        let spec = engine.spec
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Required build").font(Appearance.metadata).foregroundStyle(palette.detail)
-                Text(verbatim: spec.requiredBuild).font(Appearance.subject)
-                    .foregroundStyle(palette.text)
-            }
-            if let link = spec.appLink {
-                Button("Open Build") { NSWorkspace.shared.open(link) }
-            }
-            Label("Hand off to iPhone", systemImage: "iphone")
-            TextField("Observed build", text: observed,
-                      prompt: Text("Observed build").foregroundStyle(palette.detail))
-                .draftField().disabled(!writable)
-            ForEach(engine.previousLater, id: \.self) { build in
-                Text("Unresolved checks from build \(build)")
-            }
-        }
-        .insetOptionSurface().decisionBoundary()
-    }
-}
-
-struct BuildResultFields: View {
-    let heading: String?
-    let status: Binding<CheckStatus>
-    let note: Binding<String>
-    let enabled: Bool
-    @Environment(\.palette) private var palette
-
-    private var tint: Color {
-        switch status.wrappedValue {
-        case .untouched: palette.detail
-        case .pass: palette.received
-        case .fail: palette.problem
-        case .later: palette.attention
-        }
-    }
-
-    var body: some View {
-        if let heading {
-            Text(verbatim: heading).font(Appearance.section)
-        }
-        if enabled {
-            Picker("Result", selection: status) {
-                Text("Untouched").tag(CheckStatus.untouched)
-                Text("Pass").tag(CheckStatus.pass)
-                Text("Fail").tag(CheckStatus.fail)
-                Text("Later").tag(CheckStatus.later)
-            }
-        } else {
-            LabeledContent("Result") {
-                Text(status.wrappedValue.rawValue.capitalized)
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(status.wrappedValue == .untouched ?
-                        Color(sRGB: palette.tokens.raised) : tint.opacity(0.12), in: Capsule())
-            }
-        }
-        TextField("Note", text: note,
-                  prompt: Text("Note").foregroundStyle(palette.detail), axis: .vertical)
-            .draftField()
-            .disabled(!enabled)
     }
 }

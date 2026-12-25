@@ -19,7 +19,9 @@ struct IOSRequestReaderView: View {
     @State private var lifetime: ReaderLifetime?
     @State private var keyboard = false
     @State private var noteFocused = false
-    @State private var sending = false
+    @State var sending = false
+    @State var buildDisposition: Disposition?
+    @State var buildMessage: String?
     @State private var snoozing = false
     @State private var expired = false
     @State private var refreshes = 0
@@ -39,6 +41,9 @@ struct IOSRequestReaderView: View {
         self.advance = advance
         let editing = correcting.wrappedValue
         _correction = State(initialValue: editing ? try? DraftSession(correcting: request) : nil)
+        if editing, case let .buildCheck(answer) = request.recordedAnswer?.submission.answer {
+            _buildDisposition = State(initialValue: answer.disposition)
+        }
         self.store = store
         self.request = request
         self.files = files
@@ -62,7 +67,7 @@ struct IOSRequestReaderView: View {
         request.identity.requestId
     }
 
-    private var kind: InteractionKind {
+    var kind: InteractionKind {
         InteractionKind(request.interaction)
     }
 
@@ -83,12 +88,13 @@ struct IOSRequestReaderView: View {
             (request.revision.state == .open || (correcting && kind != .permission))
     }
 
-    private var inline: Bool {
+    var inline: Bool {
         size.isAccessibilitySize || (keyboard && kind != .choice && kind != .response)
     }
 
     private var showsFooter: Bool {
-        editable && (!embeds || request.reviewsVisually || correcting)
+        editable && (!embeds || request.reviewsVisually || correcting
+            || (kind == .buildCheck && session != nil))
     }
 
     var body: some View {
@@ -184,11 +190,6 @@ struct IOSRequestReaderView: View {
     private func reload() {
         draft.load()
         session?.reload()
-    }
-
-    private var footer: some View {
-        IOSDecisionFooterView(draft: draft, request: request, embeds: embeds, inline: inline,
-                              correcting: $correcting, sending: $sending, submit: delivery)
     }
 
     func send(
