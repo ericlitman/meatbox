@@ -42,12 +42,23 @@
         public init(
             names: [String: String], outcomes: [String: InstallationOutcome],
             publishers: [String: PublisherStatus], commands: [String: String],
-            cleanup: [String], rule: T3Selection
+            cleanup: [String], rule: T3Selection,
+            serverHost: String, serverStatus: ServerT3?, serverCommand: String?
         ) {
             let hosts = Set(names.keys).union(outcomes.keys).union(publishers.keys).union(cleanup)
             let count = hosts.count == 1 ? "1 host" : "\(hosts.count) hosts"
-            summary = "Connected · \(count) · \(rule.label)"
-            attention = hosts.sorted().compactMap { host in
+            let scope = "\(count) · \(rule.label)"
+            summary = serverStatus == .connected ? "Connected · \(scope)" : scope
+            let server: Host? = switch serverStatus {
+            case .notConnected: Host(id: serverHost, name: serverHost,
+                                     problem: "T3 Code not connected", command: serverCommand)
+            case .reconnect: Host(id: serverHost, name: serverHost,
+                                  problem: "Reconnect T3 Code", command: serverCommand)
+            case .offline: Host(id: serverHost, name: serverHost,
+                                problem: "T3 Code offline", command: nil)
+            case .connected, nil: nil
+            }
+            attention = [server].compactMap(\.self) + hosts.sorted().compactMap { host in
                 var problems: [String] = []
                 if let outcome = outcomes[host], outcome != .configured {
                     problems.append("Registration \(outcome.rawValue.lowercased())")

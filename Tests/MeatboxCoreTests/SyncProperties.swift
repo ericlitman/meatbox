@@ -86,7 +86,8 @@ actor ReplayTransport: InboxTransport {
             configVersion: 3,
             projects: [.string("refreshed")],
             aliases: [],
-            bindings: []
+            bindings: [],
+            showRealAfterPreviews: true
         )
         return (config, "synthetic")
     }

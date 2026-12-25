@@ -112,6 +112,13 @@ struct IOSSettingsView: View {
                         .task(id: account.id) { await checkHealth() }
                     }
                 }.disabled(busy)
+                if app.demo == nil, let transport = app.sessions?.transport {
+                    Section {
+                        AfterPreviewsToggle(transport: transport,
+                                            lastRefresh: app.inbox?.lastRefresh)
+                            .id(ObjectIdentifier(transport))
+                    }.disabled(busy)
+                }
             }
             Section {
                 ForEach(app.allAccounts) { account in

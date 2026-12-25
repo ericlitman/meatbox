@@ -5,14 +5,39 @@ const UNAVAILABLE: Error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "t3_proje
 const BAD_RESPONSE: Error = Error::new(StatusCode::BAD_GATEWAY, "t3_invalid_response");
 
 pub(super) fn routes() -> Router<App> {
-    Router::new().route("/v1/requests/{id}/conversation", post(conversation))
+    Router::new()
+        .route("/v1/requests/{id}/conversation", post(conversation))
+        .route("/v1/t3/grant", get(grant_status))
 }
 
 async fn conversation(auth: Auth, Path(rid): Path<String>) -> Result<Response> {
+    respond(auth, move |auth| {
+        ensure(auth, &rid).map(|link| json!({"threadUrl": link}))
+    })
+    .await
+}
+
+async fn grant_status(auth: Auth) -> Result<Response> {
+    respond(auth, |auth| {
+        auth.db.run(Access::Read, |conn, account| {
+            credentials::authenticate(conn, account, &auth.headers)?.require_owner()?;
+            Ok(((), false))
+        })?;
+        let status = match grant(&auth.db).and_then(t3_client::verify) {
+            Ok(()) => "connected",
+            Err(Error(_, code, _)) => code,
+        };
+        Ok(json!({"status": status}))
+    })
+    .await
+}
+
+async fn respond(
+    auth: Auth,
+    action: impl FnOnce(&Auth) -> Result<Value> + Send + 'static,
+) -> Result<Response> {
     tokio::task::spawn_blocking(move || {
-        let mut response = ensure(&auth, &rid)
-            .map(|link| Json(json!({"threadUrl": link})))
-            .into_response();
+        let mut response = action(&auth).map(Json).into_response();
         let headers = response.headers_mut();
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         headers.insert(VARY, HeaderValue::from_static("Authorization"));
@@ -40,6 +65,17 @@ fn published(
     Ok(request)
 }
 
+fn grant(db: &App) -> Result<t3_credentials::Grant> {
+    match (db.t3)(&db.account.account_id) {
+        Ok(Some(grant)) => Ok(grant),
+        Ok(None) => Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "t3_not_connected",
+        )),
+        Err(_) => Err(t3_client::RECONNECT),
+    }
+}
+
 fn ensure(auth: &Auth, rid: &str) -> Result<String> {
     let db = &auth.db;
     let (request, mappings) = db.run(Access::Read, |conn, account| {
@@ -54,24 +90,7 @@ fn ensure(auth: &Auth, rid: &str) -> Result<String> {
     if let Some(link) = request.conversation_link() {
         return Ok(link.into());
     }
-    let grant = match (db.t3)(&db.account.account_id) {
-        Ok(Some(grant)) => grant,
-        Ok(None) => {
-            return Err(Error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "t3_not_connected",
-                json!({"message":
-                    "Connect T3 Code in Meatbox Settings on your Mac to open a conversation."}),
-            ))
-        }
-        Err(_) => {
-            return Err(Error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "t3_reconnect",
-                json!({"message":"Reconnect T3 Code in Meatbox Settings on your Mac."}),
-            ))
-        }
-    };
+    let grant = grant(db)?;
     let local = grant.environment_id.clone();
     let target = mappings.ok_or(INTERNAL)?.resolve(&local)?;
     let link = launch(grant, &target, &request)?;

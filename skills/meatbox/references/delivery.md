@@ -21,7 +21,7 @@ longer link. For other routes, pass a shorter link.
 
 A headless job can publish `meatbox ready` without a link. On a published reference,
 **Talk it through** starts a T3 discussion on demand. Meatbox saves the link for later visits.
-Connect T3 Code in Meatbox Settings on your Mac to use this feature.
+Connect T3 Code on the Meatbox server with `meatbox setup t3` to use this feature.
 
 ## Submit from the CLI
 

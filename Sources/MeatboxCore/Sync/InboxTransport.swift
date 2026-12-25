@@ -41,6 +41,7 @@ public struct InboxConfig: Decodable, Sendable {
     public let projects: [JSONValue]
     public let aliases: [JSONValue]
     public let bindings: [JSONValue]
+    public let showRealAfterPreviews: Bool
 }
 
 public enum PairingCode: Equatable, Sendable {

@@ -10,6 +10,8 @@ protocol T3GrantStore {
 }
 
 struct T3Keychain: T3GrantStore {
+    private let deliveryService = "Meatbox T3 delivery"
+
     private func grantAccount(_ server: T3Server) -> String {
         server.environmentId + " " + server.issuer
     }
@@ -40,20 +42,41 @@ struct T3Keychain: T3GrantStore {
     }
 
     func delivery(_ grant: T3Grant?, server: T3Server, account: AccountId) throws {
+        if grant == nil {
+            try deleteLoginGrant(account)
+        }
         guard let group = Bundle.main.object(
             forInfoDictionaryKey: "T3DeliveryAccessGroup"
         ) as? String, group.hasSuffix(".com.meatbox.t3-delivery") else {
+            if grant == nil {
+                return
+            }
             throw T3Error.denied
         }
         let attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Meatbox T3 delivery",
+            kSecAttrService as String: deliveryService,
             kSecAttrAccount as String: account.stringValue,
             kSecAttrAccessGroup as String: group,
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false,
         ]
         try save(grant?.deliveryData(for: server), query: attributes)
+    }
+
+    private func deleteLoginGrant(_ account: AccountId) throws {
+        let itemNotFound: Int32 = 44
+        let task = Process()
+        task.executableURL = URL(filePath: "/usr/bin/security")
+        task.arguments = ["delete-generic-password", "-s", deliveryService,
+                          "-a", account.stringValue]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        guard [0, itemNotFound].contains(task.terminationStatus) else {
+            throw PairingProblem.save
+        }
     }
 
     private func save(_ data: Data?, query: [String: Any]) throws {

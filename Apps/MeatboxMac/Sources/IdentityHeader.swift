@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ConversationLink: View {
     let request: DecisionRequest
+    let server: String
     #if os(macOS)
         let window: () -> NSWindow?
     #else
@@ -124,9 +125,9 @@ struct ConversationLink: View {
         let retry = "Check your connection and try again."
         guard case let InboxError.rejected(_, code) = error else { return retry }
         return switch code {
-        case "t3_not_connected": "Connect T3 Code in Meatbox Settings on your Mac."
-        case "t3_reconnect": "Reconnect T3 Code in Meatbox Settings on your Mac."
-        case "t3_offline": "Open T3 Code on your Mac and try again."
+        case "t3_not_connected": "Connect T3 Code on \(server)."
+        case "t3_reconnect": "Reconnect T3 Code on \(server)."
+        case "t3_offline": "Open T3 Code on \(server) and try again."
         case "t3_unavailable": "Enable a model provider in T3 Code and try again."
         case "t3_project_ambiguous": "Link this Meatbox project to a single T3 Code project."
         case "t3_project_unavailable": "Reconnect this project in T3 Code."

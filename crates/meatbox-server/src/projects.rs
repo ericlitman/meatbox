@@ -100,6 +100,7 @@ pub(super) fn configuration(
     config["accountDisplayName"] = json!(account.account_display_name);
     config["publicUrl"] = json!(account.public_url);
     config["publicKeyEd25519"] = json!(account.public_key_ed25519);
+    config["showRealAfterPreviews"] = json!(account.show_real_after_previews(conn)?);
     Ok(config)
 }
 
@@ -134,7 +135,7 @@ pub(super) async fn list(auth: Auth) -> Result<Response> {
 }
 
 impl Auth {
-    async fn change_project(
+    async fn change_config(
         self,
         project_id: Option<String>,
         action: impl FnOnce(&Connection, &Account) -> Result<Response> + Send + 'static,
@@ -153,6 +154,23 @@ impl Auth {
         })
         .await
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Settings {
+    show_real_after_previews: bool,
+}
+
+pub(super) async fn update(auth: Auth, Json(settings): Json<Settings>) -> Result<Response> {
+    auth.change_config(None, move |conn, account| {
+        conn.execute(
+            "UPDATE accounts SET show_real_after_previews=? WHERE account_id=?",
+            params![settings.show_real_after_previews, account.account_id],
+        )?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -189,7 +207,7 @@ impl Edit {
 }
 
 pub(super) async fn create(auth: Auth, Json(edit): Json<Edit>) -> Result<Response> {
-    auth.change_project(None, move |conn, account| {
+    auth.change_config(None, move |conn, account| {
         edit.validate()?;
         let slug = edit.slug.ok_or(INVALID)?;
         let project = Project {
@@ -219,7 +237,7 @@ pub(super) async fn rename(
     Path(pid): Path<String>,
     Json(edit): Json<Edit>,
 ) -> Result<Response> {
-    auth.change_project(Some(pid.clone()), move |conn, _| {
+    auth.change_config(Some(pid.clone()), move |conn, _| {
         edit.validate()?;
         let updated = conn.query_row(
             "UPDATE projects SET slug=coalesce(?,slug), display_name=coalesce(?,display_name),
@@ -248,7 +266,7 @@ pub(super) async fn alias(
     Path(pid): Path<String>,
     Json(name): Json<Name>,
 ) -> Result<Response> {
-    auth.change_project(Some(pid.clone()), move |conn, _| {
+    auth.change_config(Some(pid.clone()), move |conn, _| {
         if name.alias.trim().is_empty() {
             return Err(INVALID);
         }
@@ -271,7 +289,7 @@ pub(super) async fn bind(
     Path(pid): Path<String>,
     Json(source): Json<Source>,
 ) -> Result<Response> {
-    auth.change_project(Some(pid.clone()), move |conn, _| {
+    auth.change_config(Some(pid.clone()), move |conn, _| {
         if source.value.trim().is_empty()
             || source
                 .environment_id
@@ -315,7 +333,7 @@ pub(super) async fn delete_alias(
     auth: Auth,
     Path((pid, aid)): Path<(String, String)>,
 ) -> Result<Response> {
-    auth.change_project(Some(pid.clone()), move |conn, _| {
+    auth.change_config(Some(pid.clone()), move |conn, _| {
         if conn.execute(
             "DELETE FROM project_aliases WHERE project_id=? AND alias_id=?",
             params![pid, aid],
@@ -332,7 +350,7 @@ pub(super) async fn delete_binding(
     auth: Auth,
     Path((pid, bid)): Path<(String, String)>,
 ) -> Result<Response> {
-    auth.change_project(Some(pid.clone()), move |conn, _| {
+    auth.change_config(Some(pid.clone()), move |conn, _| {
         if conn.execute(
             "DELETE FROM project_bindings WHERE project_id=? AND binding_id=?",
             params![pid, bid],
