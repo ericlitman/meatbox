@@ -4,15 +4,16 @@ import os
 
 public actor AttachmentStore {
     let account: AccountDirectory
-    private enum Source {
+    enum Source {
         case server(HTTPInboxTransport)
         case fixtures(URL)
     }
 
-    private let source: Source
+    let source: Source
     private let isolatedPartials: Bool
     let byteLimit: UInt64
     let link: @Sendable (URL, URL) throws -> Void
+    var early = EarlyDownloadState()
     static let leases = OSAllocatedUnfairLock(initialState: [String: Int]())
 
     public init(
@@ -121,15 +122,26 @@ public actor AttachmentStore {
             guard try BlobContent(url).matches(media) else { throw InboxError.invalidMedia }
             return PlaybackLease(url)
         }
+        let waiter = UUID()
+        let transfer = join(media, over: transport, waiter: waiter, progress: progress)
+        pauseEarly(keeping: transfer.key)
+        defer { resumeEarly() }
+        return try await transfer.wait(waiter)
+    }
+
+    func join(
+        _ media: PresentMedia,
+        over transport: HTTPInboxTransport,
+        waiter: UUID,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) -> Transfer {
         let key = TransferKey(account: account.key, digest: media.digest,
                               byteSize: media.byteSize.value)
-        let waiter = UUID()
         let fetch = Fetch(media: media, account: account, transport: transport,
                           byteLimit: byteLimit, isolatedPartials: isolatedPartials)
-        let transfer = Transfer.join(key, waiter: waiter, progress: progress) {
+        return Transfer.join(key, waiter: waiter, progress: progress) {
             try await fetch.run($0)
         }
-        return try await transfer.wait(waiter)
     }
 
     public func playable(
@@ -285,6 +297,7 @@ extension AttachmentStore {
                 return hit
             }
             let handle = try account.coordinated { () throws -> FileHandle in
+                try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: partial.path) {
@@ -305,7 +318,10 @@ extension AttachmentStore {
                 try account.access { try handle.truncate(atOffset: 0) }
                 throw InboxError.invalidMedia
             }
-            return try account.coordinated { try install(partial, as: blob) }
+            return try account.coordinated {
+                try Task.checkCancellation()
+                return try install(partial, as: blob)
+            }
         }
 
         private func install(_ partial: URL, as blob: URL) throws -> PlaybackLease {
@@ -358,7 +374,10 @@ extension AttachmentStore {
                     try account.access { try handle.truncate(atOffset: 0) }
                     throw InboxError.invalidMedia
                 }
-                try account.access { try handle.write(contentsOf: chunk) }
+                try account.access {
+                    try Task.checkCancellation()
+                    try handle.write(contentsOf: chunk)
+                }
                 position += UInt64(chunk.count)
                 transfer.report(Int64(position))
             }

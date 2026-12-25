@@ -90,6 +90,12 @@ A new connection ID releases the preceding connection's delayed pushes.
 `DELETE /v1/sync/wait?connectionId=…` releases only the matching connection and its pushes.
 Pushes queued while disconnected go out immediately.
 
+## Background brief downloads
+
+An iOS alert push carries `aps.content-available: 1` with `aps.mutable-content: 1`. iOS can wake
+the app to sync and download the HTML briefs of cards waiting for an answer. A download that iOS
+cuts short resumes from its partial file on a later sync. A macOS alert omits both keys.
+
 ## Clearing settled alerts
 
 Answering, cancelling, superseding, handling elsewhere, asking for a clarification and automatic

@@ -116,7 +116,7 @@ public enum Availability: Codable, Equatable, Sendable {
     }
 }
 
-public struct PresentMedia: Codable, Equatable, Sendable {
+public struct PresentMedia: Codable, Hashable, Sendable {
     public let digest: ContentDigest
     public let byteSize: MediaCount
 }

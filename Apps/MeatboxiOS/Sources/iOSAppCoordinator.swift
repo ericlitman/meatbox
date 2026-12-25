@@ -34,6 +34,7 @@ final class IOSAppCoordinator {
     var attachments: AttachmentStore?
     @ObservationIgnored private(set) var activations = 0
     @ObservationIgnored var liveSync: LiveSyncSession?
+    @ObservationIgnored var backgroundWakes: Set<Task<UIBackgroundFetchResult, Never>> = []
     @ObservationIgnored private var pushTransports: [AccountId: HTTPInboxTransport] = [:]
     @ObservationIgnored var sample = SampleSessionState()
     var foreground: Task<Void, Never>?
@@ -277,7 +278,7 @@ extension IOSAppCoordinator {
         approval.stop()
         path = []
         confirmation = nil
-        stopLiveSync()
+        stopSyncing()
         await notifications?.leaveAccount()
         try Task.checkCancellation()
         interactiveDemo = false
@@ -297,9 +298,7 @@ extension IOSAppCoordinator {
             let transport = CloudInboxTransport(cloudInbox, account: account.id)
             try await sessions.activate(account.id, transport: transport)
         }
-        attachments = try sessions.transport.map {
-            try AttachmentStore(transport: $0, byteLimit: .max)
-        }
+        attachments = sessions.inbox?.attachments
         let push = sessions.activeTransport as? any PushInboxTransport
         notifications = try push.flatMap { transport in
             try IOSNotificationController(
@@ -336,7 +335,7 @@ extension IOSAppCoordinator {
             cancelForeground()
             path = []
             summaries.clear()
-            stopLiveSync()
+            stopSyncing()
             await withdrawRelayedAnswers()
             await notifications?.disconnect()
             notifications = nil
