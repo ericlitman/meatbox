@@ -166,8 +166,9 @@ a remote CLI client.
 ## Self-hosted and yours
 
 You host the Meatbox server yourself. One `meatbox` binary runs the server and the CLI, stores
-decisions in SQLite, and keeps attachments on local disk. Your screenshots, briefs, and approvals
-never pass through a third-party SaaS inbox.
+decisions in SQLite, and keeps attachments on local disk. Paired Macs and iPhones talk directly to
+your server over HTTPS, with no third-party SaaS inbox in the middle. Unpaired iPhones can
+optionally sync text and permission decisions through your private iCloud database.
 
 And whenever you want to check on morale in the decision department, open **Settings** and choose
 **About Meatbox** on your Mac or iPhone.
