@@ -75,9 +75,11 @@ text, use `--attach` with `--html-source`. This conflicts with `--brief` and exp
 ## HTTP MCP
 
 For `check`, `ask` and `revise`, pass `context: { environmentId, threadId, projectId? }` and
-the creation `manifest`. The context project ID belongs to T3. Use `project` for the Meatbox
-project. For permissions, name it explicitly and set `manifest.explicitProjectConfirmed` to
-true on creation and revision. Add `idempotencyKey` to `ask`. Check writes no request or blob.
+the creation `manifest`. The context project ID is the T3 project that the thread is in. Use
+`project` for the card's Meatbox project, which can be
+[another connected project](t3.md#file-under-another-project). For permissions, name it
+explicitly and set `manifest.explicitProjectConfirmed` to true on creation and revision. Add
+`idempotencyKey` to `ask`. Check writes no request or blob.
 
 Send `id`, `mediaType`, `accessibleDescription` and `blindSafe` for each attachment, plus
 exactly one of `contentText` (UTF-8), `contentBase64` (standard base64) or `availability`.

@@ -1,5 +1,5 @@
 use super::*;
-use meatbox_core::{RequestState, ThreadUrl};
+use meatbox_core::ThreadUrl;
 use meatbox_harness::{owner_for, webhook_task};
 use t3_client::{Client, RECONNECT};
 
@@ -10,20 +10,161 @@ pub(super) fn routes() -> Router<App> {
         .route("/v1/t3/return-route/challenge", post(challenge))
 }
 
+fn not_connected(field: &str, project: &str) -> Error {
+    Error(
+        StatusCode::FORBIDDEN,
+        "t3_project_not_connected",
+        json!({(field):project}),
+    )
+    .attach_fix(
+        "Connect this project in Meatbox on the Mac under Settings → T3 Code, \
+         or use a project that is already connected.",
+    )
+}
+
+pub(super) fn project_required() -> Error {
+    Error::with_fix(
+        StatusCode::CONFLICT,
+        "t3_project_required",
+        "Pass this thread's own T3 project as context.projectId (CLI: --t3-project-id), \
+         or connect Meatbox to T3 with meatbox setup t3.",
+    )
+}
+
+fn challenge_expired() -> Error {
+    Error::with_fix(
+        StatusCode::CONFLICT,
+        "t3_challenge_expired",
+        "Call challenge_return_route (CLI: meatbox connect t3 --challenge) and create a new \
+         disabled task from its schedule_task arguments.",
+    )
+}
+
+fn thread_unavailable() -> Error {
+    Error::with_fix(
+        StatusCode::FORBIDDEN,
+        "t3_thread_unavailable",
+        "Run from an active, writable T3 thread whose runtime and interaction modes T3 permits.",
+    )
+}
+
+fn task_elsewhere(home: &str) -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "t3_task_elsewhere",
+        json!({"t3ProjectId":home}),
+    )
+    .attach_fix(
+        "Create the task in this thread from setup.schedule_task with no projectId, and pass \
+         this thread's own T3 project as context.projectId (CLI: --t3-project-id).",
+    )
+}
+
+fn explain(error: Error) -> Error {
+    let fix = match error.1 {
+        "t3_offline" => "Start T3 Code on the thread's host, then retry connect_return_route.",
+        "t3_reconnect" => {
+            "Ask the account owner to run meatbox setup t3 on the Meatbox server, then retry."
+        }
+        "t3_setup_required" => "Connect this thread's return route with connect_return_route.",
+        "not_staged" => "Call get. This request is already published and needs no connection.",
+        "stale_revision" => "Retry with currentRevision as revision.",
+        "expired" | "already_terminal" => "This request is closed. Call ask to create a new one.",
+        _ => return error,
+    };
+    error.attach_fix(fix)
+}
+
+pub(super) fn connected(
+    conn: &Connection,
+    account: &Account,
+    installation: &str,
+    t3_project: Option<&str>,
+    card_project: Option<&str>,
+) -> Result<()> {
+    let (home, card): (bool, bool) = conn.query_row(
+        "SELECT ?3 IS NULL OR EXISTS(SELECT 1 FROM t3_installation_projects
+            WHERE account_id=?1 AND installation_id=?2 AND t3_project_id=?3),
+        ?4 IS NULL OR EXISTS(SELECT 1 FROM t3_installation_projects
+            WHERE account_id=?1 AND installation_id=?2 AND project_id=?4)",
+        params![account.account_id, installation, t3_project, card_project],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    match (t3_project, card_project) {
+        (Some(project), _) if !home => Err(not_connected("t3ProjectId", project)),
+        (_, Some(project)) if !card => Err(not_connected("projectId", project)),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn sole_project(
+    conn: &Connection,
+    account: &Account,
+    installation: &str,
+) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT CASE WHEN count(*)=1 THEN max(t3_project_id) END FROM t3_installation_projects
+        WHERE account_id=? AND installation_id=?",
+        [&account.account_id, installation],
+        |r| r.get(0),
+    )?)
+}
+
+fn active_installation(
+    conn: &Connection,
+    account: &Account,
+    publisher: &str,
+    environment: &str,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT i.installation_id FROM t3_installations i
+            JOIN credentials a USING(account_id,credential_id)
+            WHERE i.account_id=?1 AND i.environment_id=?2 AND i.revoked_at IS NULL
+            AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?3)
+            AND (i.credential_id=?4 OR NOT EXISTS(SELECT 1 FROM t3_installations
+                WHERE credential_id=?4))",
+            params![account.account_id, environment, now(), publisher],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn route_issue(
+    conn: &Connection,
+    account: &Account,
+    caller: &Credential,
+    link: &str,
+    card_project: &str,
+    t3_project: Option<&str>,
+    has_t3_grant: bool,
+) -> Result<Option<Value>> {
+    let Some((environment, _)) = ThreadUrl::parse_t3(link) else {
+        return Ok(None);
+    };
+    let publisher = &caller.credential_id;
+    let Some(installation) = active_installation(conn, account, publisher, &environment)? else {
+        return Ok(Some(not_connected("projectId", card_project).body()));
+    };
+    match connected(conn, account, &installation, t3_project, Some(card_project)) {
+        Err(e) if e.0 == StatusCode::FORBIDDEN => Ok(Some(e.body())),
+        Err(e) => Err(e),
+        Ok(()) => Ok((t3_project.is_none()
+            && !has_t3_grant
+            && sole_project(conn, account, &installation)?.is_none())
+        .then(|| project_required().body())),
+    }
+}
+
 async fn status(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
+    let granted = args["t3ProjectId"].is_null() && auth.has_t3_grant().await?;
     auth.run(move |conn, account, caller| {
         let project = field(&args, "projectId")?;
         caller.project(project)?;
         let conversation = field(&args, "conversationId")?;
-        let mut ready = ready(
-            conn,
-            account,
-            caller,
-            conversation,
-            field(&args, "verifiedConversationLink")?,
-            project,
-            args["t3ProjectId"].as_str(),
-        )?;
+        let link = field(&args, "verifiedConversationLink")?;
+        let claimed = args["t3ProjectId"].as_str();
+        let mut ready = ready(conn, account, caller, conversation, link, project, claimed)?;
         if let Some(url) = args["webhookUrl"].as_str() {
             let proposed = webhook::validate(url, account.webhooks)?;
             ready = ready
@@ -34,7 +175,15 @@ async fn status(auth: Auth, Json(args): Json<Value>) -> Result<Response> {
                     |r| r.get(0),
                 )?;
         }
-        Ok(Json(json!({"routeReady":ready})).into_response())
+        let mut result = json!({"routeReady":ready});
+        if !ready {
+            if let Some(issue) =
+                route_issue(conn, account, caller, link, project, claimed, granted)?
+            {
+                result["routeIssue"] = issue;
+            }
+        }
+        Ok(Json(result).into_response())
     })
     .await
 }
@@ -57,7 +206,9 @@ pub(super) fn ready(
         JOIN credentials a ON a.account_id=i.account_id AND a.credential_id=i.credential_id
         WHERE c.account_id=?1 AND c.conversation_id=?2 AND c.credential_id=?3
         AND c.verified_conversation_link=?4
-        AND p.project_id=?5 AND (?6 IS NULL OR p.t3_project_id=?6)
+        AND (?6 IS NULL OR b.t3_project_id=?6)
+        AND EXISTS(SELECT 1 FROM t3_installation_projects x WHERE x.account_id=i.account_id
+            AND x.installation_id=i.installation_id AND x.project_id=?5)
         AND i.revoked_at IS NULL AND a.revoked_at IS NULL
         AND (a.expires_at IS NULL OR a.expires_at>?7)",
         )?
@@ -118,13 +269,14 @@ struct Scope {
     version: u32,
     installation: String,
     environment: String,
-    project: String,
+    claimed: Option<String>,
+    assumed: Option<String>,
     conversation: String,
     thread: String,
     link: String,
     owner: String,
     publisher: String,
-    meatbox_project: String,
+    card_project: String,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -136,7 +288,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 
 fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value) -> Result<Scope> {
     let request = field(args, "requestId")?;
-    let r = inbox::load(conn, account, caller, request)?;
+    let r = inbox::load_without_project_check(conn, account, caller, request)?;
     let publisher = r.authority.publisher_id.as_str();
     if caller.require_owner().is_err() {
         caller.operation("route")?;
@@ -148,66 +300,51 @@ fn scope(conn: &Connection, account: &Account, caller: &Credential, args: &Value
     let environment = field(ctx, "environmentId")?;
     let thread = field(ctx, "threadId")?;
     let link = ThreadUrl::t3_route(environment, thread).ok_or(INVALID)?;
-    if r.return_route.verified_conversation_link.as_ref() != Some(&link)
-        || args["revision"] != r.revision.revision
-        || r.revision.state != RequestState::Staged
-    {
-        return Err(FORBIDDEN);
-    }
-    inbox::check_expiry(&r)?;
-    let meatbox_project = r.identity.project_id.as_str();
-    let (installation, project): (String, String) = conn
-        .query_row(
-            "SELECT i.installation_id,p.t3_project_id FROM t3_installations i
-        JOIN t3_installation_projects p USING(account_id,installation_id)
-        JOIN credentials a ON a.credential_id=i.credential_id AND a.account_id=i.account_id
-        JOIN requests o ON o.account_id=i.account_id AND o.request_id=?1
-        LEFT JOIN t3_installation_requests q ON q.installation_id=i.installation_id
-        AND q.request_id=?1
-        WHERE i.account_id=?2 AND i.environment_id=?3 AND i.revoked_at IS NULL
-        AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?4)
-        AND p.project_id=?5 AND p.t3_project_id=coalesce(?6,q.t3_project_id,o.t3_project_id,
-            (SELECT CASE WHEN count(*)=1 THEN max(u.t3_project_id) END
-            FROM t3_installation_projects u WHERE u.account_id=i.account_id
-            AND u.installation_id=i.installation_id AND u.project_id=?5))
-        AND (q.t3_project_id IS NULL OR q.t3_project_id=p.t3_project_id)
-        AND (o.t3_project_id IS NULL OR o.t3_project_id=p.t3_project_id)
-        AND EXISTS(SELECT 1 FROM conversation_routes c WHERE c.account_id=?2
-            AND c.conversation_id=?8 AND c.credential_id=?7 AND c.route_version=?9)
-        AND (i.credential_id=?7 OR NOT EXISTS(SELECT 1 FROM t3_installations
-        WHERE credential_id=?7))",
-            params![
-                request,
-                account.account_id,
-                environment,
-                now(),
-                meatbox_project,
-                ctx["projectId"].as_str(),
-                publisher,
-                r.identity.conversation_id.as_str(),
-                r.return_route.route_revision
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-        .ok_or(FORBIDDEN)?;
+    let conversation = r.identity.conversation_id.as_str();
+    let version = r.return_route.route_revision;
+    let routed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_routes WHERE account_id=?
+        AND conversation_id=? AND credential_id=? AND route_version=?)",
+        params![account.account_id, conversation, publisher, version],
+        |r| r.get(0),
+    )?;
+    let installation = active_installation(conn, account, publisher, environment)?;
     let owner = r.return_route.owner_consumer_id.as_str();
-    if !owns(owner, &link, &installation) {
+    let owned = match &installation {
+        Some(installation) => owns(owner, &link, installation),
+        None => owner == owner_for(&link).as_str(),
+    };
+    if r.return_route.verified_conversation_link.as_ref() != Some(&link) || !routed || !owned {
         return Err(FORBIDDEN);
     }
+    inbox::check_staged(&r, inbox::revision_number(&args["revision"])?)?;
+    let card_project = r.identity.project_id.as_str();
+    let installation = installation.ok_or_else(|| not_connected("projectId", card_project))?;
+    let claimed = ctx["projectId"].as_str();
+    connected(conn, account, &installation, claimed, Some(card_project))?;
+    caller.project(card_project)?;
+    let claimed = claimed.map(str::to_owned);
+    let assumed = match claimed
+        .clone()
+        .or(inbox::t3_origin(conn, account, request)?)
+    {
+        None => sole_project(conn, account, &installation)?,
+        home => home,
+    };
     Ok(Scope {
         request: request.into(),
         revision: r.revision.revision,
-        version: r.return_route.route_revision,
+        version,
         installation,
         environment: environment.into(),
-        project,
+        claimed,
+        assumed,
         thread: thread.into(),
         link,
         owner: owner.into(),
-        conversation: r.identity.conversation_id.as_str().into(),
+        conversation: conversation.into(),
         publisher: publisher.into(),
-        meatbox_project: meatbox_project.into(),
+        card_project: card_project.into(),
     })
 }
 
@@ -233,13 +370,12 @@ pub(super) fn issue(
     let nonce = B64.encode(random::<32>()?);
     let expires = now() + 600;
     conn.execute(
-        "INSERT INTO t3_binding_challenges VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
+        "INSERT INTO t3_binding_challenges VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
         params![
             account.account_id,
             digest(&nonce),
             s.installation,
             s.publisher,
-            s.project,
             s.conversation,
             s.request,
             s.revision,
@@ -250,10 +386,10 @@ pub(super) fn issue(
     Ok(json!({"nonce":nonce,"schedule_task":verification(&nonce,expires)?}))
 }
 
-fn expiry(conn: &Connection, account: &Account, s: &Scope, nonce: &str) -> Result<i64> {
+fn challenge_expiry(conn: &Connection, account: &Account, s: &Scope, nonce: &str) -> Result<i64> {
     conn.query_row(
         "SELECT expires_at FROM t3_binding_challenges WHERE account_id=?
-        AND challenge_digest=? AND installation_id=? AND credential_id=? AND t3_project_id=?
+        AND challenge_digest=? AND installation_id=? AND credential_id=?
         AND conversation_id=? AND request_id=? AND revision=? AND expected_route_version=?
         AND consumed_at IS NULL AND expires_at>?",
         params![
@@ -261,7 +397,6 @@ fn expiry(conn: &Connection, account: &Account, s: &Scope, nonce: &str) -> Resul
             digest(nonce),
             s.installation,
             s.publisher,
-            s.project,
             s.conversation,
             s.request,
             s.revision,
@@ -271,7 +406,7 @@ fn expiry(conn: &Connection, account: &Account, s: &Scope, nonce: &str) -> Resul
         |r| r.get(0),
     )
     .optional()?
-    .ok_or(FORBIDDEN)
+    .ok_or_else(challenge_expired)
 }
 
 fn created_by(id: &str, key: &str) -> bool {
@@ -301,6 +436,7 @@ fn relay(url: &str, task: &str, policy: Webhooks) -> Result<()> {
 }
 
 struct Proof {
+    home: String,
     task: Value,
     modes: Option<Value>,
     age: Option<i64>,
@@ -308,6 +444,19 @@ struct Proof {
 }
 
 impl Proof {
+    fn webhook(home: String, task: Value, dedupe: bool) -> Self {
+        let age = task["schedule"]["maxDeliveryAgeMinutes"]
+            .as_i64()
+            .filter(|m| (1..=1440).contains(m));
+        Self {
+            home,
+            task,
+            modes: None,
+            age,
+            dedupe,
+        }
+    }
+
     fn renews(&self, conn: &Connection, account: &Account, s: &Scope, task: &str) -> Result<bool> {
         let modes = self.modes.as_ref().unwrap_or(&Value::Null);
         Ok(conn.query_row(
@@ -321,7 +470,7 @@ impl Proof {
                 account.account_id,
                 s.conversation,
                 s.installation,
-                s.project,
+                self.home,
                 s.thread,
                 task,
                 modes["runtimeMode"].as_str(),
@@ -351,7 +500,7 @@ impl Proof {
                 s.conversation,
                 version,
                 s.installation,
-                s.project,
+                self.home,
                 s.thread,
                 task,
                 fingerprint,
@@ -362,8 +511,9 @@ impl Proof {
             ],
         )?;
         if self.renews(conn, account, s, task)? {
-            return Err(FORBIDDEN);
+            return Err(INTERNAL);
         }
+        repair_conversation_origin(conn, account, &s.installation, &s.conversation, &self.home)?;
         conn.execute(
             "UPDATE delivery_events SET last_error=NULL,next_retry_at=0 WHERE account_id=?
             AND conversation_id=? AND delivery IN ('saved','transportAccepted')
@@ -393,25 +543,48 @@ impl Proof {
     }
 }
 
-fn bound(conn: &Connection, account: &Account, s: &Scope, task: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversation_routes c
+fn bound(conn: &Connection, account: &Account, s: &Scope, task: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT b.t3_project_id FROM conversation_routes c
         JOIN t3_return_bindings b USING(account_id,conversation_id,route_version)
-        WHERE c.account_id=? AND c.conversation_id=? AND c.route_version=?
-        AND c.verified_conversation_link=? AND b.installation_id=? AND b.t3_project_id=?
-        AND b.thread_id=? AND b.task_id=?)",
-        params![
-            account.account_id,
-            s.conversation,
-            s.version,
-            s.link,
-            s.installation,
-            s.project,
-            s.thread,
-            task
-        ],
-        |r| r.get(0),
-    )?)
+        JOIN t3_installation_projects p USING(account_id,installation_id,t3_project_id)
+        WHERE c.account_id=?1 AND c.conversation_id=?2 AND c.route_version=?3
+        AND c.verified_conversation_link=?4 AND b.installation_id=?5
+        AND (?6 IS NULL OR b.t3_project_id=?6) AND b.thread_id=?7 AND b.task_id=?8",
+            params![
+                account.account_id,
+                s.conversation,
+                s.version,
+                s.link,
+                s.installation,
+                s.claimed,
+                s.thread,
+                task
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn repair_conversation_origin(
+    conn: &Connection,
+    account: &Account,
+    installation: &str,
+    conversation: &str,
+    home: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE t3_installation_requests SET t3_project_id=?1 WHERE installation_id=?2
+        AND request_id IN (SELECT request_id FROM requests
+        WHERE account_id=?3 AND conversation_id=?4)",
+        params![home, installation, account.account_id, conversation],
+    )?;
+    conn.execute(
+        "UPDATE requests SET t3_project_id=? WHERE account_id=? AND conversation_id=?",
+        params![home, account.account_id, conversation],
+    )?;
+    Ok(())
 }
 
 fn settle(
@@ -435,66 +608,126 @@ fn settle(
         inbox::receipt(&inbox::load(conn, account, caller, &s.request)?)
     };
     result["routeRevision"] = json!(version);
-    replay.save(conn, &s.meatbox_project, result)
+    replay.save(conn, &s.card_project, result)
 }
 
-fn verify(s: &Scope, expected: &Value, task: Value, client: Option<&mut Client>) -> Result<Proof> {
-    if task["projectId"] != s.project
-        || task["boundThreadId"] != s.thread
-        || task["enabled"] != expected["enabled"]
-        || task["prompt"] != expected["prompt"]
-        || task["freshSession"] != false
-        || task["sendMode"] != "queue"
-        || !task["blockedByPolicy"].is_null()
-    {
-        return Err(FORBIDDEN);
-    }
-    let schedule = &task["schedule"];
+fn differing(task: &Value, expected: &Value) -> Vec<&'static str> {
+    let (schedule, wanted) = (&task["schedule"], &expected["schedule"]);
+    let mut fields = vec![
+        ("enabled", task["enabled"] == expected["enabled"]),
+        ("prompt", task["prompt"] == expected["prompt"]),
+        ("freshSession", task["freshSession"] == false),
+        ("sendMode", task["sendMode"] == "queue"),
+        ("blockedByPolicy", task["blockedByPolicy"].is_null()),
+    ];
     if expected["enabled"] == true {
-        if schedule["type"] != "webhook"
-            || schedule["dedupe"] != expected["schedule"]["dedupe"]
-            || !schedule["signature"].is_null()
-            || !(schedule["filters"].is_null() || schedule["filters"] == json!([]))
-            || !matches!(task["webhookSignature"].as_str(), None | Some("none"))
-        {
-            return Err(FORBIDDEN);
+        fields.extend([
+            (
+                "schedule",
+                schedule["type"] == "webhook"
+                    && schedule["dedupe"] == wanted["dedupe"]
+                    && schedule["signature"].is_null()
+                    && (schedule["filters"].is_null() || schedule["filters"] == json!([])),
+            ),
+            (
+                "webhookSignature",
+                matches!(task["webhookSignature"].as_str(), None | Some("none")),
+            ),
+        ]);
+    } else {
+        let run_at = |schedule: &Value| {
+            OffsetDateTime::parse(schedule["runAt"].as_str().unwrap_or_default(), &Rfc3339).ok()
+        };
+        let id = task["scheduledTaskId"].as_str().unwrap_or_default();
+        fields.extend([
+            (
+                "clientRequestId",
+                expected["clientRequestId"]
+                    .as_str()
+                    .is_some_and(|key| created_by(id, key)),
+            ),
+            ("title", task["title"] == expected["title"]),
+            (
+                "schedule",
+                schedule["type"] == "once"
+                    && run_at(schedule).is_some()
+                    && run_at(schedule) == run_at(wanted),
+            ),
+            ("lastRunStatus", task["lastRunStatus"] == "never"),
+            ("nextRunAt", task.get("nextRunAt") == Some(&Value::Null)),
+            ("lastRunQueued", task["lastRunQueued"] != true),
+        ]);
+    }
+    fields
+        .into_iter()
+        .filter_map(|(field, same)| (!same).then_some(field))
+        .collect()
+}
+
+fn verify(client: &mut Client, s: &Scope, task_id: &str, expected: &Value) -> Result<Proof> {
+    let task = client.task(task_id).map_err(|e| {
+        if e.1 == INVALID.1 {
+            Error::with_fix(
+                StatusCode::BAD_REQUEST,
+                "t3_task_missing",
+                "Pass the scheduledTaskId that schedule_task returned.",
+            )
+        } else {
+            e
         }
-        let age = schedule["maxDeliveryAgeMinutes"]
-            .as_i64()
-            .filter(|m| (1..=1440).contains(m));
-        return Ok(Proof {
-            task,
-            modes: None,
-            age,
-            dedupe: client.is_some(),
-        });
-    }
-    if !created_by(
-        field(&task, "scheduledTaskId")?,
-        field(expected, "clientRequestId")?,
-    ) || task["title"] != expected["title"]
-        || schedule["type"] != "once"
-        || OffsetDateTime::parse(field(schedule, "runAt")?, &Rfc3339).map_err(|_| INVALID)?
-            != OffsetDateTime::parse(field(&expected["schedule"], "runAt")?, &Rfc3339)
-                .map_err(|_| INVALID)?
-        || task["lastRunStatus"] != "never"
-        || task.get("nextRunAt") != Some(&Value::Null)
-        || task["lastRunQueued"] == true
+    })?;
+    let thread = client.read(&s.thread).map_err(|e| {
+        if e.1 == FORBIDDEN.1 {
+            thread_unavailable()
+        } else {
+            e
+        }
+    })?;
+    let home = thread["projectId"]
+        .as_str()
+        .ok_or_else(thread_unavailable)?;
+    if task["boundThreadId"] != s.thread
+        || task["projectId"] != home
+        || s.claimed.as_deref().is_some_and(|claimed| claimed != home)
     {
-        return Err(FORBIDDEN);
+        return Err(task_elsewhere(home));
     }
-    let modes = client
-        .ok_or(RECONNECT)?
-        .thread(field(&task, "boundThreadId")?, &s.project)?;
+    let fields = differing(&task, expected);
+    if !fields.is_empty() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "t3_task_differs",
+            json!({"fields":fields}),
+        )
+        .attach_fix("Create a new task from setup.schedule_task unchanged."));
+    }
+    let home = home.to_owned();
+    if expected["enabled"] == true {
+        return Ok(Proof::webhook(home, task, true));
+    }
+    if !t3_client::writable(&thread, &client.modes()?) {
+        return Err(thread_unavailable());
+    }
     Ok(Proof {
+        home,
         task,
-        modes: Some(modes),
+        modes: Some(thread),
         age: None,
         dedupe: false,
     })
 }
 
 pub(super) fn execute(
+    db: &App,
+    headers: &HeaderMap,
+    args: &Value,
+    mcp: bool,
+    challenge: bool,
+) -> Result<Value> {
+    attempt(db, headers, args, mcp, challenge).map_err(explain)
+}
+
+fn attempt(
     db: &App,
     headers: &HeaderMap,
     args: &Value,
@@ -541,19 +774,25 @@ pub(super) fn execute(
             return Ok(((None, Value::Null, Some(r)), false));
         }
         let s = scope(conn, account, &caller, args)?;
-        if nonce.is_none() && args.get("webhookUrl").is_none() && bound(conn, account, &s, task_id)?
-        {
-            let version = i64::from(s.version);
-            let result = settle(conn, account, &caller, &s, &replay, version)?;
-            return Ok(((None, Value::Null, Some(result)), true));
+        if nonce.is_none() && args["webhookUrl"].is_null() {
+            if let Some(home) = bound(conn, account, &s, task_id)? {
+                repair_conversation_origin(conn, account, &s.installation, &s.conversation, &home)?;
+                let version = i64::from(s.version);
+                let result = settle(conn, account, &caller, &s, &replay, version)?;
+                return Ok(((None, Value::Null, Some(result)), true));
+            }
         }
         let expected = if let Some(nonce) = nonce {
-            if args.get("webhookUrl").is_some() {
-                return Err(INVALID);
+            if !args["webhookUrl"].is_null() {
+                return Err(INVALID.attach_fix("Pass either nonce or webhookUrl, not both."));
             }
-            verification(nonce, expiry(conn, account, &s, nonce)?)?
+            verification(nonce, challenge_expiry(conn, account, &s, nonce)?)?
         } else {
-            relay(field(args, "webhookUrl")?, task_id, account.webhooks)?;
+            field(args, "webhookUrl")
+                .and_then(|url| relay(url, task_id, account.webhooks))
+                .map_err(|e| {
+                    e.attach_fix("Pass the webhookUrl that schedule_task returned for this task.")
+                })?;
             webhook_task(&account.account_id, &s.link)
         };
         Ok(((Some(s), expected, None), false))
@@ -562,23 +801,22 @@ pub(super) fn execute(
         return Ok(result);
     }
     let s = s.ok_or(INTERNAL)?;
-    let mut client = (db.t3)(&db.account.account_id)
-        .map_err(|_| RECONNECT)?
-        .map(|grant| Client::open(grant, &s.environment, None))
-        .transpose()?;
-    let task = if let Some(client) = client.as_mut() {
-        client.task(task_id)?
-    } else {
-        if nonce.is_some() {
-            return Err(RECONNECT);
+    let grant = (db.t3)(&db.account.account_id).map_err(|_| RECONNECT)?;
+    let proof = match grant {
+        Some(grant) => {
+            let mut client = Client::open(grant, &s.environment, None)?;
+            verify(&mut client, &s, task_id, &expected)?
         }
-        let mut declared = expected.clone();
-        declared["projectId"] = json!(s.project);
-        declared["boundThreadId"] = json!(s.thread);
-        declared["scheduledTaskId"] = json!(task_id);
-        declared
+        None if nonce.is_some() => return Err(RECONNECT),
+        None => {
+            let home = s.assumed.clone().ok_or_else(project_required)?;
+            let mut declared = expected.clone();
+            declared["projectId"] = json!(home);
+            declared["boundThreadId"] = json!(s.thread);
+            declared["scheduledTaskId"] = json!(task_id);
+            Proof::webhook(home, declared, false)
+        }
     };
-    let proof = verify(&s, &expected, task, client.as_mut())?;
     let fingerprint = digest(meatbox_core::canonical_json(&proof.task));
     let result = db.run(Access::Write, |conn, account| {
         let caller = authenticate(conn, account)?;
@@ -588,10 +826,21 @@ pub(super) fn execute(
             return Ok((r, false));
         }
         if scope(conn, account, &caller, args)? != s {
-            return Err(FORBIDDEN);
+            return Err(Error::with_fix(
+                StatusCode::CONFLICT,
+                "t3_route_changed",
+                "The route changed during setup. Retry connect_return_route.",
+            ));
         }
+        connected(
+            conn,
+            account,
+            &s.installation,
+            Some(&proof.home),
+            Some(&s.card_project),
+        )?;
         if let Some(nonce) = nonce {
-            expiry(conn, account, &s, nonce)?;
+            challenge_expiry(conn, account, &s, nonce)?;
             let consumed = conn.execute(
                 "UPDATE t3_binding_challenges SET consumed_at=?1,
                 cleanup_task_id=?2,cleanup_fingerprint=?3
@@ -606,7 +855,7 @@ pub(super) fn execute(
                 ],
             )?;
             if consumed != 1 {
-                return Err(FORBIDDEN);
+                return Err(challenge_expired());
             }
         }
         let mut route = json!({"ownerConsumerId":s.owner,
@@ -615,8 +864,15 @@ pub(super) fn execute(
         if nonce.is_none() {
             route["webhookUrl"] = args["webhookUrl"].clone();
         }
-        let registered =
-            events::route(conn, account, &caller, &s.conversation, &route, true, None)?;
+        let registered = events::route(
+            conn,
+            account,
+            &caller,
+            &s.conversation,
+            &route,
+            true,
+            Some(&s.card_project),
+        )?;
         let version = i64::from(registered.route_revision);
         proof.save(conn, account, &s, version, task_id, &fingerprint)?;
         Ok((settle(conn, account, &caller, &s, &replay, version)?, true))

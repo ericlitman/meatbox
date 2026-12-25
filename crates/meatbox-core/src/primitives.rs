@@ -106,10 +106,13 @@ impl ThreadUrl {
         ))
     }
 
+    pub fn parse_t3(link: &str) -> Option<(String, String)> {
+        let (environment, thread) = link.strip_prefix("t3-thread://v2/")?.split_once('/')?;
+        Some((decode_segment(environment)?, decode_segment(thread)?))
+    }
+
     pub fn is_t3(link: &str) -> bool {
-        link.strip_prefix("t3-thread://v2/")
-            .and_then(|ids| ids.split_once('/'))
-            .is_some_and(|(environment, thread)| canonical(environment) && canonical(thread))
+        Self::parse_t3(link).is_some()
     }
 }
 
@@ -129,30 +132,22 @@ pub fn t3_segment(value: &str) -> Option<String> {
     Some(encoded)
 }
 
-fn canonical(encoded: &str) -> bool {
+fn decode_segment(encoded: &str) -> Option<String> {
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let Some(byte) = encoded
-                .get(i + 1..i + 3)
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-            else {
-                return false;
-            };
-            decoded.push(byte);
+            let hex = encoded.get(i + 1..i + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
             decoded.push(bytes[i]);
             i += 1;
         }
     }
-    String::from_utf8(decoded)
-        .ok()
-        .and_then(|value| t3_segment(&value))
-        .as_deref()
-        == Some(encoded)
+    let value = String::from_utf8(decoded).ok()?;
+    (t3_segment(&value)? == encoded).then_some(value)
 }
 
 macro_rules! text_codec {

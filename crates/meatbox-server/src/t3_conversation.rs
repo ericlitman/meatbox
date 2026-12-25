@@ -124,24 +124,29 @@ struct Mappings {
 impl Mappings {
     fn load(conn: &Connection, request: &DecisionRequest) -> Result<Self> {
         let account = request.authority.recipient_id.as_str();
-        let recorded = conn.query_row(
-            "SELECT coalesce(r.t3_project_id,q.t3_project_id) FROM requests r
+        let project = request.identity.project_id.as_str();
+        let (recorded, installation): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT coalesce(r.t3_project_id,q.t3_project_id),q.installation_id FROM requests r
              LEFT JOIN t3_installation_requests q ON q.request_id=r.request_id
              WHERE r.account_id=? AND r.request_id=?",
             params![account, request.identity.request_id.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let mut mappings = conn.prepare(
             "SELECT i.environment_id,p.t3_project_id,i.installation_id
              FROM t3_installation_projects p
              JOIN t3_installations i USING(account_id,installation_id)
              JOIN credentials a ON a.account_id=i.account_id AND a.credential_id=i.credential_id
-             WHERE p.account_id=? AND p.project_id=? AND i.revoked_at IS NULL
-             AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?)",
+             WHERE p.account_id=?1 AND iif(?3 IS NULL,p.project_id=?2,p.t3_project_id=?3
+             AND (?4 IS NULL OR p.installation_id=?4)
+             AND EXISTS(SELECT 1 FROM t3_installation_projects x
+             WHERE x.installation_id=p.installation_id AND x.project_id=?2))
+             AND i.revoked_at IS NULL
+             AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at>?5)",
         )?;
         let active = mappings
             .query_map(
-                params![account, request.identity.project_id.as_str(), now()],
+                params![account, project, recorded, installation, now()],
                 |row| {
                     Ok(Target {
                         environment: row.get(0)?,
@@ -155,9 +160,6 @@ impl Mappings {
     }
 
     fn resolve(mut self, local: &str) -> Result<Target> {
-        if self.recorded.is_some() {
-            self.active.retain(|m| m.project == self.recorded);
-        }
         if self.active.iter().any(|m| m.environment == local) {
             self.active.retain(|m| m.environment == local);
         }

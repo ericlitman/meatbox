@@ -267,6 +267,15 @@ impl Database {
         )? {
             tx.execute_batch(include_str!("../migrations/0015_after_previews.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=16)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(include_str!(
+                "../migrations/0016_drop_challenge_t3_project.sql"
+            ))?;
+        }
         let blobs = dir.join("blobs");
         blobs::private_dir(&blobs.join(".tmp"))?;
         blobs::sync_dirs(&blobs.join(".tmp"), &dir)?;
@@ -433,6 +442,10 @@ impl Database {
         tokio::task::spawn_blocking(move || self.run(access, action))
             .await
             .map_err(|_| INTERNAL)?
+    }
+
+    pub fn has_t3_grant(&self) -> bool {
+        !matches!((self.t3)(&self.account.account_id), Ok(None))
     }
 
     pub fn stop(&self) {
