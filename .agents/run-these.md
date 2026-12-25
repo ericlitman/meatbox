@@ -25,6 +25,9 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData build
 ```
 
+A change to only agent guides or docs (`.md` files under `.agents/`, `.claude/` or `docs/`, and the
+guide files at the root) runs `git diff --check` and no build, because CI runs the rest.
+
 ## Live proof
 
 The builder and the verifier own different checks. A session that does both jobs runs each check

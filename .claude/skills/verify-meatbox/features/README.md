@@ -6,7 +6,7 @@ This directory is the maintained source for verifying user-facing behavior in `M
 
 - Use a dedicated disposable macOS user account on `<test-host>` with an unlocked Aqua session (`CGSSessionScreenIsLocked != 1`).
 - Confirm no `Meatbox` app process, `meatbox serve` process, or TCP port `7420` listener is running.
-- Run `scripts/bombadil-mac.sh --doctor` (with `--gui-wrapper <path>` over SSH) and require every check to pass.
+- Run `scripts/bombadil-mac.sh --doctor` and require every check to pass. Over SSH, run it with `--gui-wrapper <path>` through `test-mac-run <test-host> <label> -- ...` (see [Doctor](../SKILL.md#disposable-account-doctor)).
 - Seed synthetic requests only from `fixtures/synthetic/walkthrough/manifest.json` and generated synthetic JSON against project `local`. Never use real workspace data or production accounts.
 - Never drive an existing instance that was not started by the current verification run.
 
