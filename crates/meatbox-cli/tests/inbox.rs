@@ -875,6 +875,7 @@ fn creation_examples() {
         "advisory_choice",
         "before_after",
         "marks_answer",
+        "pinned_before",
         "phone_desktop",
         "visual_alternatives",
         "html_brief",

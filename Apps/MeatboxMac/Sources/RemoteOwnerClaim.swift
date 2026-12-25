@@ -85,7 +85,7 @@ extension SetupSession {
             let claim = try await workspace.t3Integration.connected { client in
                 let setup = LinkedHostSetup(host: proposal.host, purpose: "server", client: client)
                 let command = """
-                "$HOME/.local/share/meatbox/bin/meatbox" setup server --version 0.1.0 \
+                \(LinkedHostSetup.binary) setup server --version 0.1.0 \
                 --approve \(LinkedHostSetup.quote(proposal.endpoint.absoluteString)) \
                 --installation-id \(proposal.installation) --claim-key=\(publicKey)
                 """

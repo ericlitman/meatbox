@@ -21,7 +21,7 @@ longer link. For other routes, pass a shorter link.
 
 A headless job can publish `meatbox ready` without a link. On a published reference,
 **Talk it through** starts a T3 discussion on demand. Meatbox saves the link for later visits.
-Connect T3 Code in Meatbox Settings on your Mac to use this feature.
+Connect T3 Code on the Meatbox server with `meatbox setup t3` to use this feature.
 
 ## Submit from the CLI
 
@@ -70,11 +70,13 @@ question then has [`marks`](formats.md#marks) in the event and in `clarification
 its `text` can be empty.
 
 1. Find each image by `attachmentId` and check that its digest matches `attachmentDigest`.
-2. Change what the marks say. Suggest anything more in words and leave it undone.
+2. Change what the marks say. Suggest anything more in words and leave it undone. Redraw a visible
+   UI change by the [preview rules](previews.md#on-show-a-real-after).
 3. Publish the result with `meatbox revise` and `--reply-to-event`, or MCP `revise` with
    `replyToEventId`. Send a new before/after pair. In `changeSummary`, answer each mark by number
    and name any shortcut that holds only for this picture.
-4. When a mark is a question and the image stays the same, use `meatbox reply` instead.
+4. When a mark is a question and the image stays the same, or you cannot make a new After, use
+   `meatbox reply` instead.
 
 See the [marks example](examples.md#marks).
 

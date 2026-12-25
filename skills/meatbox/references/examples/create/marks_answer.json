@@ -10,7 +10,7 @@
       "name": "Phone",
       "before": "phone-weekly.png",
       "after": "phone-daily.png",
-      "changes": "A red bar shows the June 4 outage, and the line under the title gives the lowest day."
+      "changes": "A red bar shows the June 4 outage, and the line under the title gives the lowest day. Drafted by example-model."
     }
   ],
   "interaction": {

@@ -2,6 +2,8 @@ use super::*;
 use std::io::Read;
 use zeroize::Zeroize;
 
+pub const KEYCHAIN_SERVICE: &str = "Meatbox T3 delivery";
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -73,8 +75,20 @@ pub(crate) fn system(_: &str) -> std::io::Result<Option<Grant>> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn system(account: &str) -> std::io::Result<Option<Grant>> {
+    match (protected_keychain(account), login_keychain(account)) {
+        (Ok(protected), Ok(login)) => Ok(protected
+            .into_iter()
+            .chain(login)
+            .max_by_key(|grant| grant.expires_at)),
+        (Ok(Some(grant)), Err(_)) | (Err(_), Ok(Some(grant))) => Ok(Some(grant)),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn protected_keychain(account: &str) -> std::io::Result<Option<Grant>> {
     use security_framework::passwords::{generic_password, PasswordOptions};
-    let mut options = PasswordOptions::new_generic_password("Meatbox T3 delivery", account);
+    let mut options = PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, account);
     options.use_protected_keychain();
     options.set_access_synchronized(Some(false));
     match generic_password(options) {
@@ -83,6 +97,23 @@ pub(crate) fn system(account: &str) -> std::io::Result<Option<Grant>> {
             .ok_or(std::io::ErrorKind::InvalidData.into()),
         Err(e) if matches!(e.code(), -25300 | -34018) => Ok(None),
         Err(_) => Err(std::io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn login_keychain(account: &str) -> std::io::Result<Option<Grant>> {
+    const ITEM_NOT_FOUND: i32 = 44;
+    let output = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE])
+        .args(["-a", account, "-w"])
+        .output()?;
+    let data = zeroize::Zeroizing::new(output.stdout);
+    match output.status.code() {
+        Some(0) => Grant::read(data.as_slice())
+            .map(Some)
+            .ok_or(std::io::ErrorKind::InvalidData.into()),
+        Some(ITEM_NOT_FOUND) => Ok(None),
+        _ => Err(std::io::ErrorKind::PermissionDenied.into()),
     }
 }
 

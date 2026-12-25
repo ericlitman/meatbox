@@ -138,6 +138,11 @@ struct MacSettingsView: View {
                         LabeledContent("Last refresh", value: date.inboxTimestamp).monospacedDigit()
                     }
                 }
+                if let transport = workspace.transport {
+                    AfterPreviewsToggle(transport: transport,
+                                        lastRefresh: workspace.store?.lastRefresh)
+                        .id(ObjectIdentifier(transport))
+                }
                 ForEach(workspace.accounts) { account in
                     if workspace.current?.id != account.id {
                         Button("Switch to \(account.name)") {
@@ -177,6 +182,9 @@ struct MacSettingsView: View {
         }
         .formStyle(.grouped).tint(.meatbox)
         .task { await workspace.checkLocalHealth() }
+        .task(id: workspace.current?.id) {
+            await workspace.t3Integration.checkServer(owner: workspace.transport)
+        }
         .onChange(of: workspace.current?.id) {
             owner.clearCode()
             revoking = nil
@@ -227,11 +235,13 @@ struct MacSettingsView: View {
     @ViewBuilder private var t3Controls: some View {
         let integration = workspace.t3Integration
         let connected = integration.state == .connected
-        let health = integration.health
+        let managed = UserDefaults.standard.string(forKey: "managedAccount")
+        let health = integration.health(
+            serverHost: workspace.current?.endpoint.serverHost ?? "server",
+            serverCommand: managed == workspace.current?.id.stringValue
+                ? nil : "\(LinkedHostSetup.binary) setup t3"
+        )
         Text(connected ? health.summary : integration.state.rawValue)
-        if connected, !integration.deliveryAvailable {
-            Text("Unattended T3 outbound delivery unavailable")
-        }
         if integration.operating {
             Button("Cancel") { integration.cancel() }
         } else {
@@ -249,7 +259,7 @@ struct MacSettingsView: View {
             HStack {
                 Button("Retry") { Task { await workspace.updateT3(.refresh) } }
                 if let command = host.command {
-                    Button("Copy publisher command") {
+                    Button("Copy setup command") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(command, forType: .string)
                     }

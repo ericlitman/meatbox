@@ -274,7 +274,7 @@ public actor CloudInboxTransport: RelayTransport, PushInboxTransport, LiveSyncTr
             accountId: copy.account.id, accountDisplayName: copy.account.name,
             publicUrl: copy.account.endpoint, publicKeyEd25519: copy.account.key,
             configVersion: copy.snapshot.configVersion, projects: copy.snapshot.projects,
-            aliases: [], bindings: []
+            aliases: [], bindings: [], showRealAfterPreviews: true
         )
         return (config, "")
     }

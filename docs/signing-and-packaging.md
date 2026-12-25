@@ -186,7 +186,8 @@ keep records of older helper copies registered under the app's ID (for example, 
 removes them.
 
 An unsigned or ad-hoc build can run the foreground service. Without shared Keychain access,
-Settings reports unattended T3 outbound delivery unavailable. Meatbox never saves the T3
+the app cannot hand its T3 grant to the service, so run
+[`meatbox setup t3`](self-hosting.md#connect-the-server-to-t3-code) on the server host. Meatbox never saves the T3
 OAuth grant in a development token file. Keep unsigned builds free of provisioning profiles.
 
 ## GitHub Actions distribution

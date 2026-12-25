@@ -170,6 +170,10 @@ fn expires_at(start: i64, ttl: u64) -> Result<i64> {
 type App = Arc<Database>;
 pub type ServiceError = Box<dyn std::error::Error + Send + Sync>;
 
+pub fn verify_t3_grant(grant: t3_credentials::Grant) -> std::result::Result<(), ServiceError> {
+    t3_client::verify(grant).map_err(|e| e.1.into())
+}
+
 pub fn workflow_signal(
     grant: t3_credentials::Grant,
     environment: &str,
@@ -263,7 +267,7 @@ impl Service {
             .route("/v1/identity", post(identity::identity))
             .route("/health", get(health))
             .route("/v1/session", get(credentials::session))
-            .route("/v1/config", get(projects::config))
+            .route("/v1/config", get(projects::config).patch(projects::update))
             .route("/v1/pair/offers", post(pairing::offer))
             .route(
                 "/v1/credentials",

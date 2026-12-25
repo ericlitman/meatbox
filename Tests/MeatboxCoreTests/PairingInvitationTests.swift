@@ -71,7 +71,7 @@ private func syntheticOffer(manages: Bool, kind: String) throws -> PairingOffer 
      "credentialKind":"owner_device","token":"synthetic","manages":false,"configVersion":1,
      "config":{"accountId":"synthetic","accountDisplayName":"Sample","publicUrl":"\(address)",
      "publicKeyEd25519":"\(offer.publicKeyEd25519)","configVersion":1,"projects":[],
-     "aliases":[],"bindings":[]}}
+     "aliases":[],"bindings":[],"showRealAfterPreviews":true}}
     """.utf8)
     let pair = try JSONDecoder().decode(PairedAccount.self, from: data)
     #expect(throws: PairingProblem.changed) { try offer.validate(pair) }
