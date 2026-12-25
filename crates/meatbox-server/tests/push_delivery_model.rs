@@ -283,7 +283,8 @@ async fn decision_alert_badge_cursor_and_reordered_delivery() {
         "eventSeq":snapshot["cursor"],
         "updatedAt":snapshot["requests"][0]["revision"]["updatedAt"],
         "aps":{"alert":{"title":"demo","body":"Choose a color"},
-        "badge":2,"interruption-level":"active","sound":"paper.caf","mutable-content":1}})
+        "badge":2,"interruption-level":"active","sound":"paper.caf","mutable-content":1,
+        "content-available":1}})
     );
     assert!(provider.drain(&inbox).await.is_empty());
     assert!(owner.status().await["lastApnsAcceptedAt"].is_string());
@@ -317,10 +318,9 @@ async fn only_ios_alerts_invoke_the_notification_service() {
             inbox.owner.create_with("alert").await;
             let [(_, payload)]: [_; 1] = provider.drain(&inbox).await.try_into().unwrap();
             let aps = &payload["aps"];
-            assert_eq!(
-                aps.get("mutable-content"),
-                (platform == "ios").then_some(&json!(1))
-            );
+            for key in ["mutable-content", "content-available"] {
+                assert_eq!(aps.get(key), (platform == "ios").then_some(&json!(1)));
+            }
             let expected_sound = sound.then(|| {
                 if platform == "macos" {
                     json!("paper.aiff")
@@ -1118,7 +1118,7 @@ async fn re_paired_device_supersedes_its_earlier_credentials_registration() {
 }
 
 fn is_clear(payload: &Value) -> bool {
-    payload["aps"]["content-available"] == 1
+    payload["aps"]["content-available"] == 1 && payload["aps"].get("alert").is_none()
 }
 
 async fn two_devices(provider: &Arc<MockPushProvider>) -> (Inbox, Client, Client) {

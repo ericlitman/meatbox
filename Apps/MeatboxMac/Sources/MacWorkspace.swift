@@ -306,9 +306,6 @@ extension MacWorkspace {
     }
 
     private func commit(_ account: SavedAccount) throws {
-        let attachments = try sessions.transport.map {
-            try AttachmentStore(transport: $0, byteLimit: .max)
-        }
         try save([account] + accounts.filter { $0.id != account.id })
         enrollment.finish(account.id)
         current = account
@@ -318,7 +315,7 @@ extension MacWorkspace {
             await updateT3(.refresh)
         }
         store = sessions.inbox
-        media = attachments
+        media = sessions.inbox?.attachments
         if let transport = sessions.transport, let alerts {
             notifications = try MacNotificationController(
                 client: alerts, transport: transport, deviceId: .installed(),
