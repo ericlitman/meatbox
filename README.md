@@ -55,7 +55,8 @@ Choice cards support before and after frames, competing layouts, and numbered ma
 
 ### Answer from anywhere
 
-Use an unpaired iPhone over iCloud relay to read your inbox and answer text or permission cards without server setup. Pair your iPhone over Tailscale HTTPS for a direct connection with attached images and HTML briefs, real-time sync, and push notifications.
+[Pair your iPhone](#pair-an-iphone) over Tailscale HTTPS to open attached images and HTML briefs and
+answer away from your desk.
 
 <table>
   <tr>
@@ -166,9 +167,8 @@ a remote CLI client.
 ## Self-hosted and yours
 
 You host the Meatbox server yourself. One `meatbox` binary runs the server and the CLI, stores
-decisions in SQLite, and keeps attachments on local disk. Paired Macs and iPhones talk directly to
-your server over HTTPS, with no third-party SaaS inbox in the middle. Unpaired iPhones can
-optionally sync text and permission decisions through your private iCloud database.
+decisions in SQLite, and keeps attachments on local disk. Read the
+[privacy policy](https://meatbox.app/privacy/) for where your data goes, including iCloud.
 
 And whenever you want to check on morale in the decision department, open **Settings** and choose
 **About Meatbox** on your Mac or iPhone.
