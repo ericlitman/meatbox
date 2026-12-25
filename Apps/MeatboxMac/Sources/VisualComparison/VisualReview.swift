@@ -28,6 +28,7 @@ final class VisualReview {
     var tool: AnnotationTool?
     var acceptsMarks = false
     var outgoing: [ImageMark]?
+    private(set) var noteRequests = 0
     var editable = false
     var baseline = false
     var peeking = false
@@ -171,6 +172,11 @@ final class VisualReview {
             }
         case nil: return false
         }
+    }
+
+    func edit(mark number: UInt32) {
+        annotations.beginNoteEdit(for: .mark(number))
+        noteRequests += 1
     }
 
     func inspect(_ index: Int) {

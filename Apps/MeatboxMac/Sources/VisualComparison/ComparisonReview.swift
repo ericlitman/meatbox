@@ -5,6 +5,7 @@ struct PairBudgetMeasurements: PreferenceKey {
     struct Value: Equatable {
         var firstOptionMaxY: CGFloat = 0
         var imageHeight: CGFloat = 0
+        var notesHeight: CGFloat = 0
     }
 
     static let defaultValue = Value()
@@ -13,6 +14,7 @@ struct PairBudgetMeasurements: PreferenceKey {
         let next = nextValue()
         value.firstOptionMaxY = max(value.firstOptionMaxY, next.firstOptionMaxY)
         value.imageHeight = max(value.imageHeight, next.imageHeight)
+        value.notesHeight = max(value.notesHeight, next.notesHeight)
     }
 }
 
@@ -211,6 +213,7 @@ private struct ReviewBody: View {
 
     private var availablePairHeight: CGFloat? {
         let reserved = pairBudget.firstOptionMaxY - pairBudget.imageHeight
+            - pairBudget.notesHeight
         guard readerHeight > 0, reserved > 0 else { return nil }
         return readerHeight - reserved
     }

@@ -2,6 +2,8 @@ import MeatboxCore
 import SwiftUI
 
 struct PlatformComparison: View {
+    private static let spacing: CGFloat = 12
+
     @Bindable var review: VisualReview
     var availablePairHeight: CGFloat?
     @State private var width: CGFloat = 0
@@ -28,7 +30,7 @@ struct PlatformComparison: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
                 Text(summary)
             }
@@ -139,9 +141,19 @@ struct PlatformComparison: View {
     }
 
     @ViewBuilder private func annotationNotes(_ displayed: [VisualFrame]) -> some View {
-        if !review.inspecting {
-            NoteEditor(review: review, displayed: displayed)
-            MarkList(review: review)
+        let notes = review.edits(displayed) || !review.annotations.marks.isEmpty
+        if notes, !review.inspecting {
+            VStack(alignment: .leading, spacing: Self.spacing) {
+                NoteEditor(review: review, displayed: displayed)
+                MarkList(review: review)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PairBudgetMeasurements.self,
+                                           value: .init(notesHeight: proxy.size.height
+                                               + Self.spacing))
+                }
+            }
         }
     }
 

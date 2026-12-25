@@ -4,7 +4,7 @@ import SwiftUI
 struct NoteEditor: View {
     let review: VisualReview
     let displayed: [VisualFrame]
-    @FocusState private var editing: Bool
+    @FocusState private var editing: VisualAnnotationStore.Editor?
 
     var body: some View {
         if let editor = review.annotations.editor, review.edits(displayed) {
@@ -15,8 +15,11 @@ struct NoteEditor: View {
                 ), axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .disabled(!review.editable)
-                    .focused($editing)
-                    .onAppear { editing = true }
+                    .focused($editing, equals: editor)
+                    .onChange(of: review.noteRequests, initial: true) {
+                        // SwiftUI on macOS drops focus requested in the update that adds the field.
+                        DispatchQueue.main.async { editing = editor }
+                    }
                 Button("Done") { review.annotations.endNoteEdit() }
             }
             .id(editor)

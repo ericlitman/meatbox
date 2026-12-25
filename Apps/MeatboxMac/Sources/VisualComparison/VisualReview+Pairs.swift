@@ -76,7 +76,7 @@ extension VisualReview {
         if let index = frames.firstIndex(where: { $0.attachment?.id == mark.attachmentId }) {
             inspect(index)
         }
-        annotations.beginNoteEdit(for: .mark(mark.number))
+        edit(mark: mark.number)
     }
 
     func flipPairSide() {

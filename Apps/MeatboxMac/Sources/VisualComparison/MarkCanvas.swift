@@ -29,7 +29,7 @@ struct MarkArea: View {
                       let area = area(drag),
                       let number = review.annotations.placeMark(on: id, area: area)
                 else { return }
-                review.annotations.beginNoteEdit(for: .mark(number))
+                review.edit(mark: number)
             }
     }
 
@@ -69,7 +69,7 @@ struct MarkMarkers: View {
 
     private func marker(_ mark: ImageMark) -> some View {
         MarkerBadge(number: mark.number)
-            .onTapGesture { review.annotations.beginNoteEdit(for: .mark(mark.number)) }
+            .onTapGesture { review.edit(mark: mark.number) }
             .gesture(DragGesture(coordinateSpace: .global).updating($moving) { drag, origin, _ in
                 let start = origin ?? mark.area
                 origin = start
