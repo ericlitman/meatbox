@@ -115,7 +115,7 @@ private func answerRows() throws -> [Row] {
     ]
 }
 
-@Test func `comparison versions`() throws {
+@Test func comparisonVersionsFollowPublishedRedraws() throws {
     for row in try imageRows() + answerRows() {
         let current = try row.current.request()
         let versions = try current.versions(from: row.history.map { try $0.request() } + [current])
@@ -139,7 +139,7 @@ private func answerRows() throws -> [Row] {
 }
 
 @Test(arguments: ["Redrawn", " Redrawn\n", "Moved it", " "], ["Redrawn", nil])
-func `reply text repeats no summary`(reply: String, summary: String?) throws {
+func replyTextRepeatsNoSummary(reply: String, summary: String?) throws {
     let shown = reply == " " || (summary != nil && reply != "Moved it") ? nil : reply
     let clarification = try asked(1, reply: reply)
     let current = try Stored(revision: 2, afters: ["b"], clarifications: [clarification],
