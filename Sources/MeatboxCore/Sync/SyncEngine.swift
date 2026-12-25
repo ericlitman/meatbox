@@ -201,7 +201,7 @@ extension SyncEngine {
             let receipt = try await transport.submit(pending)
             try Task.checkCancellation()
             try commit { next in
-                guard !next.relayed.contains(pending.key) else {
+                guard !next.relayed.contains(pending.key), !pending.isStop else {
                     next.settle(pending, code: nil)
                     return next.refetch()
                 }
@@ -222,14 +222,19 @@ extension SyncEngine {
             try? settleAskBacks()
             return nil
         } catch {
-            guard let (code, winner) = Self.permanentRejection(error) else { throw error }
+            guard let (code, winner) = Self.permanentRejection(error, of: pending)
+            else { throw error }
             try commit { $0.reject(pending, code: code, winner: winner) }
             return error
         }
     }
 
-    static func permanentRejection(_ error: any Error) -> (String, TerminalOutcome?)? {
+    static func permanentRejection(
+        _ error: any Error, of pending: PendingSubmission? = nil
+    ) -> (String, TerminalOutcome?)? {
         switch error {
+        case InboxError.rejected(409, "not_open") where pending?.isStop == true:
+            ("stop_unsupported", nil)
         case let InboxError.conflict(code, _, winner): (code, winner)
         case let InboxError.rejected(status, code)
             where (400 ..< 500).contains(status) && ![401, 408, 429].contains(status):

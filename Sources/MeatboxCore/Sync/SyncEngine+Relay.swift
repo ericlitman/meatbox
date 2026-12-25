@@ -63,6 +63,13 @@ private extension InboxCache {
 }
 
 extension PendingSubmission {
+    var isStop: Bool {
+        if case .stopWaiting = operation {
+            return true
+        }
+        return false
+    }
+
     var hasFiles: Bool {
         answer?.replyAttachments.isEmpty == false || !screenshots.isEmpty
     }

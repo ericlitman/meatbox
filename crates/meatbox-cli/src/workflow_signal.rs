@@ -104,11 +104,16 @@ pub fn validate(
                 .flatten()
                 .find(|entry| entry["questionEventId"] == json!(event.event_id))
                 .ok_or("stale or unauthorized workflow signal")?;
-            if !entry["reply"].is_null() || request["revision"]["state"] != "waitingForReply" {
+            let revision = &request["revision"];
+            if !entry["reply"].is_null()
+                || (revision["state"] != "waitingForReply" && revision["state"] != "open")
+            {
                 return Ok(None);
             }
             entry["question"] == json!(question)
-                && request["revision"]["revision"] == json!(question.base_revision)
+                && revision["revision"]
+                    .as_u64()
+                    .is_some_and(|current| u64::from(question.base_revision) <= current)
         }
         _ => false,
     };

@@ -80,7 +80,7 @@ public enum InboxStatus: String, Codable, Sendable {
         case .correct: return .correction
         case .answer:
             return InteractionKind(request.interaction) == .permission ? .confirmation : .pending
-        case nil: break
+        case .stopWaiting, nil: break
         }
         if revision.state == .answered {
             guard let record = request.recordedAnswer else { return .unavailable }

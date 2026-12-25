@@ -77,7 +77,7 @@ struct SendMarks: View {
                     review.tool = nil
                     review.annotations.endNoteEdit()
                     review.inspecting = false
-                    review.outgoing = marks
+                    review.outgoing = AskBackComposerModel(text: "", marks: marks)
                 }
                 .buttonStyle(ReaderButton(primary: true, height: Appearance.target))
                 .disabled(!ready)

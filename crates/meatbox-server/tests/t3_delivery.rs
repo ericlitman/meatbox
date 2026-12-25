@@ -2329,7 +2329,7 @@ async fn mcp_authoring_revisions_and_replay() {
         update["manifest"]["changeSummary"]
     );
     update["baseRevision"] = json!(3);
-    assert_eq!(f.rpc("revise", update).await["code"], "invalid_request");
+    assert_eq!(f.rpc("revise", update).await["code"], "not_waiting");
 }
 
 #[tokio::test(flavor = "multi_thread")]

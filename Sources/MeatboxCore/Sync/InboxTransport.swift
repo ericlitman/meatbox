@@ -155,15 +155,18 @@ public struct PendingSubmission: Codable, Equatable, Sendable {
         case answer(AnswerSubmission)
         case correct(AnswerCorrection)
         case askBack(ClarificationQuestion, [AttachmentId], IdempotencyKey)
+        case stopWaiting(RequestId, UInt32, IdempotencyKey)
     }
 
     public let operation: Operation
+    public private(set) var goBackTo: UInt32?
 
     public var requestId: RequestId {
         switch operation {
         case let .answer(answer): answer.requestId
         case let .correct(correction): correction.submission.requestId
         case let .askBack(question, _, _): question.requestId
+        case let .stopWaiting(id, _, _): id
         }
     }
 
@@ -171,7 +174,7 @@ public struct PendingSubmission: Codable, Equatable, Sendable {
         switch operation {
         case let .answer(answer): answer.idempotencyKey
         case let .correct(correction): correction.submission.idempotencyKey
-        case let .askBack(_, _, key): key
+        case let .askBack(_, _, key), let .stopWaiting(_, _, key): key
         }
     }
 
@@ -179,7 +182,7 @@ public struct PendingSubmission: Codable, Equatable, Sendable {
         switch operation {
         case .answer: "answer"
         case .correct: "correct"
-        case .askBack: "clarifications"
+        case .askBack, .stopWaiting: "clarifications"
         }
     }
 
@@ -194,7 +197,15 @@ public struct PendingSubmission: Codable, Equatable, Sendable {
             if !anchors.isEmpty {
                 fields["anchors"] = try JSONValue(encoding: anchors)
             }
+            if let goBackTo {
+                fields["goBackTo"] = .number(Decimal(goBackTo))
+            }
             return try encoder.encode(fields)
+        case let .stopWaiting(id, revision, _):
+            return try encoder.encode([
+                "requestId": .string(id.stringValue), "baseRevision": .number(Decimal(revision)),
+                "stopWaiting": .bool(true),
+            ] as [String: JSONValue])
         }
     }
 }
@@ -204,7 +215,7 @@ extension PendingSubmission {
         switch operation {
         case let .answer(value): value.answer
         case let .correct(value): value.submission.answer
-        case .askBack: nil
+        case .askBack, .stopWaiting: nil
         }
     }
 

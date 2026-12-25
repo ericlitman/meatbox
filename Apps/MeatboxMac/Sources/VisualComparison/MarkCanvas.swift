@@ -49,6 +49,10 @@ struct MarkMarkers: View {
     @GestureState private var moving: ImageMark.Area?
 
     var body: some View {
+        let sent = review.sentMarks(on: frame)
+        ForEach(sent.indices, id: \.self) { index in
+            sentMarker(sent[index])
+        }
         ForEach(review.marks(on: frame), id: \.number) { mark in
             if case let .box(box) = mark.area {
                 MarkOutline(box: box, mapper: mapper)
@@ -61,6 +65,21 @@ struct MarkMarkers: View {
             }
         }
         .onChange(of: moving != nil) { _, active in review.zoom.dragging = active }
+    }
+
+    @ViewBuilder private func sentMarker(_ mark: ImageMark) -> some View {
+        if case let .box(box) = mark.area {
+            MarkOutline(box: box, mapper: mapper)
+        }
+        let position = mapper.sourceToViewport(mark.area.anchor)
+        if mapper.viewportToSource(position) != nil {
+            MarkerBadge(number: mark.number)
+                .accessibilityLabel("Sent mark \(mark.number)")
+                .accessibilityValue(mark.note)
+                .position(x: inside(position.horizontal, viewport.width),
+                          y: inside(position.vertical, viewport.height))
+                .allowsHitTesting(false)
+        }
     }
 
     private func inside(_ position: Double, _ length: Double) -> Double {
