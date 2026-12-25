@@ -25,6 +25,9 @@ xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData build
 ```
 
+A change to only agent guides or docs (`.md` files under `.agents/`, `.claude/` or `docs/`, and the
+guide files at the root) runs `git diff --check` and no build, because CI runs the rest.
+
 ## Live proof
 
 Check what you changed, on the surface it changed, once. A Mac change needs no iPhone check, and
