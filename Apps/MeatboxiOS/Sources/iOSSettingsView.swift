@@ -9,12 +9,22 @@ struct IOSSettingsView: View {
     @State private var checking = true
     @State private var showingCode = false
     @State private var health: MeatboxRuntime.LocalHealth?
+    @State private var about = false
 
     var body: some View {
-        if app.interactiveDemo {
-            sampleForm
-        } else {
-            accountForm
+        Group {
+            if app.interactiveDemo {
+                sampleForm
+            } else {
+                accountForm
+            }
+        }
+        .fullScreenCover(isPresented: $about) { AboutView() }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            Button("About Meatbox") { about = true }
         }
     }
 
@@ -36,6 +46,7 @@ struct IOSSettingsView: View {
                 Text("Leaving the sample inbox clears your answers.")
                     .font(.footnote)
             }
+            aboutSection
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -145,6 +156,7 @@ struct IOSSettingsView: View {
                     Button("Remove from this device…", role: .destructive) { removing = current }
                 }.disabled(busy)
             }
+            aboutSection
         }
         .onChange(of: app.accountId) { showingCode = false }
         .sheet(isPresented: $showingCode) {

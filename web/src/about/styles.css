@@ -51,8 +51,8 @@ a:focus-visible {
 }
 button {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: calc(8px + env(safe-area-inset-top));
+  right: calc(8px + env(safe-area-inset-right));
   display: grid;
   place-items: center;
   width: 44px;
@@ -81,9 +81,10 @@ button[hidden],
 }
 .eyes {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  left: calc(50vw - 75vh);
+  width: 150vh;
+  height: 100vh;
   fill: #c6c3b7;
   pointer-events: none;
   transform-origin: 50% 46.5%;
@@ -113,6 +114,14 @@ button[hidden],
 .lit .eyes,
 .dark .eyes {
   display: none;
+}
+@media (max-aspect-ratio: 13/10) {
+  .eyes {
+    top: calc(50vh - 43.4vw);
+    left: -24vw;
+    width: 136.4vw;
+    height: 90.9vw;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .eyes {

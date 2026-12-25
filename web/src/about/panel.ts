@@ -11,6 +11,9 @@ import { pin } from './pin'
 import { createPlate, engraving } from './plate'
 
 export type About = { name: string; version: string; build: string; copyright: string }
+const upright = 1.3
+const uprightSpread = 0.3
+
 type Layers = { form: HTMLElement; plate: HTMLElement; exit: HTMLElement }
 
 function rollVisitor(): Visit | undefined {
@@ -34,10 +37,11 @@ export function createAboutPanel(
   const gaze = createGaze(worker)
   const lights = createLights(office)
   const acceleration = new T.Vector2()
-  const drag = createDrag((ax, az) => {
+  function shove(ax: number, az: number) {
     acceleration.set(ax, az)
     shoveRoom(ax, az)
-  })
+  }
+  const drag = createDrag(shove)
   const pins = [
     pin(layers.form, paperwork.front, page),
     pin(layers.plate, plate.surface, engraving),
@@ -53,9 +57,16 @@ export function createAboutPanel(
     frame(camera) {
       view = camera
       camera.clearViewOffset()
-      camera.fov = 30.5
       camera.position.set(0.5, 1.5, 3.75)
-      camera.lookAt(-0.2, 1.15, -0.4)
+      if (camera.aspect < upright) {
+        camera.fov = T.MathUtils.radToDeg(2 * Math.atan(uprightSpread / camera.aspect))
+        camera.lookAt(-0.05, 1.2, -0.4)
+        sign.hang(-0.62, -0.7)
+      } else {
+        camera.fov = 30.5
+        camera.lookAt(-0.2, 1.15, -0.4)
+        sign.hang(-2.38, -2.2)
+      }
     },
     update(dt) {
       drag.update(dt)
@@ -97,6 +108,7 @@ export function createAboutPanel(
     plateLayout: plate.layout,
     lightExit: sign.light,
     moved: drag.moved,
+    shove,
     lightsOut() {
       lights.cut(clock)
       emitCue('lightsOut')
