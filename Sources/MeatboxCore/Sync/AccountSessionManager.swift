@@ -194,3 +194,97 @@ extension AccountDirectory {
         return saved
     }
 }
+
+#if canImport(Observation)
+    import Observation
+
+    @MainActor @Observable
+    public final class AccountSessionManager {
+        public private(set) var inbox: InboxStore?
+        public private(set) var transport: HTTPInboxTransport?
+        public private(set) var activeTransport: (any InboxTransport)?
+        private let root: URL
+        private let credentials: any CredentialStore
+
+        public init(root: URL, credentials: any CredentialStore) {
+            self.root = root
+            self.credentials = credentials
+        }
+
+        public func activate(
+            _ id: AccountId, endpoint: URL, key: String,
+            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
+        ) async throws {
+            try close()
+            let client = try HTTPInboxTransport(endpoint: endpoint,
+                                                account: AccountDirectory(root: root,
+                                                                          accountId: id),
+                                                publicKeyEd25519: key, credentials: credentials)
+            try await activate(id, transport: client, forgetRelayed: forgetRelayed)
+        }
+
+        public func activate(
+            _ id: AccountId, transport client: any InboxTransport,
+            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
+        ) async throws {
+            try close()
+            let account = AccountDirectory(root: root, accountId: id)
+            let files = try (client as? HTTPInboxTransport).map {
+                try AttachmentStore(transport: $0, byteLimit: .max)
+            }
+            let store = try InboxStore(engine: SyncEngine(account: account, transport: client,
+                                                          forgetRelayed: forgetRelayed),
+                                       attachments: files)
+            transport = client as? HTTPInboxTransport
+            activeTransport = client
+            inbox = store
+            try await store.reload()
+        }
+
+        public func authorize(
+            _ token: String, for id: AccountId, at endpoint: URL, key: String
+        ) throws {
+            try HTTPInboxTransport.authorize(token, at: endpoint, key: key,
+                                             account: AccountDirectory(root: root, accountId: id),
+                                             credentials: credentials)
+        }
+
+        public func recognizes(
+            _ endpoint: URL, for id: AccountId, saved: URL, key: String
+        ) async throws -> Bool {
+            let client = try HTTPInboxTransport(endpoint: saved,
+                                                account: AccountDirectory(
+                                                    root: root,
+                                                    accountId: id
+                                                ),
+                                                publicKeyEd25519: key, credentials: credentials)
+            let current = await client.endpoint
+            await client.stop()
+            return try [saved, current].map(EndpointMigration.normalized)
+                .contains(EndpointMigration.normalized(endpoint))
+        }
+
+        public func close() throws {
+            try inbox?.close()
+            inbox = nil
+            if let transport {
+                Task { await transport.stop() }
+            }
+            transport = nil
+            activeTransport = nil
+        }
+
+        public func revoke(_ id: AccountId) throws {
+            if inbox?.engine.drafts.account.accountId == id {
+                try close()
+            }
+            try credentials.setToken(nil, for: id)
+            let account = AccountDirectory(root: root, accountId: id)
+            try account.invalidate {
+                if FileManager.default.fileExists(atPath: account.directory.path) {
+                    try FileManager.default.removeItem(at: account.directory)
+                }
+            }
+        }
+    }
+#endif

@@ -68,14 +68,9 @@ public struct BackgroundNotificationSync {
                     await (client as? HTTPInboxTransport)?.stop()
                     return .noData
                 }
-                let delivered = await center.delivered()
-                let changes = NotificationPolicyEngine.reconciliation(
-                    cache: cache, freshness: freshness, accountId: saved.id,
-                    delivered: delivered, now: now()
-                )
-                center.remove(changes.remove)
-                if let count = changes.badge {
-                    await center.setBadge(count)
+                await reconcile(cache, freshness: freshness, account: saved.id)
+                await downloadBriefs(from: cache, over: client) {
+                    (try? shouldCommit(saved.id) && isActive()) == true
                 }
                 await (client as? HTTPInboxTransport)?.stop()
                 return .newData
@@ -84,5 +79,30 @@ public struct BackgroundNotificationSync {
                 return .failed
             }
         } catch { return .failed }
+    }
+
+    private func reconcile(
+        _ cache: InboxCache, freshness: SyncFreshness, account: AccountId
+    ) async {
+        let delivered = await center.delivered()
+        let changes = NotificationPolicyEngine.reconciliation(
+            cache: cache, freshness: freshness, accountId: account,
+            delivered: delivered, now: now()
+        )
+        center.remove(changes.remove)
+        if let count = changes.badge {
+            await center.setBadge(count)
+        }
+    }
+
+    private func downloadBriefs(
+        from cache: InboxCache, over client: any InboxTransport, while allowed: () -> Bool
+    ) async {
+        guard let http = client as? HTTPInboxTransport,
+              let store = try? AttachmentStore(transport: http, byteLimit: .max) else { return }
+        for media in cache.waitingBriefs(now: now()) {
+            guard !Task.isCancelled, allowed() else { return }
+            _ = await store.downloadEarly(media)
+        }
     }
 }

@@ -47,12 +47,16 @@ Only a matching, unexpired permission grant authorizes spending.
 1. Pass `context` with `environmentId`, `threadId` and the T3 `projectId` when available. If
    missing, use `t3_environment_read {}` and `t3_thread_list { "limit": 1 }`, and verify the
    thread matches this conversation. Call `context` to resolve the project.
+   `context.projectId` is always this thread's own T3 project, and the card goes to its Meatbox
+   project by default. To file the card elsewhere, set `project` to any Meatbox project that is
+   connected to this T3 installation.
 2. Attach local files with [`prepare_upload`](references/t3.md#attach-local-files).
 3. Run `check`. Fix every issue until `pass` is true, review each warning and recheck edits.
    `routeReady: false` means the request will stage.
 4. Call `ask` with the checked manifest and a stable `idempotencyKey`.
 5. If the request is `staged`, the owner cannot see it yet.
-   [Connect its return route](references/t3.md#connect-a-staged-request).
+   [Connect its return route](references/t3.md#connect-a-staged-request). If a call is refused,
+   follow the `fix` in the error. See [refusals](references/t3.md#refusals).
 
 Use [`revise` or `cancel`](references/formats.md#http-mcp) when a request changes or no longer
 applies. If the MCP tools are unavailable, run `meatbox ask --file request.json` without `--poll`

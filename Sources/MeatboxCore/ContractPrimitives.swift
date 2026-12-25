@@ -180,7 +180,7 @@ public struct CurrencyCode: ContractString {
     }
 }
 
-public struct MediaCount: Codable, Equatable, Sendable {
+public struct MediaCount: Codable, Hashable, Sendable {
     public let value: UInt64
 
     public init(from decoder: Decoder) throws {

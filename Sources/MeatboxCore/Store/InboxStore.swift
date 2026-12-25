@@ -17,9 +17,11 @@
         public private(set) var editOwners: [RequestId: UUID] = [:]
         public let engine: SyncEngine
         public let persistSummaries: Bool
+        public let attachments: AttachmentStore?
         public private(set) var savedSummaries: [String: CachedSummary]
         private var active = true
         private var deadlineTask: Task<Void, Never>?
+        private var earlyBriefs: Task<Void, Never>?
 
         private func scheduleDeadline() {
             deadlineTask?.cancel()
@@ -32,9 +34,12 @@
             }
         }
 
-        public init(engine: SyncEngine, persistSummaries: Bool = true) {
+        public init(
+            engine: SyncEngine, persistSummaries: Bool = true, attachments: AttachmentStore? = nil
+        ) {
             self.engine = engine
             self.persistSummaries = persistSummaries
+            self.attachments = attachments
             savedSummaries = persistSummaries ? engine.drafts.account.loadSummaries() : [:]
             engine.drafts.observe(self)
             Task { [weak self] in
@@ -231,6 +236,7 @@
                 }
                 try await reload()
                 lastRefresh = Date()
+                startEarlyBriefs()
             }
             activeRefresh = task
             try await task.value
@@ -242,6 +248,8 @@
             activeRefresh?.cancel()
             activeRefresh = nil
             deadlineTask?.cancel()
+            earlyBriefs?.cancel()
+            earlyBriefs = nil
             cache = InboxCache()
             freshness = .unavailable
             failure = nil
@@ -256,6 +264,34 @@
     }
 
     extension InboxStore {
+        private func startEarlyBriefs() {
+            guard active, let attachments, earlyBriefs == nil,
+                  waitingBrief(besides: []) != nil else { return }
+            earlyBriefs = Task { [weak self] in
+                defer { self?.earlyBriefs = nil }
+                var tried: Set<PresentMedia> = []
+                while !Task.isCancelled, let media = self?.waitingBrief(besides: tried) {
+                    let completed = await attachments.downloadEarly(media)
+                    if completed {
+                        tried.insert(media)
+                    }
+                }
+            }
+        }
+
+        private func waitingBrief(besides tried: Set<PresentMedia>) -> PresentMedia? {
+            cache.waitingBriefs().first { !tried.contains($0) }
+        }
+
+        public func waitForEarlyBriefs() async {
+            guard let earlyBriefs else { return }
+            await withTaskCancellationHandler {
+                await earlyBriefs.value
+            } onCancel: {
+                earlyBriefs.cancel()
+            }
+        }
+
         public func draftNotice(for id: RequestId) -> DraftNotice? {
             draftNotices[id]
         }
@@ -303,92 +339,6 @@
 
         public func flushPendingDrafts() {
             Task { [engine] in await engine.draftSync?.flushAllPending() }
-        }
-    }
-
-    @MainActor @Observable
-    public final class AccountSessionManager {
-        public private(set) var inbox: InboxStore?
-        public private(set) var transport: HTTPInboxTransport?
-        public private(set) var activeTransport: (any InboxTransport)?
-        private let root: URL
-        private let credentials: any CredentialStore
-
-        public init(root: URL, credentials: any CredentialStore) {
-            self.root = root
-            self.credentials = credentials
-        }
-
-        public func activate(
-            _ id: AccountId, endpoint: URL, key: String,
-            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
-        ) async throws {
-            try close()
-            let client = try HTTPInboxTransport(endpoint: endpoint,
-                                                account: AccountDirectory(root: root,
-                                                                          accountId: id),
-                                                publicKeyEd25519: key, credentials: credentials)
-            try await activate(id, transport: client, forgetRelayed: forgetRelayed)
-        }
-
-        public func activate(
-            _ id: AccountId, transport client: any InboxTransport,
-            forgetRelayed: (@Sendable (IdempotencyKey) async throws -> Void)? = nil
-        ) async throws {
-            try close()
-            let account = AccountDirectory(root: root, accountId: id)
-            let store = try InboxStore(engine: SyncEngine(account: account, transport: client,
-                                                          forgetRelayed: forgetRelayed))
-            transport = client as? HTTPInboxTransport
-            activeTransport = client
-            inbox = store
-            try await store.reload()
-        }
-
-        public func authorize(
-            _ token: String, for id: AccountId, at endpoint: URL, key: String
-        ) throws {
-            try HTTPInboxTransport.authorize(token, at: endpoint, key: key,
-                                             account: AccountDirectory(root: root, accountId: id),
-                                             credentials: credentials)
-        }
-
-        public func recognizes(
-            _ endpoint: URL, for id: AccountId, saved: URL, key: String
-        ) async throws -> Bool {
-            let client = try HTTPInboxTransport(endpoint: saved,
-                                                account: AccountDirectory(
-                                                    root: root,
-                                                    accountId: id
-                                                ),
-                                                publicKeyEd25519: key, credentials: credentials)
-            let current = await client.endpoint
-            await client.stop()
-            return try [saved, current].map(EndpointMigration.normalized)
-                .contains(EndpointMigration.normalized(endpoint))
-        }
-
-        public func close() throws {
-            try inbox?.close()
-            inbox = nil
-            if let transport {
-                Task { await transport.stop() }
-            }
-            transport = nil
-            activeTransport = nil
-        }
-
-        public func revoke(_ id: AccountId) throws {
-            if inbox?.engine.drafts.account.accountId == id {
-                try close()
-            }
-            try credentials.setToken(nil, for: id)
-            let account = AccountDirectory(root: root, accountId: id)
-            try account.invalidate {
-                if FileManager.default.fileExists(atPath: account.directory.path) {
-                    try FileManager.default.removeItem(at: account.directory)
-                }
-            }
         }
     }
 #endif

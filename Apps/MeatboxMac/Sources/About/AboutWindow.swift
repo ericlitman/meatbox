@@ -4,9 +4,8 @@ import WebKit
 @MainActor
 final class AboutWindow: NSObject {
     private var window: NSWindow?
-    private var room: RoomView?
-    private var admitted = false
-    private var loaded = false
+    private var room: AboutRoom?
+    private var view: RoomView?
     private var closing: Task<Void, any Error>?
 
     var isKey: Bool {
@@ -41,58 +40,39 @@ final class AboutWindow: NSObject {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
-        let room = RoomView(frame: NSRect(x: 0, y: 0, width: 720, height: 480),
-                            configuration: configuration())
-        room.navigationDelegate = self
-        room.allowsLinkPreview = false
-        room.alphaValue = 0
-        window.contentView = room
-        window.center()
-        self.window = window
-        self.room = room
-        if let page = Bundle.main.url(forResource: "About", withExtension: "html") {
-            room.loadFileURL(page, allowingReadAccessTo: page)
-        }
-    }
-
-    private func configuration() -> WKWebViewConfiguration {
-        let configuration = WKWebViewConfiguration()
-        configuration.mediaTypesRequiringUserActionForPlayback = []
+        let configuration = AboutRoom.configuration()
         configuration.preferences.tabFocusesLinks = true
-        let info = Bundle.main.infoDictionary ?? [:]
-        let about = [
-            "name": "CFBundleDisplayName", "version": "CFBundleShortVersionString",
-            "build": "CFBundleVersion", "copyright": "NSHumanReadableCopyright",
-        ].mapValues { info[$0] as? String ?? "" }
-        guard let json = try? JSONEncoder().encode(about),
-              let object = String(bytes: json, encoding: .utf8) else { return configuration }
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: """
-            window.meatboxAbout = \(object)
-            addEventListener('contextmenu', event => event.preventDefault())
-            """,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true
-        ))
-        return configuration
+        let view = RoomView(frame: NSRect(x: 0, y: 0, width: 720, height: 480),
+                            configuration: configuration)
+        view.alphaValue = 0
+        window.contentView = view
+        window.center()
+        let room = AboutRoom(show: { [weak view] in view?.alphaValue = $0 ? 1 : 0 },
+                             visit: { NSWorkspace.shared.open($0) })
+        self.window = window
+        self.view = view
+        self.room = room
+        room.open(in: view)
     }
 }
 
 extension AboutWindow: NSWindowDelegate {
     func windowDidMove(_: Notification) {
-        guard loaded, let window, let top = NSScreen.screens.first?.frame.maxY else { return }
+        guard room?.loaded == true, let window,
+              let top = NSScreen.screens.first?.frame.maxY else { return }
         let time = ProcessInfo.processInfo.systemUptime * 1000
-        room?.evaluateJavaScript(
+        view?.evaluateJavaScript(
             "window.meatboxRoom.moved(\(window.frame.minX), \(top - window.frame.maxY), \(time))",
             completionHandler: nil
         )
     }
 
     func windowShouldClose(_: NSWindow) -> Bool {
-        guard loaded, closing == nil,
+        guard let room, let view, room.loaded, closing == nil,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return true }
-        room?.evaluateJavaScript("window.meatboxRoom.lightsOut()", completionHandler: nil)
+        room.turnLightsOut(in: view)
         closing = Task { [weak window] in
-            try await Task.sleep(for: .milliseconds(900))
+            try await Task.sleep(for: AboutRoom.lightsOut)
             window?.close()
         }
         return false
@@ -101,41 +81,10 @@ extension AboutWindow: NSWindowDelegate {
     func windowWillClose(_: Notification) {
         closing?.cancel()
         closing = nil
-        admitted = false
-        loaded = false
         room = nil
+        view = nil
         window?.contentView = nil
         window = nil
-    }
-}
-
-extension AboutWindow: WKNavigationDelegate {
-    func webView(
-        _: WKWebView, decidePolicyFor action: WKNavigationAction
-    ) async -> WKNavigationActionPolicy {
-        if !admitted {
-            admitted = true
-            return .allow
-        }
-        guard action.navigationType == .linkActivated, let url = action.request.url,
-              url.scheme == "https", url.host() == "meatbox.app" else { return .cancel }
-        NSWorkspace.shared.open(url)
-        return .cancel
-    }
-
-    func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
-        loaded = true
-        Task {
-            _ = try? await webView.callAsyncJavaScript(
-                "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
-                contentWorld: .defaultClient
-            )
-            webView.alphaValue = 1
-        }
-    }
-
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
-        loaded = false
     }
 }
 

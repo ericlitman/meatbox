@@ -75,6 +75,20 @@ impl Error {
             json!({"issues":issues}),
         )
     }
+    fn with_fix(status: StatusCode, code: &'static str, fix: &'static str) -> Self {
+        Self::new(status, code).attach_fix(fix)
+    }
+    fn attach_fix(mut self, fix: &'static str) -> Self {
+        if self.2["fix"].is_null() {
+            self.2["fix"] = json!(fix);
+        }
+        self
+    }
+    fn body(self) -> Value {
+        let mut data = self.2;
+        data["code"] = json!(self.1);
+        data
+    }
 }
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
@@ -90,9 +104,7 @@ const INTERNAL: Error = Error::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let mut data = self.2;
-        data["code"] = json!(self.1);
-        (self.0, Json(data)).into_response()
+        (self.0, Json(self.body())).into_response()
     }
 }
 
@@ -395,6 +407,19 @@ impl FromRequestParts<App> for Auth {
 }
 
 impl Auth {
+    async fn has_t3_grant(&self) -> Result<bool> {
+        let auth = self.clone();
+        tokio::task::spawn_blocking(move || {
+            auth.db.run(Access::Read, |conn, account| {
+                credentials::authenticate(conn, account, &auth.headers)?;
+                Ok(((), false))
+            })?;
+            Ok(auth.db.has_t3_grant())
+        })
+        .await
+        .map_err(|_| INTERNAL)?
+    }
+
     async fn run<F>(self, action: F) -> Result<Response>
     where
         F: FnOnce(&Connection, &Account, &Credential) -> Result<Response> + Send + 'static,
