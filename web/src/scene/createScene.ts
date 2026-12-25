@@ -246,8 +246,19 @@ export function createScene(
     simulate(1.78)
     clock.setClock(20, 48)
   }
+  function followScale() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener(
+      'change',
+      () => {
+        resize()
+        followScale()
+      },
+      { once: true },
+    )
+  }
   function start() {
     resize()
+    followScale()
     playback()
     document.addEventListener('visibilitychange', playback)
     motion.addEventListener('change', playback)

@@ -37,7 +37,7 @@ const thigh = {
 type Side = keyof typeof edge
 type Ride = 'seated' | 'thrown' | 'gone' | 'returning'
 
-export const stampAtRest = (pose: Pose) => pose.depth === 0 && pose.stamp[1] <= pageY
+export const stampAtRest = (pose: Pose) => pose.depth === 0 && pose.stamp[1] - pageY < 1e-6
 
 const handsFree = (pose: Pose) => pose.palmUp === 0 && pose.drawer === 0 && stampAtRest(pose)
 
