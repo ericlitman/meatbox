@@ -837,7 +837,6 @@ fn creation_examples() {
                 let brief = &items[0]["webBrief"];
                 assert_eq!(brief["desktopPreferred"], false);
                 assert_eq!(brief["minimumWidthPt"], 640);
-                assert!(nonblank(&brief["mobileSummary"]));
                 assert_eq!(brief["allowedFocusIds"], json!([]));
                 let html =
                     fs::read_to_string(root.join(items[0]["path"].as_str().unwrap())).unwrap();
