@@ -14,7 +14,7 @@ This directory is the maintained source for verifying user-facing behavior in `M
 
 - Start each recipe from the baseline state unless its preconditions specify a clean or stubbed server state.
 - Prefer Accessibility roles, accessible labels, and documented keyboard shortcuts (`Cmd+N`, `Cmd+,`, `Cmd+F`, `Cmd+R`, `Escape`, `Up`/`Down`/`Return`) over screen coordinates.
-- Run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. The two-minute healthy phase includes a disposable submission and setup navigation. A separate recovery test runs automatically after readback and teardown.
+- For the verifier-only pre-PR smoke test required by `AGENTS.md` (Mac UI, sync, or local-service lifecycle changes), run `scripts/bombadil-mac.sh --disposable-account --duration 2m --run-limit 60s --out <output-dir>`. Builders leave this pass to the verifier (see [Who checks what](../SKILL.md#who-checks-what)). The two-minute healthy phase includes a disposable submission and setup navigation. A separate recovery test runs automatically after readback and teardown.
 - Run CLI checks against the embedded helper (`Meatbox.app/Contents/Helpers/meatbox`) or built `target/debug/meatbox` with `MEATBOX_TOKEN`, `MEATBOX_URL`, and `MEATBOX_STATE_DIR` unset unless the recipe explicitly sets an isolated temp server.
 - Keep proof artifacts in `<output-dir>` outside the repository. Cleanup removes processes and scratch state, never proof artifacts.
 
