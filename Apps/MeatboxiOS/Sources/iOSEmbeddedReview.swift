@@ -47,7 +47,7 @@ extension IOSRequestReaderView {
             DeviceCheckiOSFooterView(request: request, session: session, inline: inline,
                                      allowLiveActivity: allowLiveActivity,
                                      correcting: $correcting, sending: $sending,
-                                     disposition: $buildDisposition,
+                                     disposition: $buildDisposition, message: $buildMessage,
                                      submit: { try await settle($0, for: target,
                                                                 correcting: replacing) })
         } else {

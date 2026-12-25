@@ -69,6 +69,14 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         document.selectedChoiceId = target
     }
 
+    public mutating func useRequiredBuild(from source: String) {
+        if normalize(source).utf8.elementsEqual(spec.requiredBuild.utf8) {
+            correct(source, to: spec.requiredBuild)
+        } else {
+            observe(spec.requiredBuild)
+        }
+    }
+
     private func normalize(_ build: String) -> String {
         let trimmed = build.trimmingWhitespace
         return trimmed.utf8.elementsEqual(spec.requiredBuild.trimmingWhitespace.utf8)
@@ -155,8 +163,22 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         build: String,
         check: String
     ) {
-        guard result(for: check, build: build).screenshot?.digest == digest else { return }
-        edit(check, build: build) { entry, _ in entry.attachmentId = attachment }
+        let builds = result(for: check, build: build).screenshot?.digest == digest
+            ? [build] : buildsAwaitingUpload(of: digest, for: check)
+        for build in builds {
+            edit(check, build: build) { entry, _ in entry.attachmentId = attachment }
+        }
+    }
+
+    private func buildsAwaitingUpload(of digest: ContentDigest, for check: String) -> [String] {
+        document.items.compactMap { item in
+            guard item.itemId.utf8.elementsEqual(check.utf8),
+                  let entry = document.payload(CheckEntry.self, item: check,
+                                               digest: item.attachmentDigest),
+                  entry.screenshot?.digest == digest, entry.attachmentId == nil
+            else { return nil }
+            return entry.build
+        }
     }
 
     public func answer(_ disposition: Disposition) -> BuildAnswer? {

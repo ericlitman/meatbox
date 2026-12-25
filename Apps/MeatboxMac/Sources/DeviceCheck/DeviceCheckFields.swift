@@ -62,7 +62,7 @@ struct BuildEntry: View {
     }
 
     @ViewBuilder private var mismatch: some View {
-        let required = engine.spec.requiredBuild
+        let (source, required) = (engine.observedBuild, engine.spec.requiredBuild)
         let plain = !palette.coloredStatus || contrast == .increased
         Label {
             Text(verbatim: "Required \(required)").monospacedDigit()
@@ -73,8 +73,10 @@ struct BuildEntry: View {
         .foregroundStyle(plain ? palette.text : palette.attention)
         .frame(maxWidth: .infinity, alignment: .leading)
         if writable {
-            Button { edit { $0.observe(required) } } label: { Text(verbatim: "Use \(required)") }
-                .buttonStyle(ReaderButton())
+            Button { edit { $0.useRequiredBuild(from: source) } } label: {
+                Text(verbatim: "Use \(required)")
+            }
+            .buttonStyle(ReaderButton())
         }
     }
 }

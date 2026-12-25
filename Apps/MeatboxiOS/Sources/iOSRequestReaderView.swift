@@ -21,6 +21,7 @@ struct IOSRequestReaderView: View {
     @State private var noteFocused = false
     @State var sending = false
     @State var buildDisposition: Disposition?
+    @State var buildMessage: String?
     @State private var snoozing = false
     @State private var expired = false
     @State private var refreshes = 0

@@ -72,6 +72,20 @@ private func untrimmedDraftMovesToRequired(_ spec: BuildCheckSpec, _ blank: Draf
         && engine.result(for: "map").status == .pass
 }
 
+private func useRequiredMovesOnlyWhitespaceMatch(
+    _ spec: BuildCheckSpec, _ blank: DraftDocument
+) -> Bool {
+    [("12.4 ", CheckStatus.pass), ("12.5", .untouched)].allSatisfy { source, expected in
+        var saved = blank
+        saved.observedBuild = source
+        var engine = DeviceCheckEngine(spec: spec, document: saved)
+        engine.mark("map", .pass, on: source)
+        engine.useRequiredBuild(from: source)
+        return engine.observesRequiredBuild && engine.result(for: "map").status == expected
+            && engine.hasRecordedResults(for: source) == (expected == .untouched)
+    }
+}
+
 @Test func buildTransitions() throws {
     let request = try buildRequest()
     let spec = build("12.4")
@@ -113,6 +127,7 @@ private func untrimmedDraftMovesToRequired(_ spec: BuildCheckSpec, _ blank: Draf
                 engine.observe("12.4")
             case 11:
                 try context.assert(untrimmedDraftMovesToRequired(spec, blank(request)))
+                try context.assert(useRequiredMovesOnlyWhitespaceMatch(spec, blank(request)))
             default:
                 try context.assert(engine.spec.testFlightLink?.scheme == "https")
             }
@@ -197,6 +212,15 @@ private func untrimmedDraftMovesToRequired(_ spec: BuildCheckSpec, _ blank: Draf
     let digest = try ContentDigest("sha256:" + String(repeating: "b", count: 64))
     engine.screenshot(PresentMedia(digest: digest, byteSize: MediaCount(milliseconds: 3)),
                       for: "map", on: "12.4")
+    var corrected = engine
+    corrected.correct("12.4", to: "12.5")
+    var removed = corrected
+    removed.removeScreenshot(digest, for: "map", on: "12.5")
+    try corrected.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
+    #expect(try corrected.result(for: "map").attachmentId == AttachmentId("shot"))
+    #expect(!corrected.hasRecordedResults(for: "12.4"))
+    try removed.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
+    #expect(!removed.hasRecordedResults(for: "12.4") && !removed.hasRecordedResults(for: "12.5"))
     engine.observe("12.5")
     try engine.uploaded(AttachmentId("shot"), digest: digest, build: "12.4", check: "map")
     #expect(try engine.result(for: "map", build: "12.4").attachmentId == AttachmentId("shot"))

@@ -116,8 +116,8 @@ struct DeviceCheckiOSFooterView: View {
     @Binding var correcting: Bool
     @Binding var sending: Bool
     @Binding var disposition: Disposition?
+    @Binding var message: String?
     let submit: @MainActor (AnswerPayload) async throws -> Bool
-    @State private var message: String?
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var size
 
@@ -144,8 +144,11 @@ struct DeviceCheckiOSFooterView: View {
             if correcting {
                 DispositionPicker(disposition: $disposition)
                 row {
-                    Button("Cancel") { correcting = false }
-                        .buttonStyle(ReaderButton(link: true))
+                    Button("Cancel") {
+                        message = nil
+                        correcting = false
+                    }
+                    .buttonStyle(ReaderButton(link: true))
                     send("Update answer", disposition, engine)
                         .buttonStyle(ReaderButton(primary: true))
                 }
