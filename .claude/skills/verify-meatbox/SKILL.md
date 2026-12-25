@@ -1,38 +1,39 @@
 ---
 name: verify-meatbox
-description: "Verify the Meatbox macOS app and local service end to end using Bombadil macOS fuzzing and CLI proofs. Use when checking Mac UI startup, inbox sync, search, filters, decision cards, settings, local service lifecycle, or running pre-PR and pre-release macOS verification."
+description: "Verify the Meatbox macOS app and local service end to end using Bombadil macOS fuzzing and CLI proofs. Use when checking Mac UI startup, inbox sync, search, filters, decision cards, settings, local service lifecycle, checking the flow a ticket changed, or running the nightly or release smoke test."
 ---
 
 # Verify Meatbox
 
-Use `scripts/bombadil-mac.sh --fixtures` for isolated decision cards. Use `--disposable-account`
-on a disposable macOS test account for the real local service and recovery checks. Read [`features/README.md`](./features/README.md) before verifying an individual feature.
+For a ticket, start with [Ticket checks](#ticket-checks). The feature steps are in
+[`features/README.md`](./features/README.md) and the simulator steps are in [`ios.md`](./ios.md).
 
-For simulator checks, use the [iOS guide](./ios.md).
+The `scripts/bombadil-mac.sh` campaigns below cover the whole app, for a release, a nightly run or
+a ticket that changes the smoke test. `--fixtures` drives isolated decision cards.
+`--disposable-account` drives the real local service and recovery on a disposable macOS test
+account.
 
-## Who checks what
+## Ticket checks
 
-- **Builder (implementation, build, or fix lane):** exercise the changed flow once, live, on the
-  cheapest surface that shows it. Leave verification scripts, `bombadil-mac.sh`, `bombadil-ios.sh`,
-  device runners, the random macOS smoke test, and any device matrix to the verifier. No device
-  matrix.
-- **Verifier (independent verification lane):** own the full live proof on every surface that the
-  change touches, and only those. Only the verifier runs the two-minute random macOS smoke test
-  required by `AGENTS.md`; any brief line naming a smoke-test host only names where the verifier
-  runs it.
-- **Gate:** runs once per commit. The builder still runs the Gate as its brief directs. When the
-  brief says the workflow passed it on this commit, the verifier does not run it again, though it
-  may run one focused test to prove a finding.
-- **Real iPhone:** use only for what the simulator cannot prove (push, iCloud, signed entitlements,
-  real gestures, or performance), or when the ticket asks for it. Start that run first and run the
-  other checks while it waits. For ordinary iPhone changes, use the [iOS guide](./ios.md).
-- **Compatibility with an older release:** check only when the ticket asks for it or the changed
-  code touches the wire contract.
-- **Connection details walk:** required only for changes to pairing, the server, or those Settings
-  screens.
+[Live proof](../../../.agents/run-these.md#live-proof) says who checks what. Drive only the changed
+flow, by hand. The files in [`features/`](./features/README.md#features) give expected results.
 
-[Live proof](../../../.agents/run-these.md#live-proof) lists the verifier checks for each kind of
-change.
+- **How Inbox, decision cards or the notch look and behave:** launch the app with
+  `--demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"`. This uses canned data and
+  contacts no server.
+- **Anything that reaches a server, and every other screen**, such as sending, sync, settings,
+  accounts and pairing: launch the app normally. On a Mac, use the
+  [disposable account](#disposable-account-launch-and-isolation) with no Meatbox running. On an
+  iPhone simulator, pair with the throwaway server below.
+- **Server and CLI:** start a throwaway server from the repository root with a new private
+  directory as its state, then call what changed.
+  `MEATBOX_STATE_DIR=<empty-dir> cargo run -p meatbox-cli -- serve --bind 127.0.0.1:17420 --bootstrap-owner`
+  prints a `MEATBOX_TOKEN` to use with `MEATBOX_URL=http://127.0.0.1:17420`. Never use the default
+  state directory on a host with a real Meatbox setup.
+- **Push, iCloud and signing:** use a signed build on a real iPhone.
+
+The fuzz campaigns below cover the whole app. Run them nightly, at release, or for a ticket that
+changes them.
 
 Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
 with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`
@@ -136,7 +137,7 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 `MeatboxMac` stores per-user state in `UserDefaults` under the bundle's `CFBundleIdentifier` (`com.meatbox.mac` for the default build), `~/.meatbox`, and `~/Library/Application Support/Meatbox`. Two GUI instances cannot run side by side under the same macOS user.
 
-- Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account or any host whose `~/.meatbox` holds a real publisher profile. Build release `meatbox-cli` and unsigned `MeatboxMac` on `<build-host>`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `<test-host>`, and pass `--app <path/to/Meatbox.app>` and `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` under `caffeinate -u -i -d -s` so the display stays unlocked during the run.
+- Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account, or on any host whose `~/.meatbox` or `com.meatbox.mac` defaults belong to a real Meatbox setup or hold a real publisher profile. Never pass `--disposable-account` on such a host. Build release `meatbox-cli` and unsigned `MeatboxMac` on `<build-host>`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `<test-host>`, and pass `--app <path/to/Meatbox.app>` and `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` under `caffeinate -u -i -d -s` so the display stays unlocked during the run.
 - Pass `--disposable-account` to `scripts/bombadil-mac.sh`. The script refuses to launch without it and refuses to start if `Meatbox`, `meatbox serve`, or any port `7420` listener is already active. It checks again after the build, before it launches anything.
 - Run every check on `<test-host>`, including checks you drive by hand, as `test-mac-run <test-host> <label> -- <command>`. It waits for the turn, so add no retry loop. The turn ends with its caller, so keep the caller running until the check is done.
 - Copy scripts to `<test-host>` first, because the command's stdin is `/dev/null`. Put synced apps under `/tmp`, where the next turn clears what a killed one left running.
@@ -152,20 +153,11 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 
 The driver enables web accessibility. `--duration` covers healthy fuzzing only. One separate 20-second stale-server test follows.
 
-For Mac UI, sync, or local-service lifecycle changes (per `AGENTS.md`), the verifier runs the pre-PR smoke pass with two minutes of healthy fuzzing and a 60-second run limit.
+The smoke test is two minutes of healthy fuzzing with a 60-second run limit, with pre- and post-run `--doctor` checks. Run it at release, or for a ticket that changes the smoke test.
 
 ```sh
 scripts/bombadil-mac.sh --disposable-account \
   --duration 2m \
-  --run-limit 60s \
-  --out <output-dir>
-```
-
-Run a pre-release pass with ten minutes of healthy fuzzing and a 60-second run limit.
-
-```sh
-scripts/bombadil-mac.sh --disposable-account \
-  --duration 10m \
   --run-limit 60s \
   --out <output-dir>
 ```
@@ -225,7 +217,7 @@ Use the [feature map](./features/README.md) for individual checks and manual pai
 
 ## Local service evidence
 
-Save proof artifacts outside the repository (`--out <output-dir>` or the default unique `${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX` directory). A complete proof includes:
+Save proof artifacts outside the repository (`--out <output-dir>` or the default unique `${TMPDIR:-/tmp}/meatbox-bombadil.XXXXXX` directory). A complete campaign proof includes:
 
 - The exact command and exit status from `scripts/bombadil-mac.sh`.
 - `summary.txt` with nonzero states, zero violations and all coverage flags set to `yes`. Missing coverage, unreadable traces, a failed readback or a surviving process fails the campaign.

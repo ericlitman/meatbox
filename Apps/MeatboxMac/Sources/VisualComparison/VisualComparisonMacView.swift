@@ -125,6 +125,12 @@ struct PlatformComparison: View {
             guard heavyAttachmentsReady, !review.inspecting else { return }
             await review.prepare(visibleFrames)
         }
+        .onChange(of: flipping, initial: true) {
+            review.sideBySide = !flipping
+            if review.earlierOnScreen != nil {
+                review.tool = nil
+            }
+        }
         .onChange(of: flipping) {
             review.annotations.endNoteEdit()
             review.peek(false)

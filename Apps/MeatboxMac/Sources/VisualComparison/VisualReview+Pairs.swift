@@ -54,7 +54,7 @@ extension VisualReview {
     }
 
     var canMark: Bool {
-        offersMarks && versions.earlier == nil
+        offersMarks && earlierOnScreen == nil
     }
 
     func takesMarks(_ frame: VisualFrame) -> Bool {
@@ -62,7 +62,7 @@ extension VisualReview {
     }
 
     func marks(on frame: VisualFrame) -> [ImageMark] {
-        guard versions.earlier == nil, let id = frame.attachment?.id, let media = frame.media
+        guard earlierOnScreen == nil, let id = frame.attachment?.id, let media = frame.media
         else { return [] }
         return annotations.marks(for: id, digest: media.digest)
     }
@@ -98,6 +98,9 @@ extension VisualReview {
     func showSide(_ index: Int) {
         guard isPairFlipMode, frames.indices.contains(index) else { return }
         inspect(index)
+        if earlierOnScreen != nil {
+            tool = nil
+        }
         if let position = pairPosition {
             let name = pair?.name ?? "Pair"
             let place = "\(position.index) of \(position.total)"

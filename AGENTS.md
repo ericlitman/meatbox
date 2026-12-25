@@ -8,4 +8,3 @@
 - Code is written and reviewed against `CODING_STANDARDS.md`. `REVIEW.md` records what a reviewer cannot see in a diff.
 - Follow `.agents/run-these.md` for setup, checks and live proof.
 - Follow `.agents/babysit-pr.md` for PR checks, findings and service operations.
-- For Mac UI, sync, or local-service lifecycle changes, run the `verify-meatbox` two-minute Bombadil macOS smoke pass against the PR head on a dedicated disposable macOS test host before opening or closing the PR. Record the result with the PR evidence.

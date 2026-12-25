@@ -20,6 +20,24 @@ Check the runner's device and port before starting. WDA status alone cannot iden
 The default WDA URL is `http://127.0.0.1:8100`. Pass `--wda-url` for another endpoint.
 The driver uses port 9100 on the same host for MJPEG unless you pass `--mjpeg-url`.
 
+## Ticket check
+
+Build `MeatboxiOS` for the leased simulator and install it. The launch below uses canned
+data. When the change reaches a server or is on another screen, leave out `--demo-fixtures` and
+pair with the throwaway server from [Ticket checks](./SKILL.md#ticket-checks). Drive only the
+changed flow.
+
+```sh
+xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
+  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DerivedData build
+xcrun simctl install "$UDID" DerivedData/Build/Products/Debug-iphonesimulator/MeatboxiOS.app
+xcrun simctl launch "$UDID" com.meatbox.ios \
+  --demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"
+```
+
+This needs no Bombadil or WebDriverAgent. The fixture and live campaigns below are not ticket
+checks.
+
 ## Doctor
 
 Run from the repository root. Omit `--udid` only when exactly one iOS simulator is booted.
