@@ -1718,7 +1718,6 @@ async fn mcp_authoring_contract() {
         for (field, description) in [
             ("desktopPreferred", "iOS renders HTML briefs directly"),
             ("minimumWidthPt", "Mac cards and inspector sheets"),
-            ("mobileSummary", "exceeds the 8 MiB mobile limit"),
         ] {
             assert!(brief[field]["description"]
                 .as_str()
@@ -1735,7 +1734,7 @@ async fn mcp_authoring_contract() {
             "array"
         );
         let brief_description = attachment["webBrief"]["description"].as_str().unwrap();
-        for phrase in ["http", "file", "relative", "HTTPS", "comparisons", "8 MiB"] {
+        for phrase in ["http", "file", "relative", "HTTPS", "comparisons"] {
             assert!(brief_description.contains(phrase), "{brief_description}");
         }
         let comparisons_description = interaction["comparisonManifest"]["description"]

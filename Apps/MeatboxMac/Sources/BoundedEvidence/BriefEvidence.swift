@@ -28,7 +28,6 @@ struct BriefEvidence: View {
     @State private var retries = 0
     #if os(iOS)
         @Environment(\.briefContexts) private var contexts
-        @State private var tooLarge = false
 
         private var accepted: Binding<WebBridgeProposal?> {
             contexts?[item.contentKey] ?? $context
@@ -73,16 +72,7 @@ struct BriefEvidence: View {
                 EvidenceProblem(item: item, blind: request.blinded,
                                 message: request.blinded ? "Missing evidence" : reason.reason)
             } else {
-                #if os(iOS)
-                    if tooLarge {
-                        EvidenceProblem(item: item, blind: request.blinded,
-                                        message: "Brief exceeds the 8 MiB limit.")
-                    } else {
-                        EvidenceLoading(item: item, blind: request.blinded)
-                    }
-                #else
-                    EvidenceLoading(item: item, blind: request.blinded)
-                #endif
+                EvidenceLoading(item: item, blind: request.blinded)
             }
         }
         .onChange(of: expanded) {
@@ -104,28 +94,14 @@ struct BriefEvidence: View {
         context = nil
         failed = false
         policy = nil
-        #if os(iOS)
-            tooLarge = false
-        #endif
         guard case .present = item.availability else { return }
-        #if os(iOS)
-            let limit = WebBriefPolicy.mobileByteLimit
-        #else
-            let limit = UInt64.max
-        #endif
         do {
             guard let files else { throw InboxError.invalidMedia }
-            let loaded = try await files.brief(for: item, request: request, byteLimit: limit)
+            let loaded = try await files.brief(for: item, request: request)
             guard !Task.isCancelled else { return }
             policy = loaded
         } catch {
             guard !Task.isCancelled else { return }
-            #if os(iOS)
-                if case WebBriefPolicy.Failure.tooLarge = error {
-                    tooLarge = true
-                    return
-                }
-            #endif
             failed = true
         }
     }

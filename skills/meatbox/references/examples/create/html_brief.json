@@ -16,7 +16,6 @@
         "webBrief": {
           "desktopPreferred": false,
           "minimumWidthPt": 640,
-          "mobileSummary": "Daily bars show 30% on June 4. The first week averages 90%.",
           "allowedFocusIds": []
         }
       }

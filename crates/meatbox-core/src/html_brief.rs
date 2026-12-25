@@ -309,7 +309,7 @@ pub fn inspect_html_brief(html: &str, attachment_index: usize, name: &str) -> Ht
     }
     let mut issues = Vec::new();
     if !unloadable.is_empty() {
-        issues.push(ValidationIssue::new("unloadable_brief_image", format!("/evidence/attachments/{attachment_index}"), format!("HTML brief {name} contains images that cannot load: {}.", unloadable.join(", ")), "Attach images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]}. Do not embed large images because iPhone briefs are limited to 8 MiB."));
+        issues.push(ValidationIssue::new("unloadable_brief_image", format!("/evidence/attachments/{attachment_index}"), format!("HTML brief {name} contains images that cannot load: {}.", unloadable.join(", ")), "Attach images as files and use {\"comparisons\":[{\"name\":\"Name\",\"before\":\"before.png\",\"after\":\"after.png\",\"changes\":\"What changed\"}]}."));
     }
     let mut warnings = Vec::new();
     let path = format!("/evidence/attachments/{attachment_index}");
