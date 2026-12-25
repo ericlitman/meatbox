@@ -20,8 +20,8 @@ The Mac app can set up a local Meatbox server for you.
 ```sh
 installer=$(mktemp) &&
   curl -fsSL -o "$installer" \
-    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.9/scripts/install.sh &&
-  sh "$installer" --version v0.1.9 &&
+    https://raw.githubusercontent.com/ericlitman/meatbox/v0.1.10/scripts/install.sh &&
+  sh "$installer" --version v0.1.10 &&
   "$HOME/.local/bin/meatbox" install &&
   rm "$installer"
 ```
