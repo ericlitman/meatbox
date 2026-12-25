@@ -252,4 +252,10 @@ private struct Drag {
     check("zoomed", zoomed, Drag(0, 80, 320, 240), area)
     try check("zoomed past the view", zoomed, Drag(160, 160, 900, 200), box(0.5, 0.5, 0.25, 0.125))
     try check("panned", panned, Drag(160, 80, 480, 240), box(0.25, 0.25, 0.25, 0.5))
+    let card = try #require(SourceCoordinateMapper(
+        sourcePixelSize: PixelSize(width: 2880, height: 1800), exifOrientation: .upright,
+        viewportSize: PixelSize(width: 372, height: 232.5)
+    ))
+    let corner = area.moved(x: -1, y: -1).anchor
+    #expect(card.viewportToSource(card.sourceToViewport(corner)) == corner)
 }

@@ -160,14 +160,18 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
     }
 
     public func viewportToSource(_ point: ViewportPoint) -> NormalizedPoint? {
-        guard (0 ... viewport.width).contains(point.horizontal),
-              (0 ... viewport.height).contains(point.vertical)
+        let rounding = 1e-6
+        func within(_ position: Double, _ start: Double, _ end: Double) -> Bool {
+            (start - rounding ... end + rounding).contains(position)
+        }
+        guard within(point.horizontal, 0, viewport.width),
+              within(point.vertical, 0, viewport.height)
         else { return nil }
         let left = imageOrigin.horizontal + crop.horizontal * imageSize.width
         let top = imageOrigin.vertical + crop.vertical * imageSize.height
         let right = imageOrigin.horizontal + (crop.horizontal + crop.width) * imageSize.width
         let bottom = imageOrigin.vertical + (crop.vertical + crop.height) * imageSize.height
-        guard (left ... right).contains(point.horizontal), (top ... bottom).contains(point.vertical)
+        guard within(point.horizontal, left, right), within(point.vertical, top, bottom)
         else { return nil }
         return try? NormalizedPoint(
             x: min(1, max(0, (point.horizontal - imageOrigin.horizontal) / imageSize.width)),
