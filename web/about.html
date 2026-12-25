@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>About Meatbox</title>
+    <script type="module" src="/src/about/main.ts"></script>
+  </head>
+  <body>
+    <canvas aria-hidden="true"></canvas>
+    <svg class="eyes" viewBox="0 0 720 480" aria-hidden="true">
+      <g transform="translate(397.6 223.5)">
+        <path d="M-10.5-5.4h21q1 11.6-10.5 12-11.5-.4-10.5-12z" />
+        <circle cx=".4" cy="-.4" r="4.4" />
+        <circle class="glint" cx="-.9" cy="-1.6" r="1" />
+      </g>
+      <g transform="translate(423 223.5)">
+        <path d="M-10.5-5.4h21q1 11.6-10.5 12-11.5-.4-10.5-12z" />
+        <circle cx="-.2" cy="-.4" r="4.4" />
+        <circle class="glint" cx="-1.4" cy="-1.6" r="1" />
+      </g>
+    </svg>
+    <main>
+      <div class="form">
+        <h1></h1>
+        <p></p>
+      </div>
+      <p class="plate"></p>
+      <a href="https://meatbox.app" aria-label="EXIT to meatbox.app">EXIT</a>
+      <button type="button" aria-label="Mute sound">
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 9h4l5-4v14l-5-4H3z" />
+          <path class="mute" d="m16 10 5 5m0-5-5 5" />
+          <path class="play" d="M16 9q3 3 0 6m3-9q6 6 0 12" />
+        </svg>
+      </button>
+    </main>
+  </body>
+</html>

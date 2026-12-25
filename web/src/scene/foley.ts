@@ -71,6 +71,13 @@ export function createFoley(context: AudioContext, room: AudioNode) {
     }
 
     switch (cue) {
+      case 'lightsOut':
+        click(0, 1240, 0.38)
+        knock(0, 0.36, 118, 46, 0.42)
+        knock(0.011, 0.31, 233, 189, 0.11)
+        click(0.058, 760, 0.17)
+        rustle(0.03, 0.46, 243, 0.06, 0.01, 92)
+        break
       case 'bulbFlicker':
         knock(0, 0.15, 123, 118, 0.034)
         rustle(0.01, 0.092, 3800, 0.058, 0.004, 1260)

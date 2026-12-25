@@ -10,6 +10,9 @@ enum MeatboxMacApp {
         app.delegate = delegate
         let bar = NSMenu()
         let application = menu("Meatbox", in: bar)
+        application.addItem(withTitle: "About Meatbox", action: #selector(delegate.about),
+                            keyEquivalent: "").target = delegate
+        application.addItem(.separator())
         application.addItem(withTitle: "Settings…", action: #selector(delegate.settings),
                             keyEquivalent: ",").target = delegate
         if delegate.updater != nil {

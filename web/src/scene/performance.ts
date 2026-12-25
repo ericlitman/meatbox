@@ -2,6 +2,15 @@ import * as T from 'three'
 import type { createCharacter } from './character'
 import { rimGrip, type Pose } from './ritual'
 
+export function poseHands(worker: ReturnType<typeof createCharacter>, pose: Pose) {
+  worker.reachLeft(pose.left)
+  if (pose.palmUp) {
+    const pitch = 0.292 * rimGrip(pose.pad) * pose.palmUp
+    const grip = new T.Euler(pitch, pose.right[3], Math.PI * pose.palmUp, 'YXZ')
+    worker.reachRight(pose.right, 0, new T.Quaternion().setFromEuler(grip))
+  } else worker.reachRight(pose.right)
+}
+
 export function createPerformance(
   worker: ReturnType<typeof createCharacter>,
   dim: (amount: number) => void,
@@ -77,12 +86,7 @@ export function createPerformance(
       eye.brow.rotation.z = eye.brow.position.x = eye.brow.position.z = 0
       eye.brow.position.y = (offset ? 0.06 : -0.022) * pose.tilt + gaze * 0.005
     }
-    worker.reachLeft(pose.left)
-    if (pose.palmUp) {
-      const pitch = 0.292 * rimGrip(pose.pad) * pose.palmUp
-      const grip = new T.Euler(pitch, pose.right[3], Math.PI * pose.palmUp, 'YXZ')
-      worker.reachRight(pose.right, 0, new T.Quaternion().setFromEuler(grip))
-    } else worker.reachRight(pose.right)
+    poseHands(worker, pose)
     const dip = smooth(time - flicker, 0, 0.038) - smooth(time - flicker, 0.038, 0.14)
     dim(reduced ? 0 : 0.085 * dip)
   }

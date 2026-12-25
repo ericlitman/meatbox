@@ -40,6 +40,7 @@ function clock(scene: T.Scene) {
   cylinder(clock, ink, [0, 0, 0.053], 0.014, 0.02).rotation.x = Math.PI / 2
   contact(clock, [0.012, -0.034, -0.037], 0.69, 0.69, 0.65).rotation.x = 0
   return {
+    clock,
     hourHand: hand('hourHand', (3 + 20 / 60) / 12, 0.102, 0.014, 0.044),
     minuteHand: hand('minuteHand', 20 / 60, 0.161, 0.009, 0.048),
     secondHand: hand('secondHand', 0, 0.174, 0.004, 0.052),
@@ -106,8 +107,8 @@ function cooler(scene: T.Scene) {
     [0.485, 0.146, 0.146],
     [0.485, 0, 0],
   ])
-  cylinder(jug, water, [0, 0.209, 0], 0.165, 0.278)
-  cylinder(jug, plastic, [0, 0.35, 0], 0.166, 0.008)
+  const fill = cylinder(jug, water, [0, 0.209, 0], 0.165, 0.278)
+  const surface = cylinder(jug, plastic, [0, 0.35, 0], 0.166, 0.008)
   for (const y of [0.095, 0.225, 0.443]) {
     oval(jug, plastic, [0, y, 0], [0.183, 0.026, 0.183])
   }
@@ -128,7 +129,7 @@ function cooler(scene: T.Scene) {
   contact(unit, [0, 0.002, 0], 1.14, 0.94, 0.59)
   contact(unit, [0, 0.004, 0], 0.66, 0.64, 0.74)
   contact(unit, [0, 0.55, -0.337], 1, 2.2, 0.54).rotation.x = 0
-  return { unit, coldTap: taps[1] }
+  return { unit, coldTap: taps[1], jug, fill, surface }
 }
 
 export function crumpledCup(angle: number) {

@@ -71,7 +71,7 @@ function muffle(context: AudioContext, source: AudioNode) {
   return source.connect(palms).connect(warmth).connect(saturation)
 }
 
-export function createSoundscape() {
+export function createSoundscape({ speech = true, autoplay = false } = {}) {
   const context = new AudioContext()
   const master = new GainNode(context, { gain: 0 })
   master.connect(context.destination)
@@ -110,7 +110,7 @@ export function createSoundscape() {
     if (!response.ok) throw new Error(`${clip}: HTTP ${response.status}`)
     buffers.set(clip, await context.decodeAudioData(await response.arrayBuffer()))
   }
-  for (const clip of clips) load(clip).catch(console.error)
+  if (speech) for (const clip of clips) load(clip).catch(console.error)
 
   function fade(gain: AudioParam, target: number, seconds: number) {
     const now = context.currentTime
@@ -268,6 +268,7 @@ export function createSoundscape() {
     } else {
       if (unlocked || navigator.userActivation?.isActive) unlock()
       else listen()
+      if (autoplay) context.resume().catch(() => {})
     }
   }
 
