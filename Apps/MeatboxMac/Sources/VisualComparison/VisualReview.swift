@@ -24,6 +24,7 @@ final class VisualReview {
     let cache: VerifiedImageCache<VerifiedImage>
     let zoom = ImageZoom()
     var flipInPlace = false
+    var sideBySide = false
     var inspecting = false
     var tool: AnnotationTool?
     var acceptsMarks = false

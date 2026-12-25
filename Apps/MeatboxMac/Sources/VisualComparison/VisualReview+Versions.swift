@@ -34,7 +34,7 @@ struct ShownVersions {
 
 extension VisualReview {
     var earlierOnScreen: ComparisonVersion? {
-        frameIndex == 0 ? nil : versions.earlier
+        frameIndex == 0 && !sideBySide ? nil : versions.earlier
     }
 
     func show(_ version: ComparisonVersion) {

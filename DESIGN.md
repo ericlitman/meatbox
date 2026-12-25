@@ -115,7 +115,7 @@ After 2 and scrolls sideways when it does not fit. The card opens on the newest 
 zoom, position and image height. Sent marks stay read-only on the version they were made on. Each
 mark’s answer sits under the image, next to its number and note. An earlier version replaces the
 choices with Go back and names the version that approval covers. Before and the newest After show the
-choices. A waiting card has Stop waiting.
+choices, unless an earlier version is beside Before. A waiting card has Stop waiting.
 
 In an HTML brief, a click or tap on an image shows it alone with the pins and boxes drawn on it.
 The header reads All images, or Back when the brief has one image, then the figure caption or alt
