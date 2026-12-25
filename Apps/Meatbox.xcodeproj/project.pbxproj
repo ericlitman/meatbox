@@ -5,6 +5,11 @@
 	objects = {
 		B00000000000000000000001 = {
 			isa = PBXProject;
+			attributes = {
+				TargetAttributes = {
+					B00000000000000000000200 = { TestTargetID = B000000000000000000000C8; };
+				};
+			};
 			buildConfigurationList = B00000000000000000000006;
 			developmentRegion = en;
 			knownRegions = (en, Base);
@@ -14,7 +19,7 @@
 			productRefGroup = B00000000000000000000003;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (B00000000000000000000064, B000000000000000000000C8, B0000000000000000000012C, B00000000000000000000190);
+			targets = (B00000000000000000000064, B000000000000000000000C8, B0000000000000000000012C, B00000000000000000000190, B00000000000000000000200);
 		};
 		B00000000000000000000002 = {
 			isa = PBXGroup;
@@ -23,6 +28,7 @@
 				B000000000000000000000C9,
 				B0000000000000000000012D,
 				B00000000000000000000191,
+				B00000000000000000000201,
 				B0000000000000000000012E,
 				B00000000000000000000139,
 				B0000000000000000000013A,
@@ -40,7 +46,7 @@
 		};
 		B00000000000000000000003 = {
 			isa = PBXGroup;
-			children = (B00000000000000000000066, B000000000000000000000CA, B0000000000000000000012F, B00000000000000000000193);
+			children = (B00000000000000000000066, B000000000000000000000CA, B0000000000000000000012F, B00000000000000000000193, B00000000000000000000202);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -607,6 +613,88 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/MeatboxMac/embed-helper.sh\" && /bin/sh \"$SRCROOT/MeatboxMac/check-bundle-identity.sh\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
+		};
+		B00000000000000000000200 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000205;
+			buildPhases = (B00000000000000000000203, B00000000000000000000204);
+			buildRules = ();
+			dependencies = (B00000000000000000000209);
+			fileSystemSynchronizedGroups = (B00000000000000000000201);
+			name = MeatboxiOSUITests;
+			productName = MeatboxiOSUITests;
+			productReference = B00000000000000000000202;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		B00000000000000000000201 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MeatboxiOSUITests;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000202 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = MeatboxiOSUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		B00000000000000000000203 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000204 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000205 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B00000000000000000000206, B00000000000000000000207);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00000000000000000000206 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]" = "$(MEATBOX_BUNDLE_PREFIX).ios.uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MeatboxiOS;
+			};
+			name = Debug;
+		};
+		B00000000000000000000207 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphone*]" = "$(MEATBOX_BUNDLE_PREFIX).ios.uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MeatboxiOS;
+			};
+			name = Release;
+		};
+		B00000000000000000000208 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B00000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = B000000000000000000000C8;
+			remoteInfo = MeatboxiOS;
+		};
+		B00000000000000000000209 = {
+			isa = PBXTargetDependency;
+			target = B000000000000000000000C8;
+			targetProxy = B00000000000000000000208;
 		};
 	};
 	rootObject = B00000000000000000000001;

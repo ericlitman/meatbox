@@ -16,21 +16,74 @@ account.
 ## Ticket checks
 
 [Live proof](../../../.agents/run-these.md#live-proof) says who checks what. Drive only the changed
-flow, by hand. The files in [`features/`](./features/README.md#features) give expected results.
+flow. The files in [`features/`](./features/README.md#features) give expected results.
+
+Commit first, then build once and run a flow against that build:
+
+```sh
+scripts/ui-check.py build simulator
+scripts/ui-check.py simulator answer-card --app <folder> --udid <udid>
+scripts/ui-check.py build mac
+scripts/ui-check.py mac answer-card --app <folder> --host <test-host>
+```
+
+`build` prints the folder to pass as `--app`. It stores each build under its commit, so a second
+call on that host returns at once. Each run starts a throwaway server with one synthetic card, pairs
+the app, and exits 0 only when the flow passed and the server recorded the expected answer. It
+prints the folder that holds the screenshots. Pass `--server <meatbox>` to use the server from
+another build.
+
+`answer-card` opens the card, answers it and reads the receipt. To drive another flow, add it to
+these files instead of writing a new driver:
+
+- iPhone: one test method in `Apps/MeatboxiOSUITests/Flows.swift`.
+- Mac: one function in `scripts/ui-check-mac.py`, listed in its `FLOWS`.
+- Both: the flow name and its test method in `FLOWS` in `scripts/ui-check.py`.
+
+For a change that these flows do not reach, use one of these:
 
 - **How Inbox, decision cards or the notch look and behave:** launch the app with
   `--demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"`. This uses canned data and
   contacts no server.
 - **Anything that reaches a server, and every other screen**, such as sending, sync, settings,
-  accounts and pairing: launch the app normally. On a Mac, use the
-  [disposable account](#disposable-account-launch-and-isolation) with no Meatbox running. On an
-  iPhone simulator, pair with the throwaway server below.
+  accounts and pairing: add a flow as above.
 - **Server and CLI:** start a throwaway server from the repository root with a new private
   directory as its state, then call what changed.
   `MEATBOX_STATE_DIR=<empty-dir> cargo run -p meatbox-cli -- serve --bind 127.0.0.1:17420 --bootstrap-owner`
   prints a `MEATBOX_TOKEN` to use with `MEATBOX_URL=http://127.0.0.1:17420`. Never use the default
   state directory on a host with a real Meatbox setup.
 - **Push, iCloud and signing:** use a signed build on a real iPhone.
+
+## Release checks
+
+Run these at release, not for a ticket.
+
+**A real iPhone on AWS Device Farm.** Install `aws` and `cloudflared`. Set
+`MEATBOX_DEVICE_FARM_PROJECT` to the project name, and set `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`, or the same names with the prefix `DEVICEFARM_`.
+
+```sh
+scripts/ui-check.py build device
+scripts/ui-check.py device-farm answer-card --app <folder>
+```
+
+- AWS keeps the result under the commit and flow. A second call from any host prints that result, or
+  joins the run in progress. Add `--rerun` to start another run.
+- A saved result covers the phone only. The server readback happens only in the call that started the
+  run.
+- AWS signs the app again and drops its shared keychain group. The command blanks
+  `EnrollmentAccessGroup` in the uploaded copy, so the app can save the paired account.
+- Exit 75 means that no suitable iPhone became free. Nothing was tested.
+
+**The Mac app from an earlier release.** The build is unsigned, has its own bundle ID, and cannot
+open a real account.
+
+```sh
+scripts/ui-check.py build mac --ref <tag>
+scripts/ui-check.py mac answer-card --app <folder> --host <test-host>
+```
+
+## Campaigns
 
 The fuzz campaigns below cover the whole app. Run them nightly, at release, or for a ticket that
 changes them.
@@ -136,6 +189,8 @@ If `--check-access` fails on `<test-host>`, install `bombadil-macos` with `insta
 ## Disposable account launch and isolation
 
 `MeatboxMac` stores per-user state in `UserDefaults` under the bundle's `CFBundleIdentifier` (`com.meatbox.mac` for the default build), `~/.meatbox`, and `~/Library/Application Support/Meatbox`. Two GUI instances cannot run side by side under the same macOS user.
+
+Setting `HOME` and `CFFIXED_USER_HOME` to a temporary folder moves `Application Support/Meatbox` there. It does not move `UserDefaults`, which stays in the real user's preferences. `scripts/ui-check.py mac` therefore builds with the bundle ID `com.meatbox.uicheck.mac` and deletes those preferences before and after each run. A signed release ignores the temporary folder and opens the real account, so the command refuses a build with a provisioning profile or entitlements.
 
 - Run verification only on a dedicated disposable macOS test account or test host. Never run against an operator's daily Meatbox account, or on any host whose `~/.meatbox` or `com.meatbox.mac` defaults belong to a real Meatbox setup or hold a real publisher profile. Never pass `--disposable-account` on such a host. Build release `meatbox-cli` and unsigned `MeatboxMac` on `<build-host>`, sync `Meatbox.app`, `scripts/`, and `fixtures/` to `<test-host>`, and pass `--app <path/to/Meatbox.app>` and `--gui-wrapper "$(command -v bombadil-run-in-gui-session)"` under `caffeinate -u -i -d -s` so the display stays unlocked during the run.
 - Pass `--disposable-account` to `scripts/bombadil-mac.sh`. The script refuses to launch without it and refuses to start if `Meatbox`, `meatbox serve`, or any port `7420` listener is already active. It checks again after the build, before it launches anything.
@@ -312,6 +367,8 @@ status and keep the original trace.
 
 ## Helpers
 
+- [`scripts/ui-check.py`](../../../scripts/ui-check.py): Cached builds, the throwaway server, and one
+  command each for a simulator, the test Mac and Device Farm.
 - [`scripts/bombadil-mac.sh`](../../../scripts/bombadil-mac.sh): Preflight doctor, optional unsigned build, disposable local account bootstrap and synthetic seeding, Bombadil campaign execution, survivor check, and trace coverage summary.
 - [Fixture specification](../../../scripts/bombadil/meatbox-mac-fixtures.spec.ts) drives the
   [assembled inbox and trace summary](../../../scripts/bombadil/mac-fixtures.py).
