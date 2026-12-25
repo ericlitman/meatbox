@@ -15,37 +15,25 @@ account.
 
 ## Ticket checks
 
-[Live proof](../../../.agents/run-these.md#live-proof) says who checks what. Use only the entry for
-the surface that changed, and drive only the changed flow. The fuzz campaigns below cover the whole
-app. Run them nightly, at release, or for a ticket that changes them.
+[Live proof](../../../.agents/run-these.md#live-proof) says who checks what. Drive only the changed
+flow, by hand. The files in [`features/`](./features/README.md#features) give expected results.
 
-- **Mac UI:** build unsigned `MeatboxMac`. On the
-  [disposable account](#disposable-account-launch-and-isolation), with no Meatbox running, launch
-  `Meatbox.app` normally and open the changed screen. For Inbox, decision cards or the notch, launch
-  `<Meatbox.app>/Contents/MacOS/Meatbox --demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"`
-  instead.
-- **Mac sync or local service:** launch `Meatbox.app` normally on the disposable account and drive
-  the changed flow by hand. The matching file in [`features/README.md`](./features/README.md#features)
-  gives the expected result.
-- **iPhone UI:** follow [Ticket check](./ios.md#ticket-check) in [`ios.md`](./ios.md).
-- **Server or CLI:** in a private empty directory (`umask 077`), run
-  `MEATBOX_STATE_DIR=<empty-dir> cargo run -p meatbox-cli -- serve --bind 127.0.0.1:17420 --bootstrap-owner`,
-  then call the changed endpoint or command. `curl -fsS http://127.0.0.1:17420/health` returns the
-  app name, schema 1 and the endpoint. For authenticated calls, pass the printed `MEATBOX_TOKEN`
-  with `MEATBOX_URL=http://127.0.0.1:17420`. Never use the default state directory on a host with a
-  real Meatbox setup.
-- **Embedded helper, Mac packaging or Mac Connection details:** follow the matching step in
-  [`features/settings-and-local-service.md`](./features/settings-and-local-service.md). For
-  Connection details, also stop the server, refresh, and check for `Unavailable`.
-- **iPhone pairing or Connection details:** pair the simulator with a fresh owner device link for
-  the throwaway server. In Settings → Account → Connection details, check the server name, schema,
-  endpoint and `Connected`. Stop the server, refresh, and check for `Unavailable`.
-- **External links or publisher offers:** confirm external links wait for `Continue`, and publisher
-  offers cannot connect.
-- **Push, iCloud or signing:** use a signed build on a real iPhone. For notifications, verify an
-  unpaired launch stays silent and foreground pairing prompts once. Deny permission, return to the
-  app and check the blocked status. Allow alerts in system settings and return. Send a request and
-  check the project, question and summary with previews visible.
+- **How Inbox, decision cards or the notch look and behave:** launch the app with
+  `--demo-fixtures "$PWD/fixtures/synthetic/decision-cards/inbox.json"`. This uses canned data and
+  contacts no server.
+- **Anything that reaches a server, and every other screen**, such as sending, sync, settings,
+  accounts and pairing: launch the app normally. On a Mac, use the
+  [disposable account](#disposable-account-launch-and-isolation) with no Meatbox running. On an
+  iPhone simulator, pair with the throwaway server below.
+- **Server and CLI:** start a throwaway server from the repository root with a new private
+  directory as its state, then call what changed.
+  `MEATBOX_STATE_DIR=<empty-dir> cargo run -p meatbox-cli -- serve --bind 127.0.0.1:17420 --bootstrap-owner`
+  prints a `MEATBOX_TOKEN` to use with `MEATBOX_URL=http://127.0.0.1:17420`. Never use the default
+  state directory on a host with a real Meatbox setup.
+- **Push, iCloud and signing:** use a signed build on a real iPhone.
+
+The fuzz campaigns below cover the whole app. Run them nightly, at release, or for a ticket that
+changes them.
 
 Mac campaigns run `bombadil external fuzz --swarm --parallelism 1`. Use `--no-swarm` to debug
 with all actions available. Recovery, replay and shrink never use swarm. Add `--cgevent-clicks`

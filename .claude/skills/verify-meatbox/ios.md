@@ -22,8 +22,10 @@ The driver uses port 9100 on the same host for MJPEG unless you pass `--mjpeg-ur
 
 ## Ticket check
 
-Build `MeatboxiOS` for the leased simulator, install it and launch it with the synthetic inbox.
-Drive only the changed flow.
+Build `MeatboxiOS` for the leased simulator and install it. The launch below uses canned
+data. When the change reaches a server or is on another screen, leave out `--demo-fixtures` and
+pair with the throwaway server from [Ticket checks](./SKILL.md#ticket-checks). Drive only the
+changed flow.
 
 ```sh
 xcodebuild -project Apps/Meatbox.xcodeproj -scheme MeatboxiOS \
