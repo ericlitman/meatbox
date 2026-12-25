@@ -133,7 +133,7 @@ struct ReceiptContent<EvidenceView: View>: View {
             let item = detail.history[index]
             if item.reply != nil || detail.status != .reply {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.question.text).fontWeight(.medium)
+                    QuestionLines(question: item.question)
                     if let reply = item.reply {
                         Text(reply.text)
                     }

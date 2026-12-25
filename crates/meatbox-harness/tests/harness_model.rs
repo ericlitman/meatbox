@@ -85,6 +85,7 @@ fn check_harness_handoff_and_delivery_model(t3: bool, steps: u16) {
                     request_id: request.clone(),
                     base_revision: 1,
                     text: "private question".into(),
+                    marks: None,
                 }),
             },
         };
@@ -251,6 +252,7 @@ fn question(request: &str) -> EventPayload {
         request_id: id(request),
         base_revision: 1,
         text: "question".into(),
+        marks: None,
     })
 }
 

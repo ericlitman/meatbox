@@ -59,8 +59,9 @@ public struct RequestDetailPresentation: Sendable {
             heading = "Your answer"
             facts = answer.lines(for: verified)
         } else if status == .reply {
-            heading = "Your question"
-            facts = history.last(where: { $0.reply == nil }).map { [$0.question.text] } ?? []
+            let question = history.last { $0.reply == nil }?.question
+            heading = question?.sendsOnlyMarks == true ? "Your changes" : "Your question"
+            facts = question?.summary ?? []
         } else if case let .artifact(artifact) = request.interaction {
             heading = "What changed"
             facts = [artifact.whatChanged, artifact.sourceSummary].compactMap(\.self)
@@ -76,7 +77,7 @@ public struct RequestDetailPresentation: Sendable {
         } else if let local {
             localFacts = local.answer.lines(for: local.baseRevision == base ? verified : nil)
         } else if case let .askBack(question, _, _) = pending {
-            localFacts = [question.text]
+            localFacts = question.lines
         } else {
             localFacts = []
         }
@@ -189,6 +190,17 @@ public extension DecisionRequest {
         let direction = "Choose a direction only."
         let estimate = "Estimates do not authorize spending."
         return [direction, estimate, "\(direction) \(estimate)"].contains(text) ? nil : text
+    }
+}
+
+private extension ClarificationQuestion {
+    var sendsOnlyMarks: Bool {
+        text.isBlank && !marks.isEmpty
+    }
+
+    var summary: [String] {
+        let count = "\(marks.count) \(marks.count == 1 ? "change" : "changes")"
+        return (sendsOnlyMarks ? [count] : []) + lines
     }
 }
 

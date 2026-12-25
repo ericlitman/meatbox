@@ -1,0 +1,25 @@
+{
+  "changeSummary": "Mark 1: the outage day now has its own red bar. Mark 2: the line under the title names the lowest day. The red is set by hand for June 4 in this picture, so the real chart needs a rule that finds the lowest day. I could also print each outage length above its bar. That is not done here.",
+  "presentation": {
+    "threadUrl": "https://inbox.example.invalid/t/before-after",
+    "question": "Use the daily chart on phones?",
+    "lead": "The redrawn chart shows the June 4 outage in red."
+  },
+  "comparisons": [
+    {
+      "name": "Phone",
+      "before": "phone-weekly.png",
+      "after": "phone-daily.png",
+      "changes": "A red bar shows the June 4 outage, and the line under the title gives the lowest day. Drafted by example-model."
+    }
+  ],
+  "interaction": {
+    "kind": "choice",
+    "choices": [
+      {"id": "accept", "label": "Use daily", "effect": "Switch the report to one bar per day.", "requiresFullCoverage": true},
+      {"id": "reject", "label": "Keep weekly", "effect": "Retain the weekly averages and return the design for edits."}
+    ],
+    "allowCustomResponse": false,
+    "optionalScopes": []
+  }
+}

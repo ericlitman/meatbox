@@ -44,6 +44,14 @@ Answered, cancelled, expired, superseded and handledElsewhere are terminal. A co
 non-permission answer keeps the request answered and emits a new event naming the old event in
 `supersedesEventId`.
 
+An owner asks back with `POST /v1/requests/{id}/clarifications`. On a before/after pair the body can
+carry `marks`, and then `text` can be empty. Each mark has a unique `number` from 1, the
+`attachmentId` and `attachmentDigest` of an image in the pair, a nonblank `note` and exactly one of
+`point` or `box`. Coordinates run from 0 to 1 from the top left of the image after EXIF rotation, and
+a box stays inside the image. A stale `baseRevision` returns 409 `stale_revision`. Otherwise bad
+marks return 422 `validation_failed`, with `outdated_image` when the digest does not match the
+current image and `invalid_mark` for anything else. Marks belong to the revision they were made on.
+
 Use one idempotency key per logical submission and one event ID per event. Reuse those IDs for
 retries. Only the owner consumer in the event's conversation can acknowledge its event ID.
 Repeated acknowledgements from that owner have no further effect.

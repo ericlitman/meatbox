@@ -138,15 +138,40 @@ public struct SourceCoordinateMapper: Equatable, Sendable {
                       y: imageOrigin.vertical + point.vertical * imageSize.height)
     }
 
+    /// The marked area, or nil when the drag starts off the displayed image. A drag with no
+    /// width or no height marks its start.
+    public func markArea(from start: ViewportPoint, to end: ViewportPoint) -> ImageMark.Area? {
+        guard let origin = viewportToSource(start) else { return nil }
+        let left = max(0, imageOrigin.horizontal + crop.horizontal * imageSize.width)
+        let top = max(0, imageOrigin.vertical + crop.vertical * imageSize.height)
+        let right = min(viewport.width,
+                        imageOrigin.horizontal + (crop.horizontal + crop.width) * imageSize.width)
+        let bottom = min(viewport.height,
+                         imageOrigin.vertical + (crop.vertical + crop.height) * imageSize.height)
+        let corner = viewportToSource(ViewportPoint(x: min(right, max(left, end.horizontal)),
+                                                    y: min(bottom, max(top, end.vertical))))
+        let box = corner.flatMap { corner in
+            try? NormalizedBox(x: min(origin.horizontal, corner.horizontal),
+                               y: min(origin.vertical, corner.vertical),
+                               width: abs(origin.horizontal - corner.horizontal),
+                               height: abs(origin.vertical - corner.vertical))
+        }
+        return box.map(ImageMark.Area.box) ?? .point(origin)
+    }
+
     public func viewportToSource(_ point: ViewportPoint) -> NormalizedPoint? {
-        guard (0 ... viewport.width).contains(point.horizontal),
-              (0 ... viewport.height).contains(point.vertical)
+        let rounding = 1e-6
+        func within(_ position: Double, _ start: Double, _ end: Double) -> Bool {
+            (start - rounding ... end + rounding).contains(position)
+        }
+        guard within(point.horizontal, 0, viewport.width),
+              within(point.vertical, 0, viewport.height)
         else { return nil }
         let left = imageOrigin.horizontal + crop.horizontal * imageSize.width
         let top = imageOrigin.vertical + crop.vertical * imageSize.height
         let right = imageOrigin.horizontal + (crop.horizontal + crop.width) * imageSize.width
         let bottom = imageOrigin.vertical + (crop.vertical + crop.height) * imageSize.height
-        guard (left ... right).contains(point.horizontal), (top ... bottom).contains(point.vertical)
+        guard within(point.horizontal, left, right), within(point.vertical, top, bottom)
         else { return nil }
         return try? NormalizedPoint(
             x: min(1, max(0, (point.horizontal - imageOrigin.horizontal) / imageSize.width)),

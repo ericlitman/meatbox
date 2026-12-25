@@ -44,6 +44,41 @@ extension VisualReview {
         }
     }
 
+    var canMark: Bool {
+        acceptsMarks && editable && frames.contains(where: takesMarks)
+    }
+
+    func takesMarks(_ frame: VisualFrame) -> Bool {
+        frame.attachment.flatMap { annotations.markTarget(for: $0.id) } != nil
+    }
+
+    func marks(on frame: VisualFrame) -> [ImageMark] {
+        guard let id = frame.attachment?.id, let media = frame.media else { return [] }
+        return annotations.marks(for: id, digest: media.digest)
+    }
+
+    func place(for mark: ImageMark) -> String {
+        guard let pair = annotations.manifest?.pairs.first(where: { $0.shows(mark.attachmentId) })
+        else { return "" }
+        let side = pair.beforeAttachmentId == mark.attachmentId ? "Before" : "After"
+        return pairOptions.count > 1 ? "\(pair.name), \(side)" : side
+    }
+
+    func focus(mark: ImageMark) {
+        guard let owner = annotations.manifest?.pairs.first(where: { $0.shows(mark.attachmentId) })
+        else { return }
+        if annotations.manifest?.visiblePairs.contains(owner) == false {
+            annotations.manifest?.showingAll = true
+        }
+        if pair != owner {
+            show(pair: owner)
+        }
+        if let index = frames.firstIndex(where: { $0.attachment?.id == mark.attachmentId }) {
+            inspect(index)
+        }
+        edit(mark: mark.number)
+    }
+
     func flipPairSide() {
         guard isPairFlipMode else { return }
         showSide(frameIndex == 0 ? 1 : 0)

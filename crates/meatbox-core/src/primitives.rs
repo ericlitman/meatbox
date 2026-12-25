@@ -367,6 +367,54 @@ impl TryFrom<Coordinates> for NormalizedPoint {
         Self::new(c.x, c.y)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "BoxCoordinates")]
+pub struct NormalizedBox {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+impl NormalizedBox {
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Result<Self, &'static str> {
+        let origin = NormalizedPoint::new(x, y).map_err(|_| "invalid box")?;
+        let inside = |start: f64, length: f64| length > 0.0 && start + length <= 1.0;
+        if !inside(x, width) || !inside(y, height) {
+            return Err("invalid box");
+        }
+        Ok(Self {
+            x: origin.x,
+            y: origin.y,
+            width,
+            height,
+        })
+    }
+    pub fn x(self) -> f64 {
+        self.x
+    }
+    pub fn y(self) -> f64 {
+        self.y
+    }
+    pub fn width(self) -> f64 {
+        self.width
+    }
+    pub fn height(self) -> f64 {
+        self.height
+    }
+}
+#[derive(Deserialize)]
+struct BoxCoordinates {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+impl TryFrom<BoxCoordinates> for NormalizedBox {
+    type Error = &'static str;
+    fn try_from(c: BoxCoordinates) -> Result<Self, Self::Error> {
+        Self::new(c.x, c.y, c.width, c.height)
+    }
+}
 
 #[test]
 fn request_link_encoding() {

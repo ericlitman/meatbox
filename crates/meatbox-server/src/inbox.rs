@@ -398,6 +398,8 @@ fn index(conn: &Connection, r: &DecisionRequest) -> Result<()> {
     }
     for clarification in r.clarifications.iter().flatten() {
         outcome.push(clarification.question.text.clone());
+        let marks = clarification.question.marks.iter().flatten();
+        outcome.extend(marks.map(|mark| mark.note.clone()));
         outcome.extend(clarification.reply.as_ref().map(|reply| reply.text.clone()));
     }
     conn.execute(
@@ -876,8 +878,9 @@ async fn revision(auth: Auth, Path((rid, rev)): Path<(String, u32)>) -> Result<R
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Revise {
-    #[serde(flatten)]
-    update: core::RevisionUpdate,
+    request_id: core::RequestId,
+    base_revision: u32,
+    replacement: DecisionRequest,
     reply_to_event_id: Option<core::EventId>,
 }
 
@@ -910,11 +913,8 @@ pub(super) fn revise_request(
             return Err(Error::validation(issues));
         }
         let command: Revise = core::decode_write(&input).map_err(Error::validation)?;
-        check_request(rid, &command.update.request_id)?;
-        (
-            command.update.base_revision,
-            Some(command.update.replacement),
-        )
+        check_request(rid, &command.request_id)?;
+        (command.base_revision, Some(command.replacement))
     };
     check_revision(&r, base_revision)?;
     let next = r.revision.revision.checked_add(1).ok_or(INVALID)?;
@@ -1253,6 +1253,19 @@ fn text(value: &Value) -> Result<&str> {
         .ok_or(INVALID)
 }
 
+#[derive(Serialize, Deserialize)]
+struct Marks {
+    marks: Vec<core::ImageMark>,
+}
+
+fn marks(value: &Value) -> Result<Option<Vec<core::ImageMark>>> {
+    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
+    let Marks { marks } = core::decode_write(&json!({"marks":value})).map_err(Error::validation)?;
+    Ok(Some(marks))
+}
+
 async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> Result<Response> {
     let key = header_key(&auth)?.ok_or(INVALID)?;
     auth.run(move |conn, account, caller| {
@@ -1271,10 +1284,23 @@ async fn ask(auth: Auth, Path(rid): Path<String>, Json(input): Json<Value>) -> R
         if r.revision.state != RequestState::Open {
             return Err(conflict("not_open", &r));
         }
+        let marks = marks(&input["marks"])?;
+        let body = match (&input["text"], &marks) {
+            (Value::Null, Some(_)) => "",
+            (body, Some(_)) => body.as_str().ok_or(INVALID)?,
+            (body, None) => text(body)?,
+        };
+        if let Some(marks) = &marks {
+            let issues = r.mark_issues(marks);
+            if !issues.is_empty() {
+                return Err(Error::validation(issues));
+            }
+        }
         let question = core::ClarificationQuestion {
             request_id: r.identity.request_id.clone(),
             base_revision: rev,
-            text: text(&input["text"])?.into(),
+            text: body.into(),
+            marks,
         };
         let anchors: Vec<core::AttachmentId> = input
             .get("anchors")

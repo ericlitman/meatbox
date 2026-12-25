@@ -60,6 +60,7 @@ public extension DecisionRequest {
         if let visual, !visual.candidateNotes.isEmpty {
             lines.append("Image notes · \(visual.candidateNotes.count)")
         }
+        lines += visual?.marks.map { "Mark \($0.number) · \($0.note)" } ?? []
         return lines
     }
 

@@ -225,6 +225,38 @@ public struct NormalizedPoint: Codable, Equatable, Sendable {
     }
 }
 
+public struct NormalizedBox: Codable, Equatable, Sendable {
+    enum CodingKeys: String, CodingKey {
+        case horizontal = "x"
+        case vertical = "y"
+        case width, height
+    }
+
+    public let horizontal: Double
+    public let vertical: Double
+    public let width: Double
+    public let height: Double
+
+    public init(x horizontal: Double, y vertical: Double, width: Double, height: Double) throws {
+        let origin = try NormalizedPoint(x: horizontal, y: vertical)
+        guard width > 0, height > 0, horizontal + width <= 1, vertical + height <= 1 else {
+            throw ContractError.invalid("box")
+        }
+        self.horizontal = origin.horizontal
+        self.vertical = origin.vertical
+        self.width = width
+        self.height = height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(x: container.decode(Double.self, forKey: .horizontal),
+                      y: container.decode(Double.self, forKey: .vertical),
+                      width: container.decode(Double.self, forKey: .width),
+                      height: container.decode(Double.self, forKey: .height))
+    }
+}
+
 @propertyWrapper
 public struct OmitEmpty<Element: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
     public var wrappedValue: [Element]

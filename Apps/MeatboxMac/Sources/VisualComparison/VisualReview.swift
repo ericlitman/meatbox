@@ -13,6 +13,10 @@ struct VisualFrame: Equatable {
     }
 }
 
+enum AnnotationTool {
+    case pin, mark
+}
+
 @MainActor @Observable
 final class VisualReview {
     var annotations: VisualAnnotationStore
@@ -21,7 +25,10 @@ final class VisualReview {
     let zoom = ImageZoom()
     var flipInPlace = false
     var inspecting = false
-    var annotating = false
+    var tool: AnnotationTool?
+    var acceptsMarks = false
+    var outgoing: [ImageMark]?
+    private(set) var noteRequests = 0
     var editable = false
     var baseline = false
     var peeking = false
@@ -43,6 +50,10 @@ final class VisualReview {
             try await VerifiedImage.load(media, maxPixelSize: limit, from: attachments)
         })
         restore(viewport)
+    }
+
+    var annotating: Bool {
+        tool != nil
     }
 
     var choices: [Choice] {
@@ -155,8 +166,17 @@ final class VisualReview {
             return active.contains { source in
                 annotations.pins(for: source).contains { $0.number == number }
             }
+        case let .mark(number):
+            return displayed.contains { frame in
+                marks(on: frame).contains { $0.number == number }
+            }
         case nil: return false
         }
+    }
+
+    func edit(mark number: UInt32) {
+        annotations.beginNoteEdit(for: .mark(number))
+        noteRequests += 1
     }
 
     func inspect(_ index: Int) {

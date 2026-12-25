@@ -139,6 +139,17 @@ public extension InboxTransport {
     }
 }
 
+struct FailureBody: Decodable {
+    let code: String
+    let currentRevision: UInt32?
+    let winningOutcome: TerminalOutcome?
+    let issues: [Issue]?
+
+    struct Issue: Decodable {
+        let code: String
+    }
+}
+
 public struct PendingSubmission: Codable, Equatable, Sendable {
     public enum Operation: Codable, Equatable, Sendable {
         case answer(AnswerSubmission)

@@ -16,6 +16,9 @@ Before asking for approval of a visible UI change, call `context`. The account s
 
 4. Discard the draft. Never give its code to whoever builds the change.
 
+The person can mark the pair and send the marks back. Draft and capture the redraw the same way, then
+[answer the marks](delivery.md#answer-marks).
+
 See the [before and after example](examples/create/before_after.json).
 
 ### Make the draft in T3 Code
@@ -42,7 +45,7 @@ Before instead.
 Draw numbered pins on the Before image where the change goes. Attach it once in
 `evidence.attachments`, not as a `comparisons` pair, and leave out `requiresFullCoverage`. List what
 changes at each number in `presentation.context`. If you tried a draft, also say there why there is
-none.
+none. The person cannot mark this image, because marks need a pair.
 
 For several screens, list their attachment IDs in the approve choice's `attachmentIds`.
 

@@ -76,6 +76,12 @@ public struct DraftDocument: Codable, Equatable, Sendable {
         edit(Self.visualReview, digest: Self.visualReviewDigest) { $0.encode(draft) }
     }
 
+    mutating func removeMarks(_ sent: [ImageMark]) {
+        guard var visual = visualDraft else { return }
+        visual.marks.removeAll(where: sent.contains)
+        setVisualDraft(visual)
+    }
+
     static let replyNote = "reply:text"
     static let replyNoteDigest = ContentDigest(hashing: "meatbox.reply.text.v1")
 

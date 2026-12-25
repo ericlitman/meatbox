@@ -2,6 +2,8 @@ import MeatboxCore
 import SwiftUI
 
 struct PlatformComparison: View {
+    private static let spacing: CGFloat = 12
+
     @Bindable var review: VisualReview
     var availablePairHeight: CGFloat?
     @State private var width: CGFloat = 0
@@ -28,7 +30,7 @@ struct PlatformComparison: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             if review.isBeforeAfter, let summary = review.pair?.exceptionSummary {
                 Text(summary)
             }
@@ -103,7 +105,7 @@ struct PlatformComparison: View {
                                      showChoices: !review.isBeforeAfter)
                     }.frame(maxWidth: max(previewWidth(frame), 360)).frame(maxWidth: .infinity)
                 }
-                NoteEditor(review: review, displayed: [frame])
+                annotationNotes([frame])
             } else {
                 let frames = review.frames
                 if let first = frames.first {
@@ -112,7 +114,7 @@ struct PlatformComparison: View {
                             card(frames[index], index: index, first: first)
                         }
                     }
-                    NoteEditor(review: review, displayed: frames)
+                    annotationNotes(frames)
                 }
             }
         }
@@ -136,6 +138,24 @@ struct PlatformComparison: View {
         guard let image = review.image(for: frame) else { return .infinity }
         let ratio = image.sourceSize.width / image.sourceSize.height
         return (Appearance.comparisonHeight(available) - 16) * ratio + 16
+    }
+
+    @ViewBuilder private func annotationNotes(_ displayed: [VisualFrame]) -> some View {
+        let notes = review.edits(displayed) || !review.annotations.marks.isEmpty
+        if notes, !review.inspecting {
+            VStack(alignment: .leading, spacing: Self.spacing) {
+                NoteEditor(review: review, displayed: displayed)
+                MarkList(review: review)
+                SendMarks(review: review)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PairBudgetMeasurements.self,
+                                           value: .init(notesHeight: proxy.size.height
+                                               + Self.spacing))
+                }
+            }
+        }
     }
 
     private func card(_ frame: VisualFrame, index: Int, first: VisualFrame) -> some View {

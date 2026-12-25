@@ -132,7 +132,7 @@ Publish a staged revision with `POST /v1/requests/{id}/publish` and `{revision, 
 | authority | recipientId, publisherId, kind, explicitProjectConfirmed |
 | returnRoute | routeRevision, ownerConsumerId, transport, verifiedConversationLink? |
 | interaction | kind and the fields below |
-| clarifications? | Array of {question, reply?}. Question has requestId, baseRevision, text. Reply has questionEventId, text. |
+| clarifications? | Array of {question, reply?}. Question has requestId, baseRevision, text, [marks?](#marks). Reply has questionEventId, text. |
 | outcome? | Terminal kind. For answered, include eventId, answeredAt and submission. |
 
 IDs are nonempty strings of printable ASCII without spaces. Use UTC timestamps ending in `Z`
@@ -233,6 +233,16 @@ For that approval, Rust checks that every pair has present sources on both sides
 the pair count matches `declaredItemCount` when supplied. Exceptions still need both sides.
 Swift also requires a nonempty set of pairs and available, decodable images. Use PNGs for
 screenshots. See the [phone and desktop example](examples/create/phone_desktop.json).
+
+## Marks
+
+A question about a before/after pair can carry `marks`. Each mark has `number`, `attachmentId`,
+`attachmentDigest`, `note` and either `point` (`x`, `y`) or `box` (`x`, `y`, `width`, `height`).
+Coordinates run from 0 to 1 from the top left of the image as displayed, after EXIF rotation.
+`text` can be empty when there are marks. A question without marks has no `marks` field.
+The server refuses a mark on an image that changed with `outdated_image`, and any other bad mark
+with `invalid_mark`. Blind studies take no marks. See how to
+[answer marks](delivery.md#answer-marks).
 
 ## HTML briefs
 

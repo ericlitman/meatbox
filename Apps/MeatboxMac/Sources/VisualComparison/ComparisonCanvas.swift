@@ -23,7 +23,6 @@ struct ComparisonCanvas: View {
     @Environment(\.displayScale) private var displayScale
     @Namespace private var canvas
     @Environment(\.readerHeight) private var available
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.palette) private var palette
 
@@ -47,6 +46,8 @@ struct ComparisonCanvas: View {
                                 pinMarker(pin, mapper: mapper)
                             }
                         }
+                        MarkMarkers(review: review, frame: frame, mapper: mapper,
+                                    viewport: geometry.size)
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height,
                            alignment: .topLeading)
@@ -125,14 +126,17 @@ struct ComparisonCanvas: View {
                 .offset(x: mapper.imageOrigin.horizontal, y: mapper.imageOrigin.vertical)
                 .allowsHitTesting(false)
             hitArea(mapper)
-                .modifier(ZoomPan(zoom: review.zoom, mapper: mapper, viewport: viewport))
+                .modifier(ZoomPan(zoom: review.zoom, mapper: mapper, viewport: viewport,
+                                  enabled: review.tool != .mark))
                 .modifier(FlipAccessibilityAction(review: review, onFlip: onFlip))
         }
     }
 
     @ViewBuilder private func hitArea(_ mapper: SourceCoordinateMapper) -> some View {
         let area = Color.clear.contentShape(Rectangle())
-        if let onOpen, !review.annotating {
+        if review.tool == .mark {
+            MarkArea(review: review, frame: frame, mapper: mapper)
+        } else if let onOpen, !review.annotating {
             area.gesture(TapGesture(count: 2).onEnded { review.zoom.toggle() }
                 .exclusively(before: TapGesture().onEnded(onOpen)))
         } else {
@@ -191,31 +195,14 @@ struct ComparisonCanvas: View {
     ) -> some View {
         let position = mapper.sourceToViewport(pin.point)
         if mapper.viewportToSource(position) != nil {
-            Text("\(pin.number)")
-                .font(.headline.monospacedDigit())
-                .foregroundStyle(scheme == .dark ? Color.black : .white)
-                .frame(width: 28, height: 28)
-                .background(Color.meatbox, in: Circle())
-                .overlay(Circle().stroke(.white, lineWidth: 2))
-                .frame(width: Appearance.target, height: Appearance.target)
-                .contentShape(Rectangle())
+            MarkerBadge(number: pin.number)
                 .gesture(pinGesture(pin, mapper))
-                .accessibilityLabel("Pin \(pin.number)")
-                .accessibilityActions { pinActions(pin, mapper) }
-                .contextMenu { pinActions(pin, mapper) }
+                .modifier(MarkerActions(label: "Pin \(pin.number)", nudge: { deltaX, deltaY in
+                    nudge(pin, mapper, deltaX, deltaY)
+                }, remove: { review.annotations.removePin(pin.number) }))
                 .disabled(!review.editable)
                 .position(x: position.horizontal, y: position.vertical)
         }
-    }
-
-    @ViewBuilder private func pinActions(
-        _ pin: AnchoredPin, _ mapper: SourceCoordinateMapper
-    ) -> some View {
-        Button("Move left") { nudge(pin, mapper, -1, 0) }
-        Button("Move right") { nudge(pin, mapper, 1, 0) }
-        Button("Move up") { nudge(pin, mapper, 0, -1) }
-        Button("Move down") { nudge(pin, mapper, 0, 1) }
-        Button("Remove") { review.annotations.removePin(pin.number) }
     }
 
     private func nudge(
