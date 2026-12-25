@@ -15,7 +15,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 
     struct CheckEntry: Codable, Equatable {
-        let build: String
+        var build: String
         var status = CheckStatus.untouched
         var screenshot: PresentMedia?
         var attachmentId: AttachmentId?
@@ -28,6 +28,32 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     public init(spec: BuildCheckSpec, document: DraftDocument) {
         self.spec = spec
         self.document = document
+        canonicalizeBuilds()
+    }
+
+    private mutating func canonicalizeBuilds() {
+        let selected = document.selectedChoiceId
+        for item in document.items {
+            guard var entry = document.payload(CheckEntry.self, item: item.itemId,
+                                               digest: item.attachmentDigest),
+                item.attachmentDigest == Self.digest(entry.build) else { continue }
+            let (raw, build) = (entry.build, canonical(entry.build))
+            guard !build.isEmpty, !build.sameBytes(raw) else { continue }
+            let wins = raw.sameBytes(selected)
+                || result(for: item.itemId, build: build) == Observation()
+            if wins, result(for: item.itemId, build: raw) != Observation() {
+                entry.build = build
+                document.edit(item.itemId, digest: Self.digest(build)) { fields in
+                    fields.note = item.note
+                    fields.encode(entry)
+                }
+            }
+            document.items.removeAll {
+                $0.itemId.sameBytes(item.itemId) && $0.attachmentDigest == item.attachmentDigest
+            }
+        }
+        let build = selected.map(canonical)
+        document.selectedChoiceId = build?.isEmpty == true ? nil : build
     }
 
     public var observedBuild: String {
@@ -39,7 +65,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 
     public mutating func observe(_ build: String) {
-        let build = normalize(build)
+        let build = canonical(build)
         guard !build.isEmpty else { return }
         document.selectedChoiceId = build
     }
@@ -49,35 +75,29 @@ public struct DeviceCheckEngine: Equatable, Sendable {
     }
 
     public mutating func correct(_ old: String, to new: String) {
-        let target = normalize(new)
+        let (source, target) = (canonical(old), canonical(new))
         guard !target.isEmpty else { return }
-        for check in spec.checks where result(for: check.id, build: target) == Observation() {
-            let recorded = result(for: check.id, build: old)
-            guard recorded != Observation() else { continue }
-            edit(check.id, build: target) { entry, note in
-                entry.status = recorded.status
-                entry.screenshot = recorded.screenshot
-                entry.attachmentId = recorded.attachmentId
-                entry.carriedAttachmentIds = recorded.carriedAttachmentIds
-                note = recorded.note.isEmpty ? nil : recorded.note
-            }
-            document.items.removeAll {
-                $0.itemId.utf8.elementsEqual(check.id.utf8)
-                    && $0.attachmentDigest == Self.digest(old)
+        if !source.sameBytes(target), !hasRecordedResults(for: target) {
+            for check in spec.checks {
+                let recorded = result(for: check.id, build: source)
+                guard recorded != Observation() else { continue }
+                edit(check.id, build: target) { entry, note in
+                    entry.status = recorded.status
+                    entry.screenshot = recorded.screenshot
+                    entry.attachmentId = recorded.attachmentId
+                    entry.carriedAttachmentIds = recorded.carriedAttachmentIds
+                    note = recorded.note.isEmpty ? nil : recorded.note
+                }
+                document.items.removeAll {
+                    $0.itemId.utf8.elementsEqual(check.id.utf8)
+                        && $0.attachmentDigest == Self.digest(source)
+                }
             }
         }
         document.selectedChoiceId = target
     }
 
-    public mutating func useRequiredBuild(from source: String) {
-        if normalize(source).utf8.elementsEqual(spec.requiredBuild.utf8) {
-            correct(source, to: spec.requiredBuild)
-        } else {
-            observe(spec.requiredBuild)
-        }
-    }
-
-    private func normalize(_ build: String) -> String {
+    public func canonical(_ build: String) -> String {
         let trimmed = build.trimmingWhitespace
         return trimmed.utf8.elementsEqual(spec.requiredBuild.trimmingWhitespace.utf8)
             ? spec.requiredBuild : trimmed
@@ -122,6 +142,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         change: (inout CheckEntry, inout String?) -> Void
     ) {
         guard build.hasText, spec.checks.contains(where: { $0.id == id }) else { return }
+        let build = canonical(build)
         let key = Self.digest(build)
         var entry = document.payload(CheckEntry.self, item: id, digest: key)
             ?? CheckEntry(build: build)
@@ -153,6 +174,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         for id: String,
         on build: String
     ) {
+        let build = canonical(build)
         guard result(for: id, build: build).screenshot?.digest == digest else { return }
         screenshot(nil, for: id, on: build)
     }
@@ -163,6 +185,7 @@ public struct DeviceCheckEngine: Equatable, Sendable {
         build: String,
         check: String
     ) {
+        let build = canonical(build)
         let builds = result(for: check, build: build).screenshot?.digest == digest
             ? [build] : buildsAwaitingUpload(of: digest, for: check)
         for build in builds {

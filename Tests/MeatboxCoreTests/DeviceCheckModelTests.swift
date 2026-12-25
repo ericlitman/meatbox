@@ -3,7 +3,7 @@ import Foundation
 import TearPBT
 import Testing
 
-private func buildRequest() throws -> DecisionRequest {
+func buildRequest() throws -> DecisionRequest {
     try #require(mixedRequests().first {
         if case .buildCheck = $0.interaction {
             return true
@@ -12,7 +12,7 @@ private func buildRequest() throws -> DecisionRequest {
     })
 }
 
-private func build(_ number: String) -> BuildCheckSpec {
+func build(_ number: String) -> BuildCheckSpec {
     BuildCheckSpec(requiredBuild: number, checks: [
         BuildCheck(id: "launch", label: "Launch"),
         BuildCheck(id: "map", label: "Show map"),
@@ -61,35 +61,10 @@ private struct Offline: DraftTransport {
     #expect(saved.result(for: check, build: "A").note == "Seen")
 }
 
-private func untrimmedDraftMovesToRequired(_ spec: BuildCheckSpec, _ blank: DraftDocument) -> Bool {
-    var saved = blank
-    saved.observedBuild = "12.4 "
-    var engine = DeviceCheckEngine(spec: spec, document: saved)
-    engine.mark("map", .pass, on: engine.observedBuild)
-    let shown = engine.result(for: "map").status
-    engine.correct(engine.observedBuild, to: "12.4")
-    return shown == .pass && engine.observesRequiredBuild
-        && engine.result(for: "map").status == .pass
-}
-
-private func useRequiredMovesOnlyWhitespaceMatch(
-    _ spec: BuildCheckSpec, _ blank: DraftDocument
-) -> Bool {
-    [("12.4 ", CheckStatus.pass), ("12.5", .untouched)].allSatisfy { source, expected in
-        var saved = blank
-        saved.observedBuild = source
-        var engine = DeviceCheckEngine(spec: spec, document: saved)
-        engine.mark("map", .pass, on: source)
-        engine.useRequiredBuild(from: source)
-        return engine.observesRequiredBuild && engine.result(for: "map").status == expected
-            && engine.hasRecordedResults(for: source) == (expected == .untouched)
-    }
-}
-
 @Test func buildTransitions() throws {
     let request = try buildRequest()
     let spec = build("12.4")
-    let actions = Gen.array(Gen.int(in: 0 ... 12), minLength: 16, maxLength: 48)
+    let actions = Gen.array(Gen.int(in: 0 ... 11), minLength: 16, maxLength: 48)
     try checkProperty(actions, seed: 23) { context, commands in
         var engine = DeviceCheckEngine(spec: spec, document: blank(request))
         engine.observe("12.4")
@@ -125,9 +100,6 @@ private func useRequiredMovesOnlyWhitespaceMatch(
                 try context.assert(engine.result(for: "launch").status == .fail)
                 try context.assert(engine.result(for: "launch", build: "12.6").status == .later)
                 engine.observe("12.4")
-            case 11:
-                try context.assert(untrimmedDraftMovesToRequired(spec, blank(request)))
-                try context.assert(useRequiredMovesOnlyWhitespaceMatch(spec, blank(request)))
             default:
                 try context.assert(engine.spec.testFlightLink?.scheme == "https")
             }

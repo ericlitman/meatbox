@@ -62,7 +62,7 @@ struct BuildEntry: View {
     }
 
     @ViewBuilder private var mismatch: some View {
-        let (source, required) = (engine.observedBuild, engine.spec.requiredBuild)
+        let required = engine.spec.requiredBuild
         let plain = !palette.coloredStatus || contrast == .increased
         Label {
             Text(verbatim: "Required \(required)").monospacedDigit()
@@ -73,7 +73,7 @@ struct BuildEntry: View {
         .foregroundStyle(plain ? palette.text : palette.attention)
         .frame(maxWidth: .infinity, alignment: .leading)
         if writable {
-            Button { edit { $0.useRequiredBuild(from: source) } } label: {
+            Button { edit { $0.observe(required) } } label: {
                 Text(verbatim: "Use \(required)")
             }
             .buttonStyle(ReaderButton())
@@ -97,6 +97,22 @@ private struct BuildNumberSheet: View {
         _draft = State(initialValue: engine.observedBuild)
     }
 
+    private var target: String {
+        engine.canonical(draft)
+    }
+
+    private var unusable: Bool {
+        target.isEmpty || target.sameBytes(source)
+    }
+
+    private var hasResults: Bool {
+        engine.hasRecordedResults(for: source)
+    }
+
+    private var collision: Bool {
+        hasResults && !unusable && engine.hasRecordedResults(for: target)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Build number").font(Appearance.subject).accessibilityHidden(true)
@@ -108,6 +124,10 @@ private struct BuildNumberSheet: View {
                 .focused($focused)
                 .draftField()
                 .accessibilityLabel("Build number")
+            if collision {
+                Text(verbatim: "Build \(target) already has results")
+                    .font(Appearance.metadata).foregroundStyle(palette.detail)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     cancel
@@ -141,9 +161,9 @@ private struct BuildNumberSheet: View {
 
     @ViewBuilder private func choices(width: CGFloat?) -> some View {
         let (source, draft) = (source, draft)
-        if engine.hasRecordedResults(for: source) {
+        if hasResults {
             choice("Test another build", primary: false, width: width) { $0.observe(draft) }
-            choice("Correct build number", primary: true, width: width) {
+            choice("Correct build number", primary: true, width: width, blocked: collision) {
                 $0.correct(source, to: draft)
             }
         } else {
@@ -152,18 +172,17 @@ private struct BuildNumberSheet: View {
     }
 
     private func choice(
-        _ title: String, primary: Bool, width: CGFloat?,
+        _ title: String, primary: Bool, width: CGFloat?, blocked: Bool = false,
         change: @escaping (inout DeviceCheckEngine) -> Void
     ) -> some View {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Button {
+        Button {
             edit(change)
             dismiss()
         } label: {
             Text(title).frame(maxWidth: width)
         }
         .buttonStyle(ReaderButton(primary: primary, height: Appearance.actionHeight))
-        .disabled(trimmed.isEmpty || trimmed == source)
+        .disabled(unusable || blocked)
     }
 }
 
